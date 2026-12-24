@@ -338,14 +338,14 @@ fn verify_locked_tree(
         store: store.clone(),
         _held: crate::lock_stats::Held::within(),
         _lock: lock.try_clone()?,
-        tree,
+        tree: std::sync::Arc::new(tree),
         changed: BTreeSet::new(),
         native_json: std::sync::Mutex::new(BTreeMap::new()),
     };
     key.verify(&snapshot)?;
     // Moving the tree out retains exact bytes; the duplicated file descriptor
     // drops without releasing the original lock held by the caller.
-    Ok(snapshot.tree)
+    Ok(std::sync::Arc::unwrap_or_clone(snapshot.tree))
 }
 
 impl StateInstance {

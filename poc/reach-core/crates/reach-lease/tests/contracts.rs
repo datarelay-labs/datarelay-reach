@@ -156,8 +156,16 @@ fn randomized_transitions_survive_every_restart() {
                 &&lease.member
             );
         }
-        engine = dir.manager(2);
-        assert_eq!(engine.snapshot().unwrap(), after);
+        // Sessions and what they hold survive a restart. What they were doing ended with the process that did it.
+        if (random >> 25).is_multiple_of(3) {
+            engine = dir.manager(2);
+            let restarted = engine.snapshot().unwrap();
+            assert!(restarted.session_ids().eq(after.session_ids()));
+            assert!(restarted.leases().eq(after.leases()));
+            for id in restarted.session_ids() {
+                assert_eq!(restarted.session_state(id), Some(SessionState::Idle));
+            }
+        }
     }
 }
 

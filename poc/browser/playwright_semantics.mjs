@@ -1,6 +1,8 @@
 import {createHash,randomUUID} from "node:crypto";
 import {readTextDocument} from "./text_document.mjs";
 import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
+import {callEnded} from "./call_signal.mjs";
+import {isSecretField,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
@@ -29,6 +31,8 @@ const bytes=value=>Buffer.byteLength(JSON.stringify(value));
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
 const clean=value=>typeof value==="string"?Array.from(value.slice(0,caps.text*2).replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim())
  .slice(0,caps.text).join(""):"";
+// A name longer than an item may carry is cut, and says so: it is no longer the name another tool would find the control by.
+const cutName=value=>typeof value==="string"&&Array.from(value.replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim()).length>caps.text?{name_truncated:true}:{};
 const digest=value=>createHash("sha256").update(value).digest("hex");
 const linkDigest=value=>typeof value==="string"&&value.length<=2048?digest(value):null;
 
@@ -40,12 +44,19 @@ export const normalizeTargetName=(value,icons=[])=>{
  }
  return name.replace(/\s+/gu," ").trim();
 };
+// A name as an observation shows it when it is cut stands for every name that begins so; the result is still only used when it is
+// the only one.
+const isCut=name=>Array.from(name).length>=caps.text;
+const sameName=(actual,asked)=>{
+ const left=normalizeTargetName(actual),right=normalizeTargetName(asked);
+ return left===right||isCut(asked)&&left.startsWith(right);
+};
 const namePattern=name=>{
  const glyph="\\p{Co}*";
  const word=value=>Array.from(value).map(escapePattern).join(glyph);
  return new RegExp("^(?:\\s|\\p{Co})*"+
    normalizeTargetName(name).split(" ").map(word).join("(?:\\s|\\p{Co})+")+
-   "(?:\\s|\\p{Co})*$","u");
+   (isCut(name)?"":"(?:\\s|\\p{Co})*$"),"u");
 };
 // Icon fonts expose ligature source text when the markup does not hide it from ARIA.
 function iconLigatures(root){
@@ -63,13 +74,15 @@ function iconLigatures(root){
 }
 const namedRole=(base,role,name)=>base.getByRole(role,{name:namePattern(name)});
 
-function readControl(element,{selector,limit,candidate,options=false}){
+function readControlInPage(element,{selector,limit,candidate,options=false}){
  if(element.closest(selector))return null;
  const rendered=element.tagName==="SELECT"?
    Array.from(element.selectedOptions).slice(0,limit).map(option=>option.label.slice(0,limit)).join(", "):
    typeof element.value==="string"?element.value:
    element.getAttribute("aria-valuetext")??element.getAttribute("aria-valuenow")??element.innerText;
- const value=typeof rendered==="string"?rendered.slice(0,limit):null;
+ // A value a person keeps to themselves stays in the page; the answer says that it was withheld.
+ const secret=isSecretField(element);
+ const value=!secret&&typeof rendered==="string"?rendered.slice(0,limit):null;
  const isSelect=element.tagName==="SELECT";
  const combobox=isSelect||element.getAttribute("role")==="combobox";
  const optionData={};
@@ -132,18 +145,22 @@ function readControl(element,{selector,limit,candidate,options=false}){
    const adjacent=adjacentNode&&adjacentNode.nodeType===Node.TEXT_NODE?normalize(adjacentNode.nodeValue):"";
    return {explicit,fallback:(explicit[0]||adjacent||sibling||"").slice(0,120)};
  }
- const {explicit,fallback}=candidate||combobox?labelsForControl():{explicit:[],fallback:""};
+ const {explicit,fallback}=labelsForControl();
  const expected=candidate?.replace(/\s+/gu," ").trim();
  const current=typeof element.value==="string"?element.value.trim():element.isContentEditable?element.innerText.trim():"";
  return {name:!!expected&&(!current||!expected.includes(current))&&explicit.includes(expected),
-   value,...(combobox?{fallback:fallback||(isSelect?"Unlabelled select":"Unlabelled combobox")}:{}),...optionData};
+   value,...(secret&&rendered?{secret:true}:{}),
+   ...(combobox?{fallback:fallback||(isSelect?"Unlabelled select":"Unlabelled combobox")}:fallback?{hint:fallback}:{}),...optionData};
 }
+const readControl=withHelpers(readControlInPage,isSecretField);
 function addControlDetails(data,detail,selected){
  if(detail?.value!=null)data.value=clean(detail.value);
+ if(detail?.secret)data.value_withheld=true;
  if(detail?.options)data.options=detail.options;
  if(detail?.options_truncated)data.options_truncated=true;
  if(selected.fallback||!selected.name&&detail?.fallback)data.label_hint=selected.fallback||detail.fallback;
 }
+const fieldValue=field=>field?.value!=null?{value:clean(field.value)}:field?.secret?{value_withheld:true}:{};
 const controlValueOptions={selector:credentialFields,limit:caps.text*2};
 const boxKeys=["x","y","width","height"];
 const geometry=box=>plain(box)&&boxKeys.every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0?
@@ -188,6 +205,9 @@ function readProjection(element,{selector,hint,generic,mixed,limit,depth}){
 }
 
 function credentialGeometry(elements,limit){
+ // Remembered for as long as the document lives, so that a password its page shows as text later is still one (isSecretField).
+ const seen=globalThis[Symbol.for("reach.secret-fields")]??=new WeakSet();
+ for(const element of elements)seen.add(element);
  return elements.slice(0,limit).map(element=>{
    const {x,y,width,height}=element.getBoundingClientRect();
    return {x:Math.round(x),y:Math.round(y),width:Math.round(width),height:Math.round(height)};
@@ -290,7 +310,7 @@ const viewportCandidates='a[href], area[href], button, input:not([type=hidden]),
 
 // Playwright serializes this function into the document. Only model cases where both
 // the accessible name and the snapshot's text/role shape can be determined locally.
-async function denseViewportProjection(root,args){
+async function denseViewportInPage(root,args){
  // Page.evaluateHandle supplies just the argument object. A locator can also
  // supply its document root as the first argument.
  const {selector,credentials,scanLimit,targetLimit,budgetMs,totalMs,prior,mixed,valueLimit,detailLimit,detailDepth}=args??root;
@@ -320,7 +340,7 @@ async function denseViewportProjection(root,args){
    const parent=node.parentElement;
    return !parent||getComputedStyle(parent).cursor!=="pointer";
  }
- const candidates=[],disclosed=[];
+ const candidates=[],disclosed=[],omitted={shadow:0,large:0};
  const expandedPanels=new Set([...document.querySelectorAll('[aria-expanded="true"][aria-controls]')]
    .flatMap(node=>node.getAttribute("aria-controls").trim().split(/\s+/u)));
  // The scan holds the page's thread for one slice at a time. A page that needs more than one is scanned further after the
@@ -353,7 +373,7 @@ async function denseViewportProjection(root,args){
    let size=0,shadow=Boolean(node.shadowRoot);
    for(let child;!shadow&&size<128&&(child=descendants.nextNode());size++)
      shadow=Boolean(child.shadowRoot);
-   if(shadow||size===128)continue;
+   if(shadow||size===128){omitted[shadow?"shadow":"large"]++;continue;}
    let ancestor=node,nesting=0;
    for(;ancestor?.parentElement&&nesting<48;ancestor=ancestor.parentElement)nesting++;
    if(ancestor===documentRoot)(revealed?disclosed:candidates).push({node,revealed});
@@ -540,7 +560,9 @@ async function denseViewportProjection(root,args){
      // readControl checks each individual label and its exact spacing.
      if(!explicitName&&labels.length!==1||explicitName&&ariaLabel.replace(/\s+/gu," ").trim()!==expected)
        return {fallback:"label_normalization"};
-     field={name:(!current||!expected.includes(current))&&explicitLabels.includes(expected),value:value.slice(0,valueLimit)};
+     const secret=isSecretField(element);
+     field={name:(!current||!expected.includes(current))&&explicitLabels.includes(expected),
+       value:secret?null:value.slice(0,valueLimit),...(secret&&ordinaryValue?{secret:true}:{})};
    }
    const identity={tag,...(role==="link"?{href:element.href,documentId:performance.timeOrigin}:{})};
    if(role==="link")node.url=element.getAttribute("href");
@@ -555,8 +577,9 @@ async function denseViewportProjection(root,args){
    rows.push({selector,needs_ax:!projected.node,prior:previous.get(node),...projected});
    elements.push(node);
  }
- return [rows,...elements,{ended}];
+ return [rows,...elements,{ended,omitted}];
 }
+const denseViewportProjection=withHelpers(denseViewportInPage,isSecretField);
 async function readDenseViewport(page,args,timeout){
  let timer,expired=false;
  const read=async()=>{
@@ -566,11 +589,11 @@ async function readDenseViewport(page,args,timeout){
      properties=await array.getProperties();
      const rows=await properties.get("0").jsonValue();
      if(expired)return null;
-     const {ended}=await properties.get(String(rows.length+1)).jsonValue();
+     const {ended,omitted}=await properties.get(String(rows.length+1)).jsonValue();
      if(expired)return null;
      const viewport=rows.map((row,index)=>({...row,handle:properties.get(String(index+1)).asElement()}));
      transferred=true;
-     return {rows:viewport,ended};
+     return {rows:viewport,ended,omitted};
    }finally{
      void Promise.allSettled([
        array.dispose(),
@@ -861,6 +884,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    };
    const counts={credential_fields:isolation.count};
    const shown={...context.observed,view};
+   const readableFrames=()=>isolation.entries.filter(({path})=>path.length)
+     .map(entry=>({frame:entry.frame,path:entry.path,current:()=>proofCurrent(entry)}));
    if(view==="interactive"||view==="compact"){
      const state=active;
      if(!live(state,scope)||state.view!==view||state.cursor!==cursor)return stale();
@@ -913,7 +938,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      }
      const mark=await mutationProbe?.();
      if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return refuse("observation_changed",mark);
-     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit});
+     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames:readableFrames()});
      const afterMark=await mutationProbe?.();
      const denial=await finish();
      if(denial)return denial;
@@ -947,7 +972,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    let result;
    try{
      // The initial region view retains its existing link projection.
-     result=await extractContent(target,{offset,revision:continuing?previous.digest:null,scoped:!!source,links:region||links});
+     result=await extractContent(target,{offset,revision:continuing?previous.digest:null,scoped:!!source,links:region||links,
+       frames:source?[]:readableFrames(),unread:source?0:isolation.omitted??0});
    }catch(error){
      if(!source)throw error;
      result=stale();
@@ -1068,14 +1094,14 @@ export function createSemanticObserver(page,fileTransfer=false,
          await bounded(handle.evaluate(readControl,fieldArgs(rawName))).catch(()=>null):null;
        const icons=pattern.test(rawName)?[]:await bounded(handle.evaluate(iconLigatures));
        const fallback=!rawName&&field?.fallback;
-       if(normalizeTargetName(fallback||rawName,icons)!==normalizeTargetName(name))continue;
+       if(!sameName(normalizeTargetName(fallback||rawName,icons),name))continue;
        total++;
        if(items.length>=candidateLimit)continue;
        const shownName=!formFields.has(role)||field?.name?clean(rawName):"";
        const enabled=await bounded(handle.isEnabled()).catch(()=>true);
        const ref=randomUUID();
        items.push({role,depth:0,...frameField(entry.path),...(shownName?{name:shownName}:{}),box,
-         ...(field?.value!=null?{value:clean(field.value)}:{}),...(fallback?{label_hint:fallback}:{}),...(enabled?{}:{disabled:true}),ref});
+         ...fieldValue(field),...cutName(rawName),...(fallback?{label_hint:fallback}:{}),...(enabled?{}:{disabled:true}),ref});
        refs.set(ref,{ref:"t"+index,frame:entry.frame,path:entry.path,version:entry.version,role,nameDigest:digest(name),
          link:role==="link"?linkDigest(identity.href):null,clickable:false,name:shownName,identity:{tag:identity.tag},
          pinned:handle,locator:one,expectedName:rawName,fallback,documentId:identity.documentId});
@@ -1202,8 +1228,26 @@ export function createSemanticObserver(page,fileTransfer=false,
    };
    const byFrame=new Map(entries.map(entry=>[entry.frame,entry]));
    const itemEntries=new Map();
+   // What is read inside a frame is measured from that frame's own corner. A caller takes a box for a place on the screen it sees
+   // (and may click there), so what is given out is moved to where the frame is.
+   const placeOf=async({frame,path})=>{
+     if(!path.length)return {x:0,y:0};
+     let timer,owner;
+     try{
+       return await Promise.race([(async()=>{
+         owner=await frame.frameElement();
+         const [box,inset]=await Promise.all([owner.boundingBox(),owner.evaluate(node=>{
+           const style=getComputedStyle(node);
+           return {x:node.clientLeft+parseFloat(style.paddingLeft),y:node.clientTop+parseFloat(style.paddingTop)};
+         })]);
+         return box&&{x:Math.round(box.x+inset.x),y:Math.round(box.y+inset.y)};
+       })(),new Promise(resolve=>{timer=setTimeout(resolve,caps.timeout,null);})]);
+     }catch{return null;}finally{clearTimeout(timer);void owner?.dispose().catch(()=>{});}
+   };
+   const onScreen=(box,{origin})=>box&&origin?{...box,x:box.x+origin.x,y:box.y+origin.y}:null;
    try{
      await Promise.all(entries.map(async entry=>{
+       entry.origin=await placeOf(entry);
        entry.boxes=entry.count?await entry.locator.evaluateAll(credentialGeometry,caps.nodes):[];
      }));
    }catch{return isolationUnavailable();}
@@ -1211,7 +1255,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const {path,boxes,count:fieldCount}=entry;
      if(fieldCount>boxes.length)truncated=true;
      for(const box of boxes){
-       const bounds=geometry(box);
+       const bounds=onScreen(geometry(box),entry);
        if(bounds){
          const item={role:"textbox",credential:true,box:bounds,...frameField(path)};
          if(!append(item))break;
@@ -1220,6 +1264,8 @@ export function createSemanticObserver(page,fileTransfer=false,
      }
    }
    let exhausted=false,ahead=null;
+   // What this answer leaves out without its being off the screen: the caller learns that there is more, and of what kind.
+   const notListed={frames:0,in_components:0,large:0,unreadable:0};
    const frameRefs=new Map();
    const directRead=async(locator,fn,arg)=>{
      try{return await locator.evaluate?.(fn,arg,{timeout:projectionTimeout()});}catch{return null;}
@@ -1375,18 +1421,23 @@ export function createSemanticObserver(page,fileTransfer=false,
            const detail=locator&&(generic||unnamed||boxes.length)?
              await read(readProjection,detailArgs(unnamed,generic,boxes.length>0),"detail"):null;
            if(budgetCut){cut();return;}
-           if(detail?.credential||locator&&boxes.length&&!detail)continue;
+           if(detail?.credential)continue;
+           // What it is could not be read in time. It is left out, because it might show a credential, and the answer says that
+           // something is missing.
+           if(locator&&boxes.length&&!detail){notListed.unreadable++;truncated=true;continue;}
            const field=locator&&form?await read(readControl,fieldArgs(rawName),"field"):null;
            if(budgetCut){cut();return;}
            const safeRaw=!boxes.length||detail?.safeName;
            const name=!generic&&safeRaw&&(!form||field?.name)?clean(rawName):"";
            const text=form?"":clean(generic?detail?.text:safeRaw||!node.box?node.text:"");
+           const shownBox=onScreen(box,entry);
            const item={role,depth,...frameField(path),...(name?{name}:{}),...(text?{text}:{}),
-             ...(actionable&&box?{box}:{}),...(generic?{clickable:true}:{}),
-             ...(actionable&&box&&outsideViewport(box)?{offscreen:true}:{}),
-             ...(unnamed&&(field?.fallback||detail?.label)?{label_hint:clean(field?.fallback||detail.label).slice(0,120)}:{}),
+             ...(actionable&&shownBox?{box:shownBox}:{}),...(generic?{clickable:true}:{}),
+             ...(actionable&&shownBox&&outsideViewport(shownBox)?{offscreen:true}:{}),
+             ...(unnamed&&(field?.fallback||field?.hint||detail?.label)?{label_hint:clean(field?.fallback||field?.hint||detail.label).slice(0,120)}:{}),
+             ...(name?cutName(rawName):{}),
              ...(role==="link"&&!name&&!text&&pathHint(node.url)?{path_hint:pathHint(node.url)}:{}),
-             ...(field?.value!=null?{value:clean(field.value)}:{})};
+             ...fieldValue(field)};
            for(const flag of flags)if(typeof node[flag]==="boolean"||(["checked","pressed"].includes(flag)&&node[flag]==="mixed"))
              item[flag]=node[flag];
            let selected=null;
@@ -1417,7 +1468,7 @@ export function createSemanticObserver(page,fileTransfer=false,
            }
            if(generic){
              if(detail?.truncated)truncated=true;
-             if(selected)generics.push({item,selected});
+             if(selected&&item.box)generics.push({item,selected});
            }else if(!append(item,selected)){exhausted=true;return;}
            else itemEntries.set(item,entry);
            }finally{if(!batch&&handle&&!retained)void handle.dispose().catch(()=>{});}
@@ -1429,45 +1480,56 @@ export function createSemanticObserver(page,fileTransfer=false,
    }
    const top=entries.find(entry=>!entry.path.length);
    if(dense){
-     const prior=[...priorRefs].flatMap(([key,selected])=>selected.pinned?
-       [{key,element:selected.pinned}]:[]);
-     const viewport=await readDenseViewport(page,{
-       selector:viewportCandidates,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
-       budgetMs:Math.min(250,remaining()),totalMs:Math.floor(remaining()/2),mixed:!!top.count,valueLimit:controlValueOptions.limit,
-       detailLimit:caps.visited,detailDepth:caps.depth,prior
-     },remaining());
-     if(!viewport){
-       snapshotMs=Math.ceil(performance.now()-started);
-       return fallback("snapshot_budget");
-     }
-     if(viewport.ended)reason=viewport.ended==="time"?"snapshot_budget":"projection_node_limit";
-     try{
-       for(const row of viewport.rows){
-         if(remaining()===1){reason="snapshot_budget";break;}
-         const locator=page.locator(row.selector);
-         if(row.needs_ax){
-           // Playwright resolves aria-ref against only the most recent snapshot.
-           // Recheck the light-DOM credential boundary in the snapshot selector
-           // itself, since the candidate path can be retargeted after the batch.
-           const credential=`:is(${credentialFields})`;
-           const snapshotLocator=page.locator(row.selector+`:not(${credential}, ${credential} *, :has(${credential}))`);
-           const nodes=await snapshotLocator.ariaSnapshotJSON({mode:"ai",boxes:true,depth:1,timeout:projectionTimeout()})
-             .catch(()=>[]);
-           await project(nodes,top,0,locator,row.selector);
-         }else{
-           const prior=priorRefs.get(row.prior);
-           const ref=prior?.ref?.startsWith("dense:")?prior.ref:"dense:"+randomUUID();
-           await project([{...row.node,ref}],top,0,locator,row.selector,row);
-         }
-         if(exhausted)break;
+     // The page first, then the frames in view with what is left of the budget.
+     const {width,height}=page.viewportSize?.()??{width:Infinity,height:Infinity};
+     const inView=entries.filter(({path,origin})=>path.length&&origin&&origin.x<width&&origin.y<height);
+     for(const entry of [top,...inView]){
+       const own=!entry.path.length;
+       if(!own&&(exhausted||remaining()<250||!proofCurrent(entry))){notListed.frames++;truncated=true;continue;}
+       const prior=[...priorRefs].flatMap(([key,selected])=>selected.pinned&&selected.frame===entry.frame?
+         [{key,element:selected.pinned}]:[]);
+       const source=own?page:entry.frame;
+       const viewport=await readDenseViewport(source,{
+         selector:viewportCandidates,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
+         budgetMs:Math.min(250,remaining()),totalMs:Math.floor(remaining()/2),mixed:!!entry.count,valueLimit:controlValueOptions.limit,
+         detailLimit:caps.visited,detailDepth:caps.depth,prior
+       },remaining()).catch(error=>{if(own)throw error;return null;});
+       if(!viewport){
+         if(!own){notListed.frames++;truncated=true;continue;}
+         snapshotMs=Math.ceil(performance.now()-started);
+         return fallback("snapshot_budget");
        }
-     }catch(error){
-       release({refs});
-       for(const {selected} of generics)void selected.pinned?.dispose().catch(()=>{});
-       throw error;
-     }finally{
-       for(const row of viewport.rows)
-         if(!row.retained)void row.handle.dispose().catch(()=>{});
+       notListed.in_components+=viewport.omitted.shadow;
+       notListed.large+=viewport.omitted.large;
+       if(viewport.ended)reason=viewport.ended==="time"?"snapshot_budget":"projection_node_limit";
+       try{
+         for(const row of viewport.rows){
+           if(remaining()===1){reason="snapshot_budget";break;}
+           const locator=source.locator(row.selector);
+           if(row.needs_ax){
+             // Playwright resolves aria-ref against only the most recent snapshot.
+             // Recheck the light-DOM credential boundary in the snapshot selector
+             // itself, since the candidate path can be retargeted after the batch.
+             const credential=`:is(${credentialFields})`;
+             const snapshotLocator=source.locator(row.selector+`:not(${credential}, ${credential} *, :has(${credential}))`);
+             const nodes=await snapshotLocator.ariaSnapshotJSON({mode:"ai",boxes:true,depth:1,timeout:projectionTimeout()})
+               .catch(()=>[]);
+             await project(nodes,entry,0,locator,row.selector);
+           }else{
+             const prior=priorRefs.get(row.prior);
+             const ref=prior?.ref?.startsWith("dense:")?prior.ref:"dense:"+randomUUID();
+             await project([{...row.node,ref}],entry,0,locator,row.selector,row);
+           }
+           if(exhausted)break;
+         }
+       }catch(error){
+         release({refs});
+         for(const {selected} of generics)void selected.pinned?.dispose().catch(()=>{});
+         throw error;
+       }finally{
+         for(const row of viewport.rows)
+           if(!row.retained)void row.handle.dispose().catch(()=>{});
+       }
      }
      snapshotMs=Math.ceil(performance.now()-started);
      recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});
@@ -1561,6 +1623,9 @@ export function createSemanticObserver(page,fileTransfer=false,
      items.length=retained;
    }
    if(!current())return discard({status:"SURFACE_NOT_OBSERVED"});
+   notListed.frames+=isolation.omitted??0;
+   const left=Object.entries(notListed).filter(([,count])=>count>0);
+   if(left.length){counts.not_listed=Object.fromEntries(left);truncated=true;}
    const dependencies=new Set(itemEntries.values());
    const state={revision,observed,documentEpoch,refs,view,items,frameRefs,snapshotMs,domNodes:counts?.dom_nodes,
      depthLimit,visitLimit,dependencies,pointFrames,binding:sameBinding?binding:null,expires:Date.now()+caps.ttlMs};
@@ -1651,7 +1716,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(await locator.and(root.getByRole(selected.role,{name:selected.expectedName,exact:true})).count()!==1)return false;
      return !selected.fallback||(await element.evaluate(readControl,controlValueOptions))?.fallback===selected.fallback;
    };
-   const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
+   const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
      await sameElement().catch(()=>false)&&valid();
    try{
      if(frame===selected.frame&&verified.entries.some(entry=>entry.frame===frame)&&
@@ -1724,7 +1789,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(!valid()||!selected)return staleNow();
    if(selected.handle){
      const element=selected.handle;
-     const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
+     const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
        await element.evaluate((node,selector)=>node.isConnected&&node.matches('input[type="file"]')&&
          !node.closest(selector),credentialFields).catch(()=>false)&&valid();
      if(!await stillCurrent())return staleNow();
@@ -1796,7 +1861,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(await locator.count()!==1||!await locator.isVisible())return gone();
    const element=await locator.elementHandle({timeout:caps.timeout});
    try{
-     const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
+     const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
        await element.evaluate((node,selector)=>node.isConnected&&!node.closest?.(selector),credentialFields)&&valid();
      const frame=await element?.ownerFrame();
      const expectedFrame=frame===selected.frame&&verified.entries.some(entry=>

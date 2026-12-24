@@ -1,5 +1,6 @@
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
+import {callEnded,ensureCallLives,whileCallLives} from "./call_signal.mjs";
 import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
@@ -390,7 +391,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(page.isClosed?.())return await onClosed();
         if(denial)return denial;
       }
-      if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+      if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const mark=trackFiles?transfer?.mark():undefined;
       prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
@@ -544,7 +545,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         try{
           if((await verify()).authenticated===true&&generation===clientGeneration&&
              (!reservation||performance.now()<reservation.expires))
-            await page.goto(previous.href,{waitUntil:"domcontentloaded",timeout:budget(8000,reservation)});
+            await page.goto(previous.href,whileCallLives({waitUntil:"domcontentloaded",timeout:budget(8000,reservation)}));
         }catch{}
       }
     }
@@ -581,7 +582,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return result.status==="OK"?{...result,data:{...result.data,outcome_facts:{...result.data?.outcome_facts,...unobservedExpectation(expect)}}}:result;
     }
     const mark=await beginOutcome(expect);
-    if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+    if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const result=await perform();
     if(result.status!=="OK")return result;
     const facts=await settleOutcome(mark,reservation);
@@ -649,11 +650,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       for(const modifier of input.modifiers){
         if(!await hasKeyboardFocus(element)||performance.now()>=deadline)throw Error("Keyboard target unavailable");
         held.push(modifier);
-        await page.keyboard.down(modifier);
+        ensureCallLives();await page.keyboard.down(modifier);
       }
       if(!await stillCurrent()||!await hasKeyboardFocus(element)||performance.now()>=deadline)
         throw Error("Keyboard target unavailable");
-      await page.keyboard.press(input.key==="Space"?" ":input.key);
+      ensureCallLives();await page.keyboard.press(input.key==="Space"?" ":input.key);
     }finally{
       let releaseError;
       for(const modifier of held.reverse()){
@@ -687,7 +688,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(before===null)return null;
     for(const character of input.text){
       if(!await hasKeyboardFocus(element)||performance.now()>=deadline)throw Error("Keyboard target unavailable");
-      await page.keyboard.type(character,{delay:0});
+      ensureCallLives();await page.keyboard.type(character,{delay:0});
     }
     return {expected:before===false?null:before+input.text};
   }
@@ -710,7 +711,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const mark=await beginOutcome(expect);
       if(!await stillCurrent())return null;
       startOutcomeDispatch(mark);
-      await element.click({button:"right",timeout:actionTimeout()});
+      await element.click(whileCallLives({button:"right",timeout:actionTimeout()}));
       const facts=await settleOutcome(mark,reservation,{deadline});
       facts.dispatched=true;
       facts.menu_or_dialog_appeared=await menuAppeared(frame,menus,before,facts.document_changed);
@@ -731,13 +732,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(generation!==clientGeneration)return stalePoint();
         if(result.status)return result;
         if(kind!=="hover"&&result.enabled===false)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
-        return performance.now()>=deadline?{status:"DEADLINE_REACHED"}:null;
+        return performance.now()>=deadline||callEnded()?{status:"DEADLINE_REACHED"}:null;
       };
       const move=point=>page.mouse.move(point.x,point.y);
       const unverified=()=>({status:"OUTCOME_UNVERIFIED"});
       const press=async(options,whilePressed)=>{
         try{
-          await page.mouse.down(options);
+          ensureCallLives();await page.mouse.down(options);
           await whilePressed?.();
         }finally{await page.mouse.up(options);}
       };
@@ -845,7 +846,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(!await stillCurrent()||!await hasKeyboardFocus(element)||performance.now()>=deadline)break;
       const increasing=value>current;
       const key=value===initial.min?"Home":value===initial.max?"End":increasing?"ArrowRight":"ArrowLeft";
-      await page.keyboard.press(key);
+      ensureCallLives();await page.keyboard.press(key);
       result.dispatched=true;
       const actual=await readSlider(element);
       if(!actual||actual.native||actual.min!==initial.min||actual.max!==initial.max)break;
@@ -929,7 +930,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(expired())return {status:"DEADLINE_REACHED"};
         startOutcomeDispatch(mark);
         try{
-          await page.mouse.down();
+          ensureCallLives();await page.mouse.down();
           for(let i=1;i<=8;i++){
             if(expired())throw Error("Drag deadline reached");
             await page.mouse.move(from.x+(to.x-from.x)*i/8,from.y+(to.y-from.y)*i/8);
@@ -993,7 +994,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!applicable)return unsupportedAction();
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
     if(!await stillCurrent())return staleReference();
-    if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+    if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const shown={surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref};
     return leased(async()=>{
       let dispatched=false,dispatchAttempted=false,mark,link=null;
@@ -1030,26 +1031,26 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if((link||complexRefActions.has(kind))&&!await stillCurrent())return staleReference();
         mark=kind==="contextclick"?null:await beginOutcome(input.expect);
         if(input.expect&&mark&&!await stillCurrent())return staleReference();
-        if(performance.now()>=deadline)return {status:"DEADLINE_REACHED"};
+        if(performance.now()>=deadline||callEnded())return {status:"DEADLINE_REACHED"};
         startOutcomeDispatch(mark);
         dispatchAttempted=true;
-        if(kind==="click"||kind==="select")await element.click({timeout:remaining(),...(link?{noWaitAfter:true}:{})});
-        else if(kind==="dblclick")await element.dblclick({timeout:actionTimeout()});
+        if(kind==="click"||kind==="select")await element.click(whileCallLives({timeout:remaining(),...(link?{noWaitAfter:true}:{})}));
+        else if(kind==="dblclick")await element.dblclick(whileCallLives({timeout:actionTimeout()}));
         else if(kind==="contextclick"){
           contextFacts=await contextClick(frame,element,stillCurrent,actionTimeout,reservation,input.expect,deadline);
           if(!contextFacts)return staleReference();
         }
         else if(kind==="slide")slide=await slideTo(input.value,slider,element,stillCurrent,actionTimeout);
-        else if(kind==="hover")await element.hover({timeout:actionTimeout()});
-        else if(kind==="scroll")await element.scrollIntoViewIfNeeded({timeout:actionTimeout()});
-        else if(kind==="fill")await element.fill(input.text,{timeout:actionTimeout()});
+        else if(kind==="hover")await element.hover(whileCallLives({timeout:actionTimeout()}));
+        else if(kind==="scroll")await element.scrollIntoViewIfNeeded(whileCallLives({timeout:actionTimeout()}));
+        else if(kind==="fill")await element.fill(input.text,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="type"){
           typed=await typeAtCaret(input,element,stillCurrent,actionTimeout,replaceSelection);
           if(!typed)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
-        }else if(kind==="check")await element.setChecked(input.checked,{timeout:actionTimeout()});
-        else if(kind==="choose")chosen=await element.selectOption({label:input.text},{timeout:actionTimeout()});
+        }else if(kind==="check")await element.setChecked(input.checked,whileCallLives({timeout:actionTimeout()}));
+        else if(kind==="choose")chosen=await element.selectOption({label:input.text},whileCallLives({timeout:actionTimeout()}));
         else if(kind==="press"&&input.modifiers?.length)await pressChord(input,element,stillCurrent,actionTimeout);
-        else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,{timeout:actionTimeout()});
+        else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,whileCallLives({timeout:actionTimeout()}));
         dispatched=true;
         tracker?.dispatched(mark);
         let facts;
@@ -1238,7 +1239,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(latest?.url!==source.url)return staleReference("download_source_changed");
           return checkReference();
         };
-        if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+        if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
         return settleExpected(input.expect,reservation,()=>downloadBrowserOriginal(checked,frame,checkSource,data.surface,actionTimeout(),
           registeredSite||publicContext?nativeSignIn:async()=>null));
       }
@@ -1279,7 +1280,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(destination.href===current.href.split("#")[0]+link.href){
             if(!matchesLink(link.resolved))return staleReference("link_changed");
             if(!await stillCurrent())return staleReference();
-            if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+            if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
             return navigationResult(async()=>{
               const result=await leased(async()=>{
                 try{
@@ -1288,7 +1289,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                   if(input.expect&&reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
                   startOutcomeDispatch(mark);
                   const timeoutMs=actionTimeout(),deadline=performance.now()+timeoutMs;
-                  const response=await page.goto(destination.href,{waitUntil:"commit",timeout:timeoutMs});
+                  const response=await page.goto(destination.href,whileCallLives({waitUntil:"commit",timeout:timeoutMs}));
                   const facts=await settleOutcome(mark,reservation,{deadline});
                   if(response!==null)return {status:"OUTCOME_UNVERIFIED"};
                   return {status:"OK",data:{...expectedDetail(facts),outcome_facts:facts}};
@@ -1312,7 +1313,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(!siteMatcher.contains(destination)||(!publicContext&&destination.hash))return unsupportedAction();
           if(!matchesLink(link.resolved))return staleReference("link_changed");
           if(!await stillCurrent())return staleReference();
-          if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+          if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
           const linkTarget={surface:"page",url:destination.href};
           return navigationResult(()=>leased(async()=>{
             const result=await followTarget(linkTarget,destination.href,reservation,!publicContext,input.expect);
@@ -1652,8 +1653,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const deadline=(start??performance.now())+budget(15000,reservation);
       if(expect&&(performance.now()>=deadline||reservation&&performance.now()>=reservation.expires))return {status:"DEADLINE_REACHED"};
       startOutcomeDispatch(mark);
-      const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",
-        timeout:expect?Math.max(1,Math.min(budget(15000,reservation),Math.ceil(deadline-performance.now()))):budget(15000,reservation)});
+      const response=await page.goto(destination.href,whileCallLives({waitUntil:"domcontentloaded",
+        timeout:expect?Math.max(1,Math.min(budget(15000,reservation),Math.ceil(deadline-performance.now()))):budget(15000,reservation)}));
       tracker?.dispatched(mark);
       const failureFacts=publicContext&&response?{data:publicResponseFacts(response.status())}:{};
       if(publicContext){
@@ -1784,7 +1785,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return run(async()=>{
         const surface=location();
         if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
-        await page.mouse.wheel(0,pixels);
+        ensureCallLives();await page.mouse.wheel(0,pixels);
         return location()===surface?{status:"OK",data:{surface}}:{status:"SURFACE_NOT_OBSERVED"};
       },null,false,false,false,true);
     }

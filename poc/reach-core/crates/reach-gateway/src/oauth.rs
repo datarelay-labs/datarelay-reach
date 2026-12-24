@@ -354,7 +354,7 @@ impl GrantStore {
     }
 
     pub fn load(&self) -> io::Result<Option<GrantSnapshot>> {
-        self.read(&self.store.begin()?)
+        self.read(&*self.store.begin_read()?)
     }
 
     /// Creates the sealing key on a first start. An existing key is never replaced, and grants without their key

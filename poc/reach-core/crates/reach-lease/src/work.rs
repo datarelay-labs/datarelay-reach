@@ -314,7 +314,7 @@ impl WorkRegistry {
     }
 
     fn book(&self) -> Result<Book, Error> {
-        let txn = self.store.begin()?;
+        let txn = self.store.begin_read()?;
         Self::decode(txn.get(NAMESPACE, KEY)?)
     }
 
@@ -398,6 +398,22 @@ impl WorkRegistry {
             return Err(Error::Refused(Refusal::Unknown));
         }
         let grain = self.touch_grain_ms();
+        {
+            // The usual call finds its work session used a moment ago and changes nothing.
+            let txn = self.store.begin_read()?;
+            Self::owner_team(&txn, member)?;
+            let book = Self::decode(txn.get(NAMESPACE, KEY)?)?;
+            let now = (self.clock)();
+            if let Some(record) = book.works.into_values().find(|record| {
+                record.kind == Kind::Default
+                    && record.state == State::Open
+                    && record.member == member
+                    && record.principal == principal
+                    && now.saturating_sub(record.last_used_ms) < grain
+            }) {
+                return Ok(record);
+            }
+        }
         self.transition(|book, now, txn| {
             let team = Self::owner_team(txn, member)?;
             if let Some(record) = book.works.values_mut().find(|record| {
@@ -453,6 +469,10 @@ impl WorkRegistry {
     /// The open work session `id` of this member and principal; using it moves its last use.
     pub fn resolve(&self, member: &str, principal: &str, id: &str) -> Result<Record, Error> {
         let grain = self.touch_grain_ms();
+        let record = self.peek(member, principal, id)?;
+        if (self.clock)().saturating_sub(record.last_used_ms) < grain {
+            return Ok(record);
+        }
         self.transition(|book, now, _| {
             let record = Self::check(book, member, principal, id)?;
             Self::touch(record, now, grain);
@@ -608,6 +628,12 @@ impl WorkRegistry {
         let Some(ttl) = self.ttl_ms else {
             return Ok(Vec::new());
         };
+        let now = (self.clock)();
+        if !self.book()?.works.values().any(|record| {
+            record.state == State::Open && now.saturating_sub(record.last_used_ms) >= ttl
+        }) {
+            return Ok(Vec::new());
+        }
         self.transition(|book, now, _| {
             let mut ended = Vec::new();
             for record in book.works.values_mut().filter(|record| {

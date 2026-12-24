@@ -237,17 +237,61 @@ pub struct StateStore {
     root: PathBuf,
     lock: PathBuf,
     _instance: Option<std::sync::Arc<StateInstance>>,
+    // The state as this handle and its clones last read or committed it.
+    known: std::sync::Arc<std::sync::Mutex<Option<Known>>>,
     #[cfg(test)]
     head_witness: Option<std::sync::Arc<head_witness_candidate::Guard>>,
     #[cfg(all(test, feature = "sqlite-candidate"))]
     sqlite_candidate: bool,
 }
 
+/// A complete, validated state and what its files looked like on disk. Every commit writes new files into a new
+/// directory, by whichever process makes it, so state whose every entry still has the same identity, size and times is
+/// byte for byte the state that was read and validated then.
+struct Known {
+    seen: Seen,
+    tree: std::sync::Arc<Tree>,
+}
+
+/// Device, inode, mode, size, and the times of the last write and the last change, per entry.
+type Seen = BTreeMap<PathBuf, [i64; 8]>;
+
+fn looks(metadata: &fs::Metadata) -> [i64; 8] {
+    [
+        metadata.dev() as i64,
+        metadata.ino() as i64,
+        i64::from(metadata.mode()),
+        metadata.size() as i64,
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    ]
+}
+
+fn look(root: &Path, relative: &Path, seen: &mut Seen) -> io::Result<()> {
+    let path = root.join(relative);
+    let metadata = fs::symlink_metadata(&path)?;
+    seen.insert(relative.to_owned(), looks(&metadata));
+    if metadata.is_dir() {
+        for child in fs::read_dir(path)? {
+            look(root, &relative.join(child?.file_name()), seen)?;
+        }
+    }
+    Ok(())
+}
+
+fn look_at(root: &Path) -> io::Result<Seen> {
+    let mut seen = Seen::new();
+    look(root, Path::new(""), &mut seen)?;
+    Ok(seen)
+}
+
 pub struct Txn {
     store: StateStore,
     _held: lock_stats::Held,
     _lock: File,
-    tree: Tree,
+    tree: std::sync::Arc<Tree>,
     // Ordinary transactions validate the complete tree under their lock.
     // Native projection privately defers history JSON until authenticated scan.
     // Only put/delete can change entries; no mutable bytes escape the Txn.
@@ -355,9 +399,25 @@ fn write_file(path: &Path, mode: u32, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn write_tree(root: &Path, tree: &Tree) -> io::Result<()> {
+    write_tree_over(root, tree, None)
+}
+
+/// Writes the tree into the new directory `root`. `unchanged` names the current state and the paths that differ from it:
+/// every other file is already on disk, durable and never written again, so the new directory takes a second name for it
+/// instead of a copy. A backup has no such source; its files are its own.
+fn write_tree_over(
+    root: &Path,
+    tree: &Tree,
+    unchanged: Option<(&Path, &BTreeSet<PathBuf>)>,
+) -> io::Result<()> {
     for (path, entry) in tree {
         let target = root.join(path);
         if let Some(bytes) = &entry.bytes {
+            if unchanged.is_some_and(|(current, changed)| {
+                !changed.contains(path) && fs::hard_link(current.join(path), &target).is_ok()
+            }) {
+                continue;
+            }
             write_file(&target, entry.mode, bytes)?;
         } else if !path.as_os_str().is_empty() {
             private_dir(&target)?;
@@ -461,6 +521,7 @@ impl StateStore {
             root: parent.join(name),
             lock: parent.join(lock_name),
             _instance: None,
+            known: Default::default(),
             #[cfg(test)]
             head_witness: None,
             #[cfg(all(test, feature = "sqlite-candidate"))]
@@ -561,17 +622,30 @@ impl StateStore {
         let waited = std::time::Instant::now();
         let lock = sizing_phase!("lock_wait", self.lock_mode(mode))?;
         let held = lock_stats::Held::taken(mode == libc::LOCK_EX, waited);
-        let tree = sizing_phase!("read_tree", self.read_snapshot())?;
         let mut native_json = BTreeMap::new();
-        sizing_phase!(
-            "validate_read",
-            validate_contents_mode(
-                &tree,
-                None,
-                (json_mode == NativeJsonMode::Retain).then_some(&mut native_json),
-                json_mode == NativeJsonMode::Deferred
-            )
-        )?;
+        let tree = match self.known_tree() {
+            Some(tree) => tree,
+            None => {
+                // Looked at before it is read, under the lock: a file written meanwhile by whatever ignores the lock no
+                // longer looks like this and is read again the next time.
+                let seen = self.look_now();
+                let tree = std::sync::Arc::new(sizing_phase!("read_tree", self.read_snapshot())?);
+                sizing_phase!(
+                    "validate_read",
+                    validate_contents_mode(
+                        &tree,
+                        None,
+                        (json_mode == NativeJsonMode::Retain).then_some(&mut native_json),
+                        json_mode == NativeJsonMode::Deferred
+                    )
+                )?;
+                // What was not validated as a whole is not remembered as validated.
+                if json_mode != NativeJsonMode::Deferred {
+                    self.remember(seen, &tree);
+                }
+                tree
+            }
+        };
         let txn = Txn {
             store: self.clone(),
             _held: held,
@@ -589,6 +663,55 @@ impl StateStore {
             return Err(invalid("continuity provider required"));
         }
         Ok(txn)
+    }
+
+    /// Whether this store's files may stand for what was read from them. The test-only stores keep their own rules.
+    fn remembers(&self) -> bool {
+        #[cfg(test)]
+        if self.head_witness.is_some() {
+            return false;
+        }
+        #[cfg(all(test, feature = "sqlite-candidate"))]
+        if self.sqlite_candidate {
+            return false;
+        }
+        true
+    }
+
+    fn look_now(&self) -> Option<Seen> {
+        self.remembers().then(|| look_at(&self.root).ok()).flatten()
+    }
+
+    /// The state as it was last read or committed, when the files are still the same ones. Called under the lock.
+    fn known_tree(&self) -> Option<std::sync::Arc<Tree>> {
+        let seen = self.look_now()?;
+        self.known
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|known| known.seen == seen)
+            .map(|known| known.tree.clone())
+    }
+
+    fn remember(&self, seen: Option<Seen>, tree: &std::sync::Arc<Tree>) {
+        // The state may be remembered only as what it is on disk: the same entries, each of the size that was read.
+        let seen = seen.filter(|seen| {
+            seen.len() == tree.len()
+                && tree.iter().all(|(path, entry)| {
+                    seen.get(path).is_some_and(|look| {
+                        entry
+                            .bytes
+                            .as_ref()
+                            .is_none_or(|bytes| look[3] == bytes.len() as i64)
+                    })
+                })
+        });
+        if let Ok(mut known) = self.known.lock() {
+            *known = seen.map(|seen| Known {
+                seen,
+                tree: tree.clone(),
+            });
+        }
     }
 
     fn read_snapshot(&self) -> io::Result<Tree> {
@@ -617,7 +740,14 @@ impl StateStore {
         let dir = File::open(parent)?;
         let stage = Stage(parent.join(format!(".reach-stage-{}", Uuid::new_v4())));
         private_dir(&stage.0)?;
-        sizing_phase!("write_tree", write_tree(&stage.0, tree))?;
+        sizing_phase!(
+            "write_tree",
+            write_tree_over(
+                &stage.0,
+                tree,
+                changed.map(|changed| (self.root.as_path(), changed))
+            )
+        )?;
         sizing_phase!("sync_before_exchange", dir.sync_all())?;
         before_rename()?;
         sizing_phase!("exchange", exchange(&stage.0, &self.root))?;
@@ -811,7 +941,7 @@ impl StateStore {
             store: self.clone(),
             _held: lock_stats::Held::within(),
             _lock: lock,
-            tree: restored,
+            tree: std::sync::Arc::new(restored),
             changed: BTreeSet::new(),
             native_json: std::sync::Mutex::new(BTreeMap::new()),
         };
@@ -1029,7 +1159,7 @@ impl Txn {
         self.invalidate_native_json(&path)?;
         for parent in path.ancestors().skip(1) {
             if let std::collections::btree_map::Entry::Vacant(entry) =
-                self.tree.entry(parent.to_owned())
+                std::sync::Arc::make_mut(&mut self.tree).entry(parent.to_owned())
             {
                 self.changed.insert(parent.to_owned());
                 entry.insert(Entry {
@@ -1039,7 +1169,7 @@ impl Txn {
             }
         }
         self.changed.insert(path.clone());
-        self.tree.insert(
+        std::sync::Arc::make_mut(&mut self.tree).insert(
             path,
             Entry {
                 mode: 0o600,
@@ -1059,7 +1189,8 @@ impl Txn {
             return Err(invalid("state key is a directory"));
         }
         self.invalidate_native_json(&path)?;
-        if self.tree.remove(&path).is_some() {
+        if self.tree.contains_key(&path) {
+            std::sync::Arc::make_mut(&mut self.tree).remove(&path);
             self.changed.insert(path);
         }
         Ok(())
@@ -1080,6 +1211,8 @@ impl Txn {
         if !self.changed.is_empty() {
             self.store
                 .publish(&self.tree, Some(&self.changed), before_rename)?;
+            // The next transaction starts from what this one just wrote, still under this one's lock.
+            self.store.remember(self.store.look_now(), &self.tree);
         }
         Ok(())
     }
@@ -1181,6 +1314,82 @@ mod tests {
         txn.put("", "one.json", value.to_vec()).unwrap();
         txn.put("", "two.json", value.to_vec()).unwrap();
         txn.commit().unwrap();
+    }
+
+    fn inode(path: &Path) -> u64 {
+        fs::metadata(path).unwrap().ino()
+    }
+
+    #[test]
+    fn a_commit_writes_what_changed_and_keeps_the_other_files() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"{\"n\":1}");
+        let (one, two) = (store.root.join("one.json"), store.root.join("two.json"));
+        let before = (inode(&one), inode(&two));
+        let mut txn = store.begin().unwrap();
+        txn.put("", "one.json", b"{\"n\":2}".to_vec()).unwrap();
+        txn.commit().unwrap();
+        assert_ne!(inode(&one), before.0);
+        assert_eq!(
+            inode(&two),
+            before.1,
+            "an unchanged file is not written again"
+        );
+        assert_eq!(
+            fs::metadata(&two).unwrap().nlink(),
+            1,
+            "its old name is gone"
+        );
+        // A fresh handle reads the same state from the disk as the one that knows it.
+        let fresh = StateStore::open(&store.root).unwrap();
+        for handle in [&store, &fresh] {
+            let txn = handle.begin_read().unwrap();
+            assert_eq!(txn.get("", "one.json").unwrap(), Some(&b"{\"n\":2}"[..]));
+            assert_eq!(txn.get("", "two.json").unwrap(), Some(&b"{\"n\":1}"[..]));
+        }
+        // A backup is a copy: what happens to the live files never reaches it.
+        let backup = dir.0.join("backup");
+        store.snapshot_backup(&backup).unwrap();
+        assert_ne!(inode(&backup.join("data/two.json")), inode(&two));
+    }
+
+    #[test]
+    fn a_known_state_is_only_used_while_its_files_are_the_same() {
+        let dir = Directory::new();
+        let store = dir.store();
+        put(&store, b"{\"n\":1}");
+        let one = store.root.join("one.json");
+        assert!(store.known_tree().is_some());
+        // Another handle's commit.
+        let other = StateStore::open(&store.root).unwrap();
+        put(&other, b"{\"n\":2}");
+        assert!(store.known_tree().is_none());
+        assert_eq!(
+            store.begin_read().unwrap().get("", "one.json").unwrap(),
+            Some(&b"{\"n\":2}"[..])
+        );
+        assert!(store.known_tree().is_some());
+        // A write that goes around the store, of the same length, and one that breaks the file.
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&one, b"{\"n\":3}").unwrap();
+        assert_eq!(
+            store.begin_read().unwrap().get("", "one.json").unwrap(),
+            Some(&b"{\"n\":3}"[..])
+        );
+        thread::sleep(Duration::from_millis(20));
+        fs::write(&one, b"{\"n\":}}").unwrap();
+        assert!(store.begin_read().is_err());
+        assert!(store.begin().is_err());
+        // A transaction that is dropped changes nothing that is known.
+        fs::write(&one, b"{\"n\":4}").unwrap();
+        let mut txn = store.begin().unwrap();
+        txn.put("", "one.json", b"{\"n\":5}".to_vec()).unwrap();
+        drop(txn);
+        assert_eq!(
+            store.begin_read().unwrap().get("", "one.json").unwrap(),
+            Some(&b"{\"n\":4}"[..])
+        );
     }
 
     #[test]
@@ -1592,6 +1801,16 @@ mod tests {
             .unwrap();
         txn.put("lease", "state.json", b"3".to_vec()).unwrap();
         txn.commit().unwrap();
+        // A state that is known is not validated again, so nothing of it was parsed; it is read all the same.
+        let txn = store.begin_native().unwrap();
+        assert!(txn.native_json.lock().unwrap().is_empty());
+        assert_eq!(
+            txn.decode_native_json("native-intents", "ledger.json")
+                .unwrap(),
+            serde_json::json!(1)
+        );
+        drop(txn);
+        let store = StateStore::open(&store.root).unwrap();
         let mut txn = store.begin_native().unwrap();
         assert_eq!(txn.native_json.lock().unwrap().len(), 2);
         assert_eq!(
@@ -1991,7 +2210,7 @@ mod tests {
             .tree
             .keys()
             .any(|path| path.starts_with("browser-profile")));
-        for (path, entry) in &txn.tree {
+        for (path, entry) in txn.tree.iter() {
             if entry.bytes.is_some() {
                 assert_eq!(entry.mode, 0o600, "{path:?}");
             }

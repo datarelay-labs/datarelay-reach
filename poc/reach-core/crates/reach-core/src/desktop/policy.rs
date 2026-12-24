@@ -505,7 +505,7 @@ const FILE: &str = "ledger";
 
 impl LedgerStore for StateLedger {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        let tx = self.0.begin()?;
+        let tx = self.0.begin_read()?;
         Ok(tx.get(NAMESPACE, FILE)?.map(<[u8]>::to_vec))
     }
 

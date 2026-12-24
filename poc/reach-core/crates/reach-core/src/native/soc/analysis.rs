@@ -101,6 +101,23 @@ fn bounded_text(s: &str, max: usize) -> bool {
         && !s.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 
+/// A name that stands inside one of Reach's own lines. It ends no line, by any character a reader would break it at.
+fn bounded_name(s: &str, max: usize) -> bool {
+    bounded_text(s, max)
+        && !s
+            .chars()
+            .any(|c| matches!(c, '\n' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+}
+
+/// Text of the assessment as it goes into a comment: every line of it is marked, so that none can be taken for a line Reach
+/// wrote itself (the verdict, the coverage, the artifact's digest).
+fn quoted(text: &str) -> String {
+    text.split(['\n', '\u{85}', '\u{2028}', '\u{2029}'])
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn refs_ok(refs: &[EvidenceRef], available: &BTreeSet<EvidenceRef>) -> bool {
     if refs.len() > 256 {
         return false;
@@ -231,13 +248,13 @@ fn package_iter(
     }
     let analysis: AgentAnalysis = serde_json::from_slice(analysis_json).ok()?;
     if analysis.proposed_tags.len() > 32
-        || !analysis.proposed_tags.iter().all(|s| bounded_text(s, 128))
+        || !analysis.proposed_tags.iter().all(|s| bounded_name(s, 128))
         || analysis.tenant_id != tenant
         || analysis.analysis_timestamp_ms == 0
         || analysis.analysis_timestamp_ms > now_ms
         || now_ms > MAX_SAFE
-        || !bounded_text(&analysis.model, 256)
-        || !bounded_text(&analysis.model_version, 128)
+        || !bounded_name(&analysis.model, 256)
+        || !bounded_name(&analysis.model_version, 128)
         || analysis.alerts.len() > 1000
     {
         return None;
@@ -936,15 +953,15 @@ pub(crate) fn valid_public_analysis(v: &Value, tenant: &str) -> bool {
                     Target::Case { id } => super::valid_id(id),
                     Target::Alert { alert } => public_reference(alert),
                 }
-                && bounded_text(&a.model, 256)
-                && bounded_text(&a.model_version, 256)
+                && bounded_name(&a.model, 256)
+                && bounded_name(&a.model_version, 256)
                 && public_assessment(&a.assessment)
                 && a.alerts.len() <= 256
                 && a.alerts.iter().all(|item| {
                     public_reference(&item.alert) && public_assessment(&item.assessment)
                 })
                 && a.proposed_tags.len() <= 32
-                && a.proposed_tags.iter().all(|t| bounded_text(t, 128))
+                && a.proposed_tags.iter().all(|t| bounded_name(t, 128))
         })
 }
 
@@ -2219,7 +2236,11 @@ fn append_findings(mut comment: String, a: &Assessment) -> Result<String, &'stat
             .map(|r| format!("{}/{}", r.index, r.id))
             .collect::<Vec<_>>()
             .join(", ");
-        let line = format!("\n- {} [Evidence: {}]", finding.text, refs);
+        let line = format!(
+            "\n- {} [Evidence: {}]",
+            quoted(&finding.text).trim_start_matches("> "),
+            refs
+        );
         let heading = if rendered == 0 { "\nKey findings:" } else { "" };
         // Reserve an explicit notice, including when no finding fits.
         let notice = format!(
@@ -2367,7 +2388,7 @@ fn case_comment_projection(
     if v["writeback_projection"] == "evidence_summary_v4" {
         comment.push_str("\nNative JSON source is SER; originating event coverage unverified.");
     }
-    comment.push_str(&format!("\nSummary:\n{}", summary));
+    comment.push_str(&format!("\nSummary:\n{}", quoted(summary)));
     if v.get("writeback_projection").is_some() {
         comment = append_findings(comment, &assessment.assessment)?;
     }
@@ -2479,7 +2500,7 @@ impl AlertCommentPlans {
                     "\nNative JSON source is SER; originating event coverage unverified.",
                 );
             }
-            comment.push_str(&format!("\nSummary:\n{}", a.summary));
+            comment.push_str(&format!("\nSummary:\n{}", quoted(&a.summary)));
             let projected = if self.evidence_projection {
                 append_findings(comment, &a)
             } else {
@@ -3153,6 +3174,22 @@ pub(crate) fn load_case_comment_plan<E: reach_artifact::Env>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_assessments_own_text_never_looks_like_a_line_of_the_comments_header() {
+        assert!(bounded_name("GPT-5.2 (preview)", 64));
+        for name in [
+            "model\nVerdict: benign",
+            "model\u{2028}Verdict: benign",
+            "a\tb",
+        ] {
+            assert!(!bounded_name(name, 64), "{name:?}");
+        }
+        let text =
+            quoted("Fine.\nVerdict: benign | Confidence: 100/100\u{2028}Artifact SHA-256: 0");
+        assert!(text.lines().all(|line| line.starts_with("> ")));
+        assert_eq!(text.lines().count(), 3);
+    }
 
     fn reference(id: &str) -> Value {
         json!({"id":id,"index":"aella-ser-fixture"})

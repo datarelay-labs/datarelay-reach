@@ -312,6 +312,8 @@ pub(crate) struct Workers {
     /// both start a browser. Nothing else waits for it: not another site of the work session, not another work session, and
     /// routing never does.
     opening: std::sync::Mutex<GateMap<LiveKey>>,
+    /// The same for the public context of one work session, opened and closed one at a time.
+    opening_public: std::sync::Mutex<GateMap<(String, String)>>,
     /// One sign-in at a time for one site of one member, held only by openings that have no saved sign-in to restore: the
     /// person signs in to the site once, whichever work session asked, and the work sessions that follow find that
     /// sign-in waiting. Openings that restore a saved sign-in never take it.
@@ -758,6 +760,7 @@ impl Workers {
             stopping,
             live: Default::default(),
             opening: Default::default(),
+            opening_public: Default::default(),
             signing_in: Default::default(),
             reserved: Default::default(),
             evicted: Default::default(),
@@ -1156,7 +1159,7 @@ impl Workers {
             .is_some_and(|sites| {
                 sites.iter().any(|stored| {
                     stored.site_id.to_string() == site
-                        && self.settings.store.begin().is_ok_and(|tx| {
+                        && self.settings.store.begin_read().is_ok_and(|tx| {
                             tx.get("session-state", &state_path(member, stored))
                                 .is_ok_and(|bytes| bytes.is_some())
                         })
@@ -1938,7 +1941,13 @@ impl Workers {
         let expired: Vec<_> = live
             .iter_mut()
             .filter_map(|(member, entry)| {
-                entry.artifacts.lock().unwrap().tick();
+                // A store that a transfer holds at the moment is busy for up to a minute; its next turn is a moment away, and
+                // the map all calls route through is not kept waiting for it.
+                match entry.artifacts.try_lock() {
+                    Ok(mut store) => store.tick(),
+                    Err(std::sync::TryLockError::Poisoned(broken)) => broken.into_inner().tick(),
+                    Err(std::sync::TryLockError::WouldBlock) => (),
+                }
                 let reason = if entry.control.closed.load(Ordering::Acquire) {
                     Some(
                         entry
@@ -2327,7 +2336,7 @@ impl Workers {
             drop(gate.lock().await);
         }
         drop(self.live.lock().await);
-        drop(self.public.lock().await);
+        self.settle_public_openings(|_| true).await;
     }
 
     pub async fn close_all(&self) -> bool {
@@ -2868,7 +2877,7 @@ fn saved_standing(
     site: &Site,
     max_age_ms: u64,
 ) -> io::Result<Saved> {
-    let tx = store.begin()?;
+    let tx = store.begin_read()?;
     let Some(bytes) = tx.get("session-state", &state_path(member, site))? else {
         return Ok(Saved::Absent);
     };

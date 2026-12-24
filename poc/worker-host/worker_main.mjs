@@ -6,6 +6,7 @@ import {markBrowserProfile,workerProfileMarker} from "../browser/browser_runtime
 import {parseProxyArguments} from "../browser/external_proxy.mjs";
 import {createViewerDriverHost} from "../browser/viewer_driver.mjs";
 import {serveViewerDriver} from "../browser/viewer_socket.mjs";
+import {serveUnder} from "../browser/call_signal.mjs";
 import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
 import {parkedDecisions} from "./parked_decisions.mjs";
 import {DIAGNOSTIC_WORD,explained} from "./diagnostic_words.mjs";
@@ -291,7 +292,7 @@ async function operation(name,args,signal){
      if(args.input!==undefined)return {status:"INVALID_INPUT"};
      try{input=await readResult(directory,args.inputSpool,workerGeneration,false);}catch{return {status:"INVALID_INPUT"};}
    }
-   const outcome=await ui[name](input);
+   const outcome=await serveUnder(signal,()=>ui[name](input));
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(!pageOperations.has(name))return {status:"ROUTE_UNAVAILABLE"};
@@ -300,7 +301,7 @@ async function operation(name,args,signal){
  if(!ui)return {status:"AUTH_REQUIRED"};
  // snapshot takes null for "no parameters"; JSON drops an absent input.
  const input=args.input===undefined&&name==="snapshot"?null:args.input;
- return {body:await ui[name](input),pageIds:binding.listPages().map(({id})=>id)};
+ return {body:await serveUnder(signal,()=>ui[name](input)),pageIds:binding.listPages().map(({id})=>id)};
 }
 
 // How long an operation that was answered as late or cancelled may still take to end before its browser is given up.
@@ -330,9 +331,8 @@ function finish(id,status,payload){
    item.controller.abort();
    if(item.browserCall&&!item.settled){
      // The call is answered as late or cancelled, but its browser is not at fault for that: one slow or abandoned call
-     // must not cost the member the page, its tabs and its sign-in. Playwright calls do not accept AbortSignal, so the
-     // operation is left to end within its own step budgets; the page stays busy for it meanwhile and answers the next
-     // call as busy. Only an operation that is still running after the grace is a browser that no longer answers: then
+     // must not cost the member the page, its tabs and its sign-in. The operation is told (call_signal.mjs): it sends
+     // nothing more to the page and ends within its own step budgets; the page answers the next call as busy meanwhile. Only an operation that is still running after the grace is a browser that no longer answers: then
      // this allocation is retired, which stops its work and closes its tunnel.
      item.overdue=setTimeout(()=>{
        if(item.settled)return;

@@ -14,10 +14,13 @@ import {readFileSync} from "node:fs";
 // A page can also wait for that process in the middle of its own code (WebGL: reading pixels back, a new context). Its timers
 // would stand still too, so pages are asked for a sign of life at rest. If one gives none, the frames go on. A page on a busy
 // machine can be late as well, so only the second time in a row the browser stays awake for some minutes.
-const REST_AFTER_MS=3000,RECHECK_MS=1000,LONGEST_WAIT_MS=15000,LONG_REQUEST_MS=10000,ALIVE_EVERY_MS=5000,ALIVE_WITHIN_MS=1500,DRAWN_WITHIN_MS=1000,AWAKE_FOR_MS=10*60*1000;
+//
+// The service reads something of its own from every browser once a minute (the sign-in it keeps for the person). Such a read asks
+// the page and the browser, not the process that draws, so it is made at rest, and wakes the browser only when it gets no answer.
+const REST_AFTER_MS=3000,PATIENCE_MS=750,RECHECK_MS=1000,LONGEST_WAIT_MS=15000,LONG_REQUEST_MS=10000,ALIVE_EVERY_MS=5000,ALIVE_WITHIN_MS=1500,DRAWN_WITHIN_MS=1000,AWAKE_FOR_MS=10*60*1000;
 
 export function createFrameRest({context,mayRest=()=>true,restAfterMs=REST_AFTER_MS,recheckMs=RECHECK_MS,
- longestWaitMs=LONGEST_WAIT_MS,aliveEveryMs=ALIVE_EVERY_MS,aliveWithinMs=ALIVE_WITHIN_MS,awakeForMs=AWAKE_FOR_MS,signal=(pid,name)=>process.kill(pid,name),commandLine=pid=>readFileSync("/proc/"+pid+"/cmdline","utf8"),
+ longestWaitMs=LONGEST_WAIT_MS,patienceMs=PATIENCE_MS,aliveEveryMs=ALIVE_EVERY_MS,aliveWithinMs=ALIVE_WITHIN_MS,awakeForMs=AWAKE_FOR_MS,signal=(pid,name)=>process.kill(pid,name),commandLine=pid=>readFileSync("/proc/"+pid+"/cmdline","utf8"),
  now=()=>performance.now(),onChange=()=>{}}){
  let holds=0,lastUse=now(),lastTraffic=lastUse,timer=null,paused=null,closed=false,session=null,changes=0,notBefore=0,late=0,watch=null;
  const requests=new Map();
@@ -47,11 +50,11 @@ export function createFrameRest({context,mayRest=()=>true,restAfterMs=REST_AFTER
   forgetLong(at);
   return requests.size===0;
  }
- function schedule(){
+ function schedule(soonest=recheckMs){
   clearTimeout(timer);
   timer=null;
   if(closed||holds>0||paused!==null)return;
-  timer=setTimeout(()=>void rest(),Math.max(recheckMs,restAfterMs-(now()-lastUse),notBefore-now()));
+  timer=setTimeout(()=>void rest(),Math.max(soonest,restAfterMs-(now()-lastUse),notBefore-now()));
   timer.unref?.();
  }
  async function rest(){
@@ -91,23 +94,31 @@ export function createFrameRest({context,mayRest=()=>true,restAfterMs=REST_AFTER
   },after);
   watch.unref?.();
  }
- return Object.freeze({
-  // Somebody uses the browser until the returned function is called. `use:false` is for the service's own reads (a proof, a
-  // saved sign-in): they need the page to answer, but the time without use goes on.
-  hold({use=true}={}){
-   let held=true;
-   holds++;
-   clearTimeout(timer);
-   timer=null;
+ // Somebody uses the browser until the returned function is called. `use:false` is for the service's own reads: the time without
+ // use goes on, and a browser that was resting rests again at once, because nothing on its page changed.
+ function hold({use=true}={}){
+  const rested=paused!==null;
+  let held=true;
+  holds++;
+  clearTimeout(timer);
+  timer=null;
+  if(use)lastUse=now();
+  resume();
+  return ()=>{
+   if(!held)return;
+   held=false;
+   holds--;
    if(use)lastUse=now();
-   resume();
-   return ()=>{
-    if(!held)return;
-    held=false;
-    holds--;
-    if(use)lastUse=now();
-    schedule();
-   };
+   schedule(!use&&rested?0:recheckMs);
+  };
+ }
+ return Object.freeze({
+  hold,
+  // One of the service's own reads. At rest it is made as it is; without an answer in time the browser is woken for it.
+  async quietly(read){
+   let release=paused===null?hold({use:false}):null;
+   const patience=release?null:setTimeout(()=>{release=hold({use:false});},patienceMs);
+   try{return await read();}finally{clearTimeout(patience);release?.();}
   },
   // The person got the browser, or it is about to close: frames go on, and rest is considered again only when it is allowed.
   wake(){lastUse=now();resume();schedule();},

@@ -178,6 +178,7 @@ test("semantic observation and inspection expose ordinary values and exclude ver
    tagName:"INPUT",get value(){return value;},isConnected:true,
    getAttribute:name=>name==="aria-label"?"Filter":null,
    closest:selector=>autocomplete&&selector.includes('[autocomplete="one-time-code"]')?control:null,
+   matches:()=>false,labels:[],getRootNode:()=>({}),
  };
  const element={evaluate:async(fn,options)=>fn(control,options),ownerFrame:async()=>mainFrame,dispose:async()=>{}};
  const refLocator={count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:element.evaluate};
@@ -616,7 +617,7 @@ test("adaptive observe validates view-specific inputs before dispatch",async()=>
 test("universal snapshot measures budget and skips AX above the configurable DOM threshold",async()=>{
  let nodes=501,snapshots=0,budget,timeout=true;
  const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0,evaluate:async()=>[]}),evaluate:async()=>nodes,
-   evaluateHandle:async()=>({getProperties:async()=>new Map([[],{ended:null}].map((value,index)=>
+   evaluateHandle:async()=>({getProperties:async()=>new Map([[],{ended:null,omitted:{shadow:0,large:0}}].map((value,index)=>
      [String(index),{jsonValue:async()=>value,asElement:()=>null,dispose:async()=>{}}])),dispose:async()=>{}}),
    async ariaSnapshotJSON(options){
      snapshots++;

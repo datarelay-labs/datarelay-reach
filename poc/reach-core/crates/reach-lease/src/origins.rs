@@ -88,7 +88,7 @@ pub fn find(
     site: &str,
     request: Uuid,
 ) -> io::Result<Option<Origin>> {
-    let txn = store.begin()?;
+    let txn = store.begin_read()?;
     Ok(decode(txn.get(NAMESPACE, KEY)?)?
         .into_iter()
         .find(|r| r.request == request && r.member == member && r.site == site))
@@ -96,7 +96,7 @@ pub fn find(
 
 /// The unsettled requests of this member about one object of this site.
 pub fn about(store: &StateStore, member: &str, site: &str, object: &str) -> io::Result<Vec<Uuid>> {
-    let txn = store.begin()?;
+    let txn = store.begin_read()?;
     Ok(decode(txn.get(NAMESPACE, KEY)?)?
         .into_iter()
         .filter(|r| {

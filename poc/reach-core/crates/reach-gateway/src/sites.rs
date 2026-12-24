@@ -179,7 +179,10 @@ impl Registry {
     }
 
     pub fn list(&self, member: &str) -> Result<Vec<Site>, Status> {
-        read(&self.store.begin().map_err(|_| STORAGE)?, &key(member))
+        read(
+            &*self.store.begin_read().map_err(|_| STORAGE)?,
+            &key(member),
+        )
     }
 
     pub async fn prepare(&self, kind: Kind, origin: String) -> Result<Target, Status> {

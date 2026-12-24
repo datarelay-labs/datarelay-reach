@@ -231,7 +231,7 @@ fn snapshot_txn(store: &StateStore, lock: &File, tree: Tree) -> io::Result<Txn> 
         store: store.clone(),
         _held: crate::lock_stats::Held::within(),
         _lock: lock.try_clone()?,
-        tree,
+        tree: std::sync::Arc::new(tree),
         changed: BTreeSet::new(),
         native_json: Mutex::new(BTreeMap::new()),
     })
@@ -387,7 +387,7 @@ impl Guard {
         }
         // A previous stage is usable only for the exact same genesis and
         // predecessor. Never replace an uncertain enrollment stage.
-        if self.verified_stage(&path)? != txn.tree {
+        if self.verified_stage(&path)? != *txn.tree {
             return Err(invalid("enrollment stage differs"));
         }
         self.witness.enroll(&head)?;
@@ -429,7 +429,7 @@ impl Guard {
         }
         let txn = self.stage_genesis(current)?;
         let staged = self.verified_stage(&self.genesis_path())?;
-        if staged != txn.tree || commitment(&txn, &self.key, self.id)? != remote.current {
+        if staged != *txn.tree || commitment(&txn, &self.key, self.id)? != remote.current {
             return Err(invalid("genesis recovery material differs"));
         }
         self.publish_genesis(txn, &remote.current)
@@ -690,7 +690,7 @@ impl Guard {
         // must never be reconstructed from a request after an uncertain ack.
         self.backup_stage(&txn.store, &stage, &txn.tree, &self.step_name(&step, true))?;
         let staged = self.verified_stage(&stage)?;
-        if staged != txn.tree {
+        if staged != *txn.tree {
             return Err(invalid("continuity stage readback differs"));
         }
         self.witness.prepare(&step)?;

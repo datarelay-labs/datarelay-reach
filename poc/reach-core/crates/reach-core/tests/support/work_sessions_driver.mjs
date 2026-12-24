@@ -107,6 +107,8 @@ const calls = [];
 
 async function tool(connection, name, args = {}) {
   const started = Date.now();
+  // A connection that does one job passes that job's work session on every call.
+  if (connection.work && args.work_session === undefined && !name.startsWith("work_")) args = { ...args, work_session: connection.work };
   const answer = await rpc(connection, "tools/call", { name, arguments: args });
   const result = answer.payload?.result;
   let data = result?.structuredContent ?? null;
@@ -618,14 +620,14 @@ async function movingPages(chats, count) {
   metric(`moving_pss_mb_${count}`, pssKb(browsers().flatMap(entry => entry.tree)) / 1024);
 }
 
-/** The same load without work sessions: N members, each with one browser of its own on its own registration of the site. It
- *  runs against the Core that predates work sessions as well as against this one, so that N browsers cost the same where
- *  they are N members and where they are N work sessions of one member. */
+/** The same load from N members, each with one work session and one browser on its own registration of the site, so that N browsers
+ *  can be compared where they are N members and where they are N work sessions of one member. */
 async function members() {
   const roster = JSON.parse(env.REACH_MEMBERS);
   const count = roster.length;
   reportCore("idle");
   const chats = await Promise.all(roster.map((member, index) => connect(`member-${index}`, member)));
+  for (const chat of chats) chat.work = (await openWork(chat, "member")).id;
   reportCore("connected");
   // Each member signs in once to their own site, at once: every browser is started cold by its member's sign-in, which is
   // the member's open (a member has no saved sign-in to restore from, so this is the cost of a browser coming up).

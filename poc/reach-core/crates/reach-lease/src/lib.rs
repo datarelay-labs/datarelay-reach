@@ -6,7 +6,7 @@
 //! | Connection | bound | open session for same member | bound |
 //! | Connection | bound | last session closes, expires or is revoked | absent |
 //! | Session | absent | admit | idle |
-//! | Session | idle/busy | begin or finish work | busy while either counter is nonzero, idle otherwise |
+//! | Session | idle/busy | begin or finish work | busy while either counter is nonzero, idle otherwise (in memory) |
 //! | Session | idle | selected for eviction, close or expired | absent |
 //! | Session | idle/busy | revoke member | absent |
 //! | Site | available | acquire for a live session | held by that session and member |
@@ -18,6 +18,11 @@
 //! must vouch for authenticated member/connection identities and may request
 //! revocation independently of work completion. Worker cleanup is owned by
 //! the supervisor, independently of logical lease invalidation.
+//!
+//! What a session is doing at the moment is the serving process's own: its work ends with the process, so the counters, the last
+//! use and the idle deadline live in memory, and a call costs the durable store nothing. The document keeps the fields with
+//! the values of the last durable change, so an earlier Core reads it; a count that such a Core left behind when it ended
+//! during a call means nothing any more and is dropped when the store is opened for serving.
 
 mod native_ledger;
 pub mod origins;
@@ -205,8 +210,19 @@ impl SessionOpened {
     }
 }
 
+/// What the serving process knows of a session beyond its durable record.
+#[derive(Debug, Clone, Copy, Default)]
+struct Activity {
+    pending: u32,
+    running: u32,
+    last_used: u64,
+    expires_at: u64,
+}
+
 pub struct LeaseManager {
     store: StateStore,
+    /// Every session of the document, except one that is being removed. Taken after the store's lock where both are.
+    activity: std::sync::Mutex<BTreeMap<SessionId, Activity>>,
     max_connections: usize,
     per_connection: usize,
     ttl_ms: Option<u64>,
@@ -247,12 +263,13 @@ impl LeaseManager {
         }
         let manager = Self {
             store,
+            activity: Default::default(),
             max_connections,
             per_connection,
             ttl_ms,
             clock,
         };
-        manager.snapshot()?;
+        manager.settle_unfinished()?;
         Ok(manager)
     }
 
@@ -269,9 +286,61 @@ impl LeaseManager {
         Ok(snapshot)
     }
 
+    /// No work of an earlier process is still running, whatever it left written.
+    fn settle_unfinished(&self) -> Result<(), Error> {
+        let state = {
+            let txn = self.store.begin_read()?;
+            Self::decode(txn.get(NAMESPACE, KEY)?)?
+        };
+        let left = state.sessions.values().any(Session::busy);
+        *self.active() = state
+            .sessions
+            .iter()
+            .map(|(id, session)| {
+                (
+                    id.clone(),
+                    Activity {
+                        last_used: session.last_used,
+                        expires_at: session.expires_at,
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        if left {
+            self.transition(|_| Ok(()))?;
+        }
+        Ok(())
+    }
+
+    fn active(&self) -> std::sync::MutexGuard<'_, BTreeMap<SessionId, Activity>> {
+        // Every change below is a single step, so the map is whole also after a panic elsewhere.
+        self.activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The durable record with what the sessions are doing now.
+    fn overlay(state: &mut Snapshot, active: &BTreeMap<SessionId, Activity>) {
+        for (id, session) in &mut state.sessions {
+            let now = active.get(id).copied().unwrap_or(Activity {
+                last_used: session.last_used,
+                expires_at: session.expires_at,
+                ..Default::default()
+            });
+            session.pending = now.pending;
+            session.running = now.running;
+            session.last_used = now.last_used.max(session.last_used);
+            session.expires_at = now.expires_at.max(session.expires_at);
+            state.sequence = state.sequence.max(session.last_used);
+        }
+    }
+
     pub fn snapshot(&self) -> Result<Snapshot, Error> {
-        let txn = self.store.begin()?;
-        Self::decode(txn.get(NAMESPACE, KEY)?)
+        let txn = self.store.begin_read()?;
+        let mut state = Self::decode(txn.get(NAMESPACE, KEY)?)?;
+        Self::overlay(&mut state, &self.active());
+        Ok(state)
     }
 
     fn transition<T>(
@@ -280,12 +349,46 @@ impl LeaseManager {
     ) -> Result<T, Error> {
         let mut txn = self.store.begin()?;
         let mut snapshot = Self::decode(txn.get(NAMESPACE, KEY)?)?;
-        let outcome = change(&mut snapshot)?;
-        let bytes = serde_json::to_vec(&snapshot).map_err(io::Error::from)?;
-        if txn.get(NAMESPACE, KEY)? != Some(&bytes) {
-            txn.put(NAMESPACE, KEY, bytes)?;
+        // The decision and the end of a session's work are one step: from here on no work begins on a session that goes.
+        let (outcome, gone) = {
+            let mut active = self.active();
+            Self::overlay(&mut snapshot, &active);
+            let outcome = change(&mut snapshot)?;
+            let mut gone = Vec::new();
+            active.retain(|id, activity| {
+                let stays = snapshot.sessions.contains_key(id);
+                if !stays {
+                    gone.push((id.clone(), *activity));
+                }
+                stays
+            });
+            (outcome, gone)
+        };
+        for session in snapshot.sessions.values_mut() {
+            session.pending = 0;
+            session.running = 0;
         }
-        txn.commit()?;
+        let written = serde_json::to_vec(&snapshot)
+            .map_err(io::Error::from)
+            .and_then(|bytes| {
+                if txn.get(NAMESPACE, KEY)? != Some(&bytes) {
+                    txn.put(NAMESPACE, KEY, bytes)?;
+                }
+                txn.commit()
+            });
+        let mut active = self.active();
+        if let Err(error) = written {
+            // Nothing was removed: the sessions go on.
+            active.extend(gone);
+            return Err(error.into());
+        }
+        for (id, session) in &snapshot.sessions {
+            active.entry(id.clone()).or_insert(Activity {
+                last_used: session.last_used,
+                expires_at: session.expires_at,
+                ..Default::default()
+            });
+        }
         Ok(outcome)
     }
 
@@ -368,34 +471,50 @@ impl LeaseManager {
     }
 
     fn update_work(&self, id: &str, change: Option<(Work, bool)>) -> Result<(), Error> {
-        self.transition(|state| {
-            let used = if change.is_none_or(|(_, begin)| begin) {
-                Some(state.tick()?)
-            } else {
-                None
+        if !self.active().contains_key(id) {
+            // Opened through another manager of the same store. A session that is being removed is not found here: its
+            // removal holds the store's lock until it is written.
+            let txn = self.store.begin_read()?;
+            let state = Self::decode(txn.get(NAMESPACE, KEY)?)?;
+            if let Some(session) = state.sessions.get(id) {
+                self.active().entry(id.to_owned()).or_insert(Activity {
+                    last_used: session.last_used,
+                    expires_at: session.expires_at,
+                    ..Default::default()
+                });
+            }
+        }
+        let mut active = self.active();
+        let used = change.is_none_or(|(_, begin)| begin).then(|| {
+            // Later than every session's last use, which is all the order is for.
+            active
+                .values()
+                .map(|activity| activity.last_used)
+                .max()
+                .unwrap_or_default()
+                .checked_add(1)
+        });
+        let session = active
+            .get_mut(id)
+            .ok_or(Error::IllegalTransition("unknown session"))?;
+        if let Some((work, start)) = change {
+            let count = match work {
+                Work::Pending => &mut session.pending,
+                Work::Running => &mut session.running,
             };
-            let session = state
-                .sessions
-                .get_mut(id)
-                .ok_or(Error::IllegalTransition("unknown session"))?;
-            if let Some((work, start)) = change {
-                let count = match work {
-                    Work::Pending => &mut session.pending,
-                    Work::Running => &mut session.running,
-                };
-                *count = if start {
-                    count.checked_add(1)
-                } else {
-                    count.checked_sub(1)
-                }
-                .ok_or(Error::IllegalTransition("unbalanced work transition"))?;
+            *count = if start {
+                count.checked_add(1)
+            } else {
+                count.checked_sub(1)
             }
-            if let Some(used) = used {
-                session.last_used = used;
-                session.expires_at = self.deadline();
-            }
-            Ok(())
-        })
+            .ok_or(Error::IllegalTransition("unbalanced work transition"))?;
+        }
+        if let Some(used) = used {
+            session.last_used =
+                used.ok_or(Error::IllegalTransition("session sequence exhausted"))?;
+            session.expires_at = self.deadline();
+        }
+        Ok(())
     }
 
     /// Read the existing lease state under the native intent transaction's
@@ -403,7 +522,8 @@ impl LeaseManager {
     /// This is only logical lease validity; worker generation, AI control,
     /// native identity, tenant and effect checks still belong to the caller.
     fn check_native_lease(&self, txn: &Txn, lease: &Lease) -> io::Result<()> {
-        let state = Self::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+        let mut state = Self::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+        Self::overlay(&mut state, &self.active());
         let live = state.sessions.get(&lease.session).is_some_and(|session| {
             self.ttl_ms.is_none() || session.busy() || (self.clock)() < session.expires_at
         });
@@ -692,6 +812,14 @@ impl LeaseManager {
 
     /// Remove expired idle sessions. The caller supplies Unix epoch milliseconds.
     pub fn expire(&self, now: u64) -> Result<Vec<SessionId>, Error> {
+        // Asked every moment, and nearly always there is nothing to end.
+        if self.ttl_ms.is_none()
+            || !self.active().values().any(|session| {
+                session.pending == 0 && session.running == 0 && now >= session.expires_at
+            })
+        {
+            return Ok(Vec::new());
+        }
         self.transition(|state| {
             let ids: Vec<_> = state
                 .sessions
@@ -1391,5 +1519,105 @@ mod native_intent_tests {
             manager.reserve_native(&key(), &lease, &request).unwrap(),
             native_intent::Admission::Pending
         );
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    struct Lab(std::path::PathBuf);
+
+    impl Lab {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("reach-activity-{}", Uuid::new_v4()));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+        fn store(&self) -> StateStore {
+            StateStore::open(self.0.join("state")).unwrap()
+        }
+        fn document(&self) -> Vec<u8> {
+            std::fs::read(self.0.join("state/reach-lease/sessions.json")).unwrap()
+        }
+    }
+
+    impl Drop for Lab {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_call_writes_nothing_and_is_still_counted() {
+        let lab = Lab::new();
+        let leases = LeaseManager::new(lab.store(), 5, 2, Some(60_000)).unwrap();
+        let first = leases.open_session("alice", "c").unwrap();
+        let second = leases.open_session("alice", "c").unwrap();
+        let written = lab.document();
+        leases.begin_work(&first, Work::Pending).unwrap();
+        leases.begin_work(&first, Work::Running).unwrap();
+        leases.touch(&second).unwrap();
+        assert_eq!(lab.document(), written);
+        assert_eq!(
+            leases.snapshot().unwrap().session_state(&first),
+            Some(SessionState::Busy)
+        );
+        // It is neither closed, expired nor given up for a new one while it works, however long ago it was used.
+        assert!(leases.close_session(&first).is_err());
+        assert_eq!(leases.expire(u64::MAX).unwrap(), [second.clone()]);
+        let third = leases.open_session("alice", "c").unwrap();
+        assert_eq!(
+            leases
+                .open_session_with_diagnostic("alice", "c")
+                .unwrap()
+                .evicted,
+            Some(third)
+        );
+        leases.finish_work(&first, Work::Running).unwrap();
+        leases.finish_work(&first, Work::Pending).unwrap();
+        assert!(leases.finish_work(&first, Work::Pending).is_err());
+        leases.close_session(&first).unwrap();
+        assert!(leases.begin_work(&first, Work::Running).is_err());
+    }
+
+    #[test]
+    fn a_core_that_ended_during_a_call_leaves_nothing_that_blocks_the_next_one() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let session = LeaseManager::new(store.clone(), 5, 5, None)
+            .unwrap()
+            .open_session("alice", "c")
+            .unwrap();
+        // What a Core that wrote its counters left on disk.
+        let mut txn = store.begin().unwrap();
+        let mut document: serde_json::Value =
+            serde_json::from_slice(txn.get(NAMESPACE, KEY).unwrap().unwrap()).unwrap();
+        document["sessions"][&session]["running"] = 1.into();
+        document["sessions"][&session]["pending"] = 1.into();
+        txn.put(NAMESPACE, KEY, serde_json::to_vec(&document).unwrap())
+            .unwrap();
+        txn.commit().unwrap();
+        let next = LeaseManager::new(store, 5, 5, None).unwrap();
+        assert_eq!(
+            next.snapshot().unwrap().session_state(&session),
+            Some(SessionState::Idle)
+        );
+        next.close_session(&session).unwrap();
+    }
+
+    #[test]
+    fn a_session_opened_through_another_manager_of_the_store_is_known() {
+        let lab = Lab::new();
+        let (one, other) = (
+            LeaseManager::new(lab.store(), 5, 5, None).unwrap(),
+            LeaseManager::new(lab.store(), 5, 5, None).unwrap(),
+        );
+        let session = one.open_session("alice", "c").unwrap();
+        other.begin_work(&session, Work::Running).unwrap();
+        assert!(other.close_session(&session).is_err());
+        other.finish_work(&session, Work::Running).unwrap();
+        other.close_session(&session).unwrap();
+        assert!(other.begin_work(&session, Work::Running).is_err());
     }
 }

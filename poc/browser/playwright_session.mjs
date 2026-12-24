@@ -251,10 +251,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   let stopTracking;
   // While nobody uses the browser it draws nothing (frame_rest.mjs). Only the AI's own browser rests: a person looks at theirs.
   const frames=frameRest&&context?createFrameRest({...frameRest,context,mayRest:()=>phase==="AI"}):null;
-  const awake=fn=>async(...args)=>{
-    const release=frames?.hold({use:false});
-    try{return await fn(...args);}finally{release?.();}
-  };
+  const quietly=fn=>(...args)=>frames?frames.quietly(()=>fn(...args)):fn(...args);
   const lifecycle=createNativeLifecycle({onClosed,cleanup:async()=>{
     phase="CLOSED";
     frames?.close();
@@ -424,7 +421,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     return logoutResult;
   }
   function verifyAI(){return proveAI();}
-  const proveAI=awake(async()=>{
+  const proveAI=quietly(async()=>{
     if(phase!=="AI")return phase==="CLOSED"?unavailable():{authenticated:false};
     if(generic)return browserControlAvailable()?{authenticated:true}:unavailable();
     try{
@@ -622,7 +619,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})]).finally(()=>clearTimeout(timer));
   };
   // `{state}` or `{state:null,reason}`; `partial` is set when the origins could not be read. Reasons are fixed words.
-  const captureStateExplained=awake(async()=>{
+  const captureStateExplained=quietly(async()=>{
     if(phase!=="AI")return {state:null,reason:"not_ai_phase"};
     const epoch=clientEpoch;
     let state,partial=null;
@@ -651,7 +648,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   async function captureState(){return (await captureStateExplained()).state;}
   // What the browser holds that a restore cannot bring back: the saved state carries cookies and localStorage, not sessionStorage or
   // IndexedDB. Counts only; no name, key or value leaves this function. Null when the page cannot be read in time.
-  const storageUsage=awake(async()=>{
+  const storageUsage=quietly(async()=>{
     if(phase!=="AI")return null;
     const epoch=clientEpoch;
     const within=(promise,ms)=>{
