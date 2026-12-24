@@ -303,6 +303,9 @@ async function operation(name,args,signal){
  return {body:await ui[name](input),pageIds:binding.listPages().map(({id})=>id)};
 }
 
+// How long an operation that was answered as late or cancelled may still take to end before its browser is given up.
+// Every page step has a budget of its own below this (the longest is 8 s).
+const OVERDUE_GRACE_MS=10_000;
 let lastDiagnostic=0n,lastExplained=0n;
 // The few diagnostics that explain a refusal leave the worker with their cause: short lowercase words and counters, never
 // page text, addresses or values. The Core validates the same vocabulary again before it writes a journal line.
@@ -325,10 +328,18 @@ function finish(id,status,payload){
  clearTimeout(item.timer);
  if(status!=="COMPLETE"){
    item.controller.abort();
-   if(item.browserCall){
-     // Playwright calls do not accept AbortSignal. Retire this allocation to stop
-     // in-flight browser work and close its tunnel.
-     void dispose().catch(()=>wire.stop());
+   if(item.browserCall&&!item.settled){
+     // The call is answered as late or cancelled, but its browser is not at fault for that: one slow or abandoned call
+     // must not cost the member the page, its tabs and its sign-in. Playwright calls do not accept AbortSignal, so the
+     // operation is left to end within its own step budgets; the page stays busy for it meanwhile and answers the next
+     // call as busy. Only an operation that is still running after the grace is a browser that no longer answers: then
+     // this allocation is retired, which stops its work and closes its tunnel.
+     item.overdue=setTimeout(()=>{
+       if(item.settled)return;
+       void dispose().catch(()=>wire.stop());
+       try{emit("binding_ended",{});}catch{}
+     },OVERDUE_GRACE_MS);
+     item.overdue.unref?.();
    }
  }
  wire.send(Kind.RESPONSE,status==="COMPLETE"?payload:{status},
@@ -336,7 +347,6 @@ function finish(id,status,payload){
      operations.delete(id);
      item.release();
      drain();
-     if(item.browserCall&&status!=="COMPLETE")emit("binding_ended",{});
    });
 }
 function receive(frame,release){
@@ -390,6 +400,9 @@ function receive(frame,release){
      const body=await operation(payload.operation,payload.args,controller.signal);
      result=await publishResult(directory,body,generation,wire.maxPayload);
    }catch{result={status:"FAILED"};}
+   // The operation has ended, in time or not: its browser answers, and is kept.
+   item.settled=true;
+   clearTimeout(item.overdue);
    try{
      const outcome=tracker.complete(generation,id,now());
      if(outcome!=="COMPLETE"&&result.spool)

@@ -80,3 +80,26 @@ Taken from source reading and the bounded fixture experiments in DESIGN. They ar
 - Login-page recognition threshold K (A1, A2).
 - Frozen case sets and thresholds in TEST_PLAN.
 - Broader application and SSO selection, commercial deployment and pricing: later.
+
+## Owner decisions 2026-12-24 — work session isolation and tool contract changes
+
+Owner directives of 2026-12-24 (full-audit follow-up). They change two frozen tool contracts (`authenticate`, `logout`) and
+one deployment default; the differential tests are named with each.
+
+- A sign-out or sign-in problem one work session reports is that work session's alone. `authenticate` with `signed_out: true`
+  replaces only the calling work session's browser. Test: `tools::tests::authenticate_accepts_only_signed_out_true_…`.
+- `logout` ends the calling work session's browser for the site, as `site_close` does. Signing the member out of the site in
+  every work session, and forgetting the saved sign-in, is the separate explicit form `logout` with
+  `all_work_sessions: true` (additive argument). The same holds for a desktop. Test:
+  `tools::tests::closing_keeps_the_saved_sign_in_and_logout_discards_it`.
+- `work_binding` is `required` when a deployment says nothing: a call that names no work session is refused with
+  `work_session_required` and no shared work session is opened. `default` is an explicit compatibility setting. Tests:
+  `config` (`work_binding`), the connector flow in `reach-core/src/lib.rs`.
+- A revoked or ended grant ends its MCP sessions at once (calls in flight, open streams) and the work sessions it opened.
+  Test: `reach-gateway/tests/mcp.rs` `a_revoked_connection_loses_its_sessions_at_once_and_only_its_own`.
+- The public context never reaches a private, loopback or link-local address, whatever the operator's `allow_cidrs` names;
+  those ranges are for registered sites only. Tests: `reach-compose` `decisions`, `netproxy-policy.vectors.json`,
+  `poc/browser/public_context.test.mjs` PC1.
+- An ended saved sign-in keeps only the word that says why it ended (no cookie or storage), so a site is still told as
+  expired, with its reason, after a read or an opening found it unusable.
+- A refused `execute_operation` names what is wrong with its arguments (`data.reason`, `data.accepted_parameters`).

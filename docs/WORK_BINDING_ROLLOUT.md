@@ -16,7 +16,8 @@ writes a journal line for every work-scoped call. `max_grants` is the service-wi
 connections) and is unrelated to work sessions: with the default of 4 a Core cannot enroll the fifth connection. Set it
 before a verification with more than four connections; see `REACH_OPERATIONS.md`, section 5.
 
-`"default"` (the value when the key is absent) serves a call that names no work session from the connection's own default
+From this candidate on `"required"` is the value when the key is absent; a deployment that still needs the shared default work
+session has to name `"default"`. `"default"` serves a call that names no work session from the connection's own default
 work session, which two chats of one client then share. `"required"` refuses such a call before anything is touched:
 `INVALID_INPUT`, `data.reason: work_session_required`, `effect: none`, with `data.next` telling the AI to call `work_open`.
 `work_*` tools, `logout` and resource reads that name no work session are not refused. No default work session is created.
@@ -29,7 +30,7 @@ Preconditions for applying it on the dev service (all of them, each checked and 
 3. `members.json` and the OAuth grants are untouched: a restart keeps grants and work sessions; only a new consent creates a
    new connection, and a new connection cannot use the old connection's work sessions (`work_session_forbidden`).
 
-Rollback: remove the key (or set `"default"`) and restart the service. Work sessions and saved sign-ins are kept.
+Rollback: set `"default"` and restart the service. Work sessions and saved sign-ins are kept.
 
 ## 2. What "used correctly" means, and where the server shows it
 

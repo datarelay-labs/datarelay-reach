@@ -658,7 +658,13 @@ async fn open_site(
     member: &str,
     site_id: Option<&str>,
 ) -> Result<Option<String>, Value> {
-    let lives = plane.lives(member).await;
+    // Only this work session's own browsers hold artifacts.
+    let lives: Vec<_> = plane
+        .lives(member)
+        .await
+        .into_iter()
+        .filter(|live| !live.elsewhere)
+        .collect();
     let wanted = match site_id {
         None => lives.first().map(|live| live.site.clone()),
         Some(site_id) => {
@@ -680,8 +686,9 @@ async fn named_site(
         None => Ok(plane
             .lives(member)
             .await
-            .first()
-            .map(|live| live.site.clone())),
+            .into_iter()
+            .find(|live| !live.elsewhere)
+            .map(|live| live.site)),
         Some(site_id) => {
             let sites = plane.sites(member).map_err(status)?;
             Ok(Some(select(&sites, Some(site_id))?.site_id.to_string()))

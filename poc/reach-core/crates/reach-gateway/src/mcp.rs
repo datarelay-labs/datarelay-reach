@@ -235,6 +235,23 @@ impl Mcp {
         result
     }
 
+    /// Ends every MCP session of one connection, whose grant was revoked or has ended: a call in flight is cancelled,
+    /// an open stream ends, and the session is gone for whatever comes next. Returns how many were ended. Sessions of
+    /// the member's other connections are not touched.
+    pub fn revoke_connection(&self, connection: &str) -> usize {
+        end_connection(&self.sessions, connection)
+    }
+
+    /// `revoke_connection` for a holder that must not keep the endpoint alive (the runtime the endpoint itself holds).
+    pub fn connection_revoker(&self) -> impl Fn(&str) -> usize + Send + Sync + 'static {
+        let sessions = Arc::downgrade(&self.sessions);
+        move |connection| {
+            sessions
+                .upgrade()
+                .map_or(0, |sessions| end_connection(&sessions, connection))
+        }
+    }
+
     pub fn expire(&self, unix_epoch_ms: u64) -> Result<usize, Error> {
         let mut sessions = self.sessions.lock().unwrap();
         let expired = self.leases.expire(unix_epoch_ms)?;
@@ -833,6 +850,21 @@ fn resources_enabled(capabilities: Option<&BindingCapabilities>) -> bool {
             .get("resources")
             .is_some()
     })
+}
+
+fn end_connection(sessions: &Mutex<HashMap<String, Arc<Session>>>, connection: &str) -> usize {
+    let mut sessions = sessions.lock().unwrap();
+    let before = sessions.len();
+    sessions.retain(|_, session| {
+        if session.owner.connection == connection {
+            session.revoked.store(true, Ordering::Release);
+            session.lifetime.cancel();
+            false
+        } else {
+            true
+        }
+    });
+    before - sessions.len()
 }
 
 fn remove(sessions: &mut HashMap<String, Arc<Session>>, id: &str) {

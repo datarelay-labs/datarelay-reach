@@ -493,11 +493,16 @@ impl Desktop {
             "auth_status" => self.status_tool(member, &row, &rest),
             "authenticate" | "site_login" => self.login_tool(member, &row, &rest).await,
             "site_close" | "logout" => {
-                if !rest.is_empty() {
+                // Both end this work session's desktop. Only a logout that says `all_work_sessions` ends the member's
+                // desktop sessions for the target in every work session.
+                let everywhere = name == "logout"
+                    && rest.len() == 1
+                    && rest.get("all_work_sessions") == Some(&Value::Bool(true));
+                if !rest.is_empty() && !everywhere {
                     return Some(status("INVALID_INPUT"));
                 }
                 let mut rows = vec![row.clone()];
-                if name == "logout" {
+                if everywhere {
                     if let Some(registry) = self.targets.works.get() {
                         let Ok(open) = registry.open_of(member) else {
                             return Some(status("ROUTE_UNAVAILABLE"));

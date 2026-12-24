@@ -211,7 +211,7 @@ export function routedBrowserTool(tool,registered=false,publicContext=false){
  }:tool.inputSchema;
  return {...tool,...(publicContext&&tool.name==="browser_navigate"?{
    description:"Open an absolute HTTP or HTTPS URL in the public context, or navigate in a registered site with site_id."+outcomeDescription
- }:{}),...(tool.name==="authenticate"?{description:"Check site sign-in. If the app shows that you are signed out, pass signed_out: true to request a trusted sign-in link."}:{}),inputSchema:{...schema,properties:{...schema.properties,site_id:registered?selector:handle,
+ }:{}),...(tool.name==="authenticate"?{description:"Check this work session's sign-in to a site. If its page shows that you are signed out, pass signed_out: true: only this work session's browser for the site is replaced, and a trusted sign-in link is returned. Other work sessions keep their browsers."}:{}),inputSchema:{...schema,properties:{...schema.properties,site_id:registered?selector:handle,
    ...(tool.name==="authenticate"?{signed_out:{type:"boolean",const:true}}:{}),
    ...(route==="page"?{page_id:handle}:{})}}};
 }

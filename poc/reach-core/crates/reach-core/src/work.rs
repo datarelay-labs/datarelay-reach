@@ -255,6 +255,8 @@ pub(crate) async fn tool(
                             .lives(member)
                             .await
                             .into_iter()
+                            // Another work session's pending sign-in is not a site this one has open.
+                            .filter(|live| !live.elsewhere)
                             .map(|live| json!({"site_id": live.site, "ready": live.ready}))
                             .collect(),
                         None => Vec::new(),

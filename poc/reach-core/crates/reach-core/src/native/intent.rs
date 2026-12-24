@@ -1720,6 +1720,9 @@ impl ScheduleExecution<'_> {
         self,
         transport: &dyn NativeScheduleTransport,
     ) -> Value {
+        if let Some(settled) = self.settled() {
+            return settled;
+        }
         let pending = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(pending)) => pending,
             Ok(None) => return tools::status("NOT_OBSERVED"),
@@ -1770,6 +1773,9 @@ impl ScheduleExecution<'_> {
         self,
         transport: &dyn NativeScheduleTransport,
     ) -> Value {
+        if let Some(settled) = self.settled() {
+            return settled;
+        }
         let pending = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(pending)) => pending,
             Ok(None) => return tools::status("NOT_OBSERVED"),
@@ -2101,6 +2107,9 @@ impl ScheduleExecution<'_> {
         case: &str,
         sha: &str,
     ) -> Value {
+        if let Some(settled) = self.settled() {
+            return settled;
+        }
         let pending = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(p)) => p,
             Ok(None) => return tools::status("NOT_OBSERVED"),
@@ -2119,6 +2128,29 @@ impl ScheduleExecution<'_> {
         self.recover(transport).await
     }
 
+    /// What the sealed history already says about the request, when it has ended: confirmed (with the object it
+    /// created, when it created one) or cancelled before anything was sent. `None` while it has not ended. Every way of
+    /// asking for an outcome looks here first, so a request that was confirmed after its caller left is told as
+    /// confirmed to whoever asks, by its plan as by its ID, and is never told as one nobody has seen.
+    fn settled(&self) -> Option<Value> {
+        let status = tools::status;
+        Some(match self.ledger.native_receipt(self.key, self.request) {
+            Ok(None) => return None,
+            Ok(Some(reach_state::native_intent::TerminalReceipt::Cancelled)) => status("CANCELLED"),
+            // Confirmed before. This is that record, not a new look at the product.
+            Ok(Some(reach_state::native_intent::TerminalReceipt::Verified)) => {
+                match self.ledger.native_creation_receipt(self.key, self.request) {
+                    Ok(Some(id)) => {
+                        json!({"status":"VERIFIED","data":{"id":id,"confirmed":"earlier"}})
+                    }
+                    Ok(None) => json!({"status":"VERIFIED","data":{"confirmed":"earlier"}}),
+                    Err(_) => status("OUTCOME_UNKNOWN"),
+                }
+            }
+            Err(_) => status("OUTCOME_UNKNOWN"),
+        })
+    }
+
     /// Settle a request by its ID alone. Its plan, its browser and even its Work may be gone: the sealed history still
     /// holds what was sent. The operation and the tenant the caller names have to be the recorded ones. Never a write.
     pub(crate) async fn recover_request(
@@ -2128,22 +2160,8 @@ impl ScheduleExecution<'_> {
         tenant: &str,
     ) -> Value {
         let status = tools::status;
-        match self.ledger.native_receipt(self.key, self.request) {
-            Ok(None) => {}
-            Ok(Some(reach_state::native_intent::TerminalReceipt::Cancelled)) => {
-                return status("CANCELLED")
-            }
-            // Confirmed before. This is that record, not a new look at the product.
-            Ok(Some(reach_state::native_intent::TerminalReceipt::Verified)) => {
-                return match self.ledger.native_creation_receipt(self.key, self.request) {
-                    Ok(Some(id)) => {
-                        json!({"status":"VERIFIED","data":{"id":id,"confirmed":"earlier"}})
-                    }
-                    Ok(None) => json!({"status":"VERIFIED","data":{"confirmed":"earlier"}}),
-                    Err(_) => status("OUTCOME_UNKNOWN"),
-                }
-            }
-            Err(_) => return status("OUTCOME_UNKNOWN"),
+        if let Some(settled) = self.settled() {
+            return settled;
         }
         let pending = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(pending)) => pending,

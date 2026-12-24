@@ -205,10 +205,13 @@ mod tests {
             Some("93.184.216.34".parse().unwrap())
         );
         assert_eq!(Destinations::site(&core, "unknown.test"), None);
+        // What the operator allows of the private ranges is for registered sites: the public context reaches none of
+        // it, whatever name a page gives it, while the member's registered site still dials it.
         let open = decisions(&["127.0.0.1/32"]);
+        assert_eq!(Destinations::public(&open, "loop.test", 443), None);
         assert_eq!(
-            Destinations::public(&open, "loop.test", 443),
-            Some(vec!["127.0.0.1".parse().unwrap()])
+            Destinations::site(&open, "loop.test"),
+            Some("127.0.0.1".parse().unwrap())
         );
     }
 
@@ -230,8 +233,15 @@ mod tests {
     #[test]
     fn the_operator_allow_list_opens_exactly_what_it_names() {
         let core = decisions(&["127.0.0.1/32"]);
-        assert_eq!(core.destination("loop.test", 8080), json!(["127.0.0.1"]));
+        // It opens the named range to a registered site's own pages, and to nothing in the public context.
+        assert_eq!(
+            core.site_destination_for("", "loop.test"),
+            json!("127.0.0.1")
+        );
+        assert_eq!(core.destination("loop.test", 8080), Value::Null);
+        assert_eq!(core.site_destination_for("", "internal.test"), Value::Null);
         assert_eq!(core.destination("metadata.test", 80), Value::Null);
+        assert_eq!(core.site_destination_for("", "metadata.test"), Value::Null);
     }
 
     #[test]
