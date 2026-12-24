@@ -190,6 +190,10 @@ impl EnrollmentRuntime for OAuthRuntime {
     fn persist_grant(&self, _connection: Uuid) -> bool {
         true
     }
+
+    fn member_key(&self, extra: &str) -> Option<String> {
+        Some(extra.to_owned())
+    }
 }
 
 struct GrantTree(std::path::PathBuf);
@@ -603,6 +607,120 @@ async fn full_grant_pool_refuses_without_eviction_and_reuses_a_revoked_slot() {
             .collect();
         assert_eq!(connections.len(), limit);
     }
+}
+
+#[tokio::test]
+async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_signs_nobody_out() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../contract/oauth_flow.json")).unwrap();
+    let resource = fixture["resource"].as_str().unwrap();
+    let callback = fixture["callback"].as_str().unwrap();
+    let mut config = EnrollmentConfig::new(
+        Discovery::new(resource, false).unwrap(),
+        CallbackPolicy::new(&[callback.to_owned()]).unwrap(),
+    );
+    config.max_grants = 20;
+    config.max_grants_per_member = 2;
+    let tree = GrantTree(std::env::temp_dir().join(format!("reach-grants-{}", Uuid::new_v4())));
+    std::fs::create_dir(&tree.0).unwrap();
+    let store = GrantStore::new(
+        StateStore::open(tree.0.join("state")).unwrap(),
+        "oauth".into(),
+    );
+    // Every connection of this runtime is one member's.
+    let runtime = Arc::new(OAuthRuntime {
+        display_fixture: true,
+        ..OAuthRuntime::default()
+    });
+    runtime.approve.store(true, Ordering::Relaxed);
+    let provider = Enrollment::new(config, runtime, Some(store.clone())).unwrap();
+    let app = provider.router();
+    let registration = Request::post("/register")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"redirect_uris":[callback],"token_endpoint_auth_method":"none"}).to_string(),
+        ))
+        .unwrap();
+    let response = app.clone().oneshot(registration).await.unwrap();
+    let client: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap();
+    let client_id = client["client_id"].as_str().unwrap();
+    let connect = || async {
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("client_id", client_id),
+                ("redirect_uri", callback),
+                ("response_type", "code"),
+                ("code_challenge", fixture["challenge"].as_str().unwrap()),
+                ("code_challenge_method", "S256"),
+                ("resource", resource),
+            ])
+            .finish();
+        let request = Request::get(format!("/authorize?{query}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let redirect = Url::parse(response.headers()["location"].to_str().unwrap()).unwrap();
+        let code = redirect
+            .query_pairs()
+            .find(|(key, _)| key == "code")
+            .unwrap()
+            .1
+            .into_owned();
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs([
+                ("grant_type", "authorization_code"),
+                ("client_id", client_id),
+                ("code", code.as_str()),
+                ("code_verifier", fixture["verifier"].as_str().unwrap()),
+                ("redirect_uri", callback),
+                ("resource", resource),
+            ])
+            .finish();
+        let exchange = Request::post("/token")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .unwrap();
+        let reply = app.clone().oneshot(exchange).await.unwrap();
+        let status = reply.status().as_u16();
+        let body: Value =
+            serde_json::from_slice(&to_bytes(reply.into_body(), 16384).await.unwrap()).unwrap();
+        (status, body)
+    };
+    let mut tokens = Vec::new();
+    for _ in 0..2 {
+        let (status, issued) = connect().await;
+        assert_eq!(status, 200, "{issued}");
+        tokens.push(issued["access_token"].as_str().unwrap().to_owned());
+    }
+    let (status, refused) = connect().await;
+    assert_ne!(status, 200, "{refused}");
+    assert!(refused.get("access_token").is_none());
+    let held = || store.load().unwrap().unwrap().grants.len();
+    assert_eq!(held(), 2);
+    // The disk takes no more writes: what is there stays, and who is connected stays connected.
+    let lock = |mode| {
+        std::fs::set_permissions(&tree.0, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(tree.0.join("state"), std::fs::Permissions::from_mode(mode))
+            .unwrap();
+    };
+    let ended = provider.authorize_token(&tokens[0]).unwrap();
+    lock(0o500);
+    provider
+        .revoke_connection(&ended, GrantEnd::ClientRevoked)
+        .await;
+    assert!(provider.authorize_token(&tokens[0]).is_none());
+    assert!(provider.authorize_token(&tokens[1]).is_some());
+    assert_eq!(held(), 2, "a failed write takes nothing away");
+    lock(0o700);
+    // The end that could not be written is written as soon as the disk takes it.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while held() != 1 {
+        assert!(std::time::Instant::now() < until, "never written");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(provider.authorize_token(&tokens[1]).is_some());
 }
 
 #[tokio::test]

@@ -142,6 +142,33 @@ async fn verify_endpoint_with_timeout(
     Ok(())
 }
 
+/// Lets the kernel notice an endpoint that is gone without a word (a cable, a host that lost power, a dropped NAT entry):
+/// RDP itself says nothing on a still desktop, so its silence would otherwise look like an unchanged screen for good.
+/// A failure to set an option costs only that notice.
+pub(crate) fn notice_silence(stream: &TcpStream) {
+    use std::os::fd::AsRawFd as _;
+    let _ = stream.set_nodelay(true);
+    for (level, name, value) in [
+        (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 15),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 5),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 4),
+        (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, 30_000),
+    ] {
+        let value: libc::c_int = value;
+        // SAFETY: the descriptor is open for as long as `stream` is borrowed, and the option is one `c_int`.
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                level,
+                name,
+                std::ptr::from_ref(&value).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            );
+        }
+    }
+}
+
 pub(crate) async fn pinned_tls(
     stream: TcpStream,
     server_name: &str,
@@ -152,13 +179,27 @@ pub(crate) async fn pinned_tls(
     // (the usual self-signed RDP certificate) and accepts nothing but the pinned leaf. The pin is checked again
     // after the handshake, because a chain that the trust store accepts never reaches the callback.
     let pin = certificate_sha256.to_owned();
+    // Only a certificate that was seen and is not the pinned one is a mismatch: a handshake that fails for any other
+    // reason (no common TLS version, a reset) says nothing about who the endpoint is, and must not send the operator
+    // looking for a changed certificate.
+    let mismatched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = mismatched.clone();
     let callback: ironrdp_tls::CertificateValidationCallback =
-        Arc::new(move |leaf: &[u8], _: &str, _: &str| digest_equal(&sha256_hex(leaf), &pin));
+        Arc::new(move |leaf: &[u8], _: &str, _: &str| {
+            let holds = digest_equal(&sha256_hex(leaf), &pin);
+            if !holds {
+                seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            holds
+        });
     let handshake =
         ironrdp_tls::upgrade_with_certificate_validation_callback(stream, server_name, callback);
     let (tls, certificate) = match timeout(step_timeout, handshake).await {
         Err(_) => return Err(Failure::ConnectTimeout),
-        Ok(Err(_)) => return Err(Failure::CertificateMismatch),
+        Ok(Err(_)) if mismatched.load(std::sync::atomic::Ordering::Relaxed) => {
+            return Err(Failure::CertificateMismatch);
+        }
+        Ok(Err(_)) => return Err(Failure::ProtocolRejected),
         Ok(Ok(result)) => result,
     };
     let leaf = certificate
@@ -306,6 +347,59 @@ mod tests {
     #[test]
     fn tls_leaf_mismatching_the_pin_is_rejected() {
         check_tls_pin(false);
+    }
+
+    #[test]
+    fn a_handshake_that_fails_before_a_certificate_is_no_certificate_mismatch() {
+        test_runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut stream = accept_request(listener).await;
+                stream
+                    .write_all(&confirm(SecurityProtocol::HYBRID))
+                    .await
+                    .unwrap();
+                // What a server that has no TLS to offer answers: a fatal handshake_failure alert.
+                let _ = stream.read(&mut [0; 1024]).await;
+                let _ = stream.write_all(&[0x15, 3, 3, 0, 2, 2, 40]).await;
+            });
+            assert_eq!(
+                verify_endpoint("127.0.0.1", port, &"0".repeat(64)).await,
+                Err(Failure::ProtocolRejected)
+            );
+            timeout(STEP_TIMEOUT, server).await.unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_connection_is_watched_for_silence() {
+        use std::os::fd::AsRawFd as _;
+        test_runtime().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let stream = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            notice_silence(&stream);
+            for (level, name, expected) in [
+                (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
+                (libc::IPPROTO_TCP, libc::TCP_USER_TIMEOUT, 30_000),
+            ] {
+                let mut value: libc::c_int = 0;
+                let mut length = size_of::<libc::c_int>() as libc::socklen_t;
+                // SAFETY: the descriptor is open and the buffer is one `c_int`.
+                let got = unsafe {
+                    libc::getsockopt(
+                        stream.as_raw_fd(),
+                        level,
+                        name,
+                        std::ptr::from_mut(&mut value).cast(),
+                        &mut length,
+                    )
+                };
+                assert_eq!((got, value), (0, expected));
+            }
+        });
     }
 
     #[test]

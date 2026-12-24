@@ -16,7 +16,7 @@
 //! | `auth_status`, `authenticate`, `site_login`, `site_close`, `logout` | state, the Native Login link, close          |
 //! | `site_request_control`                   | control to the person, and the link of the native viewer        |
 //!
-//! Everything else a browser can do has no meaning for a desktop and answers `ROUTE_UNAVAILABLE`. Control moves to the
+//! Everything else a browser can do has no meaning for a desktop and answers `NOT_IMPLEMENTED`. Control moves to the
 //! person with `site_request_control`, which answers with the link of the native viewer; it comes back when the person
 //! hands it back there, or when the viewer was left (closed, expired, or the desktop ended).
 //!
@@ -42,6 +42,9 @@ const REVISION_TTL_MS: u64 = 10 * 60 * 1000;
 /// The wheel units one scrolled pixel is worth (one notch is 120 units, a notch is about a hundred pixels).
 const WHEEL_UNITS_PER_100_PIXELS: i64 = 120;
 const MAX_WHEEL_STEP: i64 = 255;
+/// The longest text one call enters, and what one input of it holds.
+const MAX_TYPED: usize = 10_000;
+const TYPED_AT_ONCE: usize = 512;
 /// The longest side of a desktop preview.
 const PREVIEW_EDGE: u16 = 1280;
 /// A region whose longest side is shorter than this is enlarged so that it reaches about it, at most four times.
@@ -53,7 +56,7 @@ fn region_zoom(longest: u64) -> Option<u8> {
     (times >= 2).then_some(times as u8)
 }
 
-/// The tools that may name a desktop, and what each does is above. The tools that answer `ROUTE_UNAVAILABLE` are listed
+/// The tools that may name a desktop, and what each does is above. The tools that answer `NOT_IMPLEMENTED` are listed
 /// so that a desktop named in them is not looked up as a browser site.
 pub(super) const ROUTED: [&str; 25] = [
     "browser_capture",
@@ -369,6 +372,79 @@ fn pointer(action: &str, x: u64, y: u64, button: Option<&str>) -> Option<Input> 
     Input::from_json(&input)
 }
 
+/// The points a held button is moved through. An application that starts a drag at a threshold, or follows what the
+/// pointer passes, sees nothing of one jump from the start to the end.
+fn drag_path(from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
+    let far = from.0.abs_diff(to.0).max(from.1.abs_diff(to.1));
+    let steps = far.div_ceil(48).clamp(1, 10);
+    let between = |a: u64, b: u64, step: u64| {
+        if b >= a {
+            a + (b - a) * step / steps
+        } else {
+            a - (a - b) * step / steps
+        }
+    };
+    (1..=steps)
+        .map(|step| (between(from.0, to.0, step), between(from.1, to.1, step)))
+        .collect()
+}
+
+/// A text as the inputs that enter it: what fits one input at a time, and a line break as the key a person presses.
+/// `None` for a text that is empty, longer than one call takes, or holds a control character that is no line break.
+fn typed(text: &str) -> Option<Vec<Input>> {
+    let text = text.replace("\r\n", "\n");
+    if text.is_empty() || text.chars().count() > MAX_TYPED {
+        return None;
+    }
+    let mut inputs = Vec::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            inputs.push(Input::from_json(
+                &json!({"type": "input_key", "action": "press", "key": "Enter", "modifiers": []}),
+            )?);
+        }
+        let characters: Vec<char> = line.chars().collect();
+        for part in characters.chunks(TYPED_AT_ONCE) {
+            let part: String = part.iter().collect();
+            inputs.push(Input::from_json(
+                &json!({"type": "input_text", "text": part}),
+            )?);
+        }
+    }
+    Some(inputs)
+}
+
+#[cfg(test)]
+#[test]
+fn a_drag_passes_the_way_and_a_text_is_entered_line_by_line() {
+    assert_eq!(drag_path((10, 20), (30, 40)), [(30, 40)]);
+    let way = drag_path((10, 400), (300, 20));
+    assert_eq!((way.len(), way.last()), (8, Some(&(300, 20))));
+    assert!(way
+        .windows(2)
+        .all(|step| step[0].0 < step[1].0 && step[0].1 > step[1].1));
+    let shape = |text: &str| -> Option<Vec<String>> {
+        Some(
+            typed(text)?
+                .iter()
+                .map(|input| match input {
+                    Input::Text(text) => format!("{}", text.chars().count()),
+                    _ => "Enter".to_owned(),
+                })
+                .collect(),
+        )
+    };
+    assert_eq!(shape("dir").unwrap(), ["3"]);
+    assert_eq!(
+        shape("one\r\ntwo\n\nfour").unwrap(),
+        ["3", "Enter", "3", "Enter", "Enter", "4"]
+    );
+    assert_eq!(shape(&"가".repeat(1100)).unwrap(), ["512", "512", "76"]);
+    for refused in ["", "a\u{1b}[2J", &"x".repeat(MAX_TYPED + 1)] {
+        assert!(typed(refused).is_none());
+    }
+}
+
 fn coordinate(value: Option<&Value>) -> Option<u64> {
     value?.as_u64()
 }
@@ -524,7 +600,8 @@ impl Desktop {
                 BindingReply::Status(json!({"status": result, "site_id": row.id}))
             }
             "site_request_control" => self.control_tool(member, &row, &rest).await,
-            _ => status("ROUTE_UNAVAILABLE"),
+            _ => BindingReply::Status(json!({"status": "NOT_IMPLEMENTED",
+                "data": {"effect": "none", "reason": "not_offered_for_a_desktop"}})),
         })
     }
 
@@ -904,6 +981,7 @@ impl Desktop {
     ) -> BindingReply {
         let mut held = false;
         let mut last_up = None;
+        let mut taken = 0;
         for input in inputs {
             if let Input::Pointer {
                 action,
@@ -937,8 +1015,14 @@ impl Desktop {
                         }
                     }
                 }
+                if taken > 0 {
+                    // Part of it is on the desktop already: the call is not one to repeat as it is.
+                    return BindingReply::Status(json!({"status": "OUTCOME_UNKNOWN",
+                        "data": {"effect": "dispatched", "reason": code, "inputs_delivered": taken}}));
+                }
                 return status(code);
             }
+            taken += 1;
         }
         BindingReply::Status(json!({
             "status": "OK", "site_id": row.id, "kind": "desktop", "outcome": "DELIVERED",
@@ -979,12 +1063,19 @@ impl Desktop {
             "click" => vec![pointer("click", x, y, Some("left"))],
             "dblclick" => vec![pointer("double_click", x, y, Some("left"))],
             "contextclick" => vec![pointer("click", x, y, Some("right"))],
-            "drag" => vec![
-                pointer("move", x, y, None),
-                pointer("down", x, y, Some("left")),
-                pointer("move", to_x, to_y, None),
-                pointer("up", to_x, to_y, Some("left")),
-            ],
+            "drag" => {
+                let mut inputs = vec![
+                    pointer("move", x, y, None),
+                    pointer("down", x, y, Some("left")),
+                ];
+                inputs.extend(
+                    drag_path((x, y), (to_x, to_y))
+                        .into_iter()
+                        .map(|(x, y)| pointer("move", x, y, None)),
+                );
+                inputs.push(pointer("up", to_x, to_y, Some("left")));
+                inputs
+            }
             _ => return status("INVALID_INPUT"),
         };
         let Some(inputs) = inputs.into_iter().collect::<Option<Vec<_>>>() else {
@@ -1020,9 +1111,9 @@ impl Desktop {
             return status("INVALID_INPUT");
         };
         let input = match kind {
-            "type" if !rest.contains_key("key") && !rest.contains_key("modifiers") => rest
-                .get("text")
-                .and_then(|text| Input::from_json(&json!({"type": "input_text", "text": text}))),
+            "type" if !rest.contains_key("key") && !rest.contains_key("modifiers") => {
+                rest.get("text").and_then(Value::as_str).and_then(typed)
+            }
             "press" if !rest.contains_key("text") => {
                 let mut modifiers: Vec<String> = match rest.get("modifiers") {
                     None => Vec::new(),
@@ -1042,11 +1133,12 @@ impl Desktop {
                 rest.get("key").and_then(Value::as_str).and_then(|key| {
                     Input::from_json(&json!({"type": "input_key", "action": "press",
                                              "key": key_code(key), "modifiers": modifiers}))
+                    .map(|input| vec![input])
                 })
             }
             _ => None,
         };
-        let Some(input) = input else {
+        let Some(inputs) = input else {
             return status("INVALID_INPUT");
         };
         let controller = match self.ai_turn(member, row) {
@@ -1059,7 +1151,7 @@ impl Desktop {
         if self.manager.surface(member, row).as_deref() != Some(surface) {
             return status("STALE_REFERENCE");
         }
-        self.send(member, row, controller, vec![input]).await
+        self.send(member, row, controller, inputs).await
     }
 
     async fn scroll_tool(

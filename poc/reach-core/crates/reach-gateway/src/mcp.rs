@@ -148,6 +148,9 @@ const TOOLS_CHANGED: Bytes = Bytes::from_static(
     b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
 );
 
+/// Calls of one JSON-RPC batch that run at the same time.
+const BATCH_AT_ONCE: usize = 8;
+
 impl Mcp {
     pub fn new(
         config: Config,
@@ -515,15 +518,20 @@ impl Mcp {
                 })
                 .collect::<Vec<_>>()
         };
-        let responses = futures_util::future::join_all(messages.into_iter().map(|message| {
-            let token =
-                rpc_id(&message["id"]).and_then(|id| tokens.iter().find(|entry| entry.0.id == id));
-            self.message(pending, capabilities.as_ref(), message, token)
-        }))
-        .await
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+        // One request is not a way around the limits of many: its calls run a few at a time.
+        let responses: Vec<Value> =
+            futures_util::StreamExt::collect::<Vec<_>>(futures_util::StreamExt::buffered(
+                futures_util::stream::iter(messages.into_iter().map(|message| {
+                    let token = rpc_id(&message["id"])
+                        .and_then(|id| tokens.iter().find(|entry| entry.0.id == id));
+                    self.message(pending, capabilities.as_ref(), message, token)
+                })),
+                BATCH_AT_ONCE,
+            ))
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
         if responses.is_empty() {
             return empty(202);
         }
@@ -564,11 +572,17 @@ impl Mcp {
         let value = match method {
             "ping" => json!({}),
             "tools/list" => {
-                let mut tools = listed.to_vec();
-                tools.retain(|t| {
-                    self.runtime
-                        .tool_enabled(&pending.session.owner, t["name"].as_str().unwrap_or(""))
-                });
+                let mut tools: Vec<Value> = listed
+                    .iter()
+                    .filter(|t| {
+                        self.runtime
+                            .tool_enabled(&pending.session.owner, t["name"].as_str().unwrap_or(""))
+                    })
+                    .cloned()
+                    .collect();
+                for tool in &mut tools {
+                    catalog::plain(&mut tool["inputSchema"]);
+                }
                 if self.config.resource_metadata.is_some() {
                     let schemes = json!([{"type":"oauth2","scopes":["mcp:tools"]}]);
                     for tool in &mut tools {

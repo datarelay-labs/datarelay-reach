@@ -103,3 +103,43 @@ one deployment default; the differential tests are named with each.
 - An ended saved sign-in keeps only the word that says why it ended (no cookie or storage), so a site is still told as
   expired, with its reason, after a read or an opening found it unusable.
 - A refused `execute_operation` names what is wrong with its arguments (`data.reason`, `data.accepted_parameters`).
+
+## Integration of #128 and #129 with the full-audit repairs — 2026-12-24
+
+The candidate joins work session isolation (#128) and resting browsers (#129) and repairs what the full source audit found. What a
+client or an operator sees differently:
+
+- **Tool list.** A client is shown plain object schemas: no `oneOf`, `allOf`, `not` or `if` at the top level (several clients and
+  model interfaces refuse those). A field only some calls take says which. Arguments are still judged by the whole frozen schema
+  and a refusal names the field. Tool names are unchanged. Merging the overlapping tools (`browser_snapshot`, `browser_preview`,
+  `authenticate`) would break clients that use them and saves little once the schemas are plain, so they stay.
+- **Statuses.** `SITE_UNAVAILABLE`, `ROUTE_UNAVAILABLE`, `BROWSER_UNAVAILABLE`, `CONTROL_UNAVAILABLE`, `NOT_IMPLEMENTED` and a few
+  more say which tool brings back what is missing. A call a desktop has no use for answers `NOT_IMPLEMENTED`.
+- **Actions.** An action refused before anything went to the page carries `effect: "none"`. `fill` takes 10,000 characters. `type`
+  on a desktop takes several lines and 10,000 characters, and a desktop drag passes the way between its two ends.
+- **Analysis.** One set of limits holds from `soc.analysis.admit` to the kept analysis; a refusal names the field
+  (`analysis.assessment.mitre_attack[1]:not_a_technique_id_like_T1059.001`). The answer says whether the Case comment would fit
+  (`case_comment.fits`), while the summary can still be shortened.
+- **Work sessions.** `work_list` lists the open ones; `include_closed` adds the rest.
+- **Portal.** "Sign out" ends this browser's sign-in only; "Sign out everywhere" is separate and asks. Removing, disconnecting and
+  disabling in the team page ask as well. An enrollment code can be tried ten times in fifteen minutes.
+- **Connections.** 40 for the service and 8 for a member when nothing is configured. A connection store that cannot be written
+  keeps everybody connected and is written again as soon as it can be.
+- **Restore.** A restored backup does not bring back connections, members, work sessions or sign-ins that ended after it was made.
+- **Write history.** Nothing is dropped from it: a request identifier that was used must never run again. The journal says
+  `native_history_filling` from half of its capacity on (100,000 writes or 64 MiB).
+
+Known and kept on purpose: the RDP client has no automatic reconnect (it would have to keep the Windows password) and signs in with
+NTLM only; the desktop is always asked for at 100 % scale so that a point in the picture is a point on the desktop; internal names
+(`/var/lib/isoc-mcp-core`, the server name in the handshake) stay until clients are moved together (`PRODUCT_IDENTITY.md`).
+
+### How a call stays short when several browsers work
+
+Measured causes of the slow calls with ten members, and what replaced them:
+
+1. Every call took the state store exclusively several times and wrote it. Reads share it now, activity lives in memory.
+2. A periodic sign-in save and a proxy accept loop woke every browser and one core all the time.
+3. An observation asked the page for every button on its own; the reference already finds the one element that was seen.
+4. Before one click the element's role and name were asked of the whole page three to five times. They are asked once; after that
+   the element is asked whether anything they are computed from has changed.
+5. A Native read sent its half-megabyte function with every call (107 ms against 16 ms). The function is put into a document once.

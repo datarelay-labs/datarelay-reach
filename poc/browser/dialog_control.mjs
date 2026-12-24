@@ -74,6 +74,8 @@ export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>f
   if(outcome!==undefined&&detached===running)detached=null;
   return outcome??null;
  }
+ // Whether the action a dialog interrupted is over. It goes on when the dialog is answered, and nothing else may act beside it.
+ const settled=()=>detached===null;
  const take=()=>unreported.splice(0);
  const status=()=>({pending:current(),recent:recent.map(view)});
 
@@ -109,7 +111,7 @@ export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>f
   void dialog.dismiss().catch(()=>{});
  }
  page.once("close",dispose);
- return Object.freeze({current,guard,quiesce,take,status,respond,dispose});
+ return Object.freeze({current,guard,quiesce,settled,take,status,respond,dispose});
 }
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;

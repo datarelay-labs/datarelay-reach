@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, OnceLock},
+    time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -192,6 +193,30 @@ impl CoreRuntime {
     }
 }
 
+/// Ends every work session one connection opened, with its browsers. `false` when one of them could not be ended yet.
+async fn end_works_of(
+    works: &WorkRegistry,
+    plane: Option<&Arc<dyn Plane>>,
+    member: &str,
+    connection: &str,
+) -> bool {
+    let Ok(open) = works.open_of(member) else {
+        return false;
+    };
+    let mut ended = true;
+    for record in open.iter().filter(|record| record.principal == connection) {
+        let id = record.id.to_string();
+        if works.close(member, connection, &id).is_err() {
+            ended = false;
+            continue;
+        }
+        if let Some(plane) = plane {
+            plane.close_work(member, &id).await;
+        }
+    }
+    ended
+}
+
 impl EnrollmentRuntime for CoreRuntime {
     fn approve<'a>(&'a self, request: Approval<'a>) -> BoxFuture<'a, bool> {
         Box::pin(async move {
@@ -263,14 +288,20 @@ impl EnrollmentRuntime for CoreRuntime {
                 .and_then(parse)
                 .map(|(member, _)| member);
             if let (Some(works), Some(member)) = (&self.works, member) {
-                let open = works.open_of(&member).unwrap_or_default();
-                for record in open.iter().filter(|record| record.principal == grant.id) {
-                    let id = record.id.to_string();
-                    if works.close(&member, &grant.id, &id).is_ok() {
-                        if let Some(plane) = &self.plane {
-                            plane.close_work(&member, &id).await;
+                let (works, plane, grant) = (works.clone(), self.plane.clone(), grant.id.clone());
+                if !end_works_of(&works, plane.as_ref(), &member, &grant).await {
+                    // The connection is refused already; what it opened must not live on because the store could not be
+                    // written just now.
+                    tokio::spawn(async move {
+                        let mut pause = Duration::from_secs(1);
+                        loop {
+                            tokio::time::sleep(pause).await;
+                            if end_works_of(&works, plane.as_ref(), &member, &grant).await {
+                                break;
+                            }
+                            pause = (pause * 2).min(Duration::from_secs(60));
                         }
-                    }
+                    });
                 }
             }
         })
@@ -1123,6 +1154,22 @@ mod tests {
         );
         let again = run(&runtime, &alice, "work_close", json!({"work_session": id})).await;
         assert_eq!(again["data"]["already_closed"], true);
+        // A closed one is only listed for whoever asks for those too.
+        for (asked, expected) in [
+            (json!({}), 0),
+            (json!({"include_closed": false}), 0),
+            (json!({"include_closed": true}), 1),
+        ] {
+            let listed = run(&runtime, &alice, "work_list", asked).await;
+            assert_eq!(
+                listed["data"]["work_sessions"].as_array().unwrap().len(),
+                expected
+            );
+        }
+        assert_eq!(
+            run(&runtime, &alice, "work_list", json!({"closed": true})).await["status"],
+            "INVALID_INPUT"
+        );
         let after = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
         assert_eq!(reason(&after), ("NOT_FOUND", "work_session_closed"));
         // What is not an identifier is refused before anything looks it up.

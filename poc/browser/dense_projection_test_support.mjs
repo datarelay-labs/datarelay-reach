@@ -21,7 +21,7 @@ export async function assertDenseParity(t,page,ui){
  let forceAX=false,rows;
  page.evaluateHandle=async function(fn,args){
    const array=await evaluateHandle.call(this,fn,args);
-   if(fn.name!=="denseViewportProjection")return array;
+   if(fn.name!=="denseViewportInPage")return array;
    rows=await array.evaluate(([rows])=>rows);
    if(!forceAX)return array;
    try{

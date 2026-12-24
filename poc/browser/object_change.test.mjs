@@ -38,6 +38,7 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
   // `lag` reads still answer from before a write, as a search index does.
   alert:{tenantid:tenant,event_status:"New",event_tags:[{tag:"keep"},{tag:"old"}],comments:[{comment:"an analyst's note"}],event_score:61},stale:null,lag:0,refused:false,
   kase:{_id:caseId,cust_id:tenant,name:"Case 1",tags:["old","keep"],score:10,size:2}};
+ w.types.custom_other={...w.types.custom_old,name:"custom_other"};
  const wire=(url,options)=>{
   const path=url.split("?")[0],scoped=url.endsWith("?cust_id="+tenant);
   if(url==="/api/asset_events"||path.startsWith("/api/getRecord/")){
@@ -207,6 +208,10 @@ test("refusals come before any request",async t=>{
  for(const [action,more] of [["enable",{}],["delete",{}],["run",{}],["edit",{set:{minimum_hits:9}}]])await refuse(ath(action,{id:sharedId,...more}),"FORBIDDEN");
  await refuse(ath("clone",{name:"Shared playbook"}),"CONFLICT");
  await refuse(ath("edit",{set:{query_id:"missing"}}),"NOT_OBSERVED");
+ // The type an ATH raises has to exist, for this tenant.
+ const raises=type=>ath("edit",{set:{alert:{type,fidelity:20,severity:30}}});
+ await refuse(raises("custom_missing"),"NOT_OBSERVED");
+ await refuse(raises("custom_other"),"FORBIDDEN",w=>{w.types.custom_other={...w.types.custom_other,cust_id:"another-tenant"};});
  await refuse(ath("enable",{id:"f".repeat(24)}),"NOT_OBSERVED");
  await refuse(query("delete"),"IN_USE");
  await refuse(query("edit",{set:{name:"Q query-2"}}),"CONFLICT");

@@ -1,5 +1,6 @@
 // Private lifecycle for a pinned Playwright page. The opener supplies transport,
 // the human input channel and deployment-specific authentication hooks.
+import {holdLargeFunctions} from "./held_functions.mjs";
 import {createHash,randomUUID} from "node:crypto";
 import {createBrowserFileTransfer} from "./file_transfer.mjs";
 import {createSessionArtifacts,originalDownloadLimit} from "./session_artifacts.mjs";
@@ -544,7 +545,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
           try{
             registeredReads??=createRegisteredReads({origin,account:registeredNativeAccount,
               phase:()=>phase,epoch:()=>clientEpoch,isPage:onApprovedSite});
-            await registeredReads.attach(candidate);
+            await registeredReads.attach(holdLargeFunctions(candidate));
           }catch{registeredReads?.clear();}
           if(phase!=="VERIFYING")return decline("phase_changed");
         }

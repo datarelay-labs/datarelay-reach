@@ -292,7 +292,7 @@ function detectionEvaluator(p,mode,scope={}){
  return {op:{id:mode==="inspect"||kind==="rename"?"detection.profile.rename":"detection.preference.update",path:"/api/dms/profile_settings",method:"PUT"},
   parameters,nativeDetectionConfig:{mode,...scope}};
 }
-const receiverTenant=v=>identifier(v)&&!["all","all-tenants","all_tenants","root"].includes(v.toLowerCase());
+const receiverTenant=v=>identifier(v)&&!["all","all-tenants","all_tenants","root","root_tenant"].includes(v.toLowerCase());
 const receiverAddress=v=>typeof v==="string"&&v.length<=253&&/^[A-Za-z0-9.:%_-]+$/.test(v);
 const receiverEndpoint=v=>plain(v)&&Reflect.ownKeys(v).length===3&&["http","https"].includes(v.transport)&&
  (Object.hasOwn(v,"data_analyzer")?routeName(v.data_analyzer)&&v.data_analyzer.trim()===v.data_analyzer&&receiverAddress(v.analyzer_address):

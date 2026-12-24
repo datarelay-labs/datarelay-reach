@@ -352,7 +352,8 @@ fn independent_work_sessions_share_nothing_but_the_saved_sign_in() {
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn a_work_session_is_refused_what_belongs_to_another_and_closing_one_leaves_the_others() {
-    run("boundaries", json!({}), &[]);
+    // Its last part is about the default work session, which only a deployment that names it has.
+    run("boundaries", json!({"work_binding": "default"}), &[]);
 }
 
 #[test]

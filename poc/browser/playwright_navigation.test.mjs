@@ -860,16 +860,18 @@ function resolutionFixture(){
      const control=refs.find(entry=>selector==="aria-ref="+entry.ref);
      if(!control)return {count:async()=>0};
      const element=handles.get(control)??handles.set(control,{
-       evaluate:async(fn,args)=>fn({
-         localName:control.tag,href:control.href,isConnected:true,
+       // A handle passed to its own page is the node itself.
+       evaluate:async(fn,args)=>typeof args?.evaluate==="function"?args===handles.get(control):fn({
+         localName:control.tag,href:control.href,isConnected:true,textContent:control.name,
          matches:()=>control.credential===true,closest:()=>null,getAttribute:()=>null,
          hasAttribute:()=>false,getRootNode:()=>({})
        },args),
-       ownerFrame:async()=>this,boundingBox:async()=>box,isEnabled:async()=>true,
+       ownerFrame:async()=>this,boundingBox:async()=>box,isEnabled:async()=>true,isVisible:async()=>true,
        waitForElementState:async()=>{},dispose:async()=>{}
      }).get(control);
      return {
        count:async()=>control.matches??1,isVisible:async()=>true,elementHandle:async()=>element,
+       elementHandles:async()=>Array(control.matches??1).fill(element),
        evaluate:async(fn,arg)=>typeof arg?.selector==="string"?element.evaluate(fn,arg):fn(element,arg),
        locator:()=>({count:async()=>1,getByRole:(role,{name,exact})=>({role,name,exact})}),
        and:({role,name,exact})=>({count:async()=>Number(exact&&role===control.role&&name===control.name)})
@@ -933,6 +935,21 @@ test("fast resolve rejects a changed role, name, href, tag, credential, or non-u
    assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).status,"OK");
    assert.equal(snapshots(),1);
  }
+});
+
+test("a resolved element is asked for its own facts again, and for the page's only when one of them changed",async()=>{
+ const {page,controls,main}=resolutionFixture(),locate=main.locator.bind(main);
+ let roleQueries=0;
+ page.locator=selector=>{
+   const locator=locate(selector);
+   return locator.and?{...locator,and:query=>{roleQueries++;return locator.and(query);}}:locator;
+ };
+ const ui=adaptiveUi(page,{resolveMode:"fast"});
+ const {data:{revision,items}}=await ui.observe({view:"interactive"});
+ assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).status,"OK");
+ assert.equal(roleQueries,1,"one role query serves all the checks of one call");
+ controls[0].name="Other";
+ assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).data.reason,"element_changed");
 });
 
 test("registered login detection uses only main navigation status or top credential dominance",async()=>{

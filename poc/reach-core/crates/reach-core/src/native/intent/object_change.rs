@@ -156,7 +156,7 @@ pub(crate) fn valid_input(p: &Value) -> bool {
     if !p["selected_tenant_id"]
         .as_str()
         .is_some_and(super::super::valid_selected_tenant)
-        || !serde_json::to_vec(p).is_ok_and(|b| b.len() <= 2048)
+        || !serde_json::to_vec(p).is_ok_and(|b| b.len() <= 16384)
     {
         return false;
     }

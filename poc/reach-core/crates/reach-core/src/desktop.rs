@@ -1143,6 +1143,20 @@ impl Manager {
         self.inner.lock().unwrap()
     }
 
+    /// Whether the member has this same desktop open in another work session. Windows gives one account one desktop session
+    /// unless it is told otherwise, so a second sign-in with it ends the first.
+    pub(crate) fn open_elsewhere(&self, member: &str, row: &Arc<Row>) -> bool {
+        let (own, end) = (row.key(), format!(":{}", row.id));
+        let others: Vec<Arc<Entry>> = self
+            .lock()
+            .sessions
+            .iter()
+            .filter(|((owner, key), _)| owner == member && *key != own && key.ends_with(&end))
+            .map(|(_, entry)| entry.clone())
+            .collect();
+        others.iter().any(|entry| entry.session().state == "active")
+    }
+
     pub(crate) fn state(
         &self,
         member: &str,
@@ -2214,7 +2228,12 @@ impl Desktop {
                     {
                         *self.issued_digest.lock().unwrap() = Some(Sha256::digest(&url).into());
                     }
-                    json!({"status": "AUTH_REQUIRED", "login_url": url, "expires_in_s": expires_in_s})
+                    let mut answer = json!({"status": "AUTH_REQUIRED", "login_url": url, "expires_in_s": expires_in_s});
+                    if self.manager.open_elsewhere(member, &row) {
+                        answer["data"] = json!({"open_in_another_work_session": true,
+                            "note": "This desktop is open in another work session. Unless Windows allows several sessions per account, signing in with the same account ends that one: use another account, or close it there first."});
+                    }
+                    answer
                 }
                 Issue::Status(result) => match result.retry_in_s {
                     Some(seconds) => json!({"status": result.status, "retry_in_s": seconds}),

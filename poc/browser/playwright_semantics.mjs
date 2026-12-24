@@ -650,6 +650,21 @@ function fastElementIdentity(element,{selector,generic,link=false}){
    }:{})};
 }
 
+// Everything an accessible name and role are computed from, for the element itself: while none of it changed, neither did they. It is
+// one small read of the element, so a check that repeats just before the input can ask it instead of the role query of the page.
+const nameSources=withHelpers(function readNameSources(element,identity){
+ const own=fastElementIdentity(element,identity);
+ if(!own)return null;
+ const root=element.getRootNode(),text=node=>node?(node.innerText??node.textContent??"").slice(0,4000):null;
+ const named=["aria-labelledby","aria-describedby"].flatMap(name=>(element.getAttribute(name)??"").split(/\s+/u).filter(Boolean))
+   .slice(0,16).map(id=>text(root.getElementById?.(id)));
+ return JSON.stringify([own,["role","aria-label","title","alt","placeholder","type","aria-roledescription"].map(name=>element.getAttribute(name)),
+   /^(?:button|submit|reset)$/u.test(element.type??"")&&element.localName==="input"?element.value:null,
+   ["input","select","textarea"].includes(element.localName)?null:text(element),
+   [...element.labels??[]].slice(0,16).map(text),[...element.querySelectorAll?.("img[alt],svg title,[aria-label]")??[]].slice(0,32)
+     .map(node=>node.getAttribute("alt")??node.getAttribute("aria-label")??node.textContent.slice(0,200)),named]);
+},fastElementIdentity);
+
 const sameMutation=(left,right)=>left&&right&&left.origin===right.origin&&left.count===right.count;
 // What changed between two samples of the document's mutation counters: counts by kind and by attribute class (fixed
 // vocabulary, no page text), so a continuation refused for a changed page can be diagnosed from evidence.
@@ -1083,7 +1098,8 @@ export function createSemanticObserver(page,fileTransfer=false,
        const identity=await bounded(handle.evaluate(fastElementIdentity,{selector:credentialFields,generic:false,link:role==="link"}))
          .catch(()=>null);
        if(!identity)continue;
-       const box=geometry(await handle.boundingBox({timeout:caps.timeout}).catch(()=>null));
+       const readSources=()=>bounded(handle.evaluate(nameSources,{selector:credentialFields,generic:false,link:role==="link"})).catch(()=>null);
+       const [box,before]=await Promise.all([handle.boundingBox({timeout:caps.timeout}).then(geometry,()=>null),readSources()]);
        // The credential rectangles are in the frame's own viewport, so the control is compared in that same space.
        const own=boxes.length?await bounded(handle.evaluate(ownRect)).catch(()=>null):null;
        if(!box||boxes.length&&(!own||boxes.some(credential=>sameBox(own,credential))))continue;
@@ -1105,13 +1121,16 @@ export function createSemanticObserver(page,fileTransfer=false,
        total++;
        if(items.length>=candidateLimit)continue;
        const shownName=!formFields.has(role)||field?.name?clean(rawName):"";
-       const enabled=await bounded(handle.isEnabled()).catch(()=>true);
+       const [enabled,after]=await Promise.all([bounded(handle.isEnabled()).catch(()=>true),readSources()]);
        const ref=randomUUID();
        items.push({role,depth:0,...frameField(entry.path),...(shownName?{name:shownName}:{}),box,
          ...fieldValue(field),...cutName(rawName),...(fallback?{label_hint:fallback}:{}),...(enabled?{}:{disabled:true}),ref});
        refs.set(ref,{ref:"t"+index,frame:entry.frame,path:entry.path,version:entry.version,role,nameDigest:digest(name),
          link:role==="link"?linkDigest(identity.href):null,clickable:false,name:shownName,identity:{tag:identity.tag},
-         pinned:handle,locator:one,expectedName:rawName,fallback,documentId:identity.documentId});
+         pinned:handle,locator:one,expectedName:rawName,fallback,documentId:identity.documentId,
+         // The role and the name were just read of this very element: a call that acts on it at once need not ask the page for
+         // them again, only whether what they are computed from is still the same.
+         ...(before!==null&&before===after?{sources:before}:{})});
        retained=true;
      }finally{if(handle&&!retained)void handle.dispose().catch(()=>{});}
    }
@@ -1702,15 +1721,31 @@ export function createSemanticObserver(page,fileTransfer=false,
    const locator=selected.locator??refLocator(selected.ref,selected.frame);
    if(!selected.identity||selected.expectedName===undefined)return null;
    // Not exactly one visible match: the observed element is no longer there (replaced, removed or hidden).
-   if(await locator.count()!==1||!await locator.isVisible())return {gone:true};
-   const element=await locator.elementHandle({timeout:caps.timeout}).catch(()=>null);
-   if(!element)return null;
+   const found=selected.pinned&&selected.sources?[selected.pinned]:await locator.elementHandles().catch(()=>null);
+   if(!found)return null;
+   const letGo=handle=>handle===selected.pinned?undefined:handle.dispose().catch(()=>{});
+   const element=found[0];
+   if(found.length!==1||!await element.isVisible()){
+     await Promise.all(found.map(letGo));
+     return {gone:true};
+   }
    const frame=await element.ownerFrame().catch(()=>null);
+   const sourcesOf=()=>element.evaluate(nameSources,{selector:credentialFields,generic:selected.clickable,link:selected.role==="link"});
+   // The whole check runs once, for the element this call found. A repeat of it (before the input, and after what may have moved the
+   // page) asks whether this same element is still shown and still has all that its role and name were computed from.
+   let proven=element===selected.pinned&&!(selected.role==="link"&&selected.link===null)?selected.sources:undefined;
    const sameElement=async()=>{
-     if(!valid()||await locator.count()!==1||!await locator.isVisible())return false;
-     const matches=await locator.evaluate((node,{pinned,target})=>node===target&&(!pinned||node===pinned),
-       {pinned:selected.pinned??selected.downloadPin,target:element},{timeout:caps.timeout});
-     if(!matches)return false;
+     if(!valid())return false;
+     const [shown,sources]=await Promise.all([element.isVisible(),sourcesOf()]);
+     if(!shown||sources===null)return false;
+     if(proven===sources)return true;
+     if(!await provenElement())return false;
+     proven=sources;
+     return true;
+   };
+   const provenElement=async()=>{
+     const pinned=selected.pinned??selected.downloadPin;
+     if(pinned&&!await element.evaluate((node,pin)=>node===pin,pinned))return false;
      const identity=await element.evaluate(fastElementIdentity,{
        selector:credentialFields,generic:selected.clickable,link:selected.role==="link"
      });
@@ -1733,13 +1768,14 @@ export function createSemanticObserver(page,fileTransfer=false,
    const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
      await sameElement().catch(()=>false)&&valid();
    try{
+     // `verified` was read just now, so the first look asks only about the element.
      if(frame===selected.frame&&verified.entries.some(entry=>entry.frame===frame)&&
-        await stillCurrent())return {element,frame,locator,stillCurrent};
+        await sameElement().catch(()=>false)&&valid())return {element,frame,locator,stillCurrent,letGo};
    }catch(error){
-     await element.dispose();
+     await letGo(element);
      throw error;
    }
-   await element.dispose();
+   await letGo(element);
    return null;
  }
 
@@ -1815,10 +1851,10 @@ export function createSemanticObserver(page,fileTransfer=false,
      const target=await resolveFast(selected,isolation,valid);
      if(target?.gone)return gone();
      if(!target)return staleNow();
-     const {element,stillCurrent}=target;
+     const {element,stillCurrent,letGo}=target;
      try{
-       const box=geometry(await element.boundingBox({timeout:caps.timeout}));
-       if(!box||!await stillCurrent()||await checkReuse()===false)return staleNow();
+       const [box,current]=await Promise.all([element.boundingBox({timeout:caps.timeout}).then(geometry),stillCurrent()]);
+       if(!box||!current||await checkReuse()===false)return staleNow();
        const {role,name,clickable,path}=selected;
        const data={...before,ref,role,...frameField(path),...(clickable?{clickable:true}:{}),
          ...(!formFields.has(role)&&name?{name}:{}),box,enabled:await element.isEnabled(),
@@ -1831,7 +1867,7 @@ export function createSemanticObserver(page,fileTransfer=false,
          addControlDetails(data,detail,selected);
        }
        return {status:"OK",data};
-     }finally{await element.dispose();}
+     }finally{await letGo(element);}
    };
    if(await selectMode(current,selected)==="fast")return byElement();
    // A locator-level AI snapshot replaces Playwright's current reference

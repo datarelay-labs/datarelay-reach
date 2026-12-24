@@ -353,6 +353,21 @@ fn visit_history(
     Ok(true)
 }
 
+/// How full the history of writes is, in percent of the nearest of its limits. Nothing is ever dropped from it (a request that was
+/// used once must never run again), so whoever runs the deployment has to know long before it is full and writes stop.
+pub fn history_percent(txn: &Txn) -> io::Result<u64> {
+    let mut bytes = 0;
+    for key in txn.keys(NS)? {
+        bytes += txn.get(NS, &key)?.map_or(0, <[u8]>::len);
+    }
+    let mut records = 0;
+    visit_history(txn, |data, _, _| {
+        records += data["records"].as_array().map_or(0, Vec::len);
+        Ok(())
+    })?;
+    Ok((bytes * 100 / MAX_HISTORY_BYTES).max(records * 100 / MAX_HISTORY_RECORDS) as u64)
+}
+
 fn workflow_child(row: &Value, request: Uuid) -> Option<&'static str> {
     let id = request.to_string();
     if row["create"] == id {

@@ -398,6 +398,12 @@ fn assemble_with(
     if let Ok(count @ 1..) = works.close_unowned(&owners) {
         observe::event("unowned_work_sessions_closed", &[("count", &count)]);
     }
+    if let Ok(percent @ 50..) = store
+        .begin_read()
+        .and_then(|txn| reach_state::native_intent::history_percent(&txn))
+    {
+        observe::event("native_history_filling", &[("percent", &percent)]);
+    }
     let workers = Workers::new(
         Settings {
             // The proxy of every worker asks the same address policy a worker's parked decisions ask.

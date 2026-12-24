@@ -36,7 +36,8 @@ struct State {
     closed: bool,
     pending: HashMap<Hash, Timed<(Fields, Identity)>>,
     returns: HashMap<Hash, Timed<(Fields, Hash)>>,
-    flights: HashMap<String, Flight>,
+    /// Per person and browser: approving a second connection from another device leaves the first one alone.
+    flights: HashMap<(String, Hash), Flight>,
 }
 
 struct Timed<T> {
@@ -45,7 +46,6 @@ struct Timed<T> {
 }
 type Identity = (String, String);
 struct Flight {
-    browser: Hash,
     fingerprint: String,
     id: Uuid,
     expires: u64,
@@ -366,19 +366,19 @@ async fn finish(
     let (member, fingerprint) = bound;
     let id = Uuid::new_v4();
     let cancel = CancellationToken::new();
+    let place = (member, digest(&key));
     {
         let mut state = browser.state.lock().unwrap();
         if state.closed {
             return reject(StatusCode::SERVICE_UNAVAILABLE);
         }
         state.sweep((provider.config.clock)());
-        if !state.flights.contains_key(&member) && state.flights.len() >= 64 {
+        if !state.flights.contains_key(&place) && state.flights.len() >= 64 {
             return reject(StatusCode::TOO_MANY_REQUESTS);
         }
         state.flights.insert(
-            member.clone(),
+            place.clone(),
             Flight {
-                browser: digest(&key),
                 fingerprint,
                 id,
                 expires: (provider.config.clock)().saturating_add(FLIGHT_TTL),
@@ -400,7 +400,7 @@ async fn finish(
         let mut state = browser.state.lock().unwrap();
         if let Some(flight) = state
             .flights
-            .get_mut(&member)
+            .get_mut(&place)
             .filter(|flight| flight.id == id)
         {
             flight.location = reply
@@ -439,12 +439,17 @@ fn continue_flight(
     }) else {
         return reject(StatusCode::FORBIDDEN);
     };
-    let key = browser_key(headers).map(digest);
+    let Some(key) = browser_key(headers).map(digest) else {
+        return reject(StatusCode::FORBIDDEN);
+    };
+    let place = (member, key);
     let mut state = browser.state.lock().unwrap();
     state.sweep((provider.config.clock)());
-    let Some(flight) = state.flights.get(&member).filter(|flight| {
-        Some(&flight.browser) == key.as_ref() && flight.fingerprint == fingerprint
-    }) else {
+    let Some(flight) = state
+        .flights
+        .get(&place)
+        .filter(|flight| flight.fingerprint == fingerprint)
+    else {
         return reject(StatusCode::FORBIDDEN);
     };
     if let Some(location) = flight
@@ -453,15 +458,15 @@ fn continue_flight(
         .and_then(|value| value.to_str().ok())
     {
         let response = redirect(StatusCode::FOUND, location, None);
-        state.flights.remove(&member);
+        state.flights.remove(&place);
         return response;
     }
     if flight.ended {
-        state.flights.remove(&member);
+        state.flights.remove(&place);
         return reject(StatusCode::CONFLICT);
     }
     if let Some(url) = (!returned)
-        .then(|| browser.console.login_link(&member))
+        .then(|| browser.console.login_link(&place.0))
         .flatten()
     {
         return redirect(StatusCode::FOUND, &url, None);

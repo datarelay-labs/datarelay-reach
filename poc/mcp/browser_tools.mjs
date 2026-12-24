@@ -7,7 +7,7 @@ const model=(properties={},required=Object.keys(properties))=>({type:"object",pr
 const choice=(...values)=>({type:"string",enum:values});
 const text={type:"string",maxLength:256};
 export const refText={...text,pattern:"^[^\\x00-\\x1f\\x7f-\\x9f]*$"};
-const fillText={...text,pattern:"^[^\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]*$",
+const fillText={...text,maxLength:refFillMaxLength,pattern:"^[^\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]*$",
  description:"Fill text. Line feeds (\\n) and tabs (\\t) are allowed. Other control characters are rejected."};
 export const opaque={type:"string",maxLength:36,pattern:"^[a-f0-9-]{36}$"};
 const fileId={type:"string",maxLength:36,pattern:"^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$"};

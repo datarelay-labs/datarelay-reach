@@ -135,25 +135,46 @@ impl DesktopViewer {
     pub async fn issue(&self, member: &str, target: Target) -> Result<Issued, &'static str> {
         let fingerprint = self.auth.desktop_access(member).ok_or("CANCELLED")?;
         let token = random().ok_or("VIEWER_UNAVAILABLE")?;
-        let controller = self.backend.take(member, &target).await?;
-        let mut sessions = self.sessions();
-        // The member may have been revoked while control was moving; the desktop goes back to the AI then.
-        if self.auth.desktop_access(member).as_ref() != Some(&fingerprint) {
-            drop(sessions);
-            let _ = self.backend.give_back(member, &target).await;
-            return Err("CANCELLED");
-        }
-        sessions.retain(|_, held| held.member != member || held.target.id != target.id);
-        sessions.insert(
-            digest(&token),
+        // The link is on the books before control moves: a desktop the person holds without any viewer is one they left, and an AI
+        // call that found it so in between would take it back from under the link that is about to be handed out.
+        let key = digest(&token);
+        self.sessions().insert(
+            key,
             Session {
                 member: member.into(),
-                member_fingerprint: fingerprint,
-                target,
+                member_fingerprint: fingerprint.clone(),
+                target: target.clone(),
                 expires: self.auth.clock_ms().saturating_add(IDLE_MS),
                 proof: None,
             },
         );
+        let taken = self.backend.take(member, &target).await;
+        let controller = {
+            let mut sessions = self.sessions();
+            match taken {
+                // The member may have been revoked while control was moving; the desktop goes back to the AI then.
+                Ok(controller)
+                    if self.auth.desktop_access(member).as_ref() == Some(&fingerprint) =>
+                {
+                    sessions.retain(|own, held| {
+                        *own == key || held.member != member || held.target.id != target.id
+                    });
+                    Ok(controller)
+                }
+                taken => {
+                    sessions.remove(&key);
+                    Err(taken.err())
+                }
+            }
+        };
+        let controller = match controller {
+            Ok(controller) => controller,
+            Err(Some(code)) => return Err(code),
+            Err(None) => {
+                let _ = self.backend.give_back(member, &target).await;
+                return Err("CANCELLED");
+            }
+        };
         Ok(Issued {
             url: format!("{}{PREFIX}/{token}", self.auth.origin()),
             expires_in_s: IDLE_MS / 1000,

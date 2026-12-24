@@ -566,7 +566,7 @@ pub(super) struct Guesses(Vec<(u64, (String, String))>);
 impl MemberAuth {
     /// Redeems an enrollment code. Anybody can call it: a code for an invitation that does not exist is turned away without
     /// a look at the store, and for one that does only so many are tried.
-    pub(crate) fn redeem(&self, team: &str, member: &str, code: &str) -> Result<Change, Refusal> {
+    pub fn redeem(&self, team: &str, member: &str, code: &str) -> Result<Change, Refusal> {
         let now = self.clock_ms();
         let known = {
             let s = self.state.lock().unwrap();

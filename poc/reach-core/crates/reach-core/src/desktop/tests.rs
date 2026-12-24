@@ -2690,14 +2690,18 @@ async fn the_ai_observes_a_desktop_and_points_at_it_under_the_controllers_epoch(
         .map(|args| (args["action"].clone(), json!([args["x"], args["y"]])))
         .collect();
     assert_eq!(
-        drag,
+        drag[..2],
         [
             (json!("move"), json!([10, 20])),
             (json!("down"), json!([10, 20])),
-            (json!("move"), json!([300, 400])),
-            (json!("up"), json!([300, 400])),
         ]
     );
+    // The button is held along the way, not only at its two ends.
+    let way = &drag[2..drag.len() - 1];
+    assert_eq!(way.len(), 8);
+    assert!(way.iter().all(|(action, _)| action == "move"));
+    assert_eq!(way.last().unwrap().1, json!([300, 400]));
+    assert_eq!(*drag.last().unwrap(), (json!("up"), json!([300, 400])));
     assert_eq!(h.state("rick", "Jump").0, "active");
     let _ = row;
 }
@@ -3871,7 +3875,7 @@ async fn the_tools_a_desktop_has_no_use_for_say_so_and_taking_control_hands_the_
     ] {
         assert_eq!(
             drive(&h, name, json!({"site_id": "Jump"})).await,
-            json!({"status": "ROUTE_UNAVAILABLE"}),
+            json!({"status": "NOT_IMPLEMENTED", "data": {"effect": "none", "reason": "not_offered_for_a_desktop"}}),
             "{name}"
         );
     }

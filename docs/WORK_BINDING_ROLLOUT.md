@@ -13,8 +13,8 @@ show from the server's side whether real clients (ChatGPT, Claude) use it. It do
 
 `work_binding` is the rule. `work_audit: "calls"` is for the verification run only (section 2b); remove it afterwards, as it
 writes a journal line for every work-scoped call. `max_grants` is the service-wide ceiling on OAuth grants (AI client
-connections) and is unrelated to work sessions: with the default of 4 a Core cannot enroll the fifth connection. Set it
-before a verification with more than four connections; see `REACH_OPERATIONS.md`, section 5.
+connections) and is unrelated to work sessions. It is 40 when absent, and one member holds at most
+`max_grants_per_member` (8 when absent) of them; see `REACH_OPERATIONS.md`, section 5.
 
 From this candidate on `"required"` is the value when the key is absent; a deployment that still needs the shared default work
 session has to name `"default"`. `"default"` serves a call that names no work session from the connection's own default

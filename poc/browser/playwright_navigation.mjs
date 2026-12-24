@@ -1,6 +1,6 @@
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
-import {callEnded,ensureCallLives,whileCallLives} from "./call_signal.mjs";
+import {callEnded,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
 import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
@@ -374,6 +374,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const waiting=dialogs.current();
         if(waiting)return {status:"DIALOG_PENDING",data:{dialog:waiting}};
         await dialogs.quiesce();
+        if(!readOnly&&dialogs.settled?.()===false)return browserBusy();
       }
       if(publicContext){
         const current=publicWebUrl(page.url());
@@ -745,7 +746,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return facts;
     }finally{await disposeHandles(before);}
   }
-  async function actPoint(input,reservation=null){
+  async function performPoint(input,reservation=null){
     if(!validPoint(input))return invalid();
     const {x,y,kind,to}=input;
     return run(()=>semantics.resolvePoint(input,scope,async({hits,inspect,stalePoint})=>{
@@ -1246,7 +1247,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
     },shown,reservation);
   }
-  async function actRef(input,reservation=null,binding=null){
+  // An action that was refused before anything went to the page says so: the caller may correct it and try again without first
+  // finding out whether the first try did something.
+  async function saysNothingSent(perform){
+    const before=callSends(),result=await perform();
+    if(before===undefined||result.status==="OK"||callSends()!==before||result.data?.effect!==undefined||
+       ![undefined,false].includes(result.data?.outcome_facts?.dispatched)||result.status==="AUTH_REQUIRED")return result;
+    return {...result,data:{...result.data,effect:"none"}};
+  }
+  const actRef=(...args)=>saysNothingSent(()=>performRef(...args));
+  const actPoint=(...args)=>saysNothingSent(()=>performPoint(...args));
+  async function performRef(input,reservation=null,binding=null){
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(async()=>{
@@ -1289,6 +1300,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return checkReference();
         };
         if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+        noteSend();
         return settleExpected(input.expect,reservation,()=>downloadBrowserOriginal(checked,frame,checkSource,data.surface,actionTimeout(),
           registeredSite||publicContext?nativeSignIn:async()=>null));
       }
@@ -1302,6 +1314,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(input.kind==="upload"){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
+        noteSend();
         return leased(()=>settleExpected(input.expect,reservation,()=>
           transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null)),data,reservation);
       }

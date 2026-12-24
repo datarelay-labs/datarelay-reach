@@ -445,7 +445,8 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    const planned=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.plan",parameters:next});
    assert.equal(planned.status,"NATIVE_PLAN");
    const effect={operation:"ath.definition.schedule",parameters:next,plan:planned.data};
-   assert.equal((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...planned.data,body_json:"{}"}})).status,"CONFLICT");
+   assert.deepEqual(await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...planned.data,body_json:"{}"}}),
+     {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"CONFLICT"}});
    const evaluate=human.page.evaluate.bind(human.page);
    human.page.evaluate=async(fn,input)=>{
      if(fn!==browserRead||!input?.nativeEffect)return evaluate(fn,input);

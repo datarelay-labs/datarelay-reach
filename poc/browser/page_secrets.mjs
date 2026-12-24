@@ -66,5 +66,6 @@ export function withoutSecrets(address){
 /** A page function that carries the helpers it calls: Playwright sends a function to the page as its text alone. */
 export function withHelpers(fn,...helpers){
  // The text is this module's own source, never a caller's.
- return (0,eval)("(function(...args){\n"+helpers.map(String).join("\n")+"\nreturn ("+fn+").apply(this,args);\n})");
+ const whole=(0,eval)("(function(...args){\n"+helpers.map(String).join("\n")+"\nreturn ("+fn+").apply(this,args);\n})");
+ return Object.defineProperty(whole,"name",{value:fn.name});
 }

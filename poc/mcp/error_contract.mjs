@@ -22,6 +22,12 @@ const dispatchedDeadline = contract("deadline", "after_observe", observe);
 const upstream = contract("upstream", "after_wait", "Wait for the upstream service to recover before trying again.");
 const unavailable = contract("unavailable", "after_observe", "Check current availability before deciding whether to try again.");
 const pageUnresponsive = contract("unavailable", "after_wait", "The page is not answering. Wait briefly and observe again; if it still does not answer, ask the person to close the site and open it again.");
+// What is not there for this call, and the call that brings it back.
+const notOpen = contract("unavailable", "after_fix", "No site or page of that name is open in this work session. Call site_list for the registered sites and their state, open one with site_login (a desktop with desktop_login), then observe the page it returns.");
+const noRoute = contract("unavailable", "after_fix", "This work session has no open site, page or desktop that could serve this call, or this connection does not offer it. Nothing was done. Check with work_list and site_list, open what is missing with site_login or desktop_login, and do not repeat the call unchanged.");
+const unsupported = contract("unavailable", "never", "This is not offered for that kind of target. Nothing was done. Use another of the listed tools.");
+const reopen = contract("unavailable", "after_observe", "The browser of this site ended or could not start. Check with auth_status, open it again with site_login, and look at the page before repeating anything that may have been carried out.");
+const wait = contract("unavailable", "after_wait", "It is not ready yet. Wait briefly, then try the same call again.");
 const missing = contract("not_found", "after_fix", "Check the available items and correct the requested target.");
 const notObserved = contract("not_found", "after_observe", "Observe again before deciding what to do next.");
 const conflict = contract("conflict", "after_observe", "Check the current state before deciding what to do next.");
@@ -45,9 +51,9 @@ export const STATUS_CONTRACTS = Object.freeze({
   BAD_FRAME: invalid,
   BAD_SECRET: contract("auth_required", "after_user", "Ask the person to re-enter their credentials."),
   BROWSER_BUSY: busy,
-  BROWSER_UNAVAILABLE: unavailable,
+  BROWSER_UNAVAILABLE: reopen,
   BUSY: busy,
-  CANCELLED: unavailable,
+  CANCELLED: contract("unavailable", "after_observe", "The call was cancelled. Look at the page before repeating it."),
   CAPTURE_LIMIT: limit,
   CERTIFICATE_MISMATCH: denied,
   CLEANUP_FAILED: unverified,
@@ -56,14 +62,14 @@ export const STATUS_CONTRACTS = Object.freeze({
   CONNECT_TIMEOUT: deadline,
   CONTROL_NOT_OBSERVED: notObserved,
   CONTROL_NOT_READY: control,
-  CONTROL_UNAVAILABLE: unavailable,
+  CONTROL_UNAVAILABLE: contract("unavailable", "after_user", "The person holds or is taking the control. Ask them to return it, or ask for it with site_request_control."),
   DEADLINE_REACHED: deadline,
   ELEMENT_NOT_ACTIONABLE: contract("conflict", "after_observe", "The control cannot take this action now (disabled, read-only, covered or still moving). Observe the page again; the browser control is still yours, so do not ask the person to return it."),
   DIALOG_NOT_PENDING: notObserved,
   DIALOG_PENDING: contract("busy", "after_observe", "Inspect the pending dialog before taking another action."),
   DIALOG_UNAVAILABLE: unavailable,
   DIALOG_UNKNOWN: unverified,
-  DISCONNECTED_BY_SERVER: unavailable,
+  DISCONNECTED_BY_SERVER: contract("unavailable", "after_user", "The other side ended the desktop session. Open it again with desktop_login; the person signs in there."),
   DOWNLOAD_CANCELED: unavailable,
   DOWNLOAD_FAILED: upstream,
   EFFECT_BLOCKED: denied,
@@ -89,10 +95,10 @@ export const STATUS_CONTRACTS = Object.freeze({
   NATIVE_EFFECT_QUIESCED: contract("effect_unverified", "never", "Do not repeat the native write. Its private executor must reconcile the original intent using readback."),
   NOT_AUTHENTICATING: signIn,
   NOT_FOUND: missing,
-  NOT_IMPLEMENTED: unavailable,
+  NOT_IMPLEMENTED: unsupported,
   NOT_JSON: upstream,
   NOT_OBSERVED: notObserved,
-  NOT_READY: unavailable,
+  NOT_READY: wait,
   NOT_RUN: unavailable,
   NO_LINK: missing,
   NO_RAW_LINK: missing,
@@ -116,7 +122,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   RETRY_LATER: busy,
   REVISION_CHANGED: stale,
   ROLE_MISMATCH: denied,
-  ROUTE_UNAVAILABLE: unavailable,
+  ROUTE_UNAVAILABLE: noRoute,
   SESSION_BUSY: busy,
   SESSION_GONE: signIn,
   SESSION_LIMIT: limit,
@@ -124,7 +130,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   SITE_BUSY: busy,
   SITE_REQUIRED: contract("auth_required", "after_user", "Ask the person to select or register a site."),
   SITE_SERVER_INIT_FAILED: unavailable,
-  SITE_UNAVAILABLE: unavailable,
+  SITE_UNAVAILABLE: notOpen,
   STALE_REFERENCE: stale,
   STILL_LOADING: loading,
   SURFACE_NOT_OBSERVED: notObserved,
@@ -134,7 +140,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   TARGET_UNAVAILABLE: unavailable,
   TARGET_UNCONFIRMED: notObserved,
   TENANT_UNCONFIRMED: denied,
-  TRANSPORT_CLOSING: unavailable,
+  TRANSPORT_CLOSING: wait,
   DEFINITION_UNSUPPORTED: contract("definition_unsupported", "never", "This object uses a part of the product that this operation does not change. Nothing was sent. Change it on the product's own page."),
   IN_USE: contract("in_use", "after_fix", "Something still uses this object, so it was not deleted. Remove that use first, then plan again."),
   UPSTREAM_REFUSED: contract("upstream_refused", "after_fix", "The product refused this request and the object is unchanged. Read product_message, then plan a corrected change."),

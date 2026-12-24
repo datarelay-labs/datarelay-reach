@@ -26,7 +26,7 @@ New tools (served wherever browser, page, artifact or site tools are served):
 |---|---|---|
 | `work_open` | optional `label` (1–64 characters) | `{work_session, label, state:"open", generation, limit}` |
 | `work_close` | `work_session` | `{work_session, state:"closed", already_closed}`. Ends the work session's browsers, public context, pages and artifacts. Saved sign-ins and other work sessions are untouched. Closing a closed work session answers success. |
-| `work_list` | none | The connection's work sessions with `state`, `default`, `last_used_ms` and, for an open one, `sites` (site id, ready). |
+| `work_list` | optional `include_closed` | The connection's open work sessions (with `include_closed: true` also those closed within the last day) with `state`, `default`, `last_used_ms` and, for an open one, `sites` (site id, ready). |
 
 `work_session` is an optional argument of `desktop_*`, `browser_*`, `artifact_*`, `file_put`, `authenticate`, `auth_status`, `site_list`, `site_login`, `site_close` and `site_request_control`. It is removed from the arguments before the tool sees them. Not scoped: `logout` (the site's session, every work session), `site_add`, `site_update`, `site_remove`, the native operation tools (see section 5).
 

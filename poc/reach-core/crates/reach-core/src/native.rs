@@ -13,7 +13,7 @@ pub(crate) use ath_observation::{
 };
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
 pub(crate) use soc::{
-    load_alert_comment_observation, load_alert_comment_observation_page,
+    case_comment_room, load_alert_comment_observation, load_alert_comment_observation_page,
     load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
     load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
     load_period_source_followup, load_selected_report_period, load_soc_handoff,
@@ -76,7 +76,7 @@ pub(crate) const CHANGE_ACTIONS: [&str; 15] = [
 ];
 pub(super) fn valid_selected_tenant(id: &str) -> bool {
     valid_id(id)
-        && !["all", "all-tenants", "all_tenants", "root"]
+        && !["all", "all-tenants", "all_tenants", "root", "root_tenant"]
             .contains(&id.to_ascii_lowercase().as_str())
 }
 fn valid_watcher_handle(id: &str) -> bool {
@@ -621,6 +621,14 @@ fn operation_fault(args: &Value) -> Value {
                 && !optional.contains(&key.as_str())
         }) {
             return fault(format!("unexpected:parameters.{extra}"), Some(accepted));
+        }
+    }
+    if operation == "soc.analysis.admit" {
+        let tenant = args["parameters"]["selected_tenant_id"]
+            .as_str()
+            .unwrap_or("");
+        if let Some(reason) = soc::public_analysis_fault(&args["parameters"]["analysis"], tenant) {
+            return fault(format!("invalid:parameters.{reason}"), Some(accepted));
         }
     }
     // Every name is in place: a value has the wrong type, form or range. The tool description says what each takes.
