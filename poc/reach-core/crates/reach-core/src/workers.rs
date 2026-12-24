@@ -377,6 +377,9 @@ pub(crate) struct LiveState {
     /// What the last restore of a saved sign-in came to when it did not bring the session back: the one-word
     /// reason and whether the saved sign-in was kept.
     pub(crate) restore_failure: Option<(String, bool)>,
+    /// The browser is another work session's, waiting for the person's sign-in to the site: this work session has no
+    /// browser for the site, and opens its own from the saved sign-in once the person is done.
+    pub(crate) elsewhere: bool,
 }
 
 /// What asking the person to take over a signed-in browser came to.
@@ -1313,7 +1316,14 @@ impl Workers {
             if matches!(verdict, Restore::Rejected(_)) {
                 // The application said, in a way that cannot be mistaken, that it does not accept this sign-in:
                 // it is of no further use, and the next sign-in saves a new one.
-                kept = !discard_saved(&settings.store, &lease.member, &site).is_ok();
+                kept = !end_saved(
+                    &settings.store,
+                    &settings.state_key,
+                    &lease.member,
+                    &site,
+                    "rejected_by_site",
+                )
+                .is_ok();
             }
             crate::observe::event(
                 "session_restore",
@@ -1749,6 +1759,7 @@ impl Workers {
                         restored: entry.control.restored.load(Ordering::Acquire),
                         refused: entry.control.refused.load(Ordering::Acquire),
                         restore_failure: entry.control.restore_failure.lock().unwrap().clone(),
+                        elsewhere: false,
                     },
                 )
             })
@@ -1776,6 +1787,7 @@ impl Workers {
                         restored: false,
                         refused: false,
                         restore_failure: None,
+                        elsewhere: true,
                     },
                 )
             })
@@ -2771,9 +2783,23 @@ fn restore_verdict(report: &Value) -> Restore {
     }
 }
 
-fn discard_saved(store: &StateStore, member: &str, site: &Site) -> io::Result<()> {
+/// Ends a saved sign-in that is of no further use: what it held goes, and the word that says why stays, so that the
+/// site is told as a sign-in that ended rather than as one that never was.
+fn end_saved(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    reason: &'static str,
+) -> io::Result<()> {
+    let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
     let mut tx = store.begin()?;
-    tx.delete("session-state", &state_path(member, site))?;
+    let ended = json!({"savedAt": now(), "state": {}, "ended": reason});
+    tx.put(
+        "session-state",
+        &state_path(member, site),
+        legacy::seal_envelope(key, &aad, &ended)?,
+    )?;
     tx.commit()
 }
 
@@ -2870,6 +2896,17 @@ fn judge(record: &Value, now_ms: u64, max_age_ms: u64) -> Option<Value> {
 /// (nothing left once expired cookies are dropped) or `unreadable` (no usable record). The word goes in the journal,
 /// so a sign-in that ended upstream is told from one that was lost.
 fn judge_reason(record: &Value, now_ms: u64, max_age_ms: u64) -> Result<Value, &'static str> {
+    // What is left of a sign-in that ended: only the word that says why.
+    if let Some(ended) = record.get("ended") {
+        return Err(match ended.as_str() {
+            Some("upstream_expired") => "upstream_expired",
+            Some("too_old") => "too_old",
+            Some("native_expired") => "native_expired",
+            Some("empty") => "empty",
+            Some("rejected_by_site") => "rejected_by_site",
+            _ => "unreadable",
+        });
+    }
     let now = now_ms as f64;
     let saved_at = record["savedAt"]
         .as_f64()
@@ -2961,9 +2998,18 @@ fn restore_checked(
     match judge_reason(&record, now(), max_age_ms) {
         Ok(state) => Ok((Some(state), None)),
         Err(reason) => {
-            // Expired or empty: it can never be used again, so it goes (the next sign-in saves a new one).
-            tx.delete("session-state", &path)?;
-            tx.commit()?;
+            // Expired or empty: it can never be used again, so what it held (cookies, storage) goes. What stays is that
+            // the member had signed in and why that ended, so the site is still told as expired, with its reason, to
+            // whoever asks next; the next sign-in saves over it.
+            if record.get("ended").is_none() {
+                let ended = json!({"savedAt": record["savedAt"], "state": {}, "ended": reason});
+                tx.put(
+                    "session-state",
+                    &path,
+                    legacy::seal_envelope(key, &aad, &ended)?,
+                )?;
+                tx.commit()?;
+            }
             Ok((None, Some(reason)))
         }
     }
@@ -4168,10 +4214,88 @@ mod tests {
         let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
         assert!(state.is_none());
         assert_eq!(why, Some("too_old"));
-        // It is gone, and a second look says nothing was there rather than saying why again.
+        // What it held is gone, but not that it ended and why: a second look, and whoever asks for the site's status,
+        // is told the same word instead of a site nobody ever signed in to.
         let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
         assert!(state.is_none());
-        assert_eq!(why, None);
+        assert_eq!(why, Some("too_old"));
+        assert_eq!(
+            saved_standing(&store, &key, "alice", &site, 60_000).unwrap(),
+            Saved::Ended("too_old")
+        );
+        let aad =
+            legacy::saved_sign_in_aad("alice", &site.site_id.to_string(), &site.origin).unwrap();
+        let tx = store.begin().unwrap();
+        let left = tx
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .unwrap();
+        let left = legacy::open_envelope(&key, &aad, left).unwrap();
+        assert_eq!(left["state"], json!({}), "no cookie or storage is kept");
+        assert!(!left.to_string().contains("synthetic-test-marker"));
+        drop(tx);
+        // Reading it again changes nothing in the store, and the next sign-in saves over it as over nothing.
+        let before = store
+            .begin()
+            .unwrap()
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        restore_checked(&store, &key, "alice", &site, 60_000).unwrap();
+        let after = store
+            .begin()
+            .unwrap()
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        assert_eq!(before, after);
+        let snapshot = json!({
+            "state":{"cookies":[live_cookie()],"origins":[]},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
+        assert_eq!(
+            saved_standing(&store, &key, "alice", &site, 60_000).unwrap(),
+            Saved::Usable
+        );
+    }
+
+    #[test]
+    fn what_is_left_of_an_ended_sign_in_reads_the_same_before_and_after_this_version() {
+        let now_ms = now();
+        // A record saved by any earlier version has no `ended`: it is judged by its dates and cookies as before.
+        let earlier =
+            json!({"savedAt": now_ms, "state": {"cookies": [live_cookie()], "origins": []}});
+        assert!(judge_reason(&earlier, now_ms, 60_000).is_ok());
+        let aged = json!({"savedAt": 0, "state": {"cookies": [live_cookie()], "origins": []}});
+        assert_eq!(judge_reason(&aged, now_ms, 60_000), Err("too_old"));
+        // What this version leaves of an ended sign-in says its word, whatever the dates are.
+        for word in [
+            "upstream_expired",
+            "too_old",
+            "native_expired",
+            "empty",
+            "rejected_by_site",
+        ] {
+            let left = json!({"savedAt": now_ms, "state": {}, "ended": word});
+            assert_eq!(judge_reason(&left, now_ms, 60_000), Err(word));
+            assert_eq!(judge_reason(&left, u64::MAX, 0), Err(word));
+            // An earlier version does not know the word and reads the same record as a sign-in with nothing in it:
+            // unusable there too, never a sign-in to restore.
+            let mut unknown_to_earlier = left.clone();
+            unknown_to_earlier.as_object_mut().unwrap().remove("ended");
+            assert_eq!(
+                judge_reason(&unknown_to_earlier, now_ms, 60_000),
+                Err("empty")
+            );
+        }
+        // A word this version does not know, or something that is not a word, is unreadable and never usable.
+        for odd in [json!("later_reason"), json!(7), Value::Null, json!({})] {
+            let left = json!({"savedAt": now_ms, "state": {}, "ended": odd});
+            assert_eq!(judge_reason(&left, now_ms, 60_000), Err("unreadable"));
+        }
     }
 
     #[test]
@@ -4246,7 +4370,7 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_saved_sign_in_is_removed_when_it_is_found_and_a_current_one_stays() {
+    fn an_expired_saved_sign_in_keeps_only_why_it_ended_and_a_current_one_stays() {
         let root = tempfile::tempdir().unwrap();
         let store = StateStore::open(root.path().join("metadata")).unwrap();
         let site = fixture_site();
@@ -4266,13 +4390,14 @@ mod tests {
             .is_some());
         std::thread::sleep(Duration::from_millis(30));
         assert!(restore(&store, &key, "alice", &site, 20).unwrap().is_none());
-        assert!(store
-            .begin()
-            .unwrap()
-            .get("session-state", &state_path("alice", &site))
+        // Only the word that says why it ended is left of it.
+        assert_eq!(
+            saved_standing(&store, &key, "alice", &site, 60_000).unwrap(),
+            Saved::Ended("too_old")
+        );
+        assert!(restore(&store, &key, "alice", &site, 60_000)
             .unwrap()
             .is_none());
-        assert!(restore(&store, &key, "alice", &site, 20).unwrap().is_none());
     }
 
     #[test]

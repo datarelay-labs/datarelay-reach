@@ -229,6 +229,7 @@ fn snapshot_txn(store: &StateStore, lock: &File, tree: Tree) -> io::Result<Txn> 
     validate(&tree)?;
     Ok(Txn {
         store: store.clone(),
+        _held: crate::lock_stats::Held::within(),
         _lock: lock.try_clone()?,
         tree,
         changed: BTreeSet::new(),

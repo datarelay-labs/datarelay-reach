@@ -336,6 +336,7 @@ fn verify_locked_tree(
     validate(&tree)?;
     let snapshot = Txn {
         store: store.clone(),
+        _held: crate::lock_stats::Held::within(),
         _lock: lock.try_clone()?,
         tree,
         changed: BTreeSet::new(),

@@ -465,6 +465,7 @@ fn assemble_with(
         runtime.clone(),
     )
     .map_err(invalid)?;
+    runtime.bind_sessions(mcp.connection_revoker());
     let desktop = desktop_service.as_ref().map_or_else(
         || DesktopLogin::new(auth.clone(), Arc::new(Unavailable)),
         |service| service.login.clone(),
@@ -538,9 +539,14 @@ fn assemble_with(
                 } else {
                     serde_json::Value::Null
                 };
+                // How much the one lock of the state directory is used: every transaction of every member takes it.
+                let lock = reach_state::lock_stats::snapshot();
                 Json(
                     json!({"status":"ok","sessions":sessions,"capacity":capacity,
-                    "artifacts":workers.artifact_report().await}),
+                    "artifacts":workers.artifact_report().await,
+                    "state_lock":{"exclusive":lock.exclusive,"shared":lock.shared,
+                        "wait_us":lock.wait_us,"wait_max_us":lock.wait_max_us,
+                        "hold_us":lock.hold_us,"hold_max_us":lock.hold_max_us}}),
                 )
             }
         }),
@@ -1620,13 +1626,52 @@ mod tests {
         );
         // The member's own site tools are served by the Core; a member with no sites sees none.
         let mut call_id = 10;
-        let mut tool = |name: &'static str, arguments: Value| {
+        let mut bare = |name: &'static str, arguments: Value| {
             call_id += 1;
             let body = json!({"jsonrpc":"2.0","id":call_id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
             (mcp(Some(&access), Some(&session), body), name)
         };
+        let told = |reply: &Reply| -> Value {
+            serde_json::from_str(
+                reply.json()["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        // This deployment says nothing about work sessions, so a call that names none is refused before anything is
+        // touched, and no shared work session is opened for it on the way.
+        let refused = bare("site_list", json!({})).0.await;
+        let refused = told(&refused);
+        assert_eq!(refused["status"], "INVALID_INPUT", "{refused}");
+        assert_eq!(
+            refused["data"]["reason"], "work_session_required",
+            "{refused}"
+        );
+        assert_eq!(refused["data"]["effect"], "none", "{refused}");
+        let listed = told(&bare("work_list", json!({})).0.await);
+        assert_eq!(listed["data"]["work_sessions"], json!([]), "{listed}");
+        // The job opens its own work session and names it on every call that belongs to it.
+        let opened = told(&bare("work_open", json!({"label":"connector"})).0.await);
+        let job = opened["data"]["work_session"].as_str().unwrap().to_owned();
+        let mut tool = |name: &'static str, mut arguments: Value| {
+            if reach_gateway::catalog::work_scoped(name) {
+                arguments["work_session"] = json!(job);
+            }
+            bare(name, arguments)
+        };
+        // What one ordinary tool call takes of the state directory's lock (read with `--nocapture`, alone).
+        let lock_before = reach_state::lock_stats::snapshot();
         let (reply, _) = tool("site_list", json!({}));
         let reply = reply.await;
+        let lock_after = reach_state::lock_stats::snapshot();
+        eprintln!(
+            "STATE_LOCK one site_list call: exclusive={} shared={} hold_us={} wait_us={}",
+            lock_after.exclusive - lock_before.exclusive,
+            lock_after.shared - lock_before.shared,
+            lock_after.hold_us - lock_before.hold_us,
+            lock_after.wait_us - lock_before.wait_us
+        );
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
         let result = &reply.json()["result"];
         assert_eq!(result["isError"], false, "{result}");

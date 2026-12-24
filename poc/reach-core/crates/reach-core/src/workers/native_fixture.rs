@@ -9283,6 +9283,13 @@ async fn public_fixture(
             assert_eq!(answer["data"]["id"], "fixture-ai-comment");
             assert_eq!(answer["data"]["other_comments_unchanged"], true);
             assert_eq!(submit().await["status"], "REQUEST_ID_IN_USE");
+            // Asked again by its plan, the confirmed comment is told as confirmed: never as a request nobody has
+            // seen, which would invite writing it a second time.
+            let mut recover = write.clone();
+            recover["recover_only"] = json!(true);
+            let v = execute("soc.case.comment.write", recover).await;
+            assert_eq!(v["status"], "OK", "{v}");
+            assert!(!v.to_string().contains("NOT_OBSERVED"), "{v}");
         }
         _ => {
             assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");

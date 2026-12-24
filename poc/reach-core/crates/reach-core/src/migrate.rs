@@ -341,7 +341,8 @@ mod tests {
             .restore_backup(&old)
             .unwrap();
         assert!(metadata.join(saved(retired)).exists());
-        for _ in 0..2 {
+        // Starting and stopping again and again leaves nothing behind that holds the state: every start gets the lock.
+        for _ in 0..8 {
             drop(
                 crate::assemble(
                     Config::load(&f.path).unwrap(),
