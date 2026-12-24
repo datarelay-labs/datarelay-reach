@@ -363,7 +363,7 @@ Disk holds the Core state (small), encrypted saved sign-ins, deploy backups (one
 | 1 | 119% | 1% | 119% | 46% | 1.1/1.3 s | 0.9/1.1 s | 3.0/3.5 s | 2.2/2.3 s |
 | 5 | 481% | 1% | 411% | 304% | 4.0/5.6 s | 1.8/2.9 s | 7.4/9.1 s | 4.0/5.2 s |
 
-- A read of the native API that runs out of time or is cancelled ends alone, before its next request. It changes nothing, so it no longer ends the signed-in browser. Its page answers `BROWSER_BUSY` until then. A native effect still ends the allocation.
+- A read of the native API that runs out of time or is cancelled ends alone, before its next request. It changes nothing, so it no longer ends the signed-in browser. Its page answers `BROWSER_BUSY` until then; a browser that has not ended the read ten seconds later no longer answers and is given up. A native effect still ends the allocation.
 
 Start with the existing process per binding (no refactor needed for A1 and A2 persistence). Keep the launch code so that a process may host several contexts. EXPERIMENT (A2), ten authorized users on the mixed workload defined in TEST_PLAN: (1) process per binding, (2) one process per member with a context per CA-trusted site and a separate process for pinned-certificate sites, (3) a small shared pool only if (1) and (2) miss the budget. Record per candidate: CPU, PSS per context and total, process count, start time, p50/p95 latency per tool, error rate, cleanup (processes, tmp and state files after close). Decision rule: choose the simplest candidate that meets the budgets fixed at the baseline review; do not fix limits before it.
 

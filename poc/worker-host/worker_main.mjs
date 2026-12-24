@@ -303,6 +303,8 @@ async function operation(name,args,signal){
  return {body:await ui[name](input),pageIds:binding.listPages().map(({id})=>id)};
 }
 
+// How long a native read that was answered as late or cancelled may still take to end. Each of its requests is given up after 8 s.
+const OVERDUE_GRACE_MS=10_000;
 let lastDiagnostic=0n,lastExplained=0n;
 // The few diagnostics that explain a refusal leave the worker with their cause: short lowercase words and counters, never
 // page text, addresses or values. The Core validates the same vocabulary again before it writes a journal line.
@@ -325,12 +327,17 @@ function finish(id,status,payload){
  clearTimeout(item.timer);
  if(status!=="COMPLETE"){
    item.controller.abort();
-   if(item.browserCall&&!item.reads){
-     // Playwright calls do not accept AbortSignal. Retire this allocation to stop
-     // in-flight browser work and close its tunnel. A native read changes nothing and stops by
-     // itself before its next request: it does not cost the person their signed-in browser. Its
-     // page answers BROWSER_BUSY until then.
-     void dispose().catch(()=>wire.stop());
+   // Playwright calls do not accept AbortSignal. Retire this allocation to stop
+   // in-flight browser work and close its tunnel.
+   if(item.browserCall&&!item.reads)void dispose().catch(()=>wire.stop());
+   // A native read changes nothing and stops by itself before its next request, so it does not cost the person their signed-in
+   // browser. Its page answers BROWSER_BUSY until then. One that still runs after the grace is a browser that no longer answers.
+   else if(item.reads&&!item.settled){
+     item.overdue=setTimeout(()=>{
+       void dispose().catch(()=>wire.stop());
+       try{emit("binding_ended",{});}catch{}
+     },OVERDUE_GRACE_MS);
+     item.overdue.unref?.();
    }
  }
  wire.send(Kind.RESPONSE,status==="COMPLETE"?payload:{status},
@@ -393,6 +400,8 @@ function receive(frame,release){
      const body=await operation(payload.operation,payload.args,controller.signal);
      result=await publishResult(directory,body,generation,wire.maxPayload);
    }catch{result={status:"FAILED"};}
+   item.settled=true;
+   clearTimeout(item.overdue);
    try{
      const outcome=tracker.complete(generation,id,now());
      if(outcome!=="COMPLETE"&&result.spool)
