@@ -3,8 +3,7 @@ use super::{escape, portal::*, Console, PREFIX};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-pub(super) const LOGOUT: &str = "Sign out ends the Reach session of this browser only. Open Work, saved sign-ins, kept files and AI connections stay.";
-pub(super) const LOGOUT_EVERYWHERE: &str = "Sign out everywhere ends all your console sessions and open Work, closes browsers without a final save, and deletes saved browser sign-ins and kept evidence files. Registrations and AI grants stay.";
+pub(super) const LOGOUT: &str = "Sign out ends the Reach sign-in of this browser only. Open Work, saved target sign-ins, kept files and AI connections stay.";
 pub(super) const REVOKE: &str = "Revoking ends this connection, the calls it is making and the Work it opened. Other connections and saved sign-ins stay.";
 pub(super) const DESKTOP: &str = "Ends one desktop and its login and viewer links in this Work. Work, browsers, registrations, grants and other desktops stay.";
 pub(super) const REUSE: &str =

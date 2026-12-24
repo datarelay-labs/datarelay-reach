@@ -290,7 +290,15 @@ fn assemble_with(
         private_dir(&metadata_dir)?;
     }
     let store = instance.open_metadata(!initialized)?;
-    auth.attach(store.clone())?;
+    let sign_ins = auth.attach(store.clone())?;
+    observe::event(
+        "portal_sign_ins_restored",
+        &[
+            ("kept", &sign_ins.kept),
+            ("ended", &sign_ins.ended),
+            ("unreadable", &sign_ins.unreadable),
+        ],
+    );
     // Initialized Native serving must authenticate existing history before
     // artifact sweeping, lease recovery, worker allocation or readiness.
     {
@@ -675,6 +683,7 @@ pub async fn run(
         let workers = workers.clone();
         let desktops = desktop_manager.clone();
         let login_sweep = desktop.clone();
+        let auth = auth.clone();
         let stop = server_stop.clone();
         tokio::spawn(async move {
             // The first round is at once: what a killed Core left is gone before it is in anybody's way. A worker of
@@ -682,6 +691,7 @@ pub async fn run(
             let mut orphans = tokio::time::interval(Duration::from_secs(60));
             orphans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut sweeping: Option<tokio::task::JoinHandle<usize>> = None;
+            let mut keeping: Option<tokio::task::JoinHandle<()>> = None;
             let mut tick = tokio::time::interval(Duration::from_millis(250));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
@@ -696,6 +706,14 @@ pub async fn run(
                         }
                     }
                     _ = tick.tick() => {
+                        if auth.upkeep_due() && keeping.as_ref().is_none_or(|last| last.is_finished()) {
+                            let auth = auth.clone();
+                            keeping = Some(tokio::task::spawn_blocking(move || {
+                                if auth.upkeep().is_err() {
+                                    observe::event("portal_sign_ins_not_written", &[]);
+                                }
+                            }));
+                        }
                         // This loop ends what nobody uses any more, for everybody. One round that goes wrong is not
                         // the last one.
                         let round = std::panic::AssertUnwindSafe(async {

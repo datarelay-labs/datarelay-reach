@@ -794,7 +794,10 @@ function c27Download(showAfter){
  const calls=[];
  return {calls,options:page=>({downloadBrowserOriginal:async target=>{
   calls.push(target);
-  if(showAfter!==null)await c27Later(page,showAfter);
+  // The transfer runs after the call has marked the page, so the delay is plain.
+  if(showAfter!==null)await page.evaluate(delay=>{
+   setTimeout(()=>{document.querySelector("h1").textContent="Result shown";},delay);
+  },showAfter);
   return {status:"OK",data:{outcome:"DOWNLOADED",outcome_facts:{bytes:4}}};
  }})};
 }

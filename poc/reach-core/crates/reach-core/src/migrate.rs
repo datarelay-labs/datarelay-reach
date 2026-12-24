@@ -122,7 +122,11 @@ fn keep_what_was_ended(grants: &GrantStore, now: &Txn, restored: &mut Txn) -> io
             sound
         }
     };
-    for namespace in ["session-state", "desktop-attempts"] {
+    for namespace in [
+        "session-state",
+        "desktop-attempts",
+        reach_gateway::member::sign_in::NAMESPACE,
+    ] {
         if !now.keys(namespace)?.is_empty() {
             restored.copy_namespace(now, namespace)?;
         }

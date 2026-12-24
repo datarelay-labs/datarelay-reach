@@ -2,7 +2,9 @@ import { createContext, useContext, useId } from "react";
 import { Button, StatusBadge, TextField } from "@datarelay-labs/foundation";
 import type { Block, Post } from "../model";
 
-export const Continuations = createContext(new Map<string, string>());
+/** Where a person was going when they had to sign in. It stays in the page and never enters the model. */
+export type Continuation = { action: string; name: string; value: string };
+export const Continuations = createContext<Continuation[]>([]);
 
 export function Form({
   form: f,
@@ -21,7 +23,7 @@ export function Form({
   label?: string;
 }) {
   const noteId = useId();
-  const resume = useContext(Continuations).get(f.action);
+  const going = useContext(Continuations).filter((x) => x.action === f.action);
   return (
     <form
       className="reach-stack"
@@ -32,9 +34,9 @@ export function Form({
       target={newTab ? "_blank" : undefined}
       onSubmit={onSubmit}
     >
-      {resume && !f.fields.some((x) => x.name === "resume") && (
-        <input type="hidden" name="resume" value={resume} />
-      )}
+      {going.filter(({ name }) => !f.fields.some((x) => x.name === name)).map(({ name, value }) => (
+        <input key={name} type="hidden" name={name} value={value} />
+      ))}
       {f.fields.map((x) => (
         <input key={x.name} type="hidden" {...x} />
       ))}

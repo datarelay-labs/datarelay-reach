@@ -106,7 +106,11 @@ fn start_core(config: &Path, log: &Option<std::path::PathBuf>) -> (Process, Sock
         .ok()
         .filter(|path| !path.is_empty())
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_reach-core").to_owned());
-    let mut command = Command::new(binary);
+    start(Path::new(&binary), config, log)
+}
+
+fn start(program: &Path, config: &Path, log: &Option<std::path::PathBuf>) -> (Process, SocketAddr) {
+    let mut command = Command::new(program);
     command.arg(config).stdout(Stdio::piped());
     if let Some(log) = log {
         let file = fs::OpenOptions::new()
@@ -286,6 +290,7 @@ impl World {
             .env("REACH_ADDR", self.address.to_string())
             .env("REACH_ORIGIN", ORIGIN)
             .env("REACH_COOKIE", &self.cookie)
+            .env("REACH_INVITATION", INVITATION)
             .env("REACH_SITE_ID", &self.site_id)
             .env("REACH_FIXTURE_ORIGIN", &self.fixture_origin)
             .env(
@@ -306,11 +311,26 @@ impl World {
             .expect("node ran")
     }
 
-    /// Stops the Core the way a restart does (its state stays) and starts it again; the member signs in once more.
+    /// Stops the Core the way a restart does (its state stays) and starts it again. The member stays signed in, unless
+    /// what they may do changed meanwhile.
     fn restart(&mut self) {
+        self.restart_with(Path::new(env!("CARGO_BIN_EXE_reach-core")));
+        let home = send(
+            self.address,
+            "GET",
+            "/native-login/member/",
+            &self.cookie,
+            "",
+        );
+        if !home.contains("Signed in as") {
+            self.cookie = sign_in(self.address, &member_name(0));
+        }
+    }
+
+    /// The same with another build of the Core.
+    fn restart_with(&mut self, program: &Path) {
         drop(self.core.take());
-        let (core, address) = start_core(&self.config, &self.log);
-        self.cookie = sign_in(address, &member_name(0));
+        let (core, address) = start(program, &self.config, &self.log);
         self.address = address;
         self.core = Some(core);
     }
@@ -560,12 +580,94 @@ fn work_sessions_survive_a_reconnect_and_a_core_restart_without_mixing() {
         journal(&world);
     }
     assert!(before.success(), "scenario before_restart failed");
+    let signed_in = world.cookie.clone();
     world.restart();
+    assert_eq!(world.cookie, signed_in, "the restart signed the member out");
     let after = world.driver("after_restart", &more);
     if !after.success() {
         journal(&world);
     }
     assert!(after.success(), "scenario after_restart failed");
+}
+
+/// One person with several browsers and AI clients: `works` Works at once, then what ends one sign-in, one connection or
+/// one Work, and what a restart keeps.
+fn one_person_everywhere(works: usize) {
+    let mut world = boot(json!({"max_grants_per_member": 5}));
+    let state = world._dir.path().join("driver-state.json");
+    let more = [
+        ("REACH_STATE_FILE", state.to_string_lossy().into_owned()),
+        ("REACH_WORKS", works.to_string()),
+    ];
+    for scenario in ["identity", "identity_restarted"] {
+        let result = world.driver(scenario, &more);
+        if !result.success() {
+            journal(&world);
+        }
+        assert!(result.success(), "scenario {scenario} failed");
+        world.restart_with(Path::new(env!("CARGO_BIN_EXE_reach-core")));
+    }
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn one_person_on_three_browsers_and_three_clients_with_one_work() {
+    one_person_everywhere(1);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn one_person_on_three_browsers_and_three_clients_with_five_works() {
+    one_person_everywhere(5);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn one_person_on_three_browsers_and_three_clients_with_ten_works() {
+    one_person_everywhere(10);
+}
+
+/// The build that ran before this one leaves its state: connections, Works and saved target sign-ins go on, and going back
+/// to it and forth again loses nothing. `REACH_PREVIOUS_CORE` names that build, `REACH_PREVIOUS_WORKER` its worker script.
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm, loopback and REACH_PREVIOUS_CORE"]
+fn an_upgrade_from_the_previous_core_keeps_connections_works_and_target_sign_ins() {
+    let named = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+    let (Some(previous), Some(worker)) =
+        (named("REACH_PREVIOUS_CORE"), named("REACH_PREVIOUS_WORKER"))
+    else {
+        eprintln!("NOT RUN: no previous build is named");
+        return;
+    };
+    let mut world = boot(json!({"work_binding": "required"}));
+    let state = world._dir.path().join("driver-state.json");
+    let more = [("REACH_STATE_FILE", state.to_string_lossy().into_owned())];
+    let current = Path::new(env!("CARGO_BIN_EXE_reach-core"));
+    let mut own_worker = None;
+    for (step, program, scenario) in [
+        ("previous", previous.as_path(), "before_restart"),
+        ("upgraded", current, "after_restart"),
+        ("rolled back", previous.as_path(), "after_restart"),
+        ("upgraded again", current, "after_restart"),
+    ] {
+        // A build runs with the worker it was made with, as a deployment installs them together.
+        let mut config: serde_json::Value =
+            serde_json::from_slice(&fs::read(&world.config).unwrap()).unwrap();
+        if program == previous {
+            own_worker.get_or_insert_with(|| config["worker_script"].clone());
+            config["worker_script"] = json!(worker);
+        } else if let Some(own) = &own_worker {
+            config["worker_script"] = own.clone();
+        }
+        fs::write(&world.config, config.to_string()).unwrap();
+        world.restart_with(program);
+        world.cookie = sign_in(world.address, &member_name(0));
+        let result = world.driver(scenario, &more);
+        if !result.success() {
+            journal(&world);
+        }
+        assert!(result.success(), "{step}: scenario {scenario} failed");
+    }
 }
 
 #[test]

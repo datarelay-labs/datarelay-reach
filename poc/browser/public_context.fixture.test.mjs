@@ -9,6 +9,7 @@ import {fixtureBrowserCa} from "./fixture_browser_ca.mjs";
 import {createBrowserWorkspace} from "../mcp/browser_workspace.mjs";
 import {createBrowserMcpServer} from "../mcp/browser_mcp_server.mjs";
 import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
+import {landPublicFixture,publicAddress,publicAddress6} from "./public_fixture.mjs";
 
 test("PC1 Chromium public browsing, isolation, registered coexistence and protected view",{timeout:90000},async t=>{
  const firstHost="public-one.test",otherHost="public-two.example";
@@ -28,10 +29,12 @@ test("PC1 Chromium public browsing, isolation, registered coexistence and protec
  // The HTTP and HTTPS fixtures listen on IPv4 only. The first admitted
  // candidate must fail over before CONNECT or HTTP request bytes are sent.
  const fixturePolicy=createDpTargetPolicy({allowCidrs:["127.0.0.1/32","::1/128"],resolve:async host=>{
-   if([firstHost,otherHost].includes(host))return ["::1","127.0.0.1"];
-   if([registeredHost,untrustedHost,...resourceHosts].includes(host))return ["127.0.0.1"];
+   if([firstHost,otherHost].includes(host))return [publicAddress6,publicAddress];
+   if([untrustedHost,...resourceHosts].includes(host))return [publicAddress];
+   if(host===registeredHost)return ["127.0.0.1"];
    return ["169.254.169.254"];
  }});
+ const leave=landPublicFixture();
  let first,second,tlsOther,registeredOrigin,untrusted,thirdPartyHits=0,httpProxyAuthSeen=false,originAuthSeen=false;
  function serve(req,res){
    httpProxyAuthSeen||=Object.hasOwn(req.headers,"proxy-authorization");
@@ -178,5 +181,6 @@ test("PC1 Chromium public browsing, isolation, registered coexistence and protec
    await Promise.allSettled([...bindings].map(binding=>binding.dispose()));
    for(const socket of sockets)socket.destroy();
    await Promise.all([plain,secure].map(server=>new Promise(resolve=>server.close(resolve))));
+   leave();
  }
 });

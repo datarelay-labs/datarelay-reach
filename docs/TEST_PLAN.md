@@ -1347,3 +1347,17 @@ Expand the existing affected integration scenario (no second workflow, no test w
 - **Very large documents**: in real use of PoC APAC on the same day ten reads ended after 8.2 s with `isolation_denied`, `scan_deadline` and a page that did not answer. Every read walked the whole document for the controls beside a credential field, also when there was no such field. It does so now only when there is one, and stops at 64 controls (`credential_scan_settle.fixture.test.mjs`). The check of a page of 100,000 nodes takes 1.4 to 1.8 s instead of 1.9 to 2.4 s; the rest is the two counts of the browser engine. Whether those ten reads were all due to it is not proven: the page was another Work's and was not looked at.
 - **Two tests depended on how fast the machine was** (both failed the same way on `81cf78e` under the same load). UB14 kept its 4 s idle limit while a second Work opened; the limit now belongs to the part that tests it. UB13 (8 of 8 side by side failed, none of 8 since) sent input for a picture the viewer had replaced by one of its own size; it now goes to the picture that replaced it, as the viewer sends it.
 - **Reasons**: a sign-in nobody finished in 15 minutes and a session at its own limit were told as `closed_reason: error`. They are `login_wait_expired` and `session_limit`.
+
+### Sign-ins, connections and Works of one person (2026-12-24)
+
+| ID | What | Where |
+|---|---|---|
+| ID-01 | 30 browsers of one person stay signed in; a browser that signs in again keeps its sign-in; another person takes its place on that browser only | `reach-gateway/tests/sign_in.rs` |
+| ID-02 | Idle, longest time, unclaimed answers, and what the browser is told | same |
+| ID-03 | Five wrong codes pause the name; who is signed in is not affected; the wait is told | same, `member/console/sign_ins.rs` |
+| ID-04 | One sign-in, this one, all; never another person's; cross-origin refused | same |
+| ID-05 | Restart, killed process, replaced invitation, removed member, damaged record, disk that takes no writes | `sign_in.rs` |
+| ID-06 | Sign-ins page and every refusal against the page schema; the way a person was going is kept | `member/console/sign_ins.rs`, `portal-ui/test.mjs` |
+| ID-07 | Three browsers and three clients (Claude, ChatGPT, one on loopback) with 1, 5 and 10 Works at once: no added sign-in, separate tokens, only own Works listed; end a browser, revoke a connection, close a Work, sign out at the target, sign out everywhere; then a restart | `work_sessions.rs`, scenarios `identity` and `identity_restarted` |
+| ID-08 | State of the build before (`REACH_PREVIOUS_CORE`), upgrade, rollback, upgrade again: connections, Works and target sign-ins stay | `work_sessions.rs` |
+| ID-09 | Waiting for a target sign-in and strangers' requests do not use up a member's requests to connect | `browser_contract.rs` |

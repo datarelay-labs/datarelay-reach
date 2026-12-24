@@ -1034,7 +1034,8 @@
         "page": {
           "type": "string",
           "enum": [
-            "sessions"
+            "sessions",
+            "sign-ins"
           ]
         },
         "principal": {

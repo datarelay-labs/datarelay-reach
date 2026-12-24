@@ -6,6 +6,7 @@ import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createBrowserWorkspace} from "../mcp/browser_workspace.mjs";
 import {createBrowserMcpServer} from "../mcp/browser_mcp_server.mjs";
 import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
+import {landPublicFixture,publicAddress} from "./public_fixture.mjs";
 
 // D1 through the real MCP surface: the call that opens a confirm returns with it, the next calls say a dialog is
 // waiting instead of hanging, browser_dialog answers it, and a page's dialog_id is not valid for another page.
@@ -18,7 +19,8 @@ document.getElementById("del").onclick=()=>log(confirm("Delete record 42?")?"del
 document.getElementById("note").onclick=()=>{alert("Saved draft");log("noticed");};</script>`;
 
 async function withBrowser(body){
-  const policy=createDpTargetPolicy({allowCidrs:["127.0.0.1/32","::1/128"],resolve:async name=>name===host?["127.0.0.1"]:["169.254.169.254"]});
+  const policy=createDpTargetPolicy({resolve:async name=>name===host?[publicAddress]:["169.254.169.254"]});
+  const leave=landPublicFixture();
   const sockets=new Set(),bindings=new Set();
   const server=http.createServer((request,response)=>{response.setHeader("Content-Type","text/html");response.end(html);});
   server.on("connection",socket=>{sockets.add(socket);socket.once("close",()=>sockets.delete(socket));});
@@ -48,6 +50,7 @@ async function withBrowser(body){
     await Promise.allSettled([...bindings].map(binding=>binding.dispose()));
     for(const socket of sockets)socket.destroy();
     await new Promise(resolve=>server.close(resolve));
+    leave();
   }
 }
 

@@ -97,6 +97,19 @@ The Core state key (`state_key_file`, `/etc/reach-core/session-state.key` on dev
 - Suggested alerts: a start with `discarded` above 0 that was not an expected expiry; `FILE_QUOTA` refusals; free disk under twice the evidence cap; Core memory near the unit's high limit; a `desktop_reclaimed clean=false`.
 - The tick (every 250 ms) ends idle and over-age sessions: browsers by `idle_ms` (900000 ms in the dev configuration), desktops by 5 min idle and 60 min lifetime, and a desktop session over its budget (512 MiB worker memory, 64 open files, 80 MiB spool) is ended.
 
+### Portal sign-ins
+
+Members stay signed in across a restart and an upgrade. The journal says at every start how many were taken over
+(`portal_sign_ins_restored`: `kept`, `ended`, `unreadable`). `unreadable: true` means that the record
+(`metadata/portal-sign-ins`) was damaged and everybody signs in once more; nothing else is affected.
+`portal_sign_ins_not_written` means that the state directory takes no writes: sign-ins and sign-outs hold in the running
+process and are written every minute as soon as it does.
+
+To end every sign-in of one member, replace the invitation in the members file and reload (SIGHUP): that also ends the
+member's connections and Works. A member ends single browsers on the Sign-ins page. The first upgrade from a build before
+2026-12-24 asks every member to sign in to the portal once, because those builds kept sign-ins in memory only. AI
+connections, Works and saved target sign-ins are not affected by that.
+
 ## 9. Incident response and rollback
 
 | Situation | Action |

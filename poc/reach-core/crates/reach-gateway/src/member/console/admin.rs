@@ -22,7 +22,11 @@ pub(super) async fn redeem(State(c): State<Console>, request: Request) -> Respon
             Some(s) => once("Your private sign-in code", &s),
             None => status(StatusCode::FORBIDDEN),
         },
-        Err(crate::member::team::Refusal::Limited) => status(StatusCode::TOO_MANY_REQUESTS),
+        Err(crate::member::team::Refusal::Limited) => html(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("<main><h1>Joining is paused</h1><p>Too many codes were tried for this invitation. The code you have stays valid. Wait 15 minutes, then enter it again.</p><p><a href=\"{PREFIX}/join\">Join a team</a></p></main>"),
+            false,
+        ),
         Err(_) => status(StatusCode::FORBIDDEN),
     }
 }
@@ -173,7 +177,7 @@ pub(super) async fn page(
     headers: HeaderMap,
 ) -> Response {
     let Some((a, cookie)) = portal::actor(&c, &headers) else {
-        return status(StatusCode::UNAUTHORIZED);
+        return signed_out(&c, &headers);
     };
     let row = c.auth.team_of(&a.member);
     let Some(query) = fields(uri.query().unwrap_or_default().as_bytes(), 1) else {

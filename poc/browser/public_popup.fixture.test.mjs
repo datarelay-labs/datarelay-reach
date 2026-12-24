@@ -6,6 +6,7 @@ import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {createBrowserWorkspace} from "../mcp/browser_workspace.mjs";
 import {createBrowserMcpServer} from "../mcp/browser_mcp_server.mjs";
 import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
+import {landPublicFixture,publicAddress} from "./public_fixture.mjs";
 
 // Public-site E2E follow-up: a click that opens a new tab must say so. The caller learns the new page id, and what
 // is known about that page (address, title, whether it is still loading) only when it is confirmed. The opener
@@ -14,8 +15,9 @@ import {createDpTargetPolicy} from "../mcp/dp_target.mjs";
 const firstHost="popup-one.test",otherHost="popup-two.example";
 
 async function withPublicBrowser(body){
-  const policy=createDpTargetPolicy({allowCidrs:["127.0.0.1/32","::1/128"],resolve:async host=>
-    [firstHost,otherHost].includes(host)?["127.0.0.1"]:["169.254.169.254"]});
+  const policy=createDpTargetPolicy({resolve:async host=>
+    [firstHost,otherHost].includes(host)?[publicAddress]:["169.254.169.254"]});
+  const leave=landPublicFixture();
   const sockets=new Set(),bindings=new Set();
   let first,second;
   // The slow document is held for a fixed time and records when it finished. The stalled one is held until the test lets it go,
@@ -75,6 +77,7 @@ async function withPublicBrowser(body){
     await Promise.allSettled([...bindings].map(binding=>binding.dispose()));
     for(const socket of sockets)socket.destroy();
     await new Promise(resolve=>server.close(resolve));
+    leave();
   }
 }
 

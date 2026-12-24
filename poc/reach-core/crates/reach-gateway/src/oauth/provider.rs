@@ -1340,6 +1340,11 @@ struct RateLimits {
     connections: HashMap<String, Bucket>,
 }
 
+enum Full {
+    Member(usize),
+    Everybody,
+}
+
 #[derive(Default)]
 struct Bucket {
     count: u64,
@@ -1448,6 +1453,34 @@ impl Enrollment {
             .entry(scope)
             .or_default()
             .charge(scope, limit, window, now, false)
+    }
+
+    /// Requests to connect are counted for the person who is signed in, and for everybody together only while nobody is:
+    /// what strangers ask for does not use up what a member may ask for. The wait for a connection that is being made is
+    /// no new request.
+    fn authorize_rate(&self, member: Option<&str>) -> Rate {
+        let person = member.map(|member| format!("authorize:{member}"));
+        self.charge("authorize", person, 100, TOKEN_WINDOW_MS)
+    }
+
+    /// Why no further connection of this member would be made, if so. Asked before the person approves one.
+    fn full(&self, member: &str) -> Option<Full> {
+        let state = self.state.lock().unwrap();
+        if !self.config.allow_replacement && state.grants.len() >= self.config.max_grants {
+            return Some(Full::Everybody);
+        }
+        let held = state
+            .grants
+            .values()
+            .filter(|grant| {
+                let extra = grant.record.extra.as_deref();
+                extra
+                    .and_then(|extra| self.runtime.member_key(extra))
+                    .as_deref()
+                    == Some(member)
+            })
+            .count();
+        (held >= self.config.max_grants_per_member).then_some(Full::Member(held))
     }
 
     fn token_rate(&self, fields: Option<&Fields>) -> Rate {

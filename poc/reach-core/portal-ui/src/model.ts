@@ -115,7 +115,7 @@ export type Model = {
         }
       | { page: "clients"; address?: string }
       | { page: "applications" }
-      | { page: "target" | "sessions" | "files" }
+      | { page: "target" | "sessions" | "files" | "sign-ins" }
     ))
 );
 

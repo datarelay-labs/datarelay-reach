@@ -198,7 +198,8 @@ test("the carrier plans, creates once and reads back on "+build,async t=>{
  const effect={operation:"ath.definition.create",parameters,plan:{sha256}};
  assert.deepEqual(await carrier.executeEffect(page,effect),
   {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:"new-1"}});
- assert.deepEqual(await carrier.executeEffect(page,effect),{status:"CONFLICT"});
+ assert.deepEqual(await carrier.executeEffect(page,effect),
+  {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"CONFLICT"}},"told as never sent");
  assert.equal(w.posts.length,1);
  assert.ok(!Object.keys(w.posts[0].headers).some(k=>k.toLowerCase()==="x-isoc-native-effect"));
  const {body:_,body_json:__,...scope}=plan.data;

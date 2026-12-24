@@ -99,7 +99,7 @@ test("one comment is planned, sent once and read back on "+build,async t=>{
  assert.equal(saved.data.assigned_id,"new1");
  // The same analysis is never written twice, and the plan is spent.
  assert.equal((await w.read("internal.soc.case_comment.plan",p)).status,"CONFLICT");
- assert.equal((await w.effect(p,plan.data)).status,"CONFLICT");
+ assert.deepEqual(await w.effect(p,plan.data),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"CONFLICT"}});
  assert.equal(w.posts.length,1);
  if(origin===apac)assert.ok(w.paths.every(([method,url])=>method==="GET"||url===target));
 });

@@ -105,7 +105,7 @@ for (const change of [{account:""},{account:"x".repeat(257)},{sessions:[{}]},
   invalid.push({...overview,readiness:[{...overview.readiness[0],...change}]});
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
-  assert.equal(fixtures.length, 36);
+  assert.equal(fixtures.length, 39);
   for (const [name, m] of fixtures)
     assert.ok(validate(m), name + JSON.stringify(validate.errors));
   for (const m of invalid) assert.equal(validate(m), false);
@@ -543,7 +543,7 @@ test("Chromium", async (t) => {
       const entry = structuredClone(login);
       entry.login.fields = [];
       res.setHeader("Content-Type", "text/html");
-      return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><form action="/native-login/member/session"><input type="hidden" name="resume" value="fixture"></form></div><script type="application/json" id="reach-model">${JSON.stringify(entry)}</script><script defer src="/assets/portal.js"></script>`);
+      return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><form action="/native-login/member/session"><input type="hidden" name="next" value="/native-login/desktop/fixture"><input type="hidden" name="resume" value="fixture"></form></div><script type="application/json" id="reach-model">${JSON.stringify(entry)}</script><script defer src="/assets/portal.js"></script>`);
     }
     if (req.url === "/native-login/member/portal/target") {
       res.setHeader("Content-Security-Policy", policy.replace("connect-src 'none'", "connect-src 'self'"));
@@ -784,6 +784,7 @@ test("Chromium", async (t) => {
             clients: ["Your Reach address","Connect a client","Your connections"],
             sessions: ["Active Work"], files: ["Available files"],
             target: ["Pending trusted logins","Registered applications"],
+            "sign-ins": ["Your sign-ins"],
           };
           assert.deepEqual(headings, titles[m.page]);
           const items = m.cards.filter(c=>c.id !== "pending-logins");
@@ -818,7 +819,7 @@ test("Chromium", async (t) => {
           }
           if (["target.json","sessions.json"].includes(name)) await checkIdentities(p,items,m.page);
           if (!items.length && m.page !== "target") {
-            const empty = {clients:"No connected clients yet",sessions:"No open Work",files:"No available evidence"};
+            const empty = {clients:"No connected clients yet",sessions:"No open Work",files:"No available evidence","sign-ins":"No items available."};
             assert.ok(await p.getByText(empty[m.page],{exact:true}).isVisible());
           }
         }
@@ -1088,6 +1089,9 @@ test("Chromium", async (t) => {
     const resume = p.locator("[data-dr-theme] form input[name=resume]");
     assert.equal(await resume.inputValue(), "fixture");
     assert.equal(await resume.count(), 1);
+    const next = p.locator("[data-dr-theme] form input[name=next]");
+    assert.equal(await next.inputValue(), "/native-login/desktop/fixture");
+    assert.equal(await next.count(), 1);
   });
   for (pendingCount of [0,1,2]) {
     model = json("fixtures/target.json");

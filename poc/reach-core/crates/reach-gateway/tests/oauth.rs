@@ -628,6 +628,7 @@ async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_s
         StateStore::open(tree.0.join("state")).unwrap(),
         "oauth".into(),
     );
+    store.ensure_key().unwrap();
     // Every connection of this runtime is one member's.
     let runtime = Arc::new(OAuthRuntime {
         display_fixture: true,
@@ -635,6 +636,10 @@ async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_s
     });
     runtime.approve.store(true, Ordering::Relaxed);
     let provider = Enrollment::new(config, runtime, Some(store.clone())).unwrap();
+    let upkeep = tokio::spawn({
+        let provider = provider.clone();
+        async move { provider.run_expiry(CancellationToken::new()).await }
+    });
     let app = provider.router();
     let registration = Request::post("/register")
         .header("content-type", "application/json")
@@ -721,6 +726,7 @@ async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_s
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(provider.authorize_token(&tokens[1]).is_some());
+    upkeep.abort();
 }
 
 #[tokio::test]

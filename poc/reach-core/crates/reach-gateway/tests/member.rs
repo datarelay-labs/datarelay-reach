@@ -54,7 +54,9 @@ fn invitation_lockout_cookie_idle_and_rotation_are_member_scoped() {
     ));
     assert!(matches!(
         members.sign_in(&a, "a", &secret_a),
-        SignIn::RateLimited
+        SignIn::Locked {
+            retry_after_ms: 500
+        }
     ));
     set_cookie(&mut b, members.sign_in(&a, "b", &secret_b));
     assert_eq!(members.identify(&b).as_deref(), Some("b"));
@@ -75,12 +77,14 @@ fn invitation_lockout_cookie_idle_and_rotation_are_member_scoped() {
     assert_eq!(members.identify(&b).as_deref(), Some("b"));
     // Signing out ends this console only; everywhere means all of them.
     let mut other = b.clone();
+    other.remove(header::COOKIE);
     let signed_in = members.sign_in(&other, "b", &secret_b);
     set_cookie(&mut other, signed_in);
     assert_eq!(members.logout(&b).unwrap().as_deref(), Some("b"));
     assert!(members.identify(&b).is_none());
     assert_eq!(members.identify(&other).as_deref(), Some("b"));
     let mut third = other.clone();
+    third.remove(header::COOKIE);
     let signed_in = members.sign_in(&third, "b", &secret_b);
     set_cookie(&mut third, signed_in);
     assert_eq!(

@@ -4290,8 +4290,9 @@ async fn run_fixture(mode: Fault) {
                 preview["data"]["parameters"]["comment"]
             );
             assert_eq!(after["comments"][1]["user"], "fixture-user");
-            // A completed request cannot be re-entered by the Case batch or by
-            // recovery. Neither may add an effect or replay a mutation.
+            // A completed request cannot be re-entered by the Case batch. Asking for
+            // its outcome says that it was verified. Neither may add an effect or
+            // replay a mutation.
             let used = [(
                 comment_request,
                 "case-tenant-a",
@@ -4307,10 +4308,11 @@ async fn run_fixture(mode: Fault) {
             let recovered = workers
                 .native_soc_comment_batch(&scope, &id, &page, "tenant-a", &used, true, bounds())
                 .await;
-            assert_ne!(
+            assert_eq!(
                 recovered["data"]["items"][0]["status"], "VERIFIED",
                 "{recovered}"
             );
+            assert_eq!(recovered["data"]["recovery_only"], true, "{recovered}");
             assert_eq!(
                 recovered["data"]["items"][0]["replay"], false,
                 "{recovered}"

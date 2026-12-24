@@ -526,7 +526,7 @@ impl State {
             Some(fingerprint(&self.roster.get(key)?.invitation))
         }
     }
-    fn install(&mut self, d: Directory) -> Result<(), &'static str> {
+    fn install(&mut self, d: Directory, now: u64) -> Result<(), &'static str> {
         let mut all = self.files.clone();
         all.extend(
             d.dynamic
@@ -545,12 +545,15 @@ impl State {
         }
         self.roster = merged;
         self.directory = d;
-        self.consoles.retain(|_, c| {
-            !self
-                .directory
-                .memberships
-                .iter()
-                .any(|x| x.owner == c.member && x.removed.is_some())
+        let removed = self
+            .directory
+            .memberships
+            .iter()
+            .filter(|x| x.removed.is_some())
+            .map(|x| x.owner.clone())
+            .collect::<HashSet<_>>();
+        self.end_consoles(now, Some(sign_in::End::AccessChanged), |_, c| {
+            removed.contains(&c.member)
         });
         Ok(())
     }
@@ -597,12 +600,16 @@ impl MemberAuth {
         Ok(change)
     }
 
-    pub fn attach(&self, store: StateStore) -> std::io::Result<()> {
-        let mut s = self.state.lock().unwrap();
-        s.install(Directory::load(&store)?)
-            .map_err(io::Error::other)?;
-        s.store = Some(store);
-        Ok(())
+    /// Takes the teams and the portal sign-ins from the state of the Core.
+    pub fn attach(&self, store: StateStore) -> std::io::Result<sign_in::Restored> {
+        let directory = Directory::load(&store)?;
+        {
+            let mut s = self.state.lock().unwrap();
+            s.install(directory, self.clock_ms())
+                .map_err(io::Error::other)?;
+            s.store = Some(store.clone());
+        }
+        Ok(self.restore_sign_ins(&store))
     }
     pub fn access(&self, id: &str, team: Option<&str>) -> Option<String> {
         let s = self.state.lock().unwrap();
@@ -721,11 +728,16 @@ impl MemberAuth {
         let change = Directory::apply(&store, &files, actor, t, m, a, self.clock_ms())
             .map_err(|_| Refusal::Unavailable)??;
         let mut s = self.state.lock().unwrap();
-        if s.install(change.directory.clone()).is_err() {
+        if s.install(change.directory.clone(), self.clock_ms())
+            .is_err()
+        {
             s.closed = true;
             s.consoles.clear();
             return Err(Refusal::Unavailable);
         }
+        drop(s);
+        // The change itself is written. A sign-in it ended is not taken over by the next start either way.
+        let _ = self.save_sign_ins();
         Ok(change)
     }
 }

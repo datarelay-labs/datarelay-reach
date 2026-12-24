@@ -68,7 +68,7 @@ export const pressBranch={
 const textBranch={...forKinds(["type","fill","choose"],["text"]),then:{
  required:["text"],
  if:{properties:{kind:{const:"type"}}},
- then:{properties:{text:{minLength:1}}},else:{
+ then:{properties:{text:{minLength:1,maxLength:refTypeMaxLength}}},else:{
    if:{properties:{kind:{const:"fill"}}},
    then:{properties:{text:fillText}},else:{properties:{text:refText}}
  }

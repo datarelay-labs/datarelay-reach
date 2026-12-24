@@ -13,7 +13,7 @@ import "./portal.css";
 import { valid, type Model } from "./model";
 import { Administration } from "./pages/administration";
 
-import { Continuations, Form } from "./ui/forms";
+import { Continuations, Form, type Continuation } from "./ui/forms";
 import { ContentWidth } from "./ui";
 import { Applications } from "./pages/applications";
 import { Overview } from "./pages/overview";
@@ -29,6 +29,7 @@ const descriptions = {
   files: "Files captured during your Work.",
   administration: "What this Reach deployment provides to you.",
   target: "Sign in to a target and return control in the trusted viewer.",
+  "sign-ins": "Browsers signed in to Reach as you, and what ends what.",
 };
 
 function TrustedHtml({
@@ -137,13 +138,13 @@ function mount() {
     if (link.dataset.viewer && link.origin === location.origin && link.pathname.startsWith("/native-login/"))
       viewers.set(link.dataset.viewer, link.href);
   }
-  const continuations = new Map<string, string>();
-  for (const input of root.querySelectorAll<HTMLInputElement>(
-    'input[name="resume"][type="hidden"]',
+  const continuations: Continuation[] = [];
+  for (const { form, name, value } of root.querySelectorAll<HTMLInputElement>(
+    'input[name="resume"][type="hidden"], input[name="next"][type="hidden"]',
   )) {
-    const action = input.form?.getAttribute("action");
+    const action = form?.getAttribute("action");
     if (action === "/native-login/member/session" || action === "/native-login/member/target")
-      continuations.set(action, input.value);
+      continuations.push({ action, name, value });
   }
   createRoot(root).render(
     <ThemeRoot

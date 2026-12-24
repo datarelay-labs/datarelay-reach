@@ -42,12 +42,13 @@ pub(super) fn asset(name: &'static str) -> Response {
     );
     reply
 }
-pub(super) const NAV: [(&str, &str, &str, &str); 7] = [
+pub(super) const NAV: [(&str, &str, &str, &str); 8] = [
     ("overview", "Overview", "WORKSPACE", "home"),
     ("applications", "Applications", "WORKSPACE", "check"),
     ("clients", "AI clients", "WORKSPACE", "key"),
     ("sessions", "Sessions", "WORKSPACE", "activity"),
     ("files", "Evidence", "WORKSPACE", "download"),
+    ("sign-ins", "Sign-ins", "SYSTEM", "key"),
     ("administration", "Workspace status", "SYSTEM", "audit"),
     ("target", "Target login", "SCREENS", "info"),
 ];
@@ -108,6 +109,9 @@ impl Post {
     pub(super) fn confirmed(mut self, label: &str) -> Self {
         self.confirm = Some(json!({"name":"confirm","label":label}));
         self
+    }
+    pub(super) fn danger(&mut self) {
+        self.submit["variant"] = json!("danger");
     }
     pub fn site(id: &str, op: &str, label: &str) -> Self {
         Self::new("sites", label)
@@ -313,8 +317,6 @@ pub(super) struct Model {
     principal: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     logout: Option<Post>,
-    #[serde(rename = "logoutEverywhere", skip_serializing_if = "Option::is_none")]
-    logout_everywhere: Option<Post>,
     #[serde(skip_serializing_if = "Option::is_none")]
     login: Option<Post>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -395,13 +397,9 @@ impl Model {
             ..Self::new("login", "Team sign-in")
         }
     }
-    pub fn denied(message: &str) -> Self {
-        Self {
-            notice: Some(
-                json!({"tone":"critical","title":"Reach sign-in unavailable","text":message}),
-            ),
-            ..Self::new("login", "Reach sign-in unavailable")
-        }
+    pub fn notice(mut self, tone: &str, title: &str, text: &str) -> Self {
+        self.notice = Some(json!({"tone":tone,"title":title,"text":text}));
+        self
     }
     pub fn member(page: &str, member: &str) -> Self {
         let mut m = Self::new(page, "");
@@ -415,9 +413,6 @@ impl Model {
         let mut logout = Post::new("logout", "Sign out");
         logout.note = Some(connection::LOGOUT.into());
         m.logout = Some(logout);
-        let mut everywhere = Post::new("logout-everywhere", "Sign out everywhere");
-        everywhere.note = Some(connection::LOGOUT_EVERYWHERE.into());
-        m.logout_everywhere = Some(everywhere.confirmed("Confirm"));
         if page != "administration" {
             m.cards = Some(vec![]);
             m.empty = Some(match page {
@@ -886,6 +881,52 @@ fn hostile_display_values_round_trip() {
     assert_eq!(parsed["principal"]["displayName"], alias);
 }
 
+/// The rules of `portal-ui/src/model.ts`, except for patterns.
+#[cfg(test)]
+fn conforms(schema: &Value, rule: &Value, value: &Value) -> bool {
+    if let Some(name) = rule["$ref"].as_str() {
+        let name = name.strip_prefix("#/definitions/").unwrap();
+        return conforms(schema, &schema["definitions"][name], value);
+    }
+    if let Some(rules) = rule["oneOf"].as_array() {
+        return rules.iter().filter(|r| conforms(schema, r, value)).count() == 1;
+    }
+    if let Some(wanted) = rule.get("const") {
+        return value == wanted;
+    }
+    let within = |count: usize, least: &str, most: &str| {
+        let bound = |name| rule[name].as_u64().map(|n| n as usize);
+        bound(least).is_none_or(|n| count >= n) && bound(most).is_none_or(|n| count <= n)
+    };
+    match rule["type"].as_str() {
+        Some("array") => value.as_array().is_some_and(|rows| {
+            within(rows.len(), "minItems", "maxItems")
+                && rows.iter().all(|row| conforms(schema, &rule["items"], row))
+        }),
+        Some("object") => value.as_object().is_some_and(|fields| {
+            rule["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|name| fields.contains_key(name.as_str().unwrap()))
+                && fields.iter().all(|(name, field)| {
+                    rule["properties"]
+                        .get(name)
+                        .is_some_and(|rule| conforms(schema, rule, field))
+                })
+        }),
+        Some("integer") => value.is_u64(),
+        Some("boolean") => value.is_boolean(),
+        Some("string") => value.as_str().is_some_and(|text| {
+            within(text.chars().count(), "minLength", "maxLength")
+                && rule["enum"]
+                    .as_array()
+                    .is_none_or(|all| all.contains(value))
+        }),
+        other => panic!("unknown rule {other:?}"),
+    }
+}
+
 #[cfg(test)]
 pub(super) async fn check_assets(app: &Router) {
     use sha2::{Digest, Sha256};
@@ -965,6 +1006,10 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
     let encoded = encoded.split_once("</script>").unwrap().0;
     assert!(!encoded.contains(['<', '>', '&']));
     let m: Value = serde_json::from_str(encoded).unwrap();
+    // The page draws nothing of a model it does not know: it keeps the plain fallback instead.
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../../portal-ui/model.schema.json")).unwrap();
+    assert!(conforms(&schema, &schema, &m), "{m}");
     assert_eq!(m["page"], page);
     assert_eq!(m["version"], 1);
     if page == "overview" {
@@ -997,7 +1042,7 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
     if let Some(member) = m["principal"]["displayName"].as_str() {
         assert_eq!(member, who);
         let nav = m["nav"].as_array().unwrap();
-        assert_eq!(nav.len(), 7);
+        assert_eq!(nav.len(), NAV.len());
         assert_eq!(nav.iter().filter(|n| n["current"] == true).count(), 1);
         for n in nav {
             assert!(fallback.contains(n["path"].as_str().unwrap()))
@@ -1246,6 +1291,9 @@ impl Post {
         }
         if !self.inputs.is_empty() {
             s.push_str(r#"<label>Member ID <input required name="member"></label>"#)
+        }
+        if let Some(note) = &self.note {
+            s.push_str(&format!("<p>{}</p>", escape(note)))
         }
         if let Some(label) = self.confirm.as_ref().and_then(|c| c["label"].as_str()) {
             s.push_str(&format!(

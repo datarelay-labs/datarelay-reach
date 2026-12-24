@@ -121,7 +121,7 @@ client or an operator sees differently:
   (`analysis.assessment.mitre_attack[1]:not_a_technique_id_like_T1059.001`). The answer says whether the Case comment would fit
   (`case_comment.fits`), while the summary can still be shortened.
 - **Work sessions.** `work_list` lists the open ones; `include_closed` adds the rest.
-- **Portal.** "Sign out" ends this browser's sign-in only; "Sign out everywhere" is separate and asks. Removing, disconnecting and
+- **Portal.** What a person ends is what the action names; see "Who is signed in where" below. Removing, disconnecting and
   disabling in the team page ask as well. An enrollment code can be tried ten times in fifteen minutes.
 - **Connections.** 40 for the service and 8 for a member when nothing is configured. A connection store that cannot be written
   keeps everybody connected and is written again as soon as it can be.
@@ -143,3 +143,53 @@ Measured causes of the slow calls with ten members, and what replaced them:
 4. Before one click the element's role and name were asked of the whole page three to five times. They are asked once; after that
    the element is asked whether anything they are computed from has changed.
 5. A Native read sent its half-megabyte function with every call (107 ms against 16 ms). The function is put into a document once.
+
+## Who is signed in where — 2026-12-24 (owner instruction)
+
+The limit of four portal sessions per member (`79d4a93`, 2026-12-14) had no product reason, and its refusal looked like the
+one after wrong codes: HTTP 429 "Too many attempts". A member who used several browsers could not sign in at all. The limit
+is gone and the four things a member has are kept apart.
+
+| Layer | Says | Made by | Kept in | Ends by |
+|---|---|---|---|---|
+| Reach sign-in | who the person at this browser is | the member's code, once per browser | Core state `portal-sign-ins` (digest of the cookie, invitation proof, kind of browser, times) | 24 h without use, 30 days after the code was entered, Sign out, Sign out everywhere, the person from another browser, a changed invitation or removed membership |
+| AI connection | which AI client may call for that member | the person's approval, with the sign-in the browser has | sealed grant file | Revoke, its own expiry, a changed invitation or removed membership |
+| Work | one job of one connection | `work_open` | lease record | End Work, `work_close`, its idle time, the end of its connection |
+| Target sign-in | that a target site or desktop accepted the person | the person in the trusted viewer | sealed saved sign-in (web); nothing for desktops | sign-out at the target, Disconnect, the target's own expiry |
+
+| Action | Reach sign-in | AI connections | Works | Target sign-ins | Evidence |
+|---|---|---|---|---|---|
+| Sign out | this browser | stay | stay | stay | stays |
+| Sign out everywhere | all of the person | stay | stay | stay | stays |
+| End one sign-in (Sign-ins page) | that browser | stay | stay | stay | stays |
+| Revoke a connection | stays | that one | its own | stay | stays |
+| End Work / `work_close` | stays | stay | that one | stay (saved first) | temporary files of that Work go |
+| `logout` in a Work | stays | stay | its browser of that site | that Work's; saved one as before | stays |
+| Disconnect an application | stays | stay | browsers of that site | that site | stays |
+| Close everything and forget target sign-ins | stays | stay | all of the member | all of the member | kept files go |
+| Invitation replaced, membership removed | all of the person | all of the member | all of the member | all of the member | as TEAM_ADMINISTRATION says |
+
+No row touches another member.
+
+- **No new sign-in for a connection or a Work.** A browser that signs in again as the same person keeps the sign-in it has.
+  The consent page comes from another site, so the browser does not send the `SameSite=Strict` cookie with it; it now goes on
+  to Reach's own page by itself, where a person who is signed in continues without a form.
+- **No sign-in is refused for how many there are.** Unused ones end by time; one whose cookie never came back ends after ten
+  minutes. The state file holds at most 100 for one person, the one used longest ago makes room and is told so. That is a
+  bound of the file, not a rule for people: 24 hours of use on 100 browsers is not a person.
+- **A restart signs nobody out.** Sign-ins are written when one is made or ended, and times of use every five minutes and at a
+  stop. A process that starts takes over those that still last and whose member has the same access; a damaged record signs
+  everybody out and stops nothing. A restored backup takes the present record along, so it brings no ended sign-in back.
+  A sign-out that cannot be written holds, is said to be unrecorded and is written as soon as the disk takes it.
+- **Guessing.** Five wrong codes for a name pause signing in with it for 60 s, as before; the right code is not looked at
+  either. Browsers that are signed in, connections and Works go on. The code for joining a team keeps its own limit.
+- **Each refusal says its reason.** Wrong name or code (403); paused, with the seconds and `Retry-After` (429); Reach starting
+  or stopping (503); signed out, and why (401); connection request over, invalid or crowded out; as many connections as a
+  member may have (409, with the page to revoke one). The form is on the page and keeps where the person was going.
+- **Limits are independent.** Connections (`max_grants_per_member`), Works (`work_sessions`), browsers and desktops
+  (`max_workers`, `member_workers`, memory) are counted where they run and never by portal sign-ins.
+- **Requests to connect** are counted per person who is signed in, and together only for everybody who is not. The page that
+  waits for a target sign-in asks once a second and was counted too: 100 s of waiting used up the service's 15 minutes for
+  everybody.
+- **Found on the way:** "Sign out everywhere" had been added to the page model but not to its schema, so the portal showed its
+  plain fallback. The gateway tests now check every page model against the schema.

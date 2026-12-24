@@ -461,7 +461,7 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    };
    const executed=await binding.executeRegisteredNativeEffect(page.id,effect);
    assert.deepEqual(executed,{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OK"}});
-   assert.equal((await binding.executeRegisteredNativeEffect(page.id,effect)).status,"CONFLICT");
+   assert.deepEqual((await binding.executeRegisteredNativeEffect(page.id,effect)).data,{admitted:false,evaluator_status:"CONFLICT"});
    const verified=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.reconcile",
      parameters:{...next,query_revision:planned.data.query_revision}});
    assert.equal(verified.status,"OK");
@@ -475,7 +475,7 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
      assert.equal(p.status,"NATIVE_PLAN");
      const effect={operation,parameters,plan:p.data};
      assert.equal((await binding.executeRegisteredNativeRead(page.id,{operation,parameters})).status,"UNVERIFIED_OPERATION");
-     assert.equal((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...p.data,body_json:"{}"}})).status,"CONFLICT");
+     assert.deepEqual((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...p.data,body_json:"{}"}})).data,{admitted:false,evaluator_status:"CONFLICT"});
      const base=operation==="query.saved.create"?"/api/queries":"/api/alert_watchers";
      human.page.evaluate=async(fn,input)=>{
        if(fn!==browserRead||!input?.nativeEffect)return evaluate(fn,input);
@@ -490,7 +490,7 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
      };
      const result=await binding.executeRegisteredNativeEffect(page.id,effect);
      assert.deepEqual(result,{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:id}});
-     assert.equal((await binding.executeRegisteredNativeEffect(page.id,effect)).status,"CONFLICT");
+     assert.deepEqual((await binding.executeRegisteredNativeEffect(page.id,effect)).data,{admitted:false,evaluator_status:"CONFLICT"});
      human.page.evaluate=evaluate;
      const {body,body_json,...scope}=p.data;
      const reconciliation={operation:reconcileOperation,parameters:{...parameters,...scope,assigned_id:id}};

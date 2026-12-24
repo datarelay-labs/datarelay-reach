@@ -1,5 +1,5 @@
 //! Trusted Member Console routes. Mount the router at the gateway root.
-use super::{digest, MemberAuth, MemberRecord, MemberReload, SignIn};
+use super::{digest, sign_in::Standing, MemberAuth, MemberRecord, MemberReload, SignIn};
 use axum::{
     body::{to_bytes, Body},
     extract::{OriginalUri, Request, State},
@@ -19,6 +19,7 @@ mod connection;
 mod model;
 use model::{Block, Model, Post};
 pub mod portal;
+mod sign_ins;
 pub const PREFIX: &str = "/native-login/member";
 const PAGE: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>";
 const CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -248,10 +249,6 @@ impl Console {
             )
             .route("/native-login/member/session", post(sign_in))
             .route("/native-login/member/logout", post(logout))
-            .route(
-                "/native-login/member/logout-everywhere",
-                post(logout_everywhere),
-            )
             .route("/native-login/member/target", post(target));
         if self.sites.is_some() {
             router = router
@@ -274,10 +271,7 @@ impl Console {
         let state = self.auth.state.lock().unwrap();
         if state.closed
             || cancelled.is_cancelled()
-            || !state
-                .consoles
-                .values()
-                .any(|session| session.member == member && session.expires > now)
+            || !state.present(&self.auth.config, member)
             || pending.len() >= self.max_sessions * self.max_pending
             || pending
                 .iter()
@@ -546,6 +540,57 @@ fn resume_field(resume: Option<&str>) -> String {
     })
 }
 
+/// The sign-in form, with what the person needs to know about it. What they were on the way to goes along.
+fn sign_in_page(
+    console: &Console,
+    code: StatusCode,
+    notice: Option<(&str, &str, &str)>,
+    resume: Option<&str>,
+    next: Option<&str>,
+) -> Response {
+    let origin = &console.auth.config.origin;
+    let mut hidden = resume_field(resume);
+    if let Some(next) = next {
+        hidden.push_str(&format!(
+            "<input type=\"hidden\" name=\"next\" value=\"{}\">",
+            escape(next)
+        ));
+    }
+    let mut model = Model::login(origin);
+    let mut told = String::new();
+    if let Some((tone, title, text)) = notice {
+        told = format!(
+            "<p role=\"alert\"><strong>{}</strong> {}</p>",
+            escape(title),
+            escape(text)
+        );
+        model = model.notice(tone, title, text);
+    }
+    portal::styled(
+        console,
+        code,
+        format!("<h1>Team sign-in</h1>{told}<p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(origin)),
+        false,
+        model,
+    )
+}
+
+/// The answer to a page or an action of a browser that is not signed in: why not, and the form to sign in.
+fn signed_out(console: &Console, headers: &HeaderMap) -> Response {
+    let message = console
+        .auth
+        .standing(headers)
+        .message()
+        .unwrap_or("Sign in to Reach to open this page.");
+    sign_in_page(
+        console,
+        StatusCode::UNAUTHORIZED,
+        Some(("warning", "Sign-in needed", message)),
+        None,
+        None,
+    )
+}
+
 async fn home(
     State(console): State<Console>,
     OriginalUri(uri): OriginalUri,
@@ -561,7 +606,11 @@ async fn home(
         .filter(|v| opaque(v));
     let hidden = resume_field(resume);
     let Some((actor, cookie)) = portal::actor(&console, &headers) else {
-        return portal::styled(&console,StatusCode::OK, format!("<h1>Team sign-in</h1><p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(&console.auth.config.origin)), false,Model::login(&console.auth.config.origin));
+        let (code, notice) = match console.auth.standing(&headers).message() {
+            Some(message) => (StatusCode::OK, Some(("warning", "Signed out", message))),
+            None => (StatusCode::OK, None),
+        };
+        return sign_in_page(&console, code, notice, resume, None);
     };
     let member = actor.member.clone();
     let profile = console.profile(&member);
@@ -658,18 +707,12 @@ async fn home(
     } else {
         String::new()
     };
-    let (logout_note, everywhere) = if console.portal.is_some() {
-        (
-            connection::LOGOUT,
-            format!(
-                "<form method=\"post\" action=\"{PREFIX}/logout-everywhere\">{}<label><input required type=\"checkbox\" name=\"confirm\" value=\"yes\"> Confirm</label><button>Sign out everywhere</button></form>",
-                connection::LOGOUT_EVERYWHERE
-            ),
-        )
+    let logout_note = if console.portal.is_some() {
+        connection::LOGOUT
     } else {
-        ("", String::new())
+        ""
     };
-    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\">{logout_note}<button>Sign out</button></form>{everywhere}", escape(&member), console.pending_html(&member)), true,model), cookie)
+    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\">{logout_note}<button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true,model), cookie)
 }
 
 async fn pending(State(console): State<Console>, headers: HeaderMap) -> Response {
@@ -722,38 +765,50 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
     if form.len() != 2 + usize::from(resume.is_some()) + usize::from(next.is_some()) {
         return status(StatusCode::FORBIDDEN);
     }
-    let denied = |code: StatusCode, message: &str| {
+    let refused = |code: StatusCode, title: &str, message: &str| {
         if console.portal.is_none() {
             return status(code);
         }
-        portal::styled(
+        sign_in_page(
             &console,
             code,
-            format!(
-                r#"<h1>Reach sign-in unavailable</h1><p>{message}</p><a href="{PREFIX}/">Return to sign-in</a>"#
-            ),
-            false,
-            Model::denied(message),
+            Some(("critical", title, message)),
+            resume.map(String::as_str),
+            next.map(String::as_str),
         )
     };
-    match console.auth.sign_in(&headers, member, code) {
+    let answer = {
+        let (auth, member, code) = (console.auth.clone(), member.clone(), code.clone());
+        sign_ins::apart(move || auth.sign_in(&headers, &member, &code)).await
+    };
+    match answer.unwrap_or(SignIn::Unavailable) {
         SignIn::Accepted(cookie) => {
             let location = next.cloned().unwrap_or_else(|| {
                 resume.map_or_else(|| format!("{PREFIX}/"), |v| format!("{PREFIX}/?resume={v}"))
             });
             set_cookie(redirect(&location, true), cookie)
         }
-        SignIn::Denied => denied(
+        SignIn::Denied => refused(
             StatusCode::FORBIDDEN,
-            "Check your member name and invitation code.",
+            "Not signed in",
+            "The member name and the invitation code do not go together. Check your member name and invitation code. After several failed tries, signing in with that name pauses for a short time.",
         ),
-        SignIn::RateLimited => denied(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many attempts. Wait before trying again.",
-        ),
-        SignIn::Unavailable => denied(
+        SignIn::Locked { retry_after_ms } => {
+            let seconds = retry_after_ms.div_ceil(1000).max(1);
+            let mut reply = refused(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Sign-in paused",
+                &format!("Several wrong codes were entered for this member name. Signing in with it is paused for {seconds} seconds. Browsers that are signed in, AI connections and open Work go on. Try again after that. If your code no longer works, ask your Reach operator for a new one."),
+            );
+            reply
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+            reply
+        }
+        SignIn::Unavailable => refused(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The member service is unavailable.",
+            "Reach is not ready",
+            "Reach is starting or stopping. Nothing is wrong with your code. Try again in a minute.",
         ),
     }
 }
@@ -763,46 +818,11 @@ async fn logout(State(console): State<Console>, headers: HeaderMap) -> Response 
     if let Some(reply) = check_post(&console, &headers) {
         return reply;
     }
-    if console.auth.logout(&headers).is_err() {
-        return status(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    set_cookie(
-        redirect(&format!("{PREFIX}/"), true),
-        MemberAuth::clear_cookie(),
-    )
-}
-
-/// Ends everything the member has open and forgets what was kept for them. It is asked for by name and confirmed.
-async fn logout_everywhere(State(console): State<Console>, request: Request) -> Response {
-    let headers = request.headers().clone();
-    if let Some(reply) = check_post(&console, &headers) {
-        return reply;
-    }
-    if !form(request, 256, 1)
-        .await
-        .is_some_and(|fields| fields.get("confirm").is_some_and(|value| value == "yes"))
-    {
-        return status(StatusCode::BAD_REQUEST);
-    }
-    match console.auth.logout_everywhere(&headers) {
-        Ok(Some(member)) => {
-            console
-                .pending
-                .lock()
-                .unwrap()
-                .retain(|entry| entry.member != member);
-            for key in console.auth.global_keys(&member) {
-                if !console.revoke_member(&key).await {
-                    return status(StatusCode::INTERNAL_SERVER_ERROR);
-                }
-            }
-        }
-        Err(_) => return status(StatusCode::SERVICE_UNAVAILABLE),
-        Ok(None) => {}
-    }
-    set_cookie(
-        redirect(&format!("{PREFIX}/"), true),
-        MemberAuth::clear_cookie(),
+    let auth = console.auth.clone();
+    let result = sign_ins::apart(move || auth.logout(&headers)).await;
+    sign_ins::ended(
+        result.map_or(Err("Unavailable"), |done| done.map(|_| ())),
+        &format!("{PREFIX}/"),
     )
 }
 
@@ -949,14 +969,7 @@ impl Console {
     ) -> Result<T, crate::sites::Status> {
         let token = super::console_token(headers).ok_or(denied)?;
         let state = self.auth.state.lock().unwrap();
-        let live = !state.closed
-            && state
-                .consoles
-                .get(&digest(token.as_bytes()))
-                .is_some_and(|session| {
-                    session.member == member && session.expires > (self.auth.config.clock)()
-                });
-        if !live {
+        if !state.signed_in(&self.auth.config, &digest(token.as_bytes()), member) {
             return Err(denied);
         }
         action()

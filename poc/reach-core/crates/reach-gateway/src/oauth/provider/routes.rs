@@ -12,14 +12,14 @@ pub(super) async fn authorize(State(provider): State<Enrollment>, request: Reque
     if provider.browser.is_none() && !matches!(method, Method::GET | Method::POST) {
         return method_not_allowed("GET, POST");
     }
+    if provider.browser.is_some() {
+        return super::browser::authorize(&provider, request).await;
+    }
     let rate = provider.charge("authorize", None, 100, TOKEN_WINDOW_MS);
     if rate.exceeded() {
         return rate.apply(json_reply(StatusCode::TOO_MANY_REQUESTS, json!({
             "error":"too_many_requests","error_description":"You have exceeded the rate limit for authorization requests"
         })));
-    }
-    if provider.browser.is_some() {
-        return super::browser::authorize(&provider, request).await;
     }
     let (parts, body) = request.into_parts();
     let fields = if method == Method::GET {

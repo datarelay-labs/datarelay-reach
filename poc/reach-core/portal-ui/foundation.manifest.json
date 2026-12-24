@@ -40,6 +40,11 @@
       "path": "/native-login/member/portal/files"
     },
     {
+      "id": "sign-ins",
+      "label": "Sign-ins",
+      "path": "/native-login/member/portal/sign-ins"
+    },
+    {
       "id": "administration",
       "label": "Administration",
       "path": "/native-login/member/portal/administration"

@@ -1721,7 +1721,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    const locator=selected.locator??refLocator(selected.ref,selected.frame);
    if(!selected.identity||selected.expectedName===undefined)return null;
    // Not exactly one visible match: the observed element is no longer there (replaced, removed or hidden).
-   const found=selected.pinned&&selected.sources?[selected.pinned]:await locator.elementHandles().catch(()=>null);
+   // The control a lookup found has to be the only one of its name still: a second one makes the target ambiguous again.
+   const found=selected.pinned&&selected.sources?Array(await locator.count()).fill(selected.pinned):await locator.elementHandles().catch(()=>null);
    if(!found)return null;
    const letGo=handle=>handle===selected.pinned?undefined:handle.dispose().catch(()=>{});
    const element=found[0];

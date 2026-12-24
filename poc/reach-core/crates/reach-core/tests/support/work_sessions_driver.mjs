@@ -6,7 +6,7 @@ import fs from "node:fs";
 
 const env = process.env;
 const ADDR = env.REACH_ADDR, ORIGIN = env.REACH_ORIGIN, COOKIE = env.REACH_COOKIE, SITE = env.REACH_SITE_ID;
-const CALLBACK = "http://127.0.0.1/callback";
+const LOOPBACK = "http://127.0.0.1/callback";
 const DEBUG = Boolean(env.REACH_DEBUG);
 const results = [];
 
@@ -40,6 +40,7 @@ const formHeaders = extra => ({ "content-type": "application/x-www-form-urlencod
 
 /** One MCP connection: its own OAuth client and grant, so its own connection for the Core. */
 async function connect(label, member = {}) {
+  const CALLBACK = member.callback ?? LOOPBACK;
   const registered = await request("POST", "/register", {
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ redirect_uris: [CALLBACK], client_name: label, token_endpoint_auth_method: "none",
@@ -57,7 +58,7 @@ async function connect(label, member = {}) {
   const keep = response => { for (const line of response.headers["set-cookie"] ?? []) { const [pair] = line.split(";"); const at = pair.indexOf("="); jar.set(pair.slice(0, at), pair.slice(at + 1)); } return response; };
   const consent = keep(await request("GET", `/authorize?${query}`, { headers: { cookie: cookies() } }));
   const token = /name="request" value="([^"]+)"/u.exec(consent.text)?.[1];
-  if (!token) throw new Error(`no consent form: ${consent.status} ${consent.text.slice(0, 300)}`);
+  if (!token) throw Object.assign(new Error(`no consent form: ${consent.status} ${consent.text.slice(0, 300)}`), { consent });
   const approved = keep(await request("POST", "/authorize", { headers: formHeaders({ cookie: cookies() }), body: form({ request: token, decision: "approve" }) }));
   // The approval may continue through more steps of the Core's own (each a redirect) before it reaches the client's callback.
   let step = approved;
@@ -734,6 +735,7 @@ async function afterRestart() {
   const pageA = await pickTenant(chat, saved.a, "alpha2");
   const pageB = await pickTenant(chat, saved.b, "beta2");
   check("the reopened works are independent", holds(await sees(chat, saved.a, pageA), "alpha2") && holds(await sees(chat, saved.b, pageB), "beta2"), "");
+  fs.writeFileSync(stateFile, JSON.stringify({ ...saved, connection: { label: chat.label, clientId: chat.clientId, refresh: chat.refresh, bearer: chat.bearer }, pageA, pageB }));
 }
 
 /** The public Web context of two work sessions of one person: each has its own browser, pages and end. Needs a public network. */
@@ -984,7 +986,155 @@ async function team_stop() {
   check("old refresh denied", refresh.status === 400 && JSON.parse(refresh.text).error === "invalid_grant");
 }
 
-const scenarios = { team_stop, viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+const HOME = "/native-login/member/", SIGN_INS = `${HOME}portal/sign-ins`;
+const AGENTS = {
+  desk: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0.0.0 Safari/537.36",
+  phone: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) Version/26.0 Safari/604.1",
+  laptop: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15) Chrome/140.0.0.0 Safari/537.36",
+};
+
+/** A browser of the person: its cookie, and what the portal shows it. */
+class Browser {
+  constructor(agent, cookie = "") { this.agent = agent; this.cookie = cookie; }
+  async send(method, path, fields) {
+    const headers = { cookie: this.cookie, "user-agent": this.agent };
+    const answer = await request(method, path, fields ? { headers: formHeaders(headers), body: form(fields) } : { headers });
+    for (const line of answer.headers["set-cookie"] ?? []) if (line.startsWith("__Host-isoc_member=")) this.cookie = line.split(";")[0];
+    return answer;
+  }
+  signIn(code = env.REACH_INVITATION) { return this.send("POST", `${HOME}session`, { member: "alice", code }); }
+  async model(path) {
+    const answer = await this.send("GET", path);
+    const text = /id="reach-model">([^<]*)</u.exec(answer.text)?.[1];
+    return { status: answer.status, ...(text ? JSON.parse(text) : {}) };
+  }
+  /** The person's sign-ins as this browser sees them, without the cards about all of them. */
+  async signIns() {
+    const { cards = [] } = await this.model(SIGN_INS);
+    return cards.filter(card => card.sections[0].title === "Sign-in" && card.sections[0].lines.length);
+  }
+  post(op, id = "") { return this.send("POST", `${HOME}portal`, { id, generation: 0, work: "", site: "", action: op, confirm: "yes" }); }
+}
+const fieldOf = (card, name) => card.sections[0].forms[0].fields.find(field => field.name === name)?.value;
+const listed = async connection => textOf(await tool(connection, "work_list", {}));
+
+async function identity() {
+  const count = Number(env.REACH_WORKS || 1);
+  const seat = Object.fromEntries(Object.entries(AGENTS).map(([name, agent]) => [name, new Browser(agent)]));
+  for (const browser of Object.values(seat)) {
+    check(`${browser.agent.slice(13, 30)} signs in`, (await browser.signIn()).status === 303);
+    // The same person on the same browser, once more: the sign-in it has is kept.
+    await browser.signIn();
+  }
+  const before = await seat.desk.signIns();
+  // The three here and the one the test itself registered the site with.
+  check("each browser has one sign-in", before.length === 4, words(before.map(card => card.title)));
+
+  // Three AI clients, each approved on another browser with the sign-in that is there.
+  const claude = await connect("claude", { cookie: seat.desk.cookie, callback: "https://claude.ai/api/mcp/auth_callback" });
+  const chatgpt = await connect("chatgpt", { cookie: seat.phone.cookie, callback: "https://chatgpt.com/connector_platform_oauth_redirect" });
+  const codex = await connect("codex", { cookie: seat.laptop.cookie });
+  const clients = [claude, chatgpt, codex];
+  check("the clients share no token", new Set(clients.flatMap(one => [one.bearer, one.refresh])).size === 6);
+  const grants = (await seat.desk.model(`${HOME}portal/clients`)).cards;
+  check("every connection is listed by itself", grants.length === 3 && ["Claude", "ChatGPT"].every(name => grants.some(card => card.title === name)), words(grants.map(card => card.title)));
+
+  // The Works of several chats at once, spread over the clients.
+  const works = await Promise.all(Array.from({ length: count }, async (_, index) => {
+    const client = clients[index % clients.length];
+    return { client, id: (await openWork(client, `chat-${index}`)).id };
+  }));
+  check(`${count} Works open at once`, works.every(work => work.id) && new Set(works.map(work => work.id)).size === count);
+  const signed = await signInAsThePerson(works[0].client, works[0].id);
+  check("the person signs in to the target once", signed.ok, words(signed));
+  const ready = await Promise.all(works.map(work => readySite(work.client, work.id, 180)));
+  check(`all ${count} Works have the target open from that one sign-in`, ready.every(entry => entry.ok), ready.filter(entry => !entry.ok).map(entry => textOf(entry.last ?? { data: {} })).join(" | "));
+  const pages = await Promise.all(works.map((work, index) => pickTenant(work.client, work.id, `t${index}`)));
+  const intact = async (some = works) => {
+    const seen = await Promise.all(some.map(work => sees(work.client, work.id, pages[works.indexOf(work)])));
+    return seen.every((text, index) => holds(text, `t${works.indexOf(some[index])}`));
+  };
+  check("each Work holds its own page", await intact());
+  check("connecting and working added no sign-in", (await seat.desk.signIns()).length === 4);
+
+  // A client sees and closes its own Works only.
+  const others = works.filter(work => work.client !== claude);
+  for (const work of others) check("no other client's Work is listed", !(await listed(claude)).includes(work.id));
+
+  // Somebody guesses at the member's code.
+  const stranger = new Browser("");
+  for (let i = 0; i < 5; i++) await stranger.signIn("wrong-code");
+  const locked = await stranger.signIn();
+  check("after five wrong codes the name is paused, with how long", locked.status === 429 && Number(locked.headers["retry-after"]) > 0 && /Sign-in paused/u.test(locked.text), `${locked.status} ${locked.text.slice(0, 300)}`);
+  check("who is signed in stays so", (await seat.phone.signIns()).length === 4);
+  check("and connections and Works go on", await intact());
+
+  // More connections than one member may have: told before anything is approved, and the way out is named.
+  const extra = [await connect("spare-1", { cookie: seat.desk.cookie }), await connect("spare-2", { cookie: seat.desk.cookie })];
+  const full = await connect("spare-3", { cookie: seat.desk.cookie }).then(() => null, error => error.consent);
+  check("a full member is told what is full", full?.status === 409 && /as many AI connections as one member may have/u.test(full.text) && /portal\/clients/u.test(full.text), full?.text?.slice(0, 400));
+  check("and is not sent to sign in", !/invitation|Sign in again/iu.test(full?.text ?? ""));
+
+  // One browser is signed out from another one.
+  const lost = (await seat.desk.signIns()).find(card => card.title === "Safari on iPhone");
+  check("the phone is ended from the desk", (await seat.desk.post("signin_end", fieldOf(lost, "id"))).status === 303);
+  const gone = await seat.phone.model(`${HOME}portal/overview`);
+  check("the phone is told why", gone.status === 401 && /from another of your browsers/u.test(gone.notice?.text ?? ""), words(gone.notice));
+  check("the others stay", (await seat.laptop.signIns()).length === 3);
+  check("the connection approved on the phone and all Works go on", await intact() && (await rpc(chatgpt, "tools/list", {})).status === 200);
+
+  // One connection is revoked.
+  const grant = (await seat.desk.model(`${HOME}portal/clients`)).cards.find(card => card.title === "Claude");
+  check("the Claude connection is revoked", (await seat.desk.post("revoke", fieldOf(grant, "id"))).status === 303);
+  check("its token is refused at once", (await rpc(claude, "tools/list", {})).status === 401);
+  check("and cannot be refreshed", !(await refreshed(claude)).ok);
+  const rest = works.filter(work => work.client !== claude);
+  const own = works.length - rest.length;
+  check("only its own Works end", await eventually(() => browsers().length === works.length - own, 40) && await intact(rest), `${browsers().length}`);
+  check("no sign-in ended with it", (await seat.desk.signIns()).length === 3);
+
+  // One Work, then the target sign-in of one Work.
+  if (rest.length > 1) {
+    const [closed, ...left] = rest;
+    await tool(closed.client, "work_close", { work_session: closed.id });
+    check("closing one Work leaves the others", await eventually(() => browsers().length === left.length, 40) && await intact(left));
+    const out = left.pop();
+    await tool(out.client, "logout", { site_id: SITE, work_session: out.id });
+    check("signing out of the target in one Work leaves the others", await intact(left));
+    check("and the person signed in to Reach", (await seat.laptop.signIns()).length === 3);
+  }
+
+  // Every browser is signed out; what the clients do goes on.
+  check("sign out everywhere", (await seat.desk.post("signin_end_all")).status === 303);
+  check("no browser is signed in", (await seat.laptop.model(`${HOME}portal/overview`)).status === 401);
+  check("the connections go on", (await rpc(codex, "tools/list", {})).status === 200 && (await rpc(chatgpt, "tools/list", {})).status === 200);
+  const kept = await openWork(codex, "kept");
+  check("and open Work without a new sign-in", Boolean(kept.id), words(kept.answer.data));
+
+  await pause(Math.max(0, Number(locked.headers["retry-after"]) * 1000 - 0));
+  check("after the pause the right code signs in", (await seat.desk.signIn()).status === 303);
+  fs.writeFileSync(stateFile, JSON.stringify({ desk: seat.desk.cookie, laptop: seat.laptop.cookie, kept: kept.id, claude: { ...claude }, codex: { ...codex }, extra: extra.length }));
+}
+
+async function identity_restarted() {
+  const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+  const desk = new Browser(AGENTS.desk, saved.desk), laptop = new Browser(AGENTS.laptop, saved.laptop);
+  check("the restart signs nobody out", (await desk.signIns()).length === 1);
+  check("and brings no ended sign-in back", (await laptop.model(`${HOME}portal/overview`)).status === 401);
+  check("a revoked connection stays revoked", !(await refreshed(saved.claude)).ok);
+  const again = await refreshed(saved.codex);
+  check("the others refresh as before", again.ok);
+  const codex = { ...again.connection, session: null, id: 0 };
+  const init = await rpc(codex, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "driver-restarted", version: "1" } });
+  codex.session = init.headers["mcp-session-id"] ?? null;
+  await rpc(codex, "notifications/initialized", undefined, true);
+  check("and have their Work", (await listed(codex)).includes(saved.kept));
+  const added = await connect("after", { cookie: desk.cookie });
+  check("a client is connected with the sign-in from before", (await rpc(added, "tools/list", {})).status === 200);
+  check("still one sign-in", (await desk.signIns()).length === 1);
+}
+
+const scenarios = { identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {
