@@ -7,7 +7,7 @@ import {sanitizeRequestDiagnostic} from "./request_diagnostics.mjs";
 
 const origin="https://fixture.invalid";
 const request=(path,type,error)=>({
- url:()=>origin+path,method:()=>"GET",resourceType:()=>type,failure:()=>({errorText:error})
+ url:()=>origin+path,method:()=>"GET",resourceType:()=>type,failure:()=>({errorText:error}),isNavigationRequest:()=>type==="document"
 });
 const response=(request,status,headers={})=>({request:()=>request,status:()=>status,url:request.url,headers:()=>headers});
 

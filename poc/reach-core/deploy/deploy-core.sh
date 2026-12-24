@@ -313,5 +313,6 @@ verify_loaded "$SHA" "$NEW_HASH" "$PIN" || recover "loaded release mismatch"
 record_current "$SHA"
 PHASE=done
 trap - ERR
-log "reach-core $SHA is serving on $PORT (backup: $BACKUP); return to the Node gateway with rollback-core.sh"
+if [ "$MODE" = upgrade ]; then BACK="deploy the earlier SHA to go back to it"; else BACK="return to the Node gateway with rollback-core.sh"; fi
+log "reach-core $SHA is serving on $PORT (backup: $BACKUP); $BACK"
 log "$(find "$BACKUPS" -maxdepth 1 -name 'reach-core-state-*' ! -name '*.manifest' | wc -l) copies of the state are kept in $BACKUPS; none is removed by itself"

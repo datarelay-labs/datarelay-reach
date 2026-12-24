@@ -60,15 +60,18 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  // of reloads of the login page, only while no sign-in input is visible.
  const loginRetryMax=Math.min(3,loginRetryDelays.length);
  let loginRetries=0,loginRetryPending=false,loginRetryTimer=null,loginPage=null,loginNote=()=>{};
+ // A reload repeats the request the page came from. When that was a sent form it would send what the person typed again, and
+ // the product would count every repeat as another sign-in attempt: such a page is left as it is, and the person sees it failed.
+ let loginSent=false;
  const loginLoadIssue=()=>loginRetryPending?"retry:"+loginRetries:loginResourceFailed;
  const scheduleLoginRetry=()=>{
-   if(loginRetryPending||loginRetries>=loginRetryMax||!loginPage||lifecycle.signal.aborted||mode!=="HUMAN")return;
+   if(loginSent||loginRetryPending||loginRetries>=loginRetryMax||!loginPage||lifecycle.signal.aborted||mode!=="HUMAN")return;
    const attempt=++loginRetries;
    loginRetryPending=true;
    loginRetryTimer=setTimeout(async()=>{
      let again=true;
      try{
-       if(lifecycle.signal.aborted||mode!=="HUMAN"||!loginPage){again=false;return;}
+       if(loginSent||lifecycle.signal.aborted||mode!=="HUMAN"||!loginPage){again=false;return;}
        const visible=await loginPage.locator("input:visible").count().catch(()=>0);
        if(visible>0){again=false;return;}
        loginResourceFailed=false;
@@ -184,7 +187,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    }
    note("browser_started");
    const nativeEvents={origin:target.origin,publicContext,mode:()=>mode,labelPath,downloadResponses,
-     onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:markLoginFailure};
+     onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:markLoginFailure,
+     onDocumentRequest:(candidate,method)=>{if(candidate===loginPage)loginSent=method!=="GET";}};
    if(universal)observeNativeBrowser(context,nativeEvents);
    const tabs=generic?createNativePageRegistry(context,target.origin,siteMatcher):null;
    page=context.pages()[0]??await context.newPage();

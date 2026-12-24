@@ -1373,7 +1373,8 @@ Expand the existing affected integration scenario (no second workflow, no test w
 | CALL-04 | The definitions of the organization once per look; a large organization or roster does not refuse a tenant | `browser/read_catalog.test.mjs` |
 | CALL-05 | A refusal of the product with its words after the object was seen unchanged; otherwise unknown | `browser/case_comment_apac.test.mjs`, `browser/ath_selected_create.test.mjs` |
 | CALL-06 | An unmarked change is not sent by any branch; deferred operations do not run in a deployed worker | `browser/read_catalog.test.mjs`, `browser/registered_native_reads.test.mjs` |
-| RESTART-01 | No new call and no new sign-in while the Core makes room; calls under way are counted; the report names member, target and kind | `restart.rs`, `work_sessions.rs` |
+| LOGIN-01 | A sign-in answer that failed after a form was sent is not reloaded: the form is sent once | `browser/playwright_binding.test.mjs` (B-08) |
+| RESTART-01 | No new call and no new sign-in while the Core makes room; calls under way are counted; the report names member, target and kind | `restart.rs`, `work_sessions.rs` (before and after a restart, a deploy called off once) |
 | RESTART-02 | Upgrade with clients connected; a call that does not end, a loss before or during the wait, a Core that cannot make room, the unit after a failed upgrade | `deploy/test-deploy.sh` |
 
 Real product, NOT_RUN until a deploy: the plan of a comment on a Case with 39 Alerts, a comment the product refuses, a candidate

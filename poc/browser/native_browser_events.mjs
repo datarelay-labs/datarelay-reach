@@ -18,10 +18,17 @@ export const classifyBrowserFailure=text=>typeof text==="string"?failureClasses.
 const sameOrigin=(url,origin)=>url.startsWith("https:")&&URL.canParse(url)&&new URL(url).origin===origin;
 const attachment=value=>typeof value==="string"&&/^\s*attachment(?:\s*;|\s*$)/iu.test(value);
 
-export function observeNativeBrowser(context,{origin,publicContext=false,mode,labelPath,onDiagnostic,onFailure,onLoginResourceFailure,downloadResponses}){
+export function observeNativeBrowser(context,{origin,publicContext=false,mode,labelPath,onDiagnostic,onFailure,onLoginResourceFailure,onDocumentRequest,downloadResponses}){
  const report=createRequestDiagnostics(onDiagnostic,{labelPath,onFailure});
  const started=new WeakMap(),reported=new Map();
- context.on("request",request=>started.set(request,{time:performance.now(),mode:mode()}));
+ context.on("request",request=>{
+   started.set(request,{time:performance.now(),mode:mode()});
+   if(mode()!=="HUMAN"||!request.isNavigationRequest())return;
+   // A request that has no frame yet, or none at all, is not the document of a page the person sees.
+   let frame;
+   try{frame=request.frame();}catch{return;}
+   if(!frame.parentFrame())onDocumentRequest?.(frame.page(),request.method());
+ });
 
  function record(request,source,reason,status,reply){
    if(!(publicContext?publicWebUrl(request.url()):sameOrigin(request.url(),origin)))return;
