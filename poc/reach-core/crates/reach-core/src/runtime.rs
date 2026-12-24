@@ -22,10 +22,11 @@ use reach_gateway::{
     },
 };
 use reach_lease::work::WorkRegistry;
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -228,18 +229,30 @@ impl EnrollmentRuntime for CoreRuntime {
         })
     }
 
-    fn revoked<'a>(&'a self, grant: &'a StoredGrant, _: GrantEnd) -> BoxFuture<'a, ()> {
+    fn revoked<'a>(&'a self, grant: &'a StoredGrant, reason: GrantEnd) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let Ok(connection) = grant.id.parse::<Uuid>() {
                 self.approved.lock().unwrap().remove(&connection);
             }
+            let why = match reason {
+                GrantEnd::Expired => "expired",
+                GrantEnd::ClientRevoked => "revoked",
+                // A refresh token that had been exchanged before was used again: somebody else may hold it.
+                GrantEnd::Replay => "refresh_token_reused",
+                GrantEnd::RefreshFailed => "refresh_failed",
+                GrantEnd::Terminal => "member_ended",
+            };
             // The tokens are gone; so is what was admitted with them: calls in flight are cancelled and open streams end.
             if let Some(end) = self.sessions.get() {
                 let ended = end(&grant.id);
                 let short: String = grant.id.chars().take(8).collect();
                 crate::observe::event(
                     "connection_revoked",
-                    &[("connection", &short), ("sessions", &ended)],
+                    &[
+                        ("connection", &short),
+                        ("sessions", &ended),
+                        ("reason", &why),
+                    ],
                 );
             }
             // No other connection can reach the work sessions this one opened: they end with it, and their browsers
@@ -276,6 +289,10 @@ impl EnrollmentRuntime for CoreRuntime {
             Some(row) => json!({"m":member,"f":f,"team":row.team}).to_string(),
             None => record(&member, &f),
         })
+    }
+
+    fn member_key(&self, extra: &str) -> Option<String> {
+        parse(extra).map(|(member, _)| member)
     }
 
     fn persist_grant(&self, connection: Uuid) -> bool {
@@ -451,6 +468,7 @@ impl CoreRuntime {
             // browsers, pages, references and artifacts and nobody else's.
             let mut bound = None;
             let mut scoped = None;
+            let mut _running = None;
             if let Some(works) = &self.works {
                 if catalog::work_scoped(call.name) {
                     let required = self.binding == crate::config::WorkBinding::Required;
@@ -477,6 +495,7 @@ impl CoreRuntime {
                                 call.name,
                                 how,
                             );
+                            _running = Some(works.running(&record.id));
                             scoped = self.plane.as_ref().and_then(|base| base.scoped(&record.id));
                             bound = Some(record);
                         }

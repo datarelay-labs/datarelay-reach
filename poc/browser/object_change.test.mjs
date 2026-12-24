@@ -165,7 +165,7 @@ test("one exact request and a matching readback: "+label,async t=>{
  assert.deepEqual(w.sent[0].body,plan.data.body);
  assert.ok(!Object.keys(w.sent[0].headers).some(k=>k.toLowerCase()==="x-isoc-native-effect"));
  // The consumed plan can never send again.
- assert.deepEqual(await w.effect(parameters,plan),{status:"CONFLICT"});
+ assert.deepEqual(await w.effect(parameters,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"CONFLICT"}});
  assert.equal(w.sent.length,1);
  vectors.set(label,{parameters,data:plan.data});
 });

@@ -18,7 +18,7 @@ import {createRequestPathLabel} from "./request_path_label.mjs";
 import {createFileSpool} from "./file_spool.mjs";
 import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest} from "./universal_policy.mjs";
-import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
+import {prepareRestore} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,externalProxy=null,workerOwned=false,onWorkerPages,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
@@ -169,8 +169,13 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    if(restoreState!==undefined){
      const {cookies,items}=prepareRestore(restoreState,siteMatcher,target.origin);
      try{
+       // Put in place once, before the first document. A script that ran in every document would bring back what the
+       // application removed since: a token it dropped at its own sign-out would be there again on the next page.
+       if(items.length){
+         const origins=Map.groupBy(items,item=>item.origin);
+         await context.setStorageState({cookies:[],origins:[...origins].map(([origin,entries])=>({origin,localStorage:entries.map(({name,value})=>({name,value}))}))});
+       }
        if(cookies.length)await context.addCookies(cookies);
-       if(items.length)await context.addInitScript(restoreLocalStorage,items);
      }catch{
        await onRestoreResult?.({outcome:"FAILED",reason:"apply_failed"});
        throw Object.assign(Error("Browser session state could not be applied"),{code:"SESSION_STATE_APPLY_FAILED"});

@@ -519,7 +519,7 @@ impl LedgerStore for StateLedger {
 /// A store that keeps nothing between runs, for tests (and, handed on, for a test's restart).
 #[cfg(test)]
 #[derive(Default)]
-pub(crate) struct MemoryLedger(std::sync::Mutex<Option<Vec<u8>>>);
+pub(crate) struct MemoryLedger(reach_sync::Mutex<Option<Vec<u8>>>);
 
 #[cfg(test)]
 impl LedgerStore for MemoryLedger {

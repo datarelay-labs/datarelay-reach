@@ -1438,6 +1438,30 @@ async fn input_and_capture_keep_a_session_from_going_idle_but_not_past_its_lifet
     assert_eq!(h.state("rick", "Lab").0, "disconnected");
 }
 
+#[tokio::test]
+async fn a_deployment_says_how_long_a_desktop_may_go_unused_and_how_long_it_may_last() {
+    let h = harness(4, 2);
+    h.manager
+        .limit_sessions(Some(30 * MINUTE), Some(8 * 60 * MINUTE));
+    active(&h, "Jump").await;
+    advance(30 * MINUTE - 1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    advance(1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+    let row = active(&h, "Lab").await;
+    for _ in 0..16 {
+        advance(29 * MINUTE);
+        first_frame(&h, &row).await;
+        h.manager.tick().await;
+        assert_eq!(h.state("rick", "Lab").0, "active");
+    }
+    advance(16 * MINUTE);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Lab").0, "disconnected");
+}
+
 struct Gauge {
     over: AtomicBool,
     seen: Mutex<Vec<(Option<u32>, Vec<PathBuf>)>>,
@@ -2152,6 +2176,8 @@ fn spawner(root: &Path, script: &str, sha: Option<&str>) -> WorkerSpawner {
         directory: root.join("run"),
         capacity: 4,
         member_capacity: 2,
+        idle_ms: None,
+        lifetime_ms: None,
         auth_policy: None,
     })
     .unwrap()
@@ -2309,6 +2335,8 @@ fn startup_removes_only_directories_of_launchers_that_are_gone() {
         directory: run.clone(),
         capacity: 1,
         member_capacity: 1,
+        idle_ms: None,
+        lifetime_ms: None,
         auth_policy: None,
     };
     let found = WorkerSpawner::new(runtime.clone()).unwrap();
@@ -2353,6 +2381,8 @@ fn the_runtime_directory_must_be_private() {
         directory: run,
         capacity: 1,
         member_capacity: 1,
+        idle_ms: None,
+        lifetime_ms: None,
         auth_policy: None,
     };
     assert!(WorkerSpawner::new(runtime).is_err());
@@ -2382,6 +2412,8 @@ fn the_real_worker_starts_answers_hello_refuses_a_swapped_binary_and_retires_cle
         directory: run.clone(),
         capacity: 2,
         member_capacity: 1,
+        idle_ms: None,
+        lifetime_ms: None,
         auth_policy: None,
     };
 

@@ -13,11 +13,9 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::future::BoxFuture;
+use reach_sync::Mutex;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, sync::Arc};
 use subtle::ConstantTimeEq;
 
 pub const PREFIX: &str = "/native-login/desktop";

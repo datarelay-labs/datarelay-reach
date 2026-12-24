@@ -9,10 +9,8 @@ use axum::{
     Router,
 };
 use futures_util::future::BoxFuture;
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use reach_sync::Mutex;
+use std::{collections::HashMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
@@ -250,6 +248,10 @@ impl Console {
             )
             .route("/native-login/member/session", post(sign_in))
             .route("/native-login/member/logout", post(logout))
+            .route(
+                "/native-login/member/logout-everywhere",
+                post(logout_everywhere),
+            )
             .route("/native-login/member/target", post(target));
         if self.sites.is_some() {
             router = router
@@ -656,12 +658,18 @@ async fn home(
     } else {
         String::new()
     };
-    let logout_note = if console.portal.is_some() {
-        connection::LOGOUT
+    let (logout_note, everywhere) = if console.portal.is_some() {
+        (
+            connection::LOGOUT,
+            format!(
+                "<form method=\"post\" action=\"{PREFIX}/logout-everywhere\">{}<label><input required type=\"checkbox\" name=\"confirm\" value=\"yes\"> Confirm</label><button>Sign out everywhere</button></form>",
+                connection::LOGOUT_EVERYWHERE
+            ),
+        )
     } else {
-        ""
+        ("", String::new())
     };
-    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\">{logout_note}<button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true,model), cookie)
+    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\">{logout_note}<button>Sign out</button></form>{everywhere}", escape(&member), console.pending_html(&member)), true,model), cookie)
 }
 
 async fn pending(State(console): State<Console>, headers: HeaderMap) -> Response {
@@ -750,11 +758,33 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
     }
 }
 
+/// Ends this browser's own Reach session and nothing else.
 async fn logout(State(console): State<Console>, headers: HeaderMap) -> Response {
     if let Some(reply) = check_post(&console, &headers) {
         return reply;
     }
-    match console.auth.logout(&headers) {
+    if console.auth.logout(&headers).is_err() {
+        return status(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    set_cookie(
+        redirect(&format!("{PREFIX}/"), true),
+        MemberAuth::clear_cookie(),
+    )
+}
+
+/// Ends everything the member has open and forgets what was kept for them. It is asked for by name and confirmed.
+async fn logout_everywhere(State(console): State<Console>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    if let Some(reply) = check_post(&console, &headers) {
+        return reply;
+    }
+    if !form(request, 256, 1)
+        .await
+        .is_some_and(|fields| fields.get("confirm").is_some_and(|value| value == "yes"))
+    {
+        return status(StatusCode::BAD_REQUEST);
+    }
+    match console.auth.logout_everywhere(&headers) {
         Ok(Some(member)) => {
             console
                 .pending

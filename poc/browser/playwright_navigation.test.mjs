@@ -114,7 +114,7 @@ test("point drag releases the button after a failed move and batch dispatches wi
  const result=await ui.batch({steps:[{op:"act_point",args},{op:"act_point",args:point}]});
  assert.equal(result.status,"OK");
  assert.equal(result.data.stop_reason,"OUTCOME_UNVERIFIED");
- assert.deepEqual(calls,[["move",20,30],["down"],["move",30,40],["up"]]);
+ assert.deepEqual(calls,[["move",20,30],["down"],["move",30,40],["move",20,30],["up"]]);
  state.failMove=false;
  calls.length=0;
  const fresh=await observe();
@@ -1572,7 +1572,7 @@ test("compact projection keeps non-geometric text next to a pointer control",asy
    {role:"generic",cursor:"pointer",ref:"e1",box}
  ];
  const locate=page.locator;
- page.locator=selector=>({...locate(selector),evaluate:async fn=>fn.name==="readProjection"?{text:"Expand"}:null});
+ page.locator=selector=>({...locate(selector),evaluate:async(_fn,arg)=>arg.detail?{detail:{text:"Expand"},identity:null}:null});
  const result=await ui.observe({view:"compact"});
  assert.equal(result.status,"OK",JSON.stringify(result));
  assert.ok(result.data.items.some(item=>item.name==="Navigation"));

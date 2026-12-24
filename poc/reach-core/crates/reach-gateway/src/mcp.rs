@@ -9,13 +9,14 @@ use axum::{
 };
 use futures_util::{future::BoxFuture, stream, StreamExt};
 use reach_lease::{Error, LeaseManager, Work};
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     str::FromStr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -143,6 +144,10 @@ struct Session {
     events: tokio::sync::broadcast::Sender<Bytes>,
 }
 
+const TOOLS_CHANGED: Bytes = Bytes::from_static(
+    b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+);
+
 impl Mcp {
     pub fn new(
         config: Config,
@@ -211,9 +216,23 @@ impl Mcp {
     }
 
     pub fn tools_changed(&self, identity: &Identity, session: &str) -> bool {
-        self.sessions.lock().unwrap().get(session).filter(|session| session.owner == *identity)
-            .is_some_and(|session| session.events.send(Bytes::from_static(
-                b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n")).is_ok())
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(session)
+            .filter(|session| session.owner == *identity)
+            .is_some_and(|session| session.events.send(TOOLS_CHANGED).is_ok())
+    }
+
+    /// Tells every open stream of the member that the tools it may call are different now. Returns how many heard it.
+    pub fn tools_changed_for(&self, member: &str) -> usize {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|session| session.owner.member == member)
+            .filter(|session| session.events.send(TOOLS_CHANGED).is_ok())
+            .count()
     }
 
     pub fn audit(&self) -> Vec<AuditEvent> {

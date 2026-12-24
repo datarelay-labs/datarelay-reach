@@ -8,13 +8,14 @@
 //! of idle entries happens lazily or in `tick`, which the owner calls
 //! periodically (the Node store used one timer per entry).
 
+use reach_sync::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -34,6 +35,8 @@ pub const MAX_PINNED_ITEMS: usize = 4;
 /// a bound of its own over all of the member's sessions.
 pub const MAX_EVIDENCE_ITEMS: usize = 16;
 pub const MAX_EVIDENCE_BYTES: u64 = 64 * 1024 * 1024;
+/// The name of the sealed record that is written beside a kept artifact.
+pub const EVIDENCE_RECORD: &str = "record.rcev";
 /// How many of the newest unread observation batches are given up last when room is needed.
 const RECENT_BATCHES: usize = 1;
 pub const FILE_CHUNK: u64 = 512 * 1024;
@@ -2269,6 +2272,12 @@ impl<E: Env> ArtifactStore<E> {
             safe_leaf(name)
         } else {
             entry.leaf.clone()
+        };
+        // The record that commits the artifact lies beside it; a file that happens to have its name gets another.
+        let leaf = if leaf == EVIDENCE_RECORD {
+            format!("file-{leaf}")
+        } else {
+            leaf
         };
         let directory = spool.directory.join(&entry.id);
         let to = directory.join(&leaf);

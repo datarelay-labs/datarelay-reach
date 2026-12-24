@@ -73,8 +73,22 @@ fn invitation_lockout_cookie_idle_and_rotation_are_member_scoped() {
     assert_eq!(members.renew(&b).unwrap().0, "b");
     CLOCK.fetch_add(999, Ordering::Relaxed);
     assert_eq!(members.identify(&b).as_deref(), Some("b"));
+    // Signing out ends this console only; everywhere means all of them.
+    let mut other = b.clone();
+    let signed_in = members.sign_in(&other, "b", &secret_b);
+    set_cookie(&mut other, signed_in);
     assert_eq!(members.logout(&b).unwrap().as_deref(), Some("b"));
     assert!(members.identify(&b).is_none());
+    assert_eq!(members.identify(&other).as_deref(), Some("b"));
+    let mut third = other.clone();
+    let signed_in = members.sign_in(&third, "b", &secret_b);
+    set_cookie(&mut third, signed_in);
+    assert_eq!(
+        members.logout_everywhere(&other).unwrap().as_deref(),
+        Some("b")
+    );
+    assert!(members.identify(&other).is_none());
+    assert!(members.identify(&third).is_none());
     assert!(MemberAuth::clear_cookie()
         .to_str()
         .unwrap()

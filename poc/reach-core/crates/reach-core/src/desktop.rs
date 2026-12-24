@@ -26,6 +26,7 @@ use reach_supervisor::{
     current_uid, process_start, ChildProcess, CloseMode, Launch, ProcessControl, RequestOptions,
     SpawnError, Supervisor, SupervisorConfig, WorkerHandle, WorkerKind, WorkerLimits,
 };
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -38,7 +39,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -46,10 +47,10 @@ use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 const MINUTE: u64 = 60_000;
-/// A session nobody touched for this long is closed (the Node supervisor's `idleMs`).
-const IDLE: u64 = 5 * MINUTE;
-/// A session older than this is closed (the Node supervisor's `lifetimeMs`).
-const LIFETIME: u64 = 60 * MINUTE;
+/// A session nobody touched for this long is closed, unless the configuration says otherwise (`rdp.idle_ms`).
+pub(crate) const IDLE: u64 = 5 * MINUTE;
+/// A session older than this is closed, unless the configuration says otherwise (`rdp.lifetime_ms`).
+pub(crate) const LIFETIME: u64 = 60 * MINUTE;
 const HELLO: Duration = Duration::from_secs(5);
 // The clocks of a sign-in are four, and none of them is another's. The link (`LINK_TTL`, 30 minutes) and the form
 // the person opens from it (`TTL`, 10 minutes after the page was opened) are the gateway's, and nothing here is
@@ -921,6 +922,8 @@ pub(crate) struct Manager {
     ledger: Mutex<Ledger>,
     store: Arc<dyn LedgerStore>,
     auth_wait_ms: std::sync::atomic::AtomicU64,
+    /// The time a session may go unused and the time it may last.
+    limits: Mutex<(u64, u64)>,
     counts: Arc<Counts>,
     inner: Mutex<Inner>,
     /// Byte counters the session artifact stores share (with the browser sessions, once the Core has assembled).
@@ -955,6 +958,10 @@ impl Manager {
             policy::record_key(state_key),
             store,
         )
+    }
+
+    pub(crate) fn limit_sessions(&self, idle_ms: Option<u64>, lifetime_ms: Option<u64>) {
+        *self.limits.lock().unwrap() = (idle_ms.unwrap_or(IDLE), lifetime_ms.unwrap_or(LIFETIME));
     }
 
     #[cfg(test)]
@@ -1052,6 +1059,7 @@ impl Manager {
             ledger: Mutex::new(ledger),
             store,
             auth_wait_ms: std::sync::atomic::AtomicU64::new(AUTH_WAIT.as_millis() as u64),
+            limits: Mutex::new((IDLE, LIFETIME)),
             counts: Arc::default(),
             inner: Mutex::default(),
             usage: Mutex::new(Arc::default()),
@@ -1907,6 +1915,7 @@ impl Manager {
     /// Closes sessions that sat idle or lived past their lifetime.
     pub(crate) async fn tick(self: &Arc<Self>) {
         let now = (self.clock)();
+        let (idle, lifetime) = *self.limits.lock().unwrap();
         self.close_ended().await;
         let expired: Vec<Arc<Entry>> = self
             .lock()
@@ -1915,8 +1924,8 @@ impl Manager {
             .filter(|entry| {
                 let session = entry.session();
                 session.live.is_some()
-                    && (now.saturating_sub(session.touched) >= IDLE
-                        || now.saturating_sub(session.started) >= LIFETIME)
+                    && (now.saturating_sub(session.touched) >= idle
+                        || now.saturating_sub(session.started) >= lifetime)
             })
             .cloned()
             .collect();
@@ -1926,7 +1935,7 @@ impl Manager {
                 session.cancelled = true;
                 // One word for which clock ran out: the session's life, or the time nobody touched it (a worker that
                 // sat waiting for credentials is told apart from a signed-in desktop that was left alone).
-                let reason = if now.saturating_sub(session.started) >= LIFETIME {
+                let reason = if now.saturating_sub(session.started) >= lifetime {
                     "lifetime"
                 } else if session.state == "auth_required" {
                     "prepared_idle"

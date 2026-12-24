@@ -5,10 +5,11 @@ use crate::viewer::AuthorizeOwner;
 use axum::http::{header, request::Parts, HeaderMap, HeaderValue};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::future::BoxFuture;
+use reach_sync::Mutex;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
@@ -22,6 +23,9 @@ type Hash = [u8; 32];
 pub struct MemberAuth {
     config: Arc<Config>,
     state: Arc<Mutex<State>>,
+    /// Held while a change of the teams is made and written.
+    changing: Arc<Mutex<()>>,
+    guesses: Arc<Mutex<team::Guesses>>,
 }
 
 #[derive(Clone)]
@@ -135,6 +139,8 @@ impl MemberAuth {
                 unknown: Failures::default(),
                 closed: false,
             })),
+            changing: Arc::default(),
+            guesses: Arc::default(),
         })
     }
 
@@ -193,14 +199,25 @@ impl MemberAuth {
         let Some(owner) = state.primary(member) else {
             return SignIn::Denied;
         };
-        if state
+        // One more device takes the place of the console that was used longest ago. A person who closed the others without
+        // signing out must not wait for them to run out.
+        while state
             .consoles
             .values()
             .filter(|console| console.member == owner)
             .count()
             >= self.config.max_consoles_per_member
         {
-            return SignIn::RateLimited;
+            let oldest = state
+                .consoles
+                .iter()
+                .filter(|(_, console)| console.member == owner)
+                .min_by_key(|(_, console)| console.expires)
+                .map(|(key, _)| *key);
+            let Some(oldest) = oldest else {
+                break;
+            };
+            state.consoles.remove(&oldest);
         }
         let mut random = [0; 32];
         if getrandom::fill(&mut random).is_err() {
@@ -280,7 +297,21 @@ impl MemberAuth {
     }
 
     /// The caller revokes the returned member's MCP, viewer and workspace state before completing logout.
+    /// Ends the console session the request carries.
     pub fn logout(&self, headers: &HeaderMap) -> Result<Option<String>, &'static str> {
+        self.end_consoles(headers, false)
+    }
+
+    /// Ends every console session of the member the request carries a session of.
+    pub fn logout_everywhere(&self, headers: &HeaderMap) -> Result<Option<String>, &'static str> {
+        self.end_consoles(headers, true)
+    }
+
+    fn end_consoles(
+        &self,
+        headers: &HeaderMap,
+        everywhere: bool,
+    ) -> Result<Option<String>, &'static str> {
         if !self.same_origin(headers) {
             return Err("Member sign-out requires same origin");
         }
@@ -292,12 +323,15 @@ impl MemberAuth {
         if state.closed {
             return Err("Member channel closed");
         }
+        let this = digest(token.as_bytes());
         let member = state
             .consoles
-            .get(&digest(token.as_bytes()))
+            .get(&this)
             .filter(|console| console.expires > now)
             .map(|console| console.member.clone());
-        if let Some(member) = member.as_ref() {
+        if !everywhere {
+            state.consoles.remove(&this);
+        } else if let Some(member) = member.as_ref() {
             let keys = state.keys(state.directory.owner(member).map_or(member, |x| &x.member));
             state.consoles.retain(|_, c| !keys.contains(&c.member));
         }

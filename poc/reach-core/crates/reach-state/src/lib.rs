@@ -899,6 +899,18 @@ impl StateStore {
         dir: impl AsRef<Path>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.restore_backup_carrying(dir, check, |_, _| Ok(()))
+    }
+
+    /// Restores a backup without undoing what was ended after it was taken: `carry` is shown the state as it is and the
+    /// backup's, and puts into the backup's whatever must not go back, before anything is published. The state as it is
+    /// may be damaged; only what `carry` reads of it has to be readable.
+    pub fn restore_backup_carrying(
+        &self,
+        dir: impl AsRef<Path>,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+        carry: impl FnOnce(&Txn, &mut Txn) -> io::Result<()>,
+    ) -> io::Result<()> {
         let lock = self.lock()?;
         if !fs::symlink_metadata(dir.as_ref())?.is_dir() {
             return Err(invalid("backup root must be a directory"));
@@ -937,15 +949,25 @@ impl StateStore {
             return Err(invalid("backup would change native intent history"));
         }
         validate(&restored)?;
-        let snapshot = Txn {
+        let view = |lock: File, tree: Tree| Txn {
             store: self.clone(),
             _held: lock_stats::Held::within(),
             _lock: lock,
-            tree: std::sync::Arc::new(restored),
+            tree: std::sync::Arc::new(tree),
             changed: BTreeSet::new(),
             native_json: std::sync::Mutex::new(BTreeMap::new()),
         };
+        let current = view(lock.try_clone()?, current);
+        let mut snapshot = view(lock, restored);
         check(&snapshot)?;
+        carry(&current, &mut snapshot)?;
+        if snapshot
+            .changed
+            .iter()
+            .any(|path| path.starts_with(namespace))
+        {
+            return Err(invalid("restoring cannot change native intent history"));
+        }
         self.publish(&snapshot.tree, None, || Ok(()))
     }
 
@@ -1140,6 +1162,30 @@ impl Txn {
             .filter_map(|(path, _)| path.strip_prefix(&root).ok())
             .map(|key| key.to_string_lossy().into_owned())
             .collect())
+    }
+
+    /// Whether the file is there and has the form its place calls for.
+    pub fn is_sound(&self, namespace: &str, key: &str) -> bool {
+        relative(namespace, key).is_ok_and(|path| {
+            matches!(self.get(namespace, key), Ok(Some(bytes)) if legacy::validate_file(&path, bytes).is_ok())
+        })
+    }
+
+    /// Makes a namespace what it is in `other`. A file that is damaged there stays as it is here.
+    pub fn copy_namespace(&mut self, other: &Txn, namespace: &str) -> io::Result<()> {
+        let there = other.keys(namespace)?;
+        for key in self.keys(namespace)? {
+            if !there.contains(&key) {
+                self.delete(namespace, &key)?;
+            }
+        }
+        for key in other.keys(namespace)? {
+            if other.is_sound(namespace, &key) {
+                let bytes = other.get(namespace, &key)?.unwrap_or_default().to_vec();
+                self.put(namespace, &key, bytes)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn put(&mut self, namespace: &str, key: &str, bytes: Vec<u8>) -> io::Result<()> {

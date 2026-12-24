@@ -83,6 +83,15 @@ test("persistent binding captures and restores cookies and localStorage before g
  assert.equal(await restored.page.evaluate(()=>document.cookie.includes("private=")),false);
  assert.deepEqual(requests.at(-1).split("; ").sort(),["private=fixture","sid=fixture"]);
 
+ // What the application removes after the restore stays removed, in the next document and in another tab.
+ await restored.page.evaluate(()=>localStorage.removeItem("token"));
+ await restored.page.reload();
+ assert.equal(await restored.page.evaluate(()=>window.initialToken),null);
+ const tab=await restored.page.context().newPage();
+ await tab.goto(origin+"/");
+ assert.equal(await tab.evaluate(()=>window.initialToken),null);
+ await tab.close();
+
  const launches=calls.mock.calls.map(({arguments:[profile,options]})=>{
   assert.match(profile,/^\/dev\/shm\/isoc-playwright-/u);
   assert.match(options.proxy.server,/^http:\/\/127\.0\.0\.1:\d+$/u);

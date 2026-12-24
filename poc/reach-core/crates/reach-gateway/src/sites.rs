@@ -3,12 +3,13 @@ use reach_netproxy::{
     canonical_site_origin, DpPolicy, Mode, Prober, Resolver, Target, Unavailable, Verifier,
 };
 use reach_state::{StateStore, Txn};
+use reach_sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     net::ToSocketAddrs,
-    sync::{mpsc, Arc, Mutex},
+    sync::{mpsc, Arc},
     time::Duration,
 };
 use uuid::Uuid;

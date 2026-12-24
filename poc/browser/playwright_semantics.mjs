@@ -662,6 +662,13 @@ function mutationDelta(from,to){
 const detailArgs=(unnamed,generic,mixed)=>({selector:credentialFields,hint:unnamed&&!generic,generic,mixed,limit:caps.visited,depth:caps.depth});
 const fieldArgs=candidate=>({...controlValueOptions,candidate});
 const identityArgs=(generic,link=false)=>({selector:credentialFields,generic,link});
+// A button or a field needs no reading for this: its reference finds the very element the snapshot saw or nothing, so its tag cannot
+// have changed, and whether it may be used is asked when it is. A table of a few hundred buttons cost a request each otherwise, and
+// those were most of what an observation took once several browsers were busy.
+const laterIdentity=Object.freeze({tag:null});
+const readGeneric=withHelpers(function readGenericInPage(element,{detail,identity}){
+ return {detail:readProjection(element,detail),identity:fastElementIdentity(element,identity)};
+},readProjection,fastElementIdentity);
 
 // The projection reads every candidate node through its own selector resolution, one at a time; on a page with a few
 // hundred controls those independent reads, not the accessibility snapshot, are most of the observe time. The reads
@@ -1325,8 +1332,16 @@ export function createSemanticObserver(page,fileTransfer=false,
        const {generic,actionable,form,rawName,eligible}=nodePlan(node,validRef);
        if(validRef&&(generic||roles.has(role))&&(view!=="interactive"||actionable)){
          const locator=refLocator(ref,frame),unnamed=actionable&&!rawName;
-         if(generic||unnamed||boxes.length)
+         if(generic){
+           let both;
+           const read=()=>both??=directRead(locator,readGeneric,{detail:detailArgs(unnamed,true,boxes.length>0),identity:identityArgs(true)});
+           jobs.push({node,kind:"detail",run:async()=>(await read())?.detail??null});
+           if(eligible&&configuredMode!=="snapshot")jobs.push({node,kind:"identity",run:async()=>(await read())?.identity??null});
+         }else if(unnamed||boxes.length)
            jobs.push({node,kind:"detail",run:()=>directRead(locator,readProjection,detailArgs(unnamed,generic,boxes.length>0))});
+         // A list box is a native one or not, and that decides how its choice is made.
+         if(eligible&&role==="listbox"&&configuredMode!=="snapshot")
+           jobs.push({node,kind:"identity",run:()=>directRead(locator,fastElementIdentity,identityArgs(false))});
          if(form)jobs.push({node,kind:"field",run:()=>directRead(locator,readControl,fieldArgs(rawName))});
          // A link is read through the handle its reference keeps. Resolved one after another these were most of the time a
          // page of links took.
@@ -1335,8 +1350,6 @@ export function createSemanticObserver(page,fileTransfer=false,
              const handle=await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null);
              return handle&&{handle,identity:await handleRead(handle,fastElementIdentity,identityArgs(false,true))};
            }});
-         if(eligible&&role!=="link"&&configuredMode!=="snapshot")
-           jobs.push({node,kind:"identity",run:()=>directRead(locator,fastElementIdentity,identityArgs(generic))});
        }
        if(!form)collectReads(node.children,entry,jobs,budget);
      }
@@ -1446,8 +1459,9 @@ export function createSemanticObserver(page,fileTransfer=false,
              const snapshotLink=role==="link"?linkDigest(node.url):null;
              const nameDigest=digest(rawName);
              if(!actionable)item.capture_only=true;
+             const byReference=!batch&&!viewportLocator&&!generic&&!["link","listbox"].includes(role);
              const identity=(dense||configuredMode!=="snapshot"||role==="link")?
-               await read(fastElementIdentity,identityArgs(generic,role==="link"),"identity"):null;
+               byReference?laterIdentity:await read(fastElementIdentity,identityArgs(generic,role==="link"),"identity"):null;
              const link=role==="link"?linkDigest(identity?.href):null;
              item.ref=prior?.frame===frame&&prior.role===role&&prior.nameDigest===nameDigest&&prior.link===link?
                prior.opaque:randomUUID();
@@ -1700,7 +1714,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const identity=await element.evaluate(fastElementIdentity,{
        selector:credentialFields,generic:selected.clickable,link:selected.role==="link"
      });
-     if(!identity||identity.tag!==selected.identity.tag||
+     if(!identity||selected.identity.tag!==null&&identity.tag!==selected.identity.tag||
         selected.role==="link"&&(selected.link===null||linkDigest(identity.href)!==selected.link))return false;
      if(selected.clickable){
        if(identity.cursor!=="pointer"||identity.landmarkContext!==selected.identity.landmarkContext||

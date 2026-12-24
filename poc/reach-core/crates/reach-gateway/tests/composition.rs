@@ -812,7 +812,7 @@ async fn workspace_node_mapping_and_saved_record_serialization() {
             case[1].as_str().unwrap()
         );
     }
-    let binding = MemoryBinding(Mutex::new(Some(true)));
+    let binding = MemoryBinding(reach_sync::Mutex::new(Some(true)));
     let cancel = CancellationToken::new();
     assert!(workspace::wait_ready(&binding, &cancel, 1000, 1)
         .await
@@ -1190,7 +1190,10 @@ async fn site_logout_during_restoration_cancels_the_binding() {
         let mut headers = HeaderMap::new();
         headers.insert("origin", ORIGIN.parse().unwrap());
         headers.insert("cookie", cookie.parse().unwrap());
-        assert_eq!(auth.logout(&headers).unwrap().as_deref(), Some("alice"));
+        assert_eq!(
+            auth.logout_everywhere(&headers).unwrap().as_deref(),
+            Some("alice")
+        );
     };
     let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         tokio::join!(open, logout)

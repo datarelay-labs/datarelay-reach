@@ -2,10 +2,8 @@
 //! session, and why. A line holds identifiers, one-word reasons and counts, never a cookie, a password, a token or
 //! any other value of a sign-in. Events are rare (a session opens, is saved, ends), so the journal stays small.
 
-use std::{
-    fmt::Display,
-    sync::{Arc, Mutex},
-};
+use reach_sync::Mutex;
+use std::{fmt::Display, sync::Arc};
 
 /// The line `Reach Core event <kind> name=value ...`. A value is made one word: whitespace and control characters
 /// become underscores, so a line is always one record.

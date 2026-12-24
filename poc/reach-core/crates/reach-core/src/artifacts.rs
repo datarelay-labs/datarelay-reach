@@ -15,9 +15,10 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reach_artifact::{text::is_file_id, ReadOptions, ReadOutcome, FILE_CHUNK};
 use reach_gateway::mcp::{resource_failure, BindingReply};
+use reach_sync::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Mutex};
+use std::collections::HashMap;
 
 const CHUNK_MIN: u64 = 1024;
 /// A picture a model can look at: larger ones are fetched as bytes and looked at elsewhere.

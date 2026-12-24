@@ -331,6 +331,7 @@ fn assemble_with(
                 &state_key,
                 Arc::new(desktop::StateLedger(store.clone())),
             );
+            manager.limit_sessions(runtime.idle_ms, runtime.lifetime_ms);
             Some(desktop::Desktop::new(auth.clone(), targets, manager))
         }
         (None, None) => None,
@@ -340,13 +341,8 @@ fn assemble_with(
     // holds as many as its members may hold work sessions, and a connection (one work session) at most four leases:
     // three sites and a public context.
     let leases = Arc::new(
-        LeaseManager::new(
-            store.clone(),
-            (20 + roster.members.len() * config.work_sessions.unwrap_or(12)).min(512),
-            4,
-            None,
-        )
-        .map_err(|_| invalid("lease state unavailable"))?,
+        LeaseManager::new(store.clone(), 512, 4, None)
+            .map_err(|_| invalid("lease state unavailable"))?,
     );
     end_leases(&leases)?;
     let works = Arc::new(
@@ -398,6 +394,10 @@ fn assemble_with(
     let owners = auth.active_owners();
     migrate::retire_registrations(&store)?;
     let _ = workers::sweep_saved_sign_ins(&store, &registry, &owners);
+    // The end of a membership and the end of its work sessions are written one after the other.
+    if let Ok(count @ 1..) = works.close_unowned(&owners) {
+        observe::event("unowned_work_sessions_closed", &[("count", &count)]);
+    }
     let workers = Workers::new(
         Settings {
             // The proxy of every worker asks the same address policy a worker's parked decisions ask.
@@ -495,10 +495,10 @@ fn assemble_with(
         Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some()).map_err(invalid)?,
         CallbackPolicy::new(&config.redirects).map_err(invalid)?,
     );
-    // The service-wide ceiling on enrollment capacity; unset keeps the Gateway's default.
-    if let Some(limit) = config.max_grants {
-        enrollment_config.max_grants = limit;
-    }
+    enrollment_config.max_grants = config.max_grants.unwrap_or(config::DEFAULT_GRANTS);
+    enrollment_config.max_grants_per_member = config
+        .max_grants_per_member
+        .unwrap_or(config::DEFAULT_GRANTS_PER_MEMBER);
     let mut enrollment = Enrollment::new(enrollment_config, runtime.clone(), Some(grants))?
         .with_browser_consent(console.clone())
         .map_err(invalid)?;
@@ -671,17 +671,36 @@ pub async fn run(
         let login_sweep = desktop.clone();
         let stop = server_stop.clone();
         tokio::spawn(async move {
+            // The first round is at once: what a killed Core left is gone before it is in anybody's way. A worker of
+            // that Core may only be ending itself, so it is looked for again.
+            let mut orphans = tokio::time::interval(Duration::from_secs(60));
+            orphans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut sweeping: Option<tokio::task::JoinHandle<usize>> = None;
             let mut tick = tokio::time::interval(Duration::from_millis(250));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
+                    _ = orphans.tick() => {
+                        if sweeping.as_ref().is_none_or(|sweep| sweep.is_finished()) {
+                            sweeping = Some(tokio::task::spawn_blocking(|| {
+                                sweep_orphaned_browsers(std::path::Path::new("/dev/shm"))
+                            }));
+                        }
+                    }
                     _ = tick.tick() => {
-                        workers.tick().await;
-                        if let Some(desktops) = &desktops {
-                            desktops.tick().await;
-                            login_sweep.sweep();
+                        // This loop ends what nobody uses any more, for everybody. One round that goes wrong is not
+                        // the last one.
+                        let round = std::panic::AssertUnwindSafe(async {
+                            workers.tick().await;
+                            if let Some(desktops) = &desktops {
+                                desktops.tick().await;
+                                login_sweep.sweep();
+                            }
+                        });
+                        if futures_util::FutureExt::catch_unwind(round).await.is_err() {
+                            observe::event("maintenance_failed", &[]);
                         }
                     }
                 }
@@ -779,6 +798,24 @@ pub async fn run(
     };
     result?;
     result_server.map_err(|_| io::Error::other("gateway stopped unexpectedly"))?
+}
+
+/// Removes the browsers and browser profiles of workers that are gone. A Core that was killed could not do it itself, and
+/// what it left keeps memory and processors busy. A worker of another service on this machine is alive and is left alone.
+fn sweep_orphaned_browsers(root: &std::path::Path) -> usize {
+    let removed = reach_supervisor::sweep_worker_profiles(&reach_supervisor::Sweep {
+        root,
+        owner: None,
+        uid: reach_supervisor::current_uid(),
+        now: SystemTime::now(),
+        reap: &reach_supervisor::system_reap,
+        strict: false,
+    })
+    .map_or(0, |removed| removed.len());
+    if removed > 0 {
+        observe::event("orphaned_browsers_removed", &[("count", &removed)]);
+    }
+    removed
 }
 
 /// Removes what a Core that did not end cleanly left in the artifact root (a link is removed, never followed).
@@ -1376,6 +1413,7 @@ mod tests {
                     ("surface", "red"),
                     ("site", "alice"),
                     ("id", id),
+                    ("confirm", "yes"),
                 ]),
             )
         };

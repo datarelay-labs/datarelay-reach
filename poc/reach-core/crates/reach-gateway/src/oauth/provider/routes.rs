@@ -98,7 +98,9 @@ pub(super) async fn token(State(provider): State<Enrollment>, request: Request) 
             let fields = fields?;
             provider.expire().await;
             let client = fields.get("client_id").ok_or(REQUEST)?;
-            if provider.client(client).await.is_none() {
+            // A client that holds a connection was identified when it got it. Its address need not answer again for every token:
+            // an outage over there must not cost the connection here.
+            if !provider.holds(client) && provider.client(client).await.is_none() {
                 return Err(UNKNOWN_CLIENT);
             }
             match fields.get("grant_type").map(String::as_str) {
@@ -133,7 +135,7 @@ pub(super) async fn revoke(State(provider): State<Enrollment>, request: Request)
     let reply = async {
         let fields = form(request, 100 * 1024).await?;
         let client = fields.get("client_id").ok_or(REQUEST)?;
-        if provider.client(client).await.is_none() {
+        if !provider.holds(client) && provider.client(client).await.is_none() {
             return Err(UNKNOWN_CLIENT);
         }
         let token = fields.get("token").ok_or(REQUEST)?;

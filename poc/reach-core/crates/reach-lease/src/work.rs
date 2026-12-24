@@ -28,10 +28,12 @@
 //! delivered as the work's own.
 
 use reach_state::{StateStore, Txn};
+use reach_sync::Mutex;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     io,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
@@ -78,6 +80,9 @@ pub struct Record {
     pub closed_ms: Option<u64>,
     /// Moves forward whenever the contexts the Core held for this work are gone.
     pub generation: u64,
+    /// What a later version wrote and this one does not know. It is kept, so that going back a version loses nothing.
+    #[serde(flatten)]
+    pub later: BTreeMap<String, serde_json::Value>,
 }
 
 /// Why a work session was refused. The first three answer a caller; none of them tells another member that an
@@ -122,6 +127,8 @@ struct Book {
     #[serde(default)]
     work_format: Option<u32>,
     works: BTreeMap<WorkId, Record>,
+    #[serde(flatten)]
+    later: BTreeMap<String, serde_json::Value>,
 }
 
 impl Book {
@@ -178,6 +185,31 @@ pub struct WorkRegistry {
     per_member: usize,
     ttl_ms: Option<u64>,
     clock: Clock,
+    /// The calls running in each work session, and when the last one ended. Only this process has calls, so it is kept here.
+    calls: Arc<Mutex<HashMap<WorkId, Calls>>>,
+}
+
+#[derive(Default)]
+struct Calls {
+    running: usize,
+    ended_ms: u64,
+}
+
+/// A call running in a work session. A work session with one is not idle, however long the call takes.
+pub struct Running {
+    calls: Arc<Mutex<HashMap<WorkId, Calls>>>,
+    clock: Clock,
+    id: WorkId,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let now = (self.clock)();
+        if let Some(calls) = self.calls.lock().unwrap().get_mut(&self.id) {
+            calls.running = calls.running.saturating_sub(1);
+            calls.ended_ms = now;
+        }
+    }
 }
 
 type Clock = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -236,6 +268,7 @@ impl WorkRegistry {
             per_member,
             ttl_ms,
             clock,
+            calls: Arc::default(),
         };
         registry.book()?;
         Ok(registry)
@@ -277,6 +310,36 @@ impl WorkRegistry {
             None if owner.starts_with('@') => Err(Error::Refused(Refusal::Forbidden)),
             None => Ok(None),
         }
+    }
+
+    /// For a backup that is being restored: a work session that was closed after the backup was taken stays closed. When
+    /// there are none here, or they cannot be read, the backup's are used (`false`).
+    pub fn carry(now: &Txn, restored: &mut Txn, at: u64) -> io::Result<bool> {
+        let Ok(Some(bytes)) = now.get(NAMESPACE, KEY) else {
+            return Ok(false);
+        };
+        let Ok(current) = Self::decode(Some(bytes)) else {
+            return Ok(false);
+        };
+        let old = restored.get(NAMESPACE, KEY)?.map(<[u8]>::to_vec);
+        let mut book = Self::decode(old.as_deref()).map_err(io::Error::other)?;
+        if old.is_none() || book.work_format == current.work_format {
+            restored.put(NAMESPACE, KEY, serde_json::to_vec(&current)?)?;
+            return Ok(true);
+        }
+        // The backup is in the form of an older version, which is kept for it.
+        for record in book.works.values_mut().filter(|r| r.state == State::Open) {
+            if !current
+                .works
+                .get(&record.id)
+                .is_some_and(|r| r.state == State::Open)
+            {
+                record.state = State::Closed;
+                record.closed_ms = Some(at);
+            }
+        }
+        restored.put(NAMESPACE, KEY, serde_json::to_vec(&book)?)?;
+        Ok(true)
     }
 
     /// Bind pre-upgrade Works once, or end every open Work of this exact
@@ -385,6 +448,7 @@ impl WorkRegistry {
                 last_used_ms: now,
                 closed_ms: None,
                 generation: 1,
+                later: BTreeMap::new(),
             };
             book.works.insert(record.id.clone(), record.clone());
             Ok(record)
@@ -440,6 +504,7 @@ impl WorkRegistry {
                 last_used_ms: now,
                 closed_ms: None,
                 generation: 1,
+                later: BTreeMap::new(),
             };
             book.works.insert(record.id.clone(), record.clone());
             Ok(record)
@@ -623,22 +688,78 @@ impl WorkRegistry {
         })
     }
 
+    /// Marks a call as running in the work session until the returned guard is dropped.
+    pub fn running(&self, id: &str) -> Running {
+        self.calls
+            .lock()
+            .unwrap()
+            .entry(id.to_owned())
+            .or_default()
+            .running += 1;
+        Running {
+            calls: self.calls.clone(),
+            clock: self.clock.clone(),
+            id: id.to_owned(),
+        }
+    }
+
+    /// Closes the open work sessions of members who are not in `owners`. The end of a membership closes them too; this
+    /// finds what a Core that was stopped in the middle of that left open.
+    pub fn close_unowned(&self, owners: &[String]) -> Result<usize, Error> {
+        let unowned =
+            |record: &Record| record.state == State::Open && !owners.contains(&record.member);
+        if !self.book()?.works.values().any(unowned) {
+            return Ok(0);
+        }
+        self.transition(|book, now, _| {
+            let mut ended = 0;
+            for record in book.works.values_mut().filter(|record| unowned(record)) {
+                record.state = State::Closed;
+                record.closed_ms = Some(now);
+                ended += 1;
+            }
+            Ok(ended)
+        })
+    }
+
     /// Closes the work sessions idle past the limit; the caller closes their contexts.
     pub fn expire(&self) -> Result<Vec<Record>, Error> {
         let Some(ttl) = self.ttl_ms else {
             return Ok(Vec::new());
         };
         let now = (self.clock)();
-        if !self.book()?.works.values().any(|record| {
-            record.state == State::Open && now.saturating_sub(record.last_used_ms) >= ttl
-        }) {
+        let open: Vec<WorkId> = self
+            .book()?
+            .works
+            .into_values()
+            .filter(|record| record.state == State::Open)
+            .map(|record| record.id)
+            .collect();
+        let calls: HashMap<WorkId, u64> = {
+            let mut calls = self.calls.lock().unwrap();
+            calls.retain(|id, calls| calls.running > 0 || open.contains(id));
+            calls
+                .iter()
+                .map(|(id, calls)| {
+                    let last = if calls.running > 0 {
+                        now
+                    } else {
+                        calls.ended_ms
+                    };
+                    (id.clone(), last)
+                })
+                .collect()
+        };
+        let idle = |record: &Record, now: u64| {
+            let last = calls.get(&record.id).copied().unwrap_or(0);
+            record.state == State::Open && now.saturating_sub(record.last_used_ms.max(last)) >= ttl
+        };
+        if !self.book()?.works.values().any(|record| idle(record, now)) {
             return Ok(Vec::new());
         }
         self.transition(|book, now, _| {
             let mut ended = Vec::new();
-            for record in book.works.values_mut().filter(|record| {
-                record.state == State::Open && now.saturating_sub(record.last_used_ms) >= ttl
-            }) {
+            for record in book.works.values_mut().filter(|record| idle(record, now)) {
                 record.state = State::Closed;
                 record.closed_ms = Some(now);
                 ended.push(record.clone());
@@ -909,6 +1030,61 @@ mod tests {
             Refusal::Closed
         );
         assert!(work.peek("alice", "chatgpt", &used.id).is_ok());
+    }
+
+    #[test]
+    fn a_long_call_keeps_its_work_session_and_its_end_is_the_last_use() {
+        let dir = Directory::new();
+        let work = dir.registry(4, Some(100));
+        dir.at(50_000);
+        let id = work.open("alice", "chatgpt", "long").unwrap().id;
+        let (first, second) = (work.running(&id), work.running(&id));
+        dir.at(50_500);
+        assert!(work.expire().unwrap().is_empty());
+        drop(first);
+        assert!(work.expire().unwrap().is_empty());
+        drop(second);
+        dir.at(50_599);
+        assert!(work.expire().unwrap().is_empty());
+        dir.at(50_600);
+        assert_eq!(work.expire().unwrap()[0].id, id);
+        assert!(work.expire().unwrap().is_empty());
+        assert!(work.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_a_later_version_wrote_is_kept() {
+        let dir = Directory::new();
+        let work = dir.registry(4, None);
+        let id = work.open("alice", "p", "a").unwrap().id;
+        let read = || -> serde_json::Value {
+            let txn = work.store.begin_read().unwrap();
+            serde_json::from_slice(txn.get(NAMESPACE, KEY).unwrap().unwrap()).unwrap()
+        };
+        let mut book = read();
+        book["policy"] = serde_json::json!({"a": 1});
+        book["works"][&id]["color"] = serde_json::json!("red");
+        let mut txn = work.store.begin().unwrap();
+        txn.put(NAMESPACE, KEY, serde_json::to_vec(&book).unwrap())
+            .unwrap();
+        txn.commit().unwrap();
+        work.open("alice", "p", "b").unwrap();
+        let now = read();
+        assert_eq!(now["policy"], book["policy"]);
+        assert_eq!(now["works"][&id]["color"], "red");
+    }
+
+    #[test]
+    fn work_sessions_of_people_who_are_gone_are_closed() {
+        let dir = Directory::new();
+        let work = dir.registry(4, None);
+        let gone = work.open("gone", "p", "a").unwrap().id;
+        let kept = work.open("alice", "p", "b").unwrap().id;
+        let owners = ["alice".to_owned()];
+        assert_eq!(work.close_unowned(&owners).unwrap(), 1);
+        assert_eq!(work.close_unowned(&owners).unwrap(), 0);
+        assert!(!work.is_open("gone", &gone).unwrap());
+        assert!(work.is_open("alice", &kept).unwrap());
     }
 
     #[test]

@@ -3,6 +3,7 @@ use crate::{
     now,
     tools::{ArtifactAnswer, ArtifactOp, PageCall, PageOutcome},
 };
+use reach_sync::Mutex;
 #[cfg(test)]
 mod native_fixture;
 mod native_worker;
@@ -38,7 +39,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -145,7 +146,7 @@ impl Drop for Operation {
 
 /// A lock by key that is forgotten when nobody holds or waits for it, so the map never grows with the work sessions.
 struct Gate<'a, K: Eq + std::hash::Hash + Clone> {
-    map: &'a std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+    map: &'a reach_sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
     key: K,
     mutex: Arc<tokio::sync::Mutex<()>>,
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
@@ -153,7 +154,7 @@ struct Gate<'a, K: Eq + std::hash::Hash + Clone> {
 
 impl<'a, K: Eq + std::hash::Hash + Clone> Gate<'a, K> {
     async fn enter(
-        map: &'a std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+        map: &'a reach_sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
         key: K,
     ) -> Self {
         let mutex = map.lock().unwrap().entry(key.clone()).or_default().clone();
@@ -180,7 +181,7 @@ impl<K: Eq + std::hash::Hash + Clone> Drop for Gate<'_, K> {
 
 /// The seats browsers that are being opened already hold, by member.
 #[derive(Clone, Default)]
-struct Reserved(Arc<std::sync::Mutex<HashMap<String, HashSet<LiveKey>>>>);
+struct Reserved(Arc<reach_sync::Mutex<HashMap<String, HashSet<LiveKey>>>>);
 
 /// A seat held for a browser that is starting; given back when it is dropped, whether the browser came up or not.
 struct Reservation {
@@ -311,34 +312,34 @@ pub(crate) struct Workers {
     /// One opening at a time for one site of one work session, so that two calls of the same job for the same site cannot
     /// both start a browser. Nothing else waits for it: not another site of the work session, not another work session, and
     /// routing never does.
-    opening: std::sync::Mutex<GateMap<LiveKey>>,
+    opening: reach_sync::Mutex<GateMap<LiveKey>>,
     /// The same for the public context of one work session, opened and closed one at a time.
-    opening_public: std::sync::Mutex<GateMap<(String, String)>>,
+    opening_public: reach_sync::Mutex<GateMap<(String, String)>>,
     /// One sign-in at a time for one site of one member, held only by openings that have no saved sign-in to restore: the
     /// person signs in to the site once, whichever work session asked, and the work sessions that follow find that
     /// sign-in waiting. Openings that restore a saved sign-in never take it.
-    signing_in: std::sync::Mutex<GateMap<(String, String)>>,
+    signing_in: reach_sync::Mutex<GateMap<(String, String)>>,
     /// The seats of the member's browsers that are being opened: capacity is decided and taken in one step under the map's
     /// lock, so two openings never take the same seat and a browser that is starting counts as one.
     reserved: Reserved,
     /// Sites closed to make room for another, with whether their sign-in was saved first; kept until the site is
     /// opened or closed again in that work session.
-    evicted: std::sync::Mutex<HashMap<LiveKey, bool>>,
+    evicted: reach_sync::Mutex<HashMap<LiveKey, bool>>,
     /// Why a site the work session had open ended on its own (idle, expired, the worker's own reason), kept until the
     /// site is opened or closed again.
-    ended: std::sync::Mutex<HashMap<LiveKey, String>>,
+    ended: reach_sync::Mutex<HashMap<LiveKey, String>>,
     /// What the work session's latest opening closed to make room, until a reply has reported it once.
-    made_room: std::sync::Mutex<MadeRoom>,
+    made_room: reach_sync::Mutex<MadeRoom>,
     /// The work session a person's console request about (member, site) is for: the one that asked for the sign-in or
     /// for the hand-over. The site's stable link has no work session in it, so this is how it finds its browser.
-    attention: std::sync::Mutex<HashMap<(String, String), String>>,
+    attention: reach_sync::Mutex<HashMap<(String, String), String>>,
     /// When the registry last looked for idle work sessions.
-    last_work_check: std::sync::Mutex<Instant>,
+    last_work_check: reach_sync::Mutex<Instant>,
     /// The members' public Web contexts (see [`public`]).
     public: tokio::sync::Mutex<HashMap<(String, String), public::PublicLive>>,
     /// Byte counters every artifact store of the Core shares (browser sessions and desktops alike), so that the
     /// server-wide and the per-member limits count what the member holds in both.
-    artifact_usage: std::sync::Mutex<Arc<SharedUsage>>,
+    artifact_usage: reach_sync::Mutex<Arc<SharedUsage>>,
     /// What members asked to keep, apart from any session (see [`crate::evidence`]).
     evidence: Arc<EvidenceVault>,
 }
@@ -355,7 +356,7 @@ struct Live {
     worker: Arc<WorkerHandle>,
     control: Arc<Control>,
     /// Shared so that a transfer holds the session's own store, not the map of all sessions.
-    artifacts: Arc<std::sync::Mutex<ArtifactStore<ArtifactSession>>>,
+    artifacts: Arc<reach_sync::Mutex<ArtifactStore<ArtifactSession>>>,
     spool: PathBuf,
     viewer_url: String,
     // Independent of both the Work id and the viewer address. Rotated on each takeover.
@@ -555,6 +556,9 @@ impl Control {
     }
 }
 
+/// How long a hand-back that the browser confirmed may take to be noted by the Core's own watcher of that browser.
+const HAND_BACK_NOTED: Duration = Duration::from_secs(5);
+
 // The gateway has already admitted this viewer UUID and its member. Keep the
 // credential proof only while the authenticated HTTP return request is in flight.
 struct ReturnAttempt<'a> {
@@ -624,6 +628,17 @@ impl ViewerDriver for Driver {
                 self.control.touch();
                 let answer = self.socket.call(call).await;
                 attempt.completed = true;
+                // The browser says the control went over a moment before the Core has noted it. The person is told when both
+                // have: an AI that goes on at once would otherwise still be asked for the sign-in that was just made.
+                if answer == json!(204) || answer == json!(200) {
+                    let noted = Instant::now() + HAND_BACK_NOTED;
+                    while !self.control.ready.load(Ordering::Acquire)
+                        && !self.control.closed.load(Ordering::Acquire)
+                        && Instant::now() < noted
+                    {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
                 return answer;
             }
             if matches!(call, DriverCall::Input(..) | DriverCall::SwitchTab(_)) {
@@ -696,6 +711,19 @@ fn request(
     request_with(worker, operation, args, deadline_ms, None)
 }
 
+/// The largest input that travels in the request frame itself, with room for the frame's own words (the frame holds 4,096 bytes).
+const INLINE_INPUT: usize = 3_800;
+/// The page operations that may change something. Every other one only reads.
+const ACTING: [&str; 7] = [
+    "navigate",
+    "act_ref",
+    "act_point",
+    "batch",
+    "scroll",
+    "dialog",
+    "file_put",
+];
+
 fn request_with(
     worker: &WorkerHandle,
     operation: &str,
@@ -746,8 +774,10 @@ fn decide_hand_back(
 impl Workers {
     pub fn new(settings: Settings, stopping: Arc<AtomicBool>) -> Arc<Self> {
         let usage = Arc::<SharedUsage>::default();
+        // What members keep has a bound of its own (`VAULT_BYTES`, and one per member). It takes nothing from the room that
+        // everybody's uploads, downloads and pictures share while they work.
         let evidence = EvidenceVault::new(
-            usage.clone(),
+            Default::default(),
             Some(Durable::new(
                 settings.evidence_root.clone(),
                 &settings.state_key,
@@ -767,9 +797,9 @@ impl Workers {
             ended: Default::default(),
             made_room: Default::default(),
             attention: Default::default(),
-            last_work_check: std::sync::Mutex::new(Instant::now()),
+            last_work_check: reach_sync::Mutex::new(Instant::now()),
             public: Default::default(),
-            artifact_usage: std::sync::Mutex::new(usage.clone()),
+            artifact_usage: reach_sync::Mutex::new(usage.clone()),
             evidence,
         })
     }
@@ -1387,7 +1417,7 @@ impl Workers {
         let spool = settings.artifact_root.join(&lease.id);
         private_dir(&spool).map_err(|_| SiteActivation::OutcomeUnknown)?;
         let usage = self.artifact_usage();
-        let artifacts = Arc::new(std::sync::Mutex::new(
+        let artifacts = Arc::new(reach_sync::Mutex::new(
             ArtifactStore::new(
                 ArtifactSession(control.clone()),
                 StoreConfig {
@@ -1677,11 +1707,32 @@ impl Workers {
                 .to_owned()
         });
         let page = call.page.clone();
-        let args = json!({"pageId": call.page, "input": call.input});
         let deadline_ms = call.deadline_ms;
         let outcome = tokio::task::spawn_blocking(move || {
             let _running = (operation_guard, in_flight);
+            let args = json!({"pageId": call.page, "input": call.input});
+            // A long text (a query, a rule, a comment) does not fit a control frame. It is handed over as a file in the worker's
+            // own directory, as a large answer comes back.
+            let staged = (call.input.is_object()
+                && serde_json::to_vec(&args).is_ok_and(|bytes| bytes.len() > INLINE_INPUT))
+            .then(|| worker.stage_state(&call.input).ok())
+            .flatten();
+            let args = match &staged {
+                Some(handle) => json!({"pageId": args["pageId"], "inputSpool": handle}),
+                None => args,
+            };
             let reply = request_with(&worker, &operation, args, deadline_ms, Some(cancel));
+            if let (Some(handle), Some(reach_supervisor::Dispatched::No)) =
+                (&staged, reply.dispatched)
+            {
+                worker.forget_staged(handle);
+            }
+            if operation == "native_effect"
+                && reply.dispatched == Some(reach_supervisor::Dispatched::No)
+                && reply.status != "OK"
+            {
+                return PageOutcome::NotSent;
+            }
             match reply.status.as_str() {
                 "OK" => match worker.read_result(&reply) {
                     Ok(result) if result["body"].is_object() => PageOutcome::Done {
@@ -1701,6 +1752,21 @@ impl Workers {
                 "DEADLINE_EXCEEDED" => PageOutcome::Timeout,
                 "CANCELLED" => PageOutcome::Cancelled,
                 "BUSY" => PageOutcome::Busy,
+                // The operation threw in a worker that lives on: the browser is there, and what a read or an action did is
+                // told apart. A native operation has its own way to settle what happened.
+                "FAILED"
+                    if reply.dispatched == Some(reach_supervisor::Dispatched::Unknown)
+                        && worker.ended().is_none()
+                        && !operation.starts_with("native_") =>
+                {
+                    PageOutcome::Bare(if ACTING.contains(&operation.as_str()) {
+                        json!({"status":"OUTCOME_UNVERIFIED",
+                            "data":{"effect":"unknown","reason":"operation_failed"}})
+                    } else {
+                        json!({"status":"OBSERVATION_FAILED",
+                            "data":{"effect":"none","reason":"operation_failed"}})
+                    })
+                }
                 _ => PageOutcome::Gone,
             }
         })
@@ -2274,8 +2340,8 @@ impl Workers {
         let usage = self.artifact_usage();
         let captures = usage.capture_bytes();
         let rdp = usage.rdp_capture_bytes();
-        let files = usage.held_bytes();
-        let pinned = usage.pinned_bytes();
+        let files = usage.held_bytes() + self.evidence.usage().held_bytes();
+        let pinned = usage.pinned_bytes() + self.evidence.usage().pinned_bytes();
         let (reclaimed_items, reclaimed_bytes) = usage.reclaimed();
         let sessions: Vec<Value> = {
             let live = self.live.lock().await;
@@ -2301,7 +2367,11 @@ impl Workers {
         for (member, bytes) in usage.captures_by_owner() {
             members.entry(digest(&member)).or_default().0 += bytes;
         }
-        for (member, bytes) in usage.files_by_owner() {
+        for (member, bytes) in usage
+            .files_by_owner()
+            .into_iter()
+            .chain(self.evidence.usage().files_by_owner())
+        {
             members.entry(digest(&member)).or_default().1 += bytes;
         }
         let members: Vec<Value> = members
@@ -3100,8 +3170,8 @@ struct SaveOrder {
 }
 
 /// When the snapshot behind each saved sign-in was taken (this run only; a restart has no browser of an earlier run).
-static SAVED_CAPTURE: std::sync::LazyLock<std::sync::Mutex<HashMap<(String, String), SaveOrder>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static SAVED_CAPTURE: std::sync::LazyLock<reach_sync::Mutex<HashMap<(String, String), SaveOrder>>> =
+    std::sync::LazyLock::new(|| reach_sync::Mutex::new(HashMap::new()));
 
 /// The reason words a failed save may carry into the journal; anything else is reported as `fallback`.
 const SAVE_WORDS: [&str; 7] = [
@@ -3679,7 +3749,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_opening_waits_only_for_the_same_site_of_the_same_work_session() {
-        let gates = std::sync::Mutex::new(HashMap::new());
+        let gates = reach_sync::Mutex::new(HashMap::new());
         let key = |work: &str, site: &str| ("alice".to_owned(), work.to_owned(), site.to_owned());
         let held = Gate::enter(&gates, key("w1", "s1")).await;
         let wait = Duration::from_millis(150);

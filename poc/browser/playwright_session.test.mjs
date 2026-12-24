@@ -820,13 +820,51 @@ test("registered browser follows changed login cookies and sends no idle upstrea
    {...cookie("unrelated","other",(start+hour)/1000),domain:"foreign.invalid"}];
  assert.equal(await binding.returnControl(),true);
  state.evaluations.length=0;
- t.mock.timers.tick(6*hour-60000);
+ const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ // One of the cookies the sign-in set runs out after six hours and the other after seven: the sign-in lasts as long as any does.
+ t.mock.timers.tick(6*hour);await settle();
  assert.deepEqual(ends,[]);
- t.mock.timers.tick(60000);
- await new Promise(resolve=>setImmediate(resolve));
+ t.mock.timers.tick(hour-60000);await settle();
+ assert.deepEqual(ends,[]);
+ t.mock.timers.tick(60000);await settle();
  await binding.dispose();
  assert.deepEqual(ends,["UPSTREAM_EXPIRED"]);
  assert.deepEqual(state.evaluations,[]);
+});
+
+test("a short-lived cookie beside the sign-in never ends it, and an unreadable jar is looked at again",async t=>{
+ const hour=3600000,start=Date.now();
+ t.mock.timers.enable({apis:["Date","setTimeout"],now:start});
+ const cookie=(name,expires)=>({name,value:name,expires,domain:"fixture.invalid",path:"/"});
+ const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ let cookies=[],broken=false;
+ const ends=[],context={cookies:async()=>{if(broken)throw Error("fixture");return cookies;},storageState:async()=>({cookies,origins:[]})};
+ const {binding}=fixture({registeredSite:true,sessionTtlMs:null,context,onClosed:reason=>ends.push(reason)});
+ await binding.captureLoginBaseline();
+ cookies=[cookie("sso-state",(start+240000)/1000),cookie("renewed",(start+2*hour)/1000)];
+ assert.equal(await binding.returnControl(),true);
+ // Four minutes after the sign-in its one-time state is gone.
+ cookies=[cookie("renewed",(start+2*hour)/1000)];
+ t.mock.timers.tick(300000);await settle();
+ assert.deepEqual(ends,[]);
+ assert.equal((await binding.captureState()).upstreamExpiresAt,start+2*hour);
+ broken=true;
+ t.mock.timers.tick(2*hour);await settle();
+ assert.deepEqual(ends,[],"an unreadable jar is no expiry");
+ broken=false;
+ t.mock.timers.tick(30000);await settle();
+ assert.deepEqual(ends,["UPSTREAM_EXPIRED"]);
+ await binding.dispose();
+ // A sign-in that is a cookie without an end is not ended by a cookie that has one.
+ cookies=[];
+ const other=[],second=fixture({registeredSite:true,sessionTtlMs:null,context,onClosed:reason=>other.push(reason)}).binding;
+ await second.captureLoginBaseline();
+ cookies=[cookie("session",-1),cookie("marker",Date.now()/1000+60)];
+ assert.equal(await second.returnControl(),true);
+ assert.equal((await second.captureState()).upstreamExpiresAt,null);
+ t.mock.timers.tick(24*hour);await settle();
+ assert.deepEqual(other,[]);
+ await second.dispose();
 });
 
 for(const ending of ["expires","is removed"])test(`registered browser follows a sliding login cookie until it ${ending}`,async t=>{

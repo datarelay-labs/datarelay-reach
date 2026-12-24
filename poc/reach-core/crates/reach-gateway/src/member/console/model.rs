@@ -104,6 +104,11 @@ impl Post {
         self.inputs.push(x);
         self
     }
+    /// Asks for a word of confirmation, which the endpoint requires too.
+    pub(super) fn confirmed(mut self, label: &str) -> Self {
+        self.confirm = Some(json!({"name":"confirm","label":label}));
+        self
+    }
     pub fn site(id: &str, op: &str, label: &str) -> Self {
         Self::new("sites", label)
             .field("site_id", id)
@@ -125,7 +130,7 @@ impl Post {
             _ => None,
         };
         if confirm(op) {
-            p.confirm = Some(json!({"name":"confirm","label":"Confirm this item only"}));
+            p = p.confirmed("Confirm this item only");
             p.submit["variant"] = json!("danger")
         }
         p
@@ -308,6 +313,8 @@ pub(super) struct Model {
     principal: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     logout: Option<Post>,
+    #[serde(rename = "logoutEverywhere", skip_serializing_if = "Option::is_none")]
+    logout_everywhere: Option<Post>,
     #[serde(skip_serializing_if = "Option::is_none")]
     login: Option<Post>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -408,6 +415,9 @@ impl Model {
         let mut logout = Post::new("logout", "Sign out");
         logout.note = Some(connection::LOGOUT.into());
         m.logout = Some(logout);
+        let mut everywhere = Post::new("logout-everywhere", "Sign out everywhere");
+        everywhere.note = Some(connection::LOGOUT_EVERYWHERE.into());
+        m.logout_everywhere = Some(everywhere.confirmed("Confirm"));
         if page != "administration" {
             m.cards = Some(vec![]);
             m.empty = Some(match page {
@@ -1052,6 +1062,7 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
         );
         if page == "applications" {
             forms(&m["logout"], fallback);
+            forms(&m["logoutEverywhere"], fallback);
         }
     }
     // Check every projected status and impact, including Work-scoped rows, against fallback HTML.
@@ -1235,6 +1246,12 @@ impl Post {
         }
         if !self.inputs.is_empty() {
             s.push_str(r#"<label>Member ID <input required name="member"></label>"#)
+        }
+        if let Some(label) = self.confirm.as_ref().and_then(|c| c["label"].as_str()) {
+            s.push_str(&format!(
+                r#"<label><input required type="checkbox" name="confirm" value="yes">{}</label>"#,
+                escape(label)
+            ))
         }
         format!(
             "{s}<button>{}</button></form>",

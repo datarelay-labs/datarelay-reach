@@ -583,13 +583,13 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
  const good=await run();assert.equal(good.status,"NATIVE_PLAN",JSON.stringify(good));
  assert.equal(good.data.analysis_sha256,artifact);assert.equal(good.data.identity_binding,pin);
  assert.equal(good.data.inventory_sha256,p.inventory_sha256);assert.equal(reads,1);assert.equal(plans,1);
- assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:{...good.data,comments_revision:"f".repeat(64)}})).status,"CONFLICT");
+ assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:{...good.data,comments_revision:"f".repeat(64)}})).data.evaluator_status,"CONFLICT");
  assert.equal((await carrier.execute(page,{operation:"case.comment.create",parameters:p})).status,"UNVERIFIED_OPERATION");
  mode="restricted";
  page.route=async()=>{};page.unroute=async()=>{};
  const effect={operation:"case.comment.create",parameters:p,plan:good.data};
  assert.deepEqual(await carrier.executeEffect(page,effect),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
- assert.deepEqual(await carrier.executeEffect(page,effect),{status:"CONFLICT"});
+ assert.deepEqual(await carrier.executeEffect(page,effect),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"CONFLICT"}},"proof that nothing was sent");
  assert.deepEqual(await run(),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
  for(const [m,status] of [["drift","REVISION_CHANGED"],["foreign","UPSTREAM_ERROR"]]){
    mode=m;reads=0;assert.equal((await run()).status,status,m);

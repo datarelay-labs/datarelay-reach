@@ -172,3 +172,41 @@ test("an action whose call ended before it could be sent is never sent",{timeout
   assert.equal(await page.evaluate(()=>globalThis.pressed),1);
  }finally{await close();}
 });
+
+test("a drag that is interrupted lets go where it began and says that it was",{timeout:60000},async()=>{
+ const {page,ui,close}=await open({"/":`<style>div{position:absolute;width:100px;height:60px}</style><div id=a role=button tabindex=0 style="left:20px;top:20px" aria-label=Card>card</div>
+  <div id=m role=button tabindex=0 aria-label=Trash style="left:300px;top:20px">trash</div><div id=b role=button tabindex=0 aria-label=Done style="left:600px;top:20px">done</div>
+  <script>globalThis.dropped=[];let held=false;a.onpointerdown=()=>{held=true;};onpointerup=event=>{if(held)dropped.push(event.target.id);held=false;};
+  let slow=0;onpointermove=event=>{if(held&&event.clientX>330&&event.clientX<420&&!slow){slow=1;const end=performance.now()+1500;while(performance.now()<end);}};</script>`});
+ try{
+  const seen=await ui.observe({view:"interactive"});
+  const ref=name=>seen.data.items.find(item=>item.name===name).ref;
+  const ended=new AbortController();
+  setTimeout(()=>ended.abort(),700);
+  const result=await serveUnder(ended.signal,()=>ui.act_ref({revision:seen.data.revision,ref:ref("Card"),kind:"drag",target_ref:ref("Done")}));
+  const dropped=await page.evaluate(()=>globalThis.dropped);
+  if(result.status==="OK")assert.deepEqual(dropped,["b"]);
+  else{
+   assert.deepEqual(dropped.filter(id=>id!=="a"&&id!=="b"),[],"never on what lay under it");
+   assert.notEqual(result.data?.outcome_facts?.dispatched,false);
+  }
+ }finally{await close();}
+});
+
+test("typing stops at the key with which the page moved the focus on",{timeout:60000},async()=>{
+ const {page,ui,close}=await open({"/":`<input aria-label="First" oninput="document.getElementById('second').focus()"><input id=second aria-label="Second">
+  <textarea aria-label="Notes"></textarea>`});
+ try{
+  const seen=await ui.observe({view:"interactive"});
+  const at=name=>({revision:seen.data.revision,ref:seen.data.items.find(item=>item.name===name).ref});
+  const split=await ui.act_ref({...at("First"),kind:"type",text:"abcdefgh"});
+  assert.equal(split.status,"OUTCOME_UNVERIFIED",JSON.stringify(split));
+  assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll("input")].map(node=>node.value)),["a",""]);
+  assert.equal(await page.evaluate(()=>window.__isocTyping),undefined,"nothing is left on the page");
+  const again=await ui.observe({view:"interactive"});
+  const text="한글과 a long note. ".repeat(50),notes=again.data.items.find(item=>item.name==="Notes");
+  const typed=await ui.act_ref({revision:again.data.revision,ref:notes.ref,kind:"type",text});
+  assert.equal(typed.status,"OK",JSON.stringify(typed));
+  assert.equal(await page.inputValue("textarea"),text);
+ }finally{await close();}
+});

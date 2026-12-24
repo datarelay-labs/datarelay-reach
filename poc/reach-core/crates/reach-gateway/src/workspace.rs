@@ -1,9 +1,10 @@
 //! Shared bookkeeping for registered browser workspaces.
 use futures_util::future::BoxFuture;
+use reach_sync::Mutex;
 use std::{
     collections::HashMap,
     future::Future,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;

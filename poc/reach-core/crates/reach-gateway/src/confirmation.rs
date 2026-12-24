@@ -1,8 +1,9 @@
 //! Trusted operation confirmations. The gateway does not expose this store as an MCP tool.
+use reach_sync::Mutex;
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Mutex};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 const INVALID: &str = "Invalid trusted operation binding";

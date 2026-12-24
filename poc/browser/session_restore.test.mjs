@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {createExactOriginMatcher,createSiteMatcher} from "./same_site.mjs";
-import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
+import {prepareRestore} from "./session_restore.mjs";
 
 const origin="https://app.example.com";
 const sibling="https://docs.example.com";
@@ -46,16 +46,4 @@ test("invalid state raises a typed error without echoing its input",()=>{
   assert.throws(()=>prepareRestore(input,createSiteMatcher(origin),origin),
    {code:"INVALID_STATE",message:"Session state INVALID_STATE"});
  }
-});
-
-test("localStorage init writes only for the current origin and fills only absent keys",()=>{
- const values=new Map([["existing","native"]]);
- const context={self:{origin},location:{origin},localStorage:{
-  getItem:name=>values.get(name)??null,
-  setItem:(name,value)=>values.set(name,value)
- }};
- const run=new Function(...Object.keys(context), "items", `(${restoreLocalStorage})(items)`);
- run(...Object.values(context),[{origin,...item},{origin,name:"existing",value:"saved"},
-  {origin:sibling,name:"foreign",value:"saved"}]);
- assert.deepEqual([...values],[["existing","native"],["token","synthetic"]]);
 });

@@ -169,11 +169,14 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         {digest:createHash("sha256").update(JSON.stringify([value,expires,httpOnly,secure,sameSite])).digest("hex"),expires}];
     }));
   }
-  // The end the login cookies carry now, or null when one of them is gone or has no end.
-  function loginEnd(cookies){
+  // A sign-in sets several cookies, and which of them is the sign-in is the application's own business: beside it stand a one-time
+  // state, a load balancer's mark, a token that is renewed every few minutes. That one of them runs out says nothing about the
+  // others, so the sign-in lasts for as long as any of them does. An application that ends it earlier says so itself, with its
+  // sign-in page or a refusal (observePage). A cookie without an end (`-1`) lasts as long as the browser.
+  function loginEnds(cookies){
     if(!upstreamKeys)return null;
-    const ends=upstreamKeys.map(key=>cookies.get(key)?.expires*1000);
-    return ends.every(end=>Number.isFinite(end)&&end>0)?Math.min(...ends):null;
+    const now=Date.now(),ends=upstreamKeys.map(key=>cookies.get(key)?.expires).filter(expires=>expires===-1||expires*1000>now);
+    return ends.includes(-1)?{last:Infinity}:ends.length?{last:Math.max(...ends)*1000}:{last:0};
   }
   async function captureLoginBaseline(){
     if(!registeredSite)return;
@@ -199,11 +202,12 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     if(endAfterCalls(()=>void recheckUpstreamExpiry(),false))return;
     if(!upstreamKeys){upstreamEnded("UPSTREAM_EXPIRED");return;}
     let current;
-    try{current=await loginCookies();}catch{upstreamEnded("UPSTREAM_EXPIRED");return;}
+    // A jar that cannot be read says nothing about the sign-in: it is looked at again. A browser that is gone ends on its own.
+    try{current=await loginCookies();}catch{upstreamTimer=setTimeout(watchUpstreamDeadline,30000);upstreamTimer.unref?.();return;}
     if(phase==="CLOSED"||endAfterCalls(()=>void recheckUpstreamExpiry(),false))return;
-    const next=loginEnd(current);
-    if(next===null||next<=Date.now()){upstreamEnded("UPSTREAM_EXPIRED");return;}
-    upstreamExpiresAt=next;
+    const {last}=loginEnds(current);
+    if(last===0){upstreamEnded("UPSTREAM_EXPIRED");return;}
+    upstreamExpiresAt=last===Infinity?null:last;
     watchUpstreamDeadline();
   }
   function observePage(candidate){
@@ -554,8 +558,10 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
           const changed=[...after].filter(([key,cookie])=>before.get(key)?.digest!==cookie.digest);
           if(changed.length){
             const expiring=changed.filter(([,cookie])=>Number.isFinite(cookie.expires*1000)&&cookie.expires>0);
-            upstreamKeys=expiring.length?expiring.map(([key])=>key):null;
-            upstreamExpiresAt=expiring.length?Math.min(...expiring.map(([,cookie])=>cookie.expires*1000)):null;
+            // A changed cookie without an end may be the sign-in itself, so no other one's end is taken for its end.
+            const lasting=changed.some(([,cookie])=>cookie.expires===-1);
+            upstreamKeys=expiring.length?changed.map(([key])=>key):null;
+            upstreamExpiresAt=expiring.length&&!lasting?Math.max(...expiring.map(([,cookie])=>cookie.expires*1000)):null;
           }
         }
         loginBaseline=null;
@@ -640,7 +646,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         origins.get(origin).push({name,value});
       }
       // Saved with the end the cookies have now, not the one seen at hand-back: a slid sign-in is otherwise thrown away as expired.
-      const end=loginEnd(new Map(state.cookies.map(cookie=>[cookieKey(cookie),cookie])))??upstreamExpiresAt;
+      const last=loginEnds(new Map(state.cookies.map(cookie=>[cookieKey(cookie),cookie])))?.last;
+      const end=last===undefined?upstreamExpiresAt:last===Infinity?null:last||upstreamExpiresAt;
       return {state:{cookies,...(registeredSite?{upstreamExpiresAt:end,...(upstreamKeys?{upstreamKeys}:{})}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))},
         ...(partial?{partial}:{})};
     }catch{return {state:null,reason:"state_error"};}

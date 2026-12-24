@@ -1546,8 +1546,11 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   scopedAlertRead:origin==="https://poc-apac.stellarcyber.cloud"?"soc.case.inventory":null});
  // Private Core IPC only; never reachable from execute()/native_read.
  async function executeEffect(page,input,signal){
+  // Until the request itself is made nothing has been sent, and the caller is told so in the one form that counts as proof: a
+  // refusal in any other words would leave its request open, and the object held by it, for good.
+  const unsent=status=>({status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:status}});
   if(!plain(input)||Reflect.ownKeys(input).length!==3||!(input.operation===changeOperation||input.operation===scheduleOperation||input.operation===manualOperation||input.operation===renameOperation||input.operation===commentOperation||input.operation===watchlistOperation||input.operation===sensorOperation||input.operation===logSourceOperation||input.operation===profileOperation||input.operation===connectorOperation||input.operation===receiverOperation||input.operation===detectionOperation||input.operation===enrichmentOperation||input.operation===trafficOperation||creationPath(input.operation))||
-     !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return fail("INVALID_INPUT");
+     !Object.hasOwn(input,"parameters")||!Object.hasOwn(input,"plan"))return unsent("INVALID_INPUT");
   const creation=creationPath(input.operation);
   const manual=input.operation===manualOperation;
   const rename=input.operation===renameOperation;
@@ -1563,23 +1566,23 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const traffic=input.operation===trafficOperation;
   const change=input.operation===changeOperation;
   const parametersInput=change?changeInput(input.parameters):traffic?trafficInput(input.parameters):enrichment?enrichmentInput(input.parameters):detection?detectionInput(input.parameters):receiver?receiverInput(input.parameters):connector?connectorInput(input.parameters):profile?profileInput(input.parameters):logSource?logSourceInput(input.parameters):sensor?(sensorInput(input.parameters)?structuredClone(input.parameters):null):watchlist?watchlistInput(input.parameters):comment?commentInput(input.parameters):rename?renameInput(input.parameters):manual?manualInput(input.parameters):creation?creationInput(input.operation,input.parameters):scheduleInput(input.parameters,false)?.parameters;
-  if(!parametersInput||!plain(input.plan))return fail("INVALID_INPUT");
+  if(!parametersInput||!plain(input.plan))return unsent("INVALID_INPUT");
   const active=current;
   const live=()=>current===active&&active?.page===page&&active.live()&&phase()==="AI";
-  if(signal?.aborted)return fail("AUTH_REQUIRED");
-  if(!live())return bindingFailure(page);
-  if(busy)return fail("BROWSER_BUSY");
+  if(signal?.aborted)return unsent("AUTH_REQUIRED");
+  if(!live())return unsent(bindingFailure(page).status);
+  if(busy)return unsent("BROWSER_BUSY");
   const planned=active.plan;
   if(!planned||planned.operation!==input.operation||!isDeepStrictEqual(planned.parameters,parametersInput)||
      // An ATH with an action does not fit the worker channel twice, so Core names
      // the exact cached plan by digest. Every other effect still repeats its plan.
      !(change||input.operation==="ath.definition.create"&&Object.hasOwn(parametersInput,"selected_tenant_id")?
        Reflect.ownKeys(input.plan).length===1&&input.plan.sha256===inventoryDigest(planned.data):
-       isDeepStrictEqual(planned.data,input.plan)))return fail("CONFLICT");
+       isDeepStrictEqual(planned.data,input.plan)))return unsent("CONFLICT");
   active.plan=null;busy=true;
   if(comment)active.request=commentRequest();
   try{
-   if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return fail("AUTH_REQUIRED");
+   if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return unsent("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
    if(change){
     const {method,path,definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data,body_json=data.body===null?null:data.body_json;
@@ -1649,8 +1652,6 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    }
    if(comment){
     const inventory=await active.socReads.execute("internal.soc.selected_case_inventory",{selected_tenant_id:parameters.selected_tenant_id,id:parameters.id},socReadRegistry.revision);
-    // Nothing has been sent up to here, and the caller is told so in the one form that counts as proof.
-    const unsent=status=>({status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:status}});
     if(inventory?.status!=="OK")return unsent(["FORBIDDEN","AUTH_REQUIRED","CONFLICT","REVISION_CHANGED","NOT_OBSERVED"].includes(inventory?.status)?inventory.status:"UPSTREAM_ERROR");
     if(inventory.data.relation_revision!==parameters.relation_revision||inventoryDigest(inventory)!==parameters.inventory_sha256)
       return unsent("REVISION_CHANGED");

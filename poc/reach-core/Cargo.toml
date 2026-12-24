@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway", "crates/reach-artifact", "crates/reach-seal", "crates/reach-compose", "crates/reach-core"]
+members = ["crates/reach-sync", "crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway", "crates/reach-artifact", "crates/reach-seal", "crates/reach-compose", "crates/reach-core"]
 resolver = "2"
 
 [workspace.package]
@@ -9,6 +9,7 @@ rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]
+reach-sync = { path = "crates/reach-sync" }
 reach-state = { path = "crates/reach-state" }
 reach-scheduler = { path = "crates/reach-scheduler" }
 worker-protocol = { path = "../worker-protocol-rs" }

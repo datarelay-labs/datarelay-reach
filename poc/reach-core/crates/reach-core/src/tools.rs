@@ -252,6 +252,8 @@ pub(crate) enum PageOutcome {
     Busy,
     /// The browser is gone.
     Gone,
+    /// A native effect that never left the Core: refused before the browser was asked, which is proof that nothing was sent.
+    NotSent,
 }
 
 pub(crate) fn invalid() -> Value {

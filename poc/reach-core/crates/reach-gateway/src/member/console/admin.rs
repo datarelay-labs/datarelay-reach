@@ -17,14 +17,13 @@ pub(super) async fn redeem(State(c): State<Console>, request: Request) -> Respon
     let (Some(t), Some(m), Some(code)) = (f.get("team"), f.get("member"), f.get("code")) else {
         return status(StatusCode::BAD_REQUEST);
     };
-    match c
-        .auth
-        .apply_membership_change("", t, m, Action::Redeem(code))
-        .ok()
-        .and_then(|x| x.secret)
-    {
-        Some(s) => once("Your private sign-in code", &s),
-        None => status(StatusCode::FORBIDDEN),
+    match c.auth.redeem(t, m, code) {
+        Ok(change) => match change.secret {
+            Some(s) => once("Your private sign-in code", &s),
+            None => status(StatusCode::FORBIDDEN),
+        },
+        Err(crate::member::team::Refusal::Limited) => status(StatusCode::TOO_MANY_REQUESTS),
+        Err(_) => status(StatusCode::FORBIDDEN),
     }
 }
 impl Console {
@@ -77,6 +76,14 @@ pub(super) async fn write(c: &Console, a: &portal::Actor, f: &HashMap<String, St
         ),
         _ => return status(StatusCode::BAD_REQUEST),
     };
+    // What takes something away from another person is confirmed, here as on the page.
+    if matches!(
+        op,
+        "team_remove" | "team_disconnect" | "team_end" | "team_disable"
+    ) && read("confirm") != "yes"
+    {
+        return status(StatusCode::BAD_REQUEST);
+    }
     if op == "team_end" && read("generation").parse::<u64>().is_err() {
         return status(StatusCode::BAD_REQUEST);
     }
@@ -96,6 +103,13 @@ pub(super) async fn write(c: &Console, a: &portal::Actor, f: &HashMap<String, St
     };
     if let Some(s) = change.secret {
         return once("Enrollment code · valid for 24 hours · share with the invitee for /native-login/member/join",&s);
+    }
+    if let (Action::Engine(..), Some(mcp)) = (action, &c.mcp) {
+        for row in &change.directory.memberships {
+            if row.team == team && row.removed.is_none() {
+                mcp.tools_changed_for(&row.owner);
+            }
+        }
     }
     if let Action::Engine(engine, false) = action {
         let Some(api) = &c.portal else {
@@ -231,7 +245,11 @@ pub(super) async fn page(
         add(
             m,
             format!("{role} · active"),
-            vec![button, post("team_remove", m, "Stop access")],
+            vec![
+                button,
+                post("team_remove", m, "Stop access")
+                    .confirmed("End this person's access, Work and connections"),
+            ],
         );
         let Ok(resources) = api.team_resources(&a, &x.owner) else {
             return status(StatusCode::SERVICE_UNAVAILABLE);
@@ -251,7 +269,9 @@ pub(super) async fn page(
                     stamp(g.created),
                     stamp(g.last_used)
                 ),
-                vec![post("team_disconnect", m, "Revoke connection").field("id", &g.id)],
+                vec![post("team_disconnect", m, "Revoke connection")
+                    .field("id", &g.id)
+                    .confirmed("Confirm this item only")],
             );
         }
         for (work, g) in resources.works {
@@ -260,7 +280,8 @@ pub(super) async fn page(
                 format!("Open Work {work}"),
                 vec![post("team_end", m, "End Work")
                     .field("id", &work)
-                    .field("generation", &g.to_string())],
+                    .field("generation", &g.to_string())
+                    .confirmed("Confirm this item only")],
             );
         }
     }
@@ -282,7 +303,14 @@ pub(super) async fn page(
         add(
             label,
             detail.into(),
-            vec![post(op, id, text).field("id", &format!("{engine:?}"))],
+            vec![{
+                let form = post(op, id, text).field("id", &format!("{engine:?}"));
+                if off {
+                    form
+                } else {
+                    form.confirmed("Disable it for the whole team now")
+                }
+            }],
         );
     }
     for e in d.audit.iter().rev().filter(|e| e.team == t).take(200) {

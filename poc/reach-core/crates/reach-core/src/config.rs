@@ -12,6 +12,10 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// Ten members with four connections each.
+pub(crate) const DEFAULT_GRANTS: usize = 40;
+pub(crate) const DEFAULT_GRANTS_PER_MEMBER: usize = 8;
+
 /// How a call that names no work session is treated.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -86,10 +90,11 @@ pub struct Config {
     /// default; opening one more closes the member's least recently used idle one with its sign-in saved.
     pub(crate) member_contexts: Option<usize>,
     /// How many OAuth grants (AI client connections: one per ChatGPT, Claude or other connector a member approved) the
-    /// whole Core serves at once, 1 to 20. 4 by default, which is the Gateway's own default and serves four connections
-    /// in all: a deployment for five or ten members, each with a connector or two, sets it (see REACH_OPERATIONS). It is
-    /// a service-wide ceiling on enrollment capacity only; it grants nothing, and what a grant may do is unchanged.
+    /// whole Core serves at once, 1 to 200; 40 by default. It is a service-wide ceiling on enrollment capacity only; it
+    /// grants nothing, and what a grant may do is unchanged.
     pub(crate) max_grants: Option<usize>,
+    /// How many of them one member may hold, 1 to `max_grants`; 8 by default. One member cannot take the others' places.
+    pub(crate) max_grants_per_member: Option<usize>,
     /// What a browser, page, artifact or site call that names no work session gets. `required` (unset) refuses it with
     /// `work_session_required` (nothing done) so that independent jobs cannot end up sharing one by leaving it out;
     /// `default` serves it from the connection's own default work session, which every such call of the connection shares.
@@ -174,6 +179,13 @@ pub(crate) struct DesktopRuntime {
     pub directory: PathBuf,
     pub capacity: usize,
     pub member_capacity: usize,
+    /// How long a signed-in desktop may go unused, and how long it may last in all, before Reach ends it: 5 and 60 minutes
+    /// when absent, 1 minute to 24 hours. Each end costs the person a Windows sign-in, so a deployment whose people work
+    /// longer than that at a desktop says so here.
+    #[serde(default)]
+    pub idle_ms: Option<u64>,
+    #[serde(default)]
+    pub lifetime_ms: Option<u64>,
     /// How hard the desktop sign-in protects an account from failed attempts. Everything has a conservative default.
     #[serde(default)]
     pub auth_policy: Option<AuthPolicyConfig>,
@@ -465,7 +477,10 @@ impl Config {
                 .is_some_and(|limit| !(1..=64).contains(&limit))
             || self
                 .max_grants
-                .is_some_and(|limit| !(1..=20).contains(&limit))
+                .is_some_and(|limit| !(1..=reach_gateway::oauth::MAX_GRANTS).contains(&limit))
+            || self.max_grants_per_member.is_some_and(|limit| {
+                !(1..=self.max_grants.unwrap_or(DEFAULT_GRANTS)).contains(&limit)
+            })
             || !(60_000..=2_147_483_647).contains(&self.work_idle_ms)
             || ![
                 &self.state_dir,
@@ -515,6 +530,12 @@ impl Config {
                 || !limit.contains(&rdp.capacity)
                 || !limit.contains(&rdp.member_capacity)
                 || rdp.member_capacity > rdp.capacity
+                || ![rdp.idle_ms, rdp.lifetime_ms]
+                    .into_iter()
+                    .flatten()
+                    .all(|limit| (60_000..=86_400_000).contains(&limit))
+                || rdp.idle_ms.unwrap_or(crate::desktop::IDLE)
+                    > rdp.lifetime_ms.unwrap_or(crate::desktop::LIFETIME)
             {
                 return Err(invalid("invalid RDP worker runtime"));
             }
@@ -913,16 +934,29 @@ mod tests {
     }
 
     #[test]
-    fn the_oauth_grant_ceiling_is_one_to_twenty_and_unset_means_the_gateway_default() {
+    fn the_oauth_grant_ceilings_are_bounded() {
         let load = |limit: serde_json::Value| {
             let mut config = base();
             config["max_grants"] = limit;
             serde_json::from_value::<Config>(config).map(|config| config.validate())
         };
-        for accepted in [1, 4, 10, 20] {
+        for accepted in [1, 4, 20, 200] {
             assert!(load(json!(accepted)).unwrap().is_ok(), "{accepted}");
         }
-        for refused in [0, 21, 64] {
+        for (all, each, fits) in [
+            (json!(null), 40, true),
+            (json!(null), 41, false),
+            (json!(5), 5, true),
+            (json!(5), 6, false),
+            (json!(5), 0, false),
+        ] {
+            let mut config = base();
+            config["max_grants"] = all;
+            config["max_grants_per_member"] = json!(each);
+            let config = serde_json::from_value::<Config>(config).unwrap();
+            assert_eq!(config.validate().is_ok(), fits, "{each}");
+        }
+        for refused in [0, 201] {
             assert!(load(json!(refused)).unwrap().is_err(), "{refused}");
         }
         assert!(load(json!(-1)).is_err());
@@ -1168,6 +1202,7 @@ mod tests {
         let config = runtime(|_| ()).unwrap();
         let rdp = config.rdp.as_ref().unwrap();
         assert_eq!((rdp.capacity, rdp.member_capacity), (4, 2));
+        assert_eq!((rdp.idle_ms, rdp.lifetime_ms), (None, None));
         assert_eq!(rdp.worker_sha256, PIN);
         assert!(serde_json::from_value::<Config>(base())
             .unwrap()
@@ -1189,6 +1224,9 @@ mod tests {
             ),
             ("huge capacity", json!({"capacity": 2_147_483_648u64})),
             ("unknown key", json!({"extra": 1})),
+            ("short idle", json!({"idle_ms": 59_999})),
+            ("long life", json!({"lifetime_ms": 86_400_001})),
+            ("idle beyond its life", json!({"idle_ms": 3_600_001})),
         ] {
             let result = runtime(|rdp| {
                 for (key, value) in change.as_object().unwrap() {
@@ -1199,5 +1237,10 @@ mod tests {
         }
         // Equal member and total capacity is allowed.
         assert!(runtime(|rdp| rdp["member_capacity"] = json!(4)).is_ok());
+        assert!(runtime(|rdp| {
+            rdp["idle_ms"] = json!(3_600_000);
+            rdp["lifetime_ms"] = json!(28_800_000);
+        })
+        .is_ok());
     }
 }

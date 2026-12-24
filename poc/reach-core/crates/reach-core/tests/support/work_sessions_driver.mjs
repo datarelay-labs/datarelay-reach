@@ -963,7 +963,7 @@ async function team_stop() {
   const work = (await openWork(chat, "red")).id;
   const manage = action => request("POST", "/native-login/member/portal", {
     headers: formHeaders({ cookie: env.REACH_TEST_ADMIN }),
-    body: form({ action, member: "alice", surface: "red" }),
+    body: form({ action, member: "alice", surface: "red", confirm: "yes" }),
   });
   check("red admin demotes dual member", (await manage("team_demote")).status === 303);
   check("red sign-in", (await signInAsThePerson(chat, work)).ok && (await readySite(chat, work)).ok);

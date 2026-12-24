@@ -114,17 +114,26 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
             }
         }
         Box::pin(async move {
+            let effect = call.operation == "native_effect";
+            // Up to the call on the worker nothing has left the Core, which matters to a write alone.
+            let unsent = |other| {
+                if effect {
+                    PageOutcome::NotSent
+                } else {
+                    other
+                }
+            };
             let Ok(_gate) = self.control.native_scope_gate.try_lock() else {
-                return PageOutcome::Busy;
+                return unsent(PageOutcome::Busy);
             };
             if !self.ready() || !self.current().await {
-                return PageOutcome::Gone;
+                return unsent(PageOutcome::Gone);
             }
             let verify =
                 call.operation == "native_read" && call.input["operation"] == TENANT_VERIFY;
             let selected = call.input["parameters"]["selected_tenant_id"].as_str();
             if call.input["parameters"].get("selected_tenant_id").is_some() && selected.is_none() {
-                return PageOutcome::Bare(crate::tools::status("INVALID_INPUT"));
+                return unsent(PageOutcome::Bare(crate::tools::status("INVALID_INPUT")));
             }
             let epoch = self.control_epoch;
             // Explicit verification is the only way to initialize this binding.
@@ -146,7 +155,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                 }
             };
             if !permitted {
-                return PageOutcome::Bare(crate::tools::status("FORBIDDEN"));
+                return unsent(PageOutcome::Bare(crate::tools::status("FORBIDDEN")));
             }
             if verify {
                 if let Some(b) = self.control.native_tenant.lock().unwrap().as_mut() {
@@ -164,6 +173,9 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                 None,
             )
             .await;
+            if matches!(outcome, PageOutcome::NotSent) {
+                return outcome;
+            }
             if !self.ready() {
                 return PageOutcome::Gone;
             }

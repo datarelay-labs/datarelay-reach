@@ -51,21 +51,23 @@ A release is a git SHA. `deploy.sh SHA` builds it in a separate worktree and ins
 
 ## 5. Configuration and data migration
 
-`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
+`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `max_grants_per_member`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity, and optionally `idle_ms` and `lifetime_ms`: how long a signed-in desktop may go unused and may last, 5 and 60 minutes when absent). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
 
-**OAuth grants (`max_grants`).** A grant is one AI client connection (one ChatGPT, Claude or other connector a member approved);
-it is not a member, a browser or a work session. The Core serves at most `max_grants` of them at once, 1 to 20, and counts
-pending approvals and code exchanges against the same number; the next consent is answered `temporarily_unavailable`
-(`Enrollment capacity reached`). The value is 4 when the key is absent, which is the Gateway's own default and what the Node
-gateway tests used (`maxGrants: 4`); the Node deployment instead took it from its `maxSessions` setting (1 to 20), which the
-Rust Core never exposed. Size it as the members times the connections each runs, not as the members: five members with a
-ChatGPT and a Claude connection each need 10, ten members need 20 (the validated maximum, and the 20 connector connections
-the lease manager reserves). It is the same ceiling for everybody: the Core has no per-member share of it, so one member can
-take all of it and starve the others; a per-member limit with least-recently-used replacement (`maxConnectionsPerMember` in
-the Node gateway, 3 by default) is not in the Core and is an Owner decision. Raising it grants nobody anything: each grant
-is still approved by its member's console and bound to that member. Ten work sessions of one member are one grant; ten
-members are ten or more. Lowering `max_grants` below the number of grants in the state at the next start restores only that many
-(the first in the stored order) and drops the rest: those clients are asked to approve again, so lower it only knowingly.
+**OAuth grants (`max_grants`, `max_grants_per_member`).** A grant is one AI client connection (one ChatGPT, Claude or other
+connector a member approved); it is not a member, a browser or a work session. The Core serves at most `max_grants` of them at
+once (1 to 200, 40 when the key is absent) and counts pending approvals and code exchanges against the same number. One member
+holds at most `max_grants_per_member` (8 when absent), so nobody takes the others' places. At either limit the next connection
+is answered `temporarily_unavailable`, with what to do about it for the member's own limit; an existing connection is never
+ended to make room. Ten work sessions of one member are one grant. Lowering `max_grants` below the number of grants in the
+state restores only that many at the next start and drops the rest: those clients are asked to approve again.
+
+When the grants cannot be written for a moment (a full disk), nobody is signed out: the Core goes on with what it holds, tries
+again every second, and answers a token refresh `503 temporarily_unavailable` meanwhile, which clients repeat.
+
+**Restoring a backup.** `restore` brings back the backup's state except what people ended since: connections, team
+memberships, work sessions, saved sign-ins and the lockout record stay as they are now. When one of them cannot be read any
+more it comes from the backup too, and the journal line `state_restored` says so (`..._carried=false`): end again what was
+ended after that backup was taken.
 
 State directory (mode 0700): `metadata/` (grants, registered sites, saved sign-ins), `artifacts/` (session spools, swept at start), `evidence/<member sha-256>/<id>/{file, record.rcev}` (kept artifacts, sealed), `core.lock`. Evidence needs no migration step: the directory is created empty at the first start of a version that has it.
 

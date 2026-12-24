@@ -32,7 +32,7 @@ pub enum SpoolError {
     Io(io::Error),
 }
 
-fn lower_uuid(id: &str) -> bool {
+pub(crate) fn lower_uuid(id: &str) -> bool {
     let groups: Vec<&str> = id.split('-').collect();
     let lengths = [8, 4, 4, 4, 12];
     groups.len() == 5

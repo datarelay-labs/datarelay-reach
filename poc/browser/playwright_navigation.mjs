@@ -4,7 +4,7 @@ import {callEnded,ensureCallLives,whileCallLives} from "./call_signal.mjs";
 import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
-import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
+import {refPressKeys,refPressModifiers,refTypeMaxLength,refFillMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
 import {textDocumentLimits,textDocumentMediaType} from "./text_document.mjs";
 import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher,publicWebUrl} from "./same_site.mjs";
@@ -14,7 +14,7 @@ import {parseDialogInput} from "./dialog_control.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
-const fillText=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value);
+const fillText=value=>typeof value==="string"&&value.length<=refFillMaxLength&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value);
 const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed in-scope page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
@@ -663,8 +663,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(releaseError)throw releaseError;
     }
   }
-  async function typeAtCaret(input,element,stillCurrent,actionTimeout,replaceSelection){
-    const deadline=performance.now()+actionTimeout();
+  async function typeAtCaret(input,element,stillCurrent,replaceSelection,expires=Infinity){
     await element.focus();
     if(!await stillCurrent())return null;
     const before=await element.evaluate((node,{selector,replaceSelection})=>{
@@ -686,9 +685,37 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return false;
     },{selector:credentialFields,replaceSelection});
     if(before===null)return null;
-    for(const character of input.text){
-      if(!await hasKeyboardFocus(element)||performance.now()>=deadline)throw Error("Keyboard target unavailable");
-      ensureCallLives();await page.keyboard.type(character,{delay:0});
+    // Every character is a key press of its own, and a page can move the focus with any of them (a code field that jumps to the
+    // next box) or turn the field into a protected one. Asking before each one took longer than the typing, and a text of the
+    // length that is allowed did not fit into the time of one action. So the page itself holds back every key that is not for
+    // this field any more, and it is asked after a few of them. A second frame could take the focus out of its reach: there, and
+    // wherever the guard cannot be set, it is asked before every single key.
+    const guarded=(page.frames?.().length??0)===1&&await element.evaluate((node,selector)=>{
+      const view=node.ownerDocument?.defaultView;
+      if(!view?.addEventListener)return false;
+      const state={left:false},kinds=["keydown","keypress","beforeinput"];
+      const hold=event=>{
+        if(!event.isTrusted||!state.left&&node.getRootNode().activeElement===node&&!node.closest(selector))return;
+        state.left=true;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      for(const kind of kinds)view.addEventListener(kind,hold,true);
+      state.end=()=>{for(const kind of kinds)view.removeEventListener(kind,hold,true);delete view.__isocTyping;return state.left;};
+      view.__isocTyping?.end();
+      view.__isocTyping=state;
+      return true;
+    },credentialFields).catch(()=>false)===true;
+    const size=guarded?16:1,characters=Array.from(input.text);
+    try{
+      for(let at=0;at<characters.length;at+=size){
+        // A text takes as long as it has keys, so what is bounded is the call and not the text: `ensureCallLives` ends it.
+        if(!await hasKeyboardFocus(element)||performance.now()>=expires)throw Error("Keyboard target unavailable");
+        ensureCallLives();await page.keyboard.type(characters.slice(at,at+size).join(""),{delay:0});
+      }
+    }finally{
+      if(guarded&&await element.evaluate(node=>node.ownerDocument.defaultView.__isocTyping?.end()??false).catch(()=>false)===true)
+        throw Error("Keyboard target unavailable");
     }
     return {expected:before===false?null:before+input.text};
   }
@@ -736,11 +763,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       };
       const move=point=>page.mouse.move(point.x,point.y);
       const unverified=()=>({status:"OUTCOME_UNVERIFIED"});
+      let interrupted=false;
       const press=async(options,whilePressed)=>{
+        ensureCallLives();
+        let complete=false;
         try{
-          ensureCallLives();await page.mouse.down(options);
+          await page.mouse.down(options);
           await whilePressed?.();
-        }finally{await page.mouse.up(options);}
+          complete=true;
+        }finally{
+          // A drag that stops on its way goes back to where it began before the button is released: whatever lies under it now
+          // must not take the drop.
+          if(!complete&&whilePressed){interrupted=true;await move(input).catch(()=>{});}
+          await page.mouse.up(options);
+        }
       };
       return leased(async()=>{
         selectAllTarget=null;
@@ -792,7 +828,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(!after)return unverified();
           return {status:"OK",data:{...shown,...after,outcome:"DISPATCHED",
             ...(facts.document_changed?{document_changed:true}:{}),...expectedDetail(facts),outcome_facts:facts}};
-        }catch{return unverified();}
+        }catch{return interrupted?{status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{dispatched:"unknown",drag_interrupted:true}}}:unverified();}
         finally{await disposeHandles(before);}
       },shown,reservation);
     }),reservation);
@@ -869,7 +905,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if([source,target].some(entry=>!entry.locator||entry.data.role==="file"||!entry.data.enabled))
       return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
     return leased(async()=>{
-      let watch,dispatched=false,mark;
+      let watch,dispatched=false,held=false,mark;
       let requested=false;
       const onRequest=()=>{requested=true;};
       const pointerDeadline=performance.now()+actionTimeout();
@@ -929,17 +965,29 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!await current())return staleReference();
         if(expired())return {status:"DEADLINE_REACHED"};
         startOutcomeDispatch(mark);
+        let reached=false;
         try{
-          ensureCallLives();await page.mouse.down();
+          ensureCallLives();
+          held=true;
+          await page.mouse.down();
           for(let i=1;i<=8;i++){
-            if(expired())throw Error("Drag deadline reached");
+            if(expired()||callEnded())throw Error("Drag deadline reached");
             await page.mouse.move(from.x+(to.x-from.x)*i/8,from.y+(to.y-from.y)*i/8);
           }
           // Let the target render its dragenter/pointerenter state before delivering dragover and mouseup.
           if(!expired())await page.evaluate(nextFrame);
-          if(expired())throw Error("Drag deadline reached");
+          if(expired()||callEnded())throw Error("Drag deadline reached");
           await page.mouse.move(to.x,to.y);
-        }finally{await page.mouse.up();}
+          reached=true;
+        }finally{
+          // A drag that stops on its way must not let go wherever it happens to be: whatever lies there would take the drop. A
+          // native drag is called off, any other one goes back to where it began, and only then is the button released.
+          if(!reached){
+            if((await watch.evaluate(state=>state.read()).catch(()=>null))?.started)await page.keyboard.press("Escape").catch(()=>{});
+            await page.mouse.move(from.x,from.y).catch(()=>{});
+          }
+          await page.mouse.up();
+        }
         dispatched=true;
         const allowExpected=signals=>signals.activity&&(signals.activity.count>mark.count||page.url()!==mark.url||
           mark.origin!==null&&signals.activity.origin!==mark.origin);
@@ -972,7 +1020,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return changed()?{status:"OK",data:{...shown,outcome:"DISPATCHED",...expectedDetail(facts),outcome_facts}}:
           {status:"OUTCOME_UNVERIFIED",data:{outcome_facts}};
       }catch{
-        return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{dispatched}}};
+        // The button was down: the page saw a drag begin, whether or not it did anything with it.
+        return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{dispatched:dispatched||(held?"unknown":false),...(held&&!dispatched?{drag_interrupted:true}:{})}}};
       }finally{
         page.off("request",onRequest);
         if(watch){
@@ -1045,7 +1094,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         else if(kind==="scroll")await element.scrollIntoViewIfNeeded(whileCallLives({timeout:actionTimeout()}));
         else if(kind==="fill")await element.fill(input.text,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="type"){
-          typed=await typeAtCaret(input,element,stillCurrent,actionTimeout,replaceSelection);
+          typed=await typeAtCaret(input,element,stillCurrent,replaceSelection,reservation?.expires);
           if(!typed)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
         }else if(kind==="check")await element.setChecked(input.checked,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="choose")chosen=await element.selectOption({label:input.text},whileCallLives({timeout:actionTimeout()}));
@@ -1061,7 +1110,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           facts=redactOutcome(settled.facts);
           detail={outcome_detail:settled.outcome,phase_ms:settled.phase_ms};
         }else{
-          facts=contextFacts??await settleOutcome(mark,reservation,{deadline});
+          facts=contextFacts??await settleOutcome(mark,reservation,{deadline:kind==="type"?performance.now()+actionTimeout():deadline});
           detail={outcome_detail:"dispatched"};
         }
         if(facts.page_closed||detail.outcome_detail==="outcome_unverified")return unverified(facts,detail);

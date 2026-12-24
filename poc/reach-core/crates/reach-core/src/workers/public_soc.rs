@@ -430,8 +430,13 @@ impl Workers {
                 answer["data"]["name"] = done["name"].clone();
             }
             // Right after our own request the later run is ours. A recovery comes at any time and may see someone else's.
-            if !run.is_null() && p["recover_only"] != true {
-                answer["data"]["observed_run"] = run;
+            // The product does not record who started one, and the answer says so then.
+            if !run.is_null() {
+                if p["recover_only"] == true {
+                    answer["data"]["started_by_this_request"] = json!("unknown");
+                } else {
+                    answer["data"]["observed_run"] = run;
+                }
             }
         } else if answer["status"] == "VERIFIED" {
             answer["data"]["name"] = doc["parameters"]["name"].clone();

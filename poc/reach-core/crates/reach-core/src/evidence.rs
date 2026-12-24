@@ -22,20 +22,21 @@ use reach_artifact::{
     StoreUsage,
 };
 use reach_seal::ChunkSealer;
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use uuid::Uuid;
 
 /// How much sealed evidence the Core keeps on disk for all members together.
 pub(crate) const VAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// The sealed record that commits a kept artifact: it is the last thing written for it.
-const RECORD: &str = "record.rcev";
+const RECORD: &str = reach_artifact::EVIDENCE_RECORD;
 
 pub(crate) struct VaultEnv;
 
@@ -105,6 +106,10 @@ impl EvidenceVault {
             members: Default::default(),
             gate: Default::default(),
         })
+    }
+
+    pub(crate) fn usage(&self) -> &SharedUsage {
+        &self.usage
     }
 
     /// The directory that holds a member's kept artifacts.

@@ -306,7 +306,7 @@ fn a_registered_site_admits_only_its_port_and_443_in_canonical_form() {
 }
 
 #[test]
-fn the_authority_table_is_bounded() {
+fn a_full_authority_table_forgets_the_one_unused_longest_and_refuses_nobody() {
     let upstream = echo();
     let known: Vec<String> = (0..80).map(|index| format!("h{index}.test")).collect();
     let proxy = site(
@@ -321,14 +321,145 @@ fn the_authority_table_is_bounded() {
         }),
     );
     let auth = authorization(&proxy);
-    let mut admitted = 0;
+    let port = upstream.port;
+    let ask = |name: &str| connect(&proxy, &format!("{name}:{port}"), Some(&auth)).1;
     for name in &known {
-        if connect(&proxy, &format!("{name}:{}", upstream.port), Some(&auth)).1 == "200" {
-            admitted += 1;
-        }
+        assert_eq!(ask(name), "200", "{name}");
     }
-    // The site's own entry plus 63 others fill the table.
-    assert_eq!(admitted, MAX_AUTHORITIES - 1);
+    let table = || proxy.shared.entries.lock().unwrap();
+    assert_eq!(table().len(), MAX_AUTHORITIES);
+    assert!(!table().contains_key(&format!("h0.test:{port}")));
+    assert!(table().contains_key(&format!("h79.test:{port}")));
+    // The registered origin still holds its pin, and a forgotten host is simply asked for again.
+    assert!(table()[&format!("127.0.0.1:{port}")].verifier.is_some());
+    assert_eq!(ask("h0.test"), "200");
+}
+
+#[test]
+fn an_authority_still_being_decided_is_never_forgotten() {
+    let proxy = public(names(&[]));
+    let first = admit(&proxy.shared, "first.test:443").unwrap();
+    for index in 0..MAX_AUTHORITIES * 2 {
+        admit(&proxy.shared, &format!("h{index}.test:443")).unwrap();
+    }
+    let table = || proxy.shared.entries.lock().unwrap();
+    assert!(table().contains_key(&first.key));
+    assert_eq!(table().len(), MAX_AUTHORITIES);
+    drop(first);
+    admit(&proxy.shared, "last.test:443").unwrap();
+    assert!(!table().contains_key("first.test:443"));
+}
+
+#[test]
+fn the_relay_silent_longest_gives_way_and_a_busy_one_does_not() {
+    let upstream = echo();
+    let proxy = public(names(&[("one.test", "127.0.0.1")]));
+    let auth = authorization(&proxy);
+    let target = format!("one.test:{}", upstream.port);
+    let (mut silent, _) = connect(&proxy, &target, Some(&auth));
+    let (mut busy, _) = connect(&proxy, &target, Some(&auth));
+    assert!(echoed(&mut silent));
+    thread::sleep(Duration::from_millis(300));
+    assert!(echoed(&mut busy));
+    assert!(!proxy.shared.make_room(Duration::from_secs(30)));
+    assert!(proxy.shared.make_room(Duration::from_millis(200)));
+    silent
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(silent.read(&mut [0u8; 1]).unwrap(), 0);
+    assert!(echoed(&mut busy));
+}
+
+#[test]
+fn a_direction_that_ended_waits_for_the_other_only_while_it_moves() {
+    let relay = Relay::new();
+    let started = Instant::now();
+    assert!(!relay.end_direction(Duration::from_millis(50)));
+    assert!(started.elapsed() >= Duration::from_millis(50));
+
+    let relay = Relay::new();
+    let other = Arc::clone(&relay);
+    let other = thread::spawn(move || {
+        for _ in 0..6 {
+            thread::sleep(Duration::from_millis(100));
+            other.moved();
+        }
+        other.end_direction(Duration::from_millis(400))
+    });
+    // Longer than the limit in all, never silent for that long.
+    assert!(relay.end_direction(Duration::from_millis(400)));
+    assert!(other.join().unwrap());
+}
+
+/// What a public page's plain request gets back when the server answers `response`.
+fn plain_answer(response: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut byte = [0u8; 1];
+        while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+            request.push(byte[0]);
+        }
+        stream.write_all(response.as_bytes()).unwrap();
+    });
+    let proxy = public(names(&[("page.test", "127.0.0.1")]));
+    let mut stream = TcpStream::connect(proxy.address()).unwrap();
+    write!(
+        stream,
+        "GET http://page.test:{port}/ HTTP/1.1\r\nHost: page.test:{port}\r\n{}: {}\r\n\r\n",
+        "Proxy-Authorization",
+        authorization(&proxy)
+    )
+    .unwrap();
+    let mut answer = String::new();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.read_to_string(&mut answer).unwrap();
+    server.join().unwrap();
+    answer
+}
+
+#[test]
+fn a_chunked_answer_keeps_the_header_that_says_so() {
+    let answer = plain_answer(concat!(
+        "HTTP/1.1 200 OK\r\nConnection: transfer-encoding, x-own\r\nX-Own: 1\r\n",
+        "Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+    ));
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    assert_eq!(body, "5\r\nhello\r\n0\r\n\r\n");
+    let lines: Vec<&str> = head.split("\r\n").collect();
+    assert_eq!(
+        lines,
+        [
+            "HTTP/1.1 200 OK",
+            "transfer-encoding: chunked",
+            "Connection: close"
+        ]
+    );
+}
+
+#[test]
+fn a_page_cannot_claim_a_refusal_behind_an_interim_answer() {
+    let answer = plain_answer(concat!(
+        "HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n",
+        "HTTP/1.1 403 Forbidden\r\nX-Isoc-Destination-Denied: 1\r\nContent-Length: 2\r\n\r\nno"
+    ));
+    assert_eq!(
+        answer,
+        "HTTP/1.1 403 Forbidden\r\ncontent-length: 2\r\nConnection: close\r\n\r\nno"
+    );
+}
+
+#[test]
+fn closing_wakes_the_accept_thread_at_once() {
+    let proxy = public(names(&[]));
+    let started = Instant::now();
+    proxy.close();
+    assert!(started.elapsed() < Duration::from_millis(900));
+    assert!(TcpStream::connect(proxy.address()).is_err());
 }
 
 #[test]

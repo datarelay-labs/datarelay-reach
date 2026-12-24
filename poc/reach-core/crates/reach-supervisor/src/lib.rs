@@ -440,6 +440,15 @@ impl WorkerHandle {
         spool::stage_state(&directory, state, self.generation(), &id).map_err(SpoolError::Io)
     }
 
+    /// Removes a staged file whose request never left the Core; a worker deletes what it was told of itself.
+    pub fn forget_staged(&self, handle: &Value) {
+        if let (Some(directory), Some(id)) = (self.core.verified_profile(), handle["id"].as_str()) {
+            if spool::lower_uuid(id) {
+                let _ = std::fs::remove_file(directory.join(id));
+            }
+        }
+    }
+
     /// The worker's tmpfs profile directory once reported and verified.
     pub fn verified_profile(&self) -> Option<PathBuf> {
         self.core.verified_profile()

@@ -7,18 +7,37 @@ import {credentialSelector} from "./page_extract.mjs";
 // time origin identifies a document change independently of the address.
 const diagnosticTypes=new Set(["document","xhr","fetch","script","stylesheet","image","font"]);
 const ignoredTypes=new Set(["websocket","eventsource","media","ping"]);
+// A clock, a ticker or a chart that redraws itself keeps changing the same places whether or not anybody acts. What was already
+// doing so at the dispatch (three changes in a row, none more than a moment after the one before) goes on being counted apart, as
+// `background`: waiting for it to stop would hold every action on such a page until its limit.
 const observer=`(()=>{const key="__isocOutcome";if(window[key])return window[key].count;
-const state={count:0,last:performance.now(),kinds:{childList:0,attributes:0,characterData:0},attributes:{}};
+const state={count:0,background:0,markedAt:null,last:performance.now(),lastOfAll:performance.now(),kinds:{childList:0,attributes:0,characterData:0},attributes:{}};
+const places=new WeakMap(),gap=1500;
+const background=(record,at)=>{
+ const place=record.type==="characterData"?record.target.parentNode??record.target:record.target;
+ let seen=places.get(place);
+ if(!seen)places.set(place,seen={at:-Infinity,row:0,since:null});
+ if(state.markedAt!==null&&seen.at<=state.markedAt)
+  seen.since=seen.row>=3&&state.markedAt-seen.at<=gap?state.markedAt:null;
+ if(seen.at!==at){seen.row=at-seen.at<=gap?seen.row+1:1;seen.at=at;}
+ return seen.since!==null&&seen.since===state.markedAt;
+};
 // Attribute names come from the page: only a fixed vocabulary is counted, everything else is "other".
 const known=new Set(["class","style","hidden","disabled","href","src","title","role","id","tabindex","open","checked","selected","value"]);
 const bucket=name=>known.has(name)?name:name.startsWith("aria-")?"aria":name.startsWith("data-")?"data":"other";
-const stamp=records=>{state.count+=1;state.last=performance.now();
- for(const record of records){state.kinds[record.type]+=1;
-  if(record.type==="attributes"){const name=bucket(record.attributeName??"");state.attributes[name]=(state.attributes[name]??0)+1;}}};
+const stamp=records=>{const at=performance.now();let ours=false;state.lastOfAll=at;
+ for(const record of records){
+  if(background(record,at))continue;
+  ours=true;state.kinds[record.type]+=1;
+  if(record.type==="attributes"){const name=bucket(record.attributeName??"");state.attributes[name]=(state.attributes[name]??0)+1;}}
+ if(ours){state.count+=1;state.last=at;}else state.background+=1;};
 new MutationObserver(stamp).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
 window[key]=state;return 0;})()`;
-const readActivity=`()=>{const s=window.__isocOutcome;return {origin:performance.timeOrigin,address:window.location?.href,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count:-1,kinds:s?{...s.kinds}:null,attributes:s?{...s.attributes}:null,lastMutation:s?performance.timeOrigin+s.last:null,sampledAt:performance.now(),idle:s?performance.now()-s.last:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
-const read=`(${readActivity})()`;
+// `all` counts what moves by itself too: a question about the page and not about an action has no "by itself".
+const readActivity=`all=>{const s=window.__isocOutcome,last=s?(all?s.lastOfAll:s.last):null;return {origin:performance.timeOrigin,address:window.location?.href,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count+(all?s.background:0):-1,background:s?s.background:0,total:s?s.count+s.background:-1,kinds:s?{...s.kinds}:null,attributes:s?{...s.attributes}:null,lastMutation:s?performance.timeOrigin+last:null,sampledAt:performance.now(),idle:s?performance.now()-last:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
+const read=`(${readActivity})(false)`,readAll=`(${readActivity})(true)`;
+// The page as it is right before a dispatch.
+const readMark=`(()=>{const s=window.__isocOutcome;if(s)s.markedAt=performance.now();return ${read};})()`;
 
 // Fixed vocabulary shared by explicit navigation and reference activation.
 export function navigationOutcome({matched,changed,pending,ready,dispatched,failed,rewritten=false}){
@@ -30,6 +49,9 @@ export function navigationOutcome({matched,changed,pending,ready,dispatched,fail
  if(pending)return "in_progress";
  return dispatched?"outcome_unverified":"failed";
 }
+
+// Whether the action changed the page. Where only what moved by itself anyway went on moving, that cannot be told.
+const domChanged=(mark,activity)=>activity.count>mark.count||(activity.background>(mark.background??0)?"unknown":false);
 
 const readSurface=`(ignoreInfiniteBefore)=>{
  const visible=(node,inViewport=false,opacity=true)=>{
@@ -63,9 +85,9 @@ export function nextFrame(){
   const timer=setTimeout(()=>{cancelAnimationFrame(frame);resolve(false);},50);
  });
 }
-const readReadiness=mark=>`(async()=>{
+const readReadiness=(mark,all)=>`(async()=>{
  ${observer};
- const activity=${readActivity},surface=${readSurface},frame=${nextFrame.toString()};
+ const activity=()=>(${readActivity})(${all}),surface=${readSurface},frame=${nextFrame.toString()};
  const before=activity();
  const ignoreInfiniteBefore=before.origin===${JSON.stringify(mark?.origin??null)}?${JSON.stringify(mark?.sampledAt??null)}:null;
  const firstFrame=await frame();
@@ -100,8 +122,10 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  });
  // A surface without frames can still change without a browser lifecycle event.
  const waitForProbe=(revision,remaining)=>waitForChange(revision,Math.min(50,remaining));
+ // A proof covers everything that moves on the page.
+ const total=activity=>activity?.total??activity?.count;
  const sameProof=(proof,address,activity)=>proof!==null&&proof.url===address&&
-  proof.origin===activity?.origin&&proof.count===activity?.count;
+  proof.origin===activity?.origin&&proof.total===total(activity);
  const isAppRequest=request=>["xhr","fetch"].includes(request.resourceType());
  const requestOrigin=request=>{
   try{return typeof request.url==="function"?new URL(request.url()).origin:null;}catch{return undefined;}
@@ -128,13 +152,13 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    })]);
   }finally{clearTimeout(timer);page.off?.("close",onClose);}
  };
- const readiness=async({since=lastActionAt??-Infinity,maxMs,frames=true,mark}={})=>{
+ const readiness=async({since=lastActionAt??-Infinity,maxMs,frames=true,mark,all=!mark}={})=>{
   const sampledRevision=revision,address=page.url();
-  const task=frames?page.evaluate(readReadiness(mark)).catch(()=>null):probe();
+  const task=frames?page.evaluate(readReadiness(mark,all)).catch(()=>null):probe(all);
   const activity=maxMs===undefined?await task:await sample(task,maxMs);
   const surface=activity?.surface;
   const navigation=navigating.has(page.mainFrame?.())||address!==page.url();
-  return {surface,activity,requests:appPending(since,page.url()),navigation,
+  return {all,surface,activity,requests:appPending(since,page.url()),navigation,
    stable:surface?.stable===true&&sampledRevision===revision&&!navigation,
    revision:sampledRevision,quietFor:now()-lastRequestAt,
    readinessQuietFor:now()-lastReadinessRequestAt,
@@ -242,22 +266,22 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   }
   if(event.total)try{onDiagnostic(event);}catch{}
  }
- const probe=async()=>{
-  try{return await page.evaluate(read);}catch{return null;}
+ const probe=async(all=false)=>{
+  try{return await page.evaluate(all?readAll:read);}catch{return null;}
  };
 
  // Call immediately before the native dispatch.
  async function begin(expect){
-  let origin=null,count=0,sampledAt=null,kinds=null,attributes=null;
-  try{await page.evaluate(observer);const value=await page.evaluate(read);origin=value.origin;count=value.count;sampledAt=value.sampledAt;kinds=value.kinds;attributes=value.attributes;}catch{}
-  const mark={url:page.url(),origin,count,kinds,attributes,sampledAt,startedAt:now(),requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
+  let origin=null,count=0,background=0,sampledAt=null,kinds=null,attributes=null;
+  try{await page.evaluate(observer);const value=await page.evaluate(readMark);origin=value.origin;count=value.count;background=value.background??0;sampledAt=value.sampledAt;kinds=value.kinds;attributes=value.attributes;}catch{}
+  const mark={url:page.url(),origin,count,background,kinds,attributes,sampledAt,startedAt:now(),requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
   if(expect){
    const before=await expect.measure().catch(()=>null);
    const current=await probe();
    const sameSample=origin!==null&&current?.origin===origin&&current.count===count&&page.url()===mark.url&&
     !navigating.has(page.mainFrame?.());
    mark.expect={...expect,absent:sameSample?before?.map(result=>result.absent):null};
-   Object.assign(mark,{url:page.url(),origin:current?.origin??null,count:current?.count??0,
+   Object.assign(mark,{url:page.url(),origin:current?.origin??null,count:current?.count??0,background:current?.background??0,
     kinds:current?.kinds??null,attributes:current?.attributes??null,sampledAt:current?.sampledAt??null,startedAt:now(),dispatchAt:performance.now(),requestSequence:sequence,
     responseSequence:mainDocumentResponse()?.sequence??0});
   }
@@ -265,11 +289,11 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  }
 
  const stillCurrent=async signals=>{
-  const value=await probe();
+  const value=await probe(signals.all);
   return value!==null&&value.origin===signals.activity?.origin&&value.count===signals.activity?.count&&
     revision===signals.revision&&!navigating.has(page.mainFrame?.());
  };
- const proof=activity=>({url:page.url(),origin:activity.origin,count:activity.count});
+ const proof=activity=>({url:page.url(),origin:activity.origin,total:total(activity)});
  const invalidate=()=>{confirmed=null;settledQuiet=null;expectedQuiet=null;};
  const rendered=signals=>Boolean(signals.stable&&signals.activity?.loading===false&&
    !signals.surface?.images&&!signals.surface?.fonts);
@@ -282,7 +306,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  const canMeetExpectation=mark=>mark.expect?.absent?.every(Boolean)===true;
  // A witness only ends a wait once the page itself changed after the dispatch: a witness that a style rule reveals on
  // focus or hover can appear before a debounced handler has run, and its later work would go unreported.
- const changedSince=(mark,signals)=>Boolean(signals?.activity&&(signals.activity.count>mark.count||page.url()!==mark.url||
+ const changedSince=(mark,signals)=>Boolean(signals?.activity&&(signals.activity.count>mark.count||signals.activity.background>(mark.background??0)||page.url()!==mark.url||
   mark.origin!==null&&signals.activity.origin!==mark.origin));
  async function unmetExpected(mark,signals,deadline){
   const expect=mark.expect;
@@ -386,7 +410,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    document_changed:documentChanged,
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
    route_changed:sameDocument&&url!==mark.url,
-   dom_changed:!documentChanged&&value!==null&&value.count>mark.count,
+   dom_changed:!documentChanged&&value!==null&&domChanged(mark,value),
    loading:page.isClosed?.()?null:stillBusy,
    ...(page.isClosed?.()?{page_closed:true}:{}),
    url_before:mark.url,
@@ -413,7 +437,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
     if(page.isClosed?.())break;
     if(!watchExpected&&lastDownloadAt>=mark.startedAt&&url===mark.url&&!navigating.has(page.mainFrame?.()))break;
     const sampledRoute=lastRoute;
-    const sampled=remaining?await readiness({since:-Infinity,maxMs:remaining}):null;
+    const sampled=remaining?await readiness({since:-Infinity,maxMs:remaining,all:false}):null;
     if(watchExpected&&!sampled?.activity&&(ceiling=performance.now()>=deadline))break;
     readinessState=sampled;
     if(!readinessState){ceiling=remaining===0;break;}
@@ -495,7 +519,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
    route_changed:activity!=null&&lastUrl!==mark.url,
    ...(!matches(lastUrl)&&rewritten(lastUrl)?{address_rewritten:true}:{}),
-   dom_changed:!documentChanged&&activity!=null&&activity.count>mark.count,
+   dom_changed:!documentChanged&&activity!=null&&domChanged(mark,activity),
    loading:page.isClosed?.()?null:expected?!!(pending||activity?.loading||readinessState.surface.images||readinessState.surface.fonts):!ready,
    ...(page.isClosed?.()?{page_closed:true}:{}),
    url_before:mark.url,url_after:lastUrl,waited_ms:now()-mark.startedAt

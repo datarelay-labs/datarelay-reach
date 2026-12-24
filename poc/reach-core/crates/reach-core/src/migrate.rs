@@ -3,7 +3,9 @@
 use crate::config::{
     invalid, lock_state, private_dir, require_private_dir, secret_bytes, Config, StateStartup,
 };
-use reach_state::{native_intent::NativeIntentKey, AdoptReport, StateStore};
+use reach_gateway::{member::team::Directory, oauth::GrantStore};
+use reach_lease::work::WorkRegistry;
+use reach_state::{native_intent::NativeIntentKey, AdoptReport, StateStore, Txn};
 use std::{fs, io, path::Path};
 use zeroize::Zeroizing;
 
@@ -86,6 +88,11 @@ pub fn migrate_state(config: &Config, legacy: &Path, backup: &Path) -> io::Resul
 /// Puts the Core's state back to a backup made by `migrate_state` (or `StateStore::snapshot_backup`). The Core must be
 /// stopped: its instance lock is taken here, so a running Core makes this fail instead of changing the files under it.
 /// The state as it was is not kept, so take a backup first when it matters.
+///
+/// What people ended after the backup was taken stays ended: connections, team memberships, work sessions, saved sign-ins
+/// and the record of failed desktop sign-ins stay as they are now. Those that cannot be read any more come from the backup
+/// like everything else, and the event `state_restored` says which (`carried=false`): what was ended after that backup has
+/// to be ended again.
 pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
     require_private_dir(&config.state_dir)?;
     let instance = lock_state(&config.state_dir)?;
@@ -93,10 +100,42 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
     require_private_dir(&metadata)?;
     let key = maintenance_key(config)?;
     let store = instance.open_metadata(false)?;
-    store.restore_backup_checked(backup, |txn| {
-        verify_startup_history(&config.state_startup, &key, txn)
-    })?;
+    let grants = GrantStore::new(store.clone(), "oauth".to_owned());
+    store.restore_backup_carrying(
+        backup,
+        |txn| verify_startup_history(&config.state_startup, &key, txn),
+        |now, restored| keep_what_was_ended(&grants, now, restored),
+    )?;
     retire_registrations(&store)
+}
+
+fn keep_what_was_ended(grants: &GrantStore, now: &Txn, restored: &mut Txn) -> io::Result<()> {
+    let connections = grants.carry(now, restored)?;
+    let works = WorkRegistry::carry(now, restored, crate::now())?;
+    let teams = match now.get("team", "directory.json")? {
+        None => false,
+        Some(bytes) => {
+            let sound = serde_json::from_slice::<Directory>(bytes).is_ok();
+            if sound {
+                restored.put("team", "directory.json", bytes.to_vec())?;
+            }
+            sound
+        }
+    };
+    for namespace in ["session-state", "desktop-attempts"] {
+        if !now.keys(namespace)?.is_empty() {
+            restored.copy_namespace(now, namespace)?;
+        }
+    }
+    crate::observe::event(
+        "state_restored",
+        &[
+            ("connections_carried", &connections),
+            ("work_sessions_carried", &works),
+            ("teams_carried", &teams),
+        ],
+    );
+    Ok(())
 }
 
 /// Takes a verified backup of the Core's state into `backup` (a directory that does not exist yet, outside the state
@@ -352,6 +391,114 @@ mod tests {
             );
             verify();
         }
+    }
+
+    fn opened(fixture: &Fixture) -> StateStore {
+        StateStore::open_existing(fixture.config.state_dir.join("metadata")).unwrap()
+    }
+
+    /// An adopted state with two open work sessions, a member and a saved sign-in, and its backup.
+    fn backed_up(fixture: &Fixture) -> (std::path::PathBuf, [String; 2]) {
+        let root = fixture.root.path();
+        migrate_state(&fixture.config, &fixture.legacy, &root.join("empty")).unwrap();
+        let store = opened(fixture);
+        let works = WorkRegistry::new(store.clone(), 4, None).unwrap();
+        let ids = ["one", "two"].map(|label| works.open("alice", "p", label).unwrap().id);
+        let mut tx = store.begin().unwrap();
+        let team = json!({"teams":{},"memberships":[],"invites":{},"dynamic":{},"audit":[]});
+        tx.put("team", "directory.json", serde_json::to_vec(&team).unwrap())
+            .unwrap();
+        tx.commit().unwrap();
+        let backup = root.join("backup");
+        backup_state(&fixture.config, &backup).unwrap();
+        (backup, ids)
+    }
+
+    #[test]
+    fn what_was_ended_after_the_backup_stays_ended() {
+        let f = fixture([7; 32], Some([7; 32]));
+        let (backup, [closed, open]) = backed_up(&f);
+        let store = opened(&f);
+        let grants = GrantStore::new(store.clone(), "oauth".to_owned());
+        let before = grants.load().unwrap().unwrap();
+        assert!(!before.grants.is_empty() && !before.refresh.is_empty());
+        // The connection is ended, one work session is closed, the member signs out of the site and is removed, and a
+        // site is registered that the backup does not know.
+        grants
+            .change(|now| {
+                now.grants.clear();
+                now.refresh.clear();
+                Ok(())
+            })
+            .unwrap();
+        let works = WorkRegistry::new(store.clone(), 4, None).unwrap();
+        works.close("alice", "p", &closed).unwrap();
+        let saved = format!("{MEMBER}/synthetic-site.enc");
+        let registry = format!("{MEMBER}.json");
+        let team = json!({"teams":{},"memberships":[{"member":"alice","team":"t","epoch":1,"since":1,
+            "role":"member","removed":["admin",2],"owner":"alice","inherited":true}],
+            "invites":{},"dynamic":{},"audit":[]});
+        let mut tx = store.begin().unwrap();
+        tx.delete("session-state", &saved).unwrap();
+        tx.put("team", "directory.json", serde_json::to_vec(&team).unwrap())
+            .unwrap();
+        tx.put("desktop-attempts", "ledger", b"locked".to_vec())
+            .unwrap();
+        tx.delete("registered-sites", &registry).unwrap();
+        tx.commit().unwrap();
+
+        restore_state(&f.config, &backup).unwrap();
+
+        let now = grants.load().unwrap().unwrap();
+        assert!(now.grants.is_empty() && now.refresh.is_empty());
+        let works = WorkRegistry::new(store.clone(), 4, None).unwrap();
+        assert!(!works.is_open("alice", &closed).unwrap());
+        assert!(works.is_open("alice", &open).unwrap());
+        let tx = store.begin_read().unwrap();
+        assert!(tx.get("session-state", &saved).unwrap().is_none());
+        assert!(tx.get("session-state", "state.key").unwrap().is_some());
+        assert_eq!(
+            tx.get("team", "directory.json").unwrap(),
+            Some(&serde_json::to_vec(&team).unwrap()[..])
+        );
+        assert_eq!(
+            tx.get("desktop-attempts", "ledger").unwrap(),
+            Some(&b"locked"[..])
+        );
+        // What nobody ended is what the backup is for.
+        assert!(tx.get("registered-sites", &registry).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_backup_in_an_older_form_keeps_that_form_and_its_closed_work_sessions_closed() {
+        let f = fixture([7; 32], Some([7; 32]));
+        let root = f.root.path();
+        migrate_state(&f.config, &f.legacy, &root.join("empty")).unwrap();
+        let store = opened(&f);
+        let works = WorkRegistry::new(store.clone(), 4, None).unwrap();
+        let [closed, open] = ["one", "two"].map(|l| works.open("alice", "p", l).unwrap().id);
+        let mut tx = store.begin().unwrap();
+        let mut book: serde_json::Value =
+            serde_json::from_slice(tx.get("reach-lease", "works.json").unwrap().unwrap()).unwrap();
+        book.as_object_mut().unwrap().remove("work_format");
+        tx.put(
+            "reach-lease",
+            "works.json",
+            serde_json::to_vec(&book).unwrap(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let backup = root.join("backup");
+        backup_state(&f.config, &backup).unwrap();
+        upgrade_works(&store).unwrap();
+        works.close("alice", "p", &closed).unwrap();
+        restore_state(&f.config, &backup).unwrap();
+        let tx = store.begin_read().unwrap();
+        let book: serde_json::Value =
+            serde_json::from_slice(tx.get("reach-lease", "works.json").unwrap().unwrap()).unwrap();
+        assert!(book.get("work_format").is_none_or(|v| v.is_null()));
+        assert_eq!(book["works"][&closed]["state"], "closed");
+        assert_eq!(book["works"][&open]["state"], "open");
     }
 
     #[test]

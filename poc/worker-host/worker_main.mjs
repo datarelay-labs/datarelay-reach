@@ -14,12 +14,11 @@ import {workerStdio} from "./stdio.mjs";
 import {publishExport,publishResult,readResult,takeImport} from "./result_spool.mjs";
 
 const {input,output}=workerStdio();
-// Page operations of a public Web page. Capture, preview and the file and artifact tools are not here: a public page
+// Page operations of a public Web page. An input that does not fit a control frame arrives as a staged spool handle (`inputSpool`). Capture, preview and the file and artifact tools are not here: a public page
 // has no artifact store, so those stay refused in process too (captureAllowed is false).
 const pageOperations=new Set(["navigate","observe","ready","act_ref","act_point","batch","scroll","inspect_ref","snapshot","dialog"]);
 // A registered site also has captures, previews and file transfer (step d). They are refused in a public context. Bytes never
-// ride a control frame: results that carry them are base64 inside the result spool, and an upload's input arrives as a staged
-// spool handle (`inputSpool`).
+// ride a control frame: results that carry them are base64 inside the result spool, and an upload's input is staged as well.
 const siteOperations=new Set(["capture","preview","artifact_list","file_put"]);
 const operations=new Map();
 let tracker,decisions,binding,directory,opening,closing,hello=false,draining=false,goodbye=false;
@@ -287,11 +286,8 @@ async function operation(name,args,signal){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
    const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
    if(!ui||typeof ui[name]!=="function")return {status:"AUTH_REQUIRED"};
-   let input=args.input;
-   if(args.inputSpool!==undefined){
-     if(args.input!==undefined)return {status:"INVALID_INPUT"};
-     try{input=await readResult(directory,args.inputSpool,workerGeneration,false);}catch{return {status:"INVALID_INPUT"};}
-   }
+   const input=await operationInput(args);
+   if(input===unreadable)return {status:"INVALID_INPUT"};
    const outcome=await serveUnder(signal,()=>ui[name](input));
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
@@ -299,9 +295,27 @@ async function operation(name,args,signal){
  if(!binding||retired)return {status:"AUTH_REQUIRED"};
  const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
  if(!ui)return {status:"AUTH_REQUIRED"};
+ const given=await operationInput(args);
+ if(given===unreadable)return {status:"INVALID_INPUT"};
  // snapshot takes null for "no parameters"; JSON drops an absent input.
- const input=args.input===undefined&&name==="snapshot"?null:args.input;
+ const input=given===undefined&&name==="snapshot"?null:given;
  return {body:await serveUnder(signal,()=>ui[name](input)),pageIds:binding.listPages().map(({id})=>id)};
+}
+
+const unreadable=Symbol("unreadable");
+async function operationInput(args){
+ if(args.inputSpool===undefined)return args.input;
+ if(args.input!==undefined)return unreadable;
+ try{return await readResult(directory,args.inputSpool,workerGeneration,false);}catch{return unreadable;}
+}
+
+// An operation that has run and whose answer cannot be handed over (too large, no room) did run: that is not a failure to act,
+// and a caller that took it for one would do it again. What is known of the dispatch is kept.
+function unanswered(body){
+ if(!object(body?.body))return {status:"FAILED"};
+ const facts=body.body.data?.outcome_facts;
+ return {status:"OK",result:{body:{status:"OUTCOME_UNVERIFIED",data:{reason:"answer_not_delivered",
+   ...(object(facts)&&["boolean","string"].includes(typeof facts.dispatched)?{outcome_facts:{dispatched:facts.dispatched}}:{})}},pageIds:body.pageIds??[]}};
 }
 
 // How long an operation that was answered as late or cancelled may still take to end before its browser is given up.
@@ -398,8 +412,13 @@ function receive(frame,release){
    let result;
    try{
      const body=await operation(payload.operation,payload.args,controller.signal);
-     result=await publishResult(directory,body,generation,wire.maxPayload);
-   }catch{result={status:"FAILED"};}
+     try{result=await publishResult(directory,body,generation,wire.maxPayload);}
+     catch{result=unanswered(body);emit("diagnostic",{kind:"answer_not_delivered"});}
+   }catch{
+     // The worker is alive and its operation threw. The Core's journal learns which one; the caller gets no page text of it.
+     result={status:"FAILED"};
+     try{emit("diagnostic",{kind:"operation_failed",operation:String(payload.operation)});}catch{}
+   }
    // The operation has ended, in time or not: its browser answers, and is kept.
    item.settled=true;
    clearTimeout(item.overdue);

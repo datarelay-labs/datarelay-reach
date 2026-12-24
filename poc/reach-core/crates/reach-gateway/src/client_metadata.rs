@@ -6,6 +6,7 @@ use reach_netproxy::{
     ip::{Cidr, Ip},
     DpPolicy, PolicyConfig, Resolver,
 };
+use reach_sync::Mutex;
 use serde_json::Value;
 use std::{
     collections::{HashMap, VecDeque},
@@ -13,7 +14,7 @@ use std::{
     net::IpAddr,
     path::PathBuf,
     process::{Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
