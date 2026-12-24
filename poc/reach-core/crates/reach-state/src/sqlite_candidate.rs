@@ -111,6 +111,7 @@ impl StateStore {
             lock: parent.join(lock_name),
             _instance: None,
             head_witness: None,
+            known: Default::default(),
             sqlite_candidate: true,
         };
         let _lock = store.lock()?;
@@ -394,6 +395,7 @@ impl StateStore {
             lock: parent.join(lock_name),
             _instance: None,
             head_witness: None,
+            known: Default::default(),
             sqlite_candidate: false,
         };
         let lock = store.lock()?;
