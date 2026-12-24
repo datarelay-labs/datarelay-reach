@@ -14,9 +14,9 @@ const sorted=v=>Array.isArray(v)?v.map(sorted):v&&typeof v==="object"?Object.fro
 const digest=v=>createHash("sha256").update(JSON.stringify(sorted(v))).digest("hex");
 
 // The two products answer the same way here; only the build and the origin differ.
-async function world(t,{build="72c8920",origin=apac,change=x=>x,alerts=1,pace=0,broken=null}={}){
+async function world(t,{build="72c8920",origin=apac,change=x=>x,alerts=1,pace=0,hold=0,wait=0,broken=null}={}){
  const names=Array.from({length:alerts},(_,i)=>"alert"+(i+1));
- const w={open:0,most:0,late:0,done:false,posts:[],paths:[],comments:[{_id:"old1",case_id:id,user:"someone",comment:"An analyst's note"}]};
+ const w={open:0,most:0,flying:0,turns:0,hold,held:[],late:0,done:false,posts:[],paths:[],comments:[{_id:"old1",case_id:id,user:"someone",comment:"An analyst's note"}]};
  const previous=globalThis.location;
  t.after(()=>{globalThis.location=previous;});
  globalThis.location={origin};
@@ -41,8 +41,15 @@ async function world(t,{build="72c8920",origin=apac,change=x=>x,alerts=1,pace=0,
    ...Object.fromEntries(names.map(_id=>["/api/getRecord/"+index+"/"+_id,{data:{_id,_index:"backing",found:_id!==broken,_source:{tenantid:tenant,timestamp:1000}}}]))};
   assert.ok(Object.hasOwn(bodies,url),url);
   if(w.done)w.late++;
+  // A turn is one time the page had nothing under way and asked again.
+  if(w.flying++===0)w.turns++;
+  await new Promise(resolve=>setTimeout(resolve,wait));
+  w.flying--;
   if(url.startsWith("/api/getRecord/")){
    w.open++;w.most=Math.max(w.most,w.open);
+   // With `hold` the first records wait for the others of their group, however slowly the machine brings them.
+   if(w.open>=w.hold)w.held.splice(0).forEach(go=>go());
+   else await Promise.race([new Promise(go=>w.held.push(go)),new Promise(go=>setTimeout(go,500))]);
    await new Promise(resolve=>setTimeout(resolve,pace));
    w.open--;
   }
@@ -62,7 +69,7 @@ async function world(t,{build="72c8920",origin=apac,change=x=>x,alerts=1,pace=0,
  const carrier=createRegisteredNativeReads({origin,account:owner,phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
  assert.equal(await carrier.attach(page),true);
  phase="AI";
- w.read=(operation,parameters,scoped)=>carrier.execute(page,{operation,parameters,...(scoped&&origin===apac?{scoped_alert_read:scoped}:{})});
+ w.read=(operation,parameters,scoped,signal)=>carrier.execute(page,{operation,parameters,...(scoped&&origin===apac?{scoped_alert_read:scoped}:{})},signal);
  w.effect=(parameters,plan)=>carrier.executeEffect(page,{operation:"case.comment.create",parameters,plan});
  w.parameters=async()=>{
   const inventory=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
@@ -152,11 +159,11 @@ test("the last check before the wire refuses any other request on PoC APAC",asyn
 
 test("PoC APAC reads the Alerts of a Case side by side, a few at a time, and keeps their order",async t=>{
  // One after the other, 17 Alerts took 40 s on the real product, and one analysis needs the inventory several times in 60 s.
- const w=await world(t,{alerts:17,pace:20});
+ const w=await world(t,{alerts:17,pace:20,hold:10});
  const read=()=>w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
  const answer=await read();
  assert.equal(answer.status,"OK",JSON.stringify(answer));
- assert.equal(w.most,6);
+ assert.equal(w.most,10);
  assert.deepEqual(answer.data.pages[0].associated_alerts.map(a=>a.id),Array.from({length:17},(_,i)=>"alert"+(i+1)).sort());
  const asked=(url,paths=w.paths)=>paths.filter(([,u])=>u===url).length;
  assert.equal(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length,17);
@@ -169,6 +176,28 @@ test("PoC APAC reads the Alerts of a Case side by side, a few at a time, and kee
   assert.equal(asked(url),asked(url,one.paths),url);
  }
  assert.ok(w.paths.every(([method])=>method==="GET"));
+});
+
+test("a Case page on PoC APAC waits for few answers one after another",async t=>{
+ // PoC APAC, 2026-12-24: 39 Alerts took 25 s, because each of some eighty requests waited for the one before it, and a plan
+ // with its two inventories ran out of its 60 s. The answers are the same; only what does not depend on each other goes together.
+ const w=await world(t,{alerts:39,wait:5});
+ w.turns=0;
+ const answer=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
+ assert.equal(answer.status,"OK");
+ assert.equal(answer.data.pages.length,2);
+ assert.ok(w.turns<=45,"waited "+w.turns+" times for an answer");
+});
+
+test("a read nobody waits for any more ends before its next request, and the next one is served",async t=>{
+ const w=await world(t,{alerts:39}),given=new AbortController(),scope={selected_tenant_id:tenant,id};
+ w.change=url=>{if(url==="/api/cases/"+id)given.abort();return null;};
+ const ended=await w.read("internal.soc.selected_case_inventory",scope,"soc.case.inventory",given.signal);
+ assert.notEqual(ended.status,"OK");assert.equal(ended.data,undefined);
+ // The page under way is finished, a second one is not begun.
+ assert.ok(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length<=20);
+ w.change=null;
+ assert.equal((await w.read("internal.soc.selected_case_inventory",scope,"soc.case.inventory")).status,"OK");
 });
 
 test("a plan reads the Alerts of the Case once, and the send reads them once more before it writes",async t=>{
@@ -199,11 +228,11 @@ test("an Alert that joins or changes between the plan and the send stops the sen
 
 test("the sources an analysis cites are read side by side, each with all of its own checks",async t=>{
  // One after the other, the sources of one analysis took longer than a whole call may.
- const w=await world(t,{alerts:8,pace:20}),refs=n=>Array.from({length:n},(_,i)=>({id:"alert"+(i+1),index}));
+ const w=await world(t,{alerts:8,pace:20,hold:6}),refs=n=>Array.from({length:n},(_,i)=>({id:"alert"+(i+1),index}));
  const read=(alerts,scoped="soc.alert.detail")=>w.read("internal.soc.selected_alert_sources",{selected_tenant_id:tenant,alerts},scoped);
  const answer=await read(refs(6));
  assert.equal(answer.status,"OK",JSON.stringify(answer));
- assert.equal(w.most,6);
+ assert.equal(w.most,6);w.hold=0;
  assert.deepEqual(answer.data.items.map(row=>row.id),refs(6).map(r=>r.id));
  const asked=url=>w.paths.filter(([,u])=>u===url).length;
  const group={open:asked("/auth/is_authenticated"),person:asked("/auth/getcurrentuser"),roster:asked("/api/tenants?fields=cust_name,cust_id")};
@@ -231,7 +260,7 @@ test("the sources an analysis cites are read side by side, each with all of its 
 });
 
 test("one Alert that cannot be read refuses the whole inventory, and nothing is still being read afterwards",async t=>{
- const w=await world(t,{alerts:17,pace:20,broken:"alert3"});
+ const w=await world(t,{alerts:20,pace:20,broken:"alert12"});
  const answer=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
  assert.equal(answer.status,"UPSTREAM_ERROR");
  assert.equal(answer.data,undefined);
@@ -239,7 +268,7 @@ test("one Alert that cannot be read refuses the whole inventory, and nothing is 
  await new Promise(resolve=>setTimeout(resolve,80));
  assert.equal(w.late,0);assert.equal(w.open,0);
  // The groups after the refusal were never asked for.
- assert.ok(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length<17);
+ assert.ok(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length<20);
 });
 
 test("a session, tenant or person that changes while the Alerts are read refuses the inventory",async t=>{

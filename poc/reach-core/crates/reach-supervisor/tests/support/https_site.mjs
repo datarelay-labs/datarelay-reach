@@ -39,6 +39,15 @@ const server=https.createServer({key,cert},(request,response)=>{
     response.end('<!doctype html><title>Child</title><button onclick="window.close()">Close child</button>');
     return;
   }
+  // An overview that never stands still: a map whose arcs run, a spinner and a counter, as security consoles have them.
+  if(request.url==="/moving"){
+    response.end("<!doctype html><title>Moving</title><style>@keyframes s{to{transform:rotate(360deg)}}i{display:block;width:40px;height:40px;border:4px solid #08c;border-top-color:transparent;border-radius:50%;animation:s 1s linear infinite}</style>"+
+      "<h1>Overview</h1><i></i><h2 id=ticks>0</h2><svg width=1000 height=300>"+Array.from({length:14},(_,i)=>"<path d='M"+i*70+" 10 Q 500 290 "+(990-i*70)+" 20' stroke=#c33 fill=none stroke-dasharray='8 8'>"+
+      "<animate attributeName=stroke-dashoffset from=0 to=64 dur=1.2s repeatCount=indefinite /></path>").join("")+"</svg>"+
+      "<table>"+Array.from({length:40},(_,i)=>"<tr><td>Case "+i+"<td><button onclick=\"document.title='opened "+i+"'\">Open "+i+"</button>").join("")+"</table>"+
+      "<script>let n=0;setInterval(()=>{document.getElementById('ticks').textContent=String(++n);},1000)</script>");
+    return;
+  }
   if(request.url==="/who"){
     const held=/(?:^|; )tenant=([a-z0-9-]+)/.exec(request.headers.cookie??"");
     response.end("<!doctype html><title>Who</title><h1>Cookie tenant "+(held?held[1]:"none")+"</h1>"+

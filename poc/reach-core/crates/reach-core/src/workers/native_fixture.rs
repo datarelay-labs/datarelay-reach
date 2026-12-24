@@ -6013,6 +6013,36 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(list["status"], "OK", "{list}");
             assert_eq!(list["data"]["observed_count"], 1);
             assert!(list["data"].get("reported_total").is_none());
+            // A read that runs out of time ends alone: nothing was changed, so the signed-in browser and its page stay.
+            let cut = workers
+                .read_native_soc(
+                    &scope,
+                    &id,
+                    &page,
+                    SocRead::Collection {
+                        start: 1000,
+                        end: 2000,
+                        min_score: Some(70.0),
+                    },
+                    crate::pages::Bounds {
+                        deadline: Instant::now() + Duration::from_millis(1150),
+                        cancellation: tokio_util::sync::CancellationToken::new(),
+                    },
+                )
+                .await;
+            assert_eq!(cut["status"], "DEADLINE_REACHED", "{cut}");
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let next = workers
+                    .read_native_soc(&scope, &id, &page, SocRead::Cases, bounds())
+                    .await;
+                if next["status"] == "OK" {
+                    break;
+                }
+                assert_eq!(next["status"], "BROWSER_BUSY", "{next}");
+                assert!(Instant::now() < until, "the page is still busy");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             let analysis = workers
                 .read_native_soc(
                     &scope,

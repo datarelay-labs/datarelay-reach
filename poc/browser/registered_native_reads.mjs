@@ -569,6 +569,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    url:()=>page.url(),
    evaluate:async(fn,args)=>{
     if(fn!==browserRead||!live()||!["VERIFYING","AI"].includes(phase()))throw Error("Native page unavailable");
+    // Nobody waits for this read any more: it ends before its next request instead of running on.
+    if(current?.live===live&&current.request?.signal?.aborted)throw Error("Native read ended");
     // The only write-shaped evaluator reachable through this carrier is
     // explicitly read-only plan OR reconciliation. Never send an effect.
     if(args?.op?.id==="ath.definition.schedule"&&
@@ -906,7 +908,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    return false;
   }
  }
- async function execute(page,input){
+ async function execute(page,input,signal){
   // Core supplies provenance on the private worker envelope, never in tool parameters.
   const tagged=Object.hasOwn(input??{},"scoped_alert_read");
   const scopedAlertRead=tagged?input.scoped_alert_read:null;
@@ -1088,6 +1090,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const request=active.request=admission||commentPlan||commentRecovery?commentRequest():{denied:null,scopedAlertRead,requiresAllEffects:
     !(workTenant||athRead||socRead||selectedAth||change||changed||input.operation===profileInspect)||
     ["internal.ath.lifecycle","internal.ath.selected_lifecycle"].includes(input.operation)};
+  request.signal=signal;
   if(change||input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
   try{
    let result;

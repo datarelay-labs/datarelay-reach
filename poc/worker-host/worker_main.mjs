@@ -325,9 +325,11 @@ function finish(id,status,payload){
  clearTimeout(item.timer);
  if(status!=="COMPLETE"){
    item.controller.abort();
-   if(item.browserCall){
+   if(item.browserCall&&!item.reads){
      // Playwright calls do not accept AbortSignal. Retire this allocation to stop
-     // in-flight browser work and close its tunnel.
+     // in-flight browser work and close its tunnel. A native read changes nothing and stops by
+     // itself before its next request: it does not cost the person their signed-in browser. Its
+     // page answers BROWSER_BUSY until then.
      void dispose().catch(()=>wire.stop());
    }
  }
@@ -336,7 +338,7 @@ function finish(id,status,payload){
      operations.delete(id);
      item.release();
      drain();
-     if(item.browserCall&&status!=="COMPLETE")emit("binding_ended",{});
+     if(item.browserCall&&!item.reads&&status!=="COMPLETE")emit("binding_ended",{});
    });
 }
 function receive(frame,release){
@@ -375,7 +377,8 @@ function receive(frame,release){
  }
  const controller=new AbortController();
  const item={controller,deadline,timer:null,release,allocation:payload.operation==="open",
-   browserCall:pageOperations.has(payload.operation)||["native_read","native_effect"].includes(payload.operation)};
+   browserCall:pageOperations.has(payload.operation)||["native_read","native_effect"].includes(payload.operation),
+   reads:payload.operation==="native_read"};
  operations.set(id,item);
  function armDeadline(){
    item.timer=setTimeout(()=>{

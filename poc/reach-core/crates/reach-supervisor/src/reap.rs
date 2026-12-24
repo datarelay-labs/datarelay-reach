@@ -59,8 +59,11 @@ pub struct ProcessRow {
     pub owned: bool,
 }
 
+/// A helper of the browser writes its whole command line into one argument, so the program is what comes before the first
+/// option. One that is paused (`frame_rest.mjs`) does not end with the browser either and has to be found here.
 fn is_browser_binary(arg0: &str) -> bool {
-    let base = arg0.rsplit('/').next().unwrap_or(arg0);
+    let program = arg0.split(" --").next().unwrap_or(arg0);
+    let base = program.rsplit('/').next().unwrap_or(program);
     matches!(
         base,
         "chrome"
@@ -328,6 +331,25 @@ mod tests {
         let fields = stat_fields(stat).unwrap();
         assert_eq!(fields[0], "S");
         assert_eq!(fields[19], "987654");
+    }
+
+    #[test]
+    fn a_helper_that_writes_its_command_line_into_one_argument_is_still_the_browser() {
+        for yes in [
+            "/opt/pw/chrome-linux/chrome",
+            "/opt/pw/chrome-headless-shell --type=gpu-process --headless --file=/tmp/x",
+            "chrome_crashpad_handler",
+        ] {
+            assert!(is_browser_binary(yes), "{yes}");
+        }
+        for no in [
+            "/usr/bin/node",
+            "/bin/sh --chrome",
+            "",
+            "/x/chrome2 --type=gpu-process",
+        ] {
+            assert!(!is_browser_binary(no), "{no}");
+        }
     }
 
     #[test]

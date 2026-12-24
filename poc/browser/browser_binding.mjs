@@ -260,6 +260,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,registeredNativeAccount,createRegisteredReads,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,restoredUpstreamKeys:restoreState?.upstreamKeys,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
+     ...(headless&&process.platform==="linux"?{frameRest:{}}:{}),
      spool,downloadResponses,context,tabs,onDiagnostic,effectGate:gate,requestFailures:()=>recentFailures.splice(0),
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){

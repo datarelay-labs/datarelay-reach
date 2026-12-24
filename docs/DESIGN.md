@@ -349,6 +349,22 @@ Disk holds the Core state (small), encrypted saved sign-ins, deploy backups (one
 - Not measured: disk and network I/O (loopback, profile in tmpfs), many simultaneous RDP sessions, a 24 h run, real-site pages under concurrency.
 - `prod-atlas`: this session has no access (it is not among the connected hosts, only `dev-dratlas`, `dev-drcontrol` and `dev-drproxy`), so its hardware, current services and spare capacity are UNVERIFIED. Judging it needs a read-only look at CPU count, RAM, free disk and the running services; compare with the Recommended column for the target user count. No production change was made.
 
+**A browser nobody uses rests (2026-12-24).** A headless browser draws sixty frames a second for as long as anything on its page moves, seen or not: Chromium has no hidden state for it (`Browser.setWindowBounds`, a frozen lifecycle and `prefers-reduced-motion` changed nothing; an animation playback rate of 0 stops CSS and SVG but not a canvas). An open security dashboard therefore kept its session at half a core to more than two cores without a single call. All frames come from one process of the browser, its GPU process. `poc/browser/frame_rest.mjs` pauses that process (`SIGSTOP`) three seconds after the last use and lets it go on (`SIGCONT`) before the next use does anything.
+
+- Only the AI's own headless browser on Linux rests. A browser a person has, a sign-in and a hand-back never do. Page timers, requests, sockets and storage belong to other processes and go on, so the application keeps its session.
+- The process is taken from the browser's own list and its command line is checked before it is paused. A page that still loads is left to draw, for at most 15 s after the last use.
+- A page can wait for that process in its own code (WebGL pixel readback, a new WebGL context). Pages are asked for a sign of life every five seconds at rest; when one gives none the frames go on, and after the second time in a row the browser stays awake for ten minutes. Such a page stands still twice for about three seconds.
+- What a page draws in its frames waited at rest (a list it fills in an animation frame, what comes into view). The next call begins after two frames, so it sees the page as if it had never rested.
+- Closing lets the process go on first. A worker that is killed at rest leaves a paused process that does not end with its browser; the cleanup of the profile finds it by its directory (`reap.rs`, `browser_runtime_cleanup.mjs`).
+- Measured through the real Core, one Worker and browser per member (a map of 14 moving arcs, `work_sessions`, 8 vCPU of 2012, other jobs on the host at the same time; one run each, percent of one core, a read and a click per member every 15 s):
+
+| Members | Idle, before | Idle, now | Working, before | Working, now | Read p50/p95, before | now | Click p50/p95, before | now |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 119% | 1% | 119% | 46% | 1.1/1.3 s | 0.9/1.1 s | 3.0/3.5 s | 2.2/2.3 s |
+| 5 | 481% | 1% | 411% | 304% | 4.0/5.6 s | 1.8/2.9 s | 7.4/9.1 s | 4.0/5.2 s |
+
+- A read of the native API that runs out of time or is cancelled ends alone, before its next request. It changes nothing, so it no longer ends the signed-in browser. Its page answers `BROWSER_BUSY` until then. A native effect still ends the allocation.
+
 Start with the existing process per binding (no refactor needed for A1 and A2 persistence). Keep the launch code so that a process may host several contexts. EXPERIMENT (A2), ten authorized users on the mixed workload defined in TEST_PLAN: (1) process per binding, (2) one process per member with a context per CA-trusted site and a separate process for pinned-certificate sites, (3) a small shared pool only if (1) and (2) miss the budget. Record per candidate: CPU, PSS per context and total, process count, start time, p50/p95 latency per tool, error rate, cleanup (processes, tmp and state files after close). Decision rule: choose the simplest candidate that meets the budgets fixed at the baseline review; do not fix limits before it.
 
 ## Content, files and Web MCP reuse (O-08)
