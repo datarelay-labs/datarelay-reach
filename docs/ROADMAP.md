@@ -2,7 +2,9 @@
 
 ## Where it stands — 2026-12-25 (read this first)
 
-One candidate carries the work: `claude/reach-integration-20261224`, Draft PR #130 (#128 and #129, the repairs of the full audit, and what the real use of 2026-12-25 showed). On dev runs `55e6c24`; nothing is merged or released. Test results belong to one commit and are in PR #130, not here. The sections below keep the decisions and their history; where they differ from this one, this one is current. How the product is accepted is in [REACH_E2E_FINAL_EXECUTION_POLICY.md](REACH_E2E_FINAL_EXECUTION_POLICY.md) and [REACH_USER_JOURNEY_RUNBOOK.md](REACH_USER_JOURNEY_RUNBOOK.md): 455 required cells, none of them run yet.
+One candidate carries the work: `claude/reach-integration-20261224`, Draft PR #130 (#128 and #129, the repairs of the full audit, and what the real use of 2026-12-25 showed). On dev runs `55e6c24`; nothing is merged or released. Test results belong to one commit and are in PR #130, not here. The sections below keep the decisions and their history; where they differ from this one, this one is current. How the product is accepted is in [REACH_E2E_FINAL_EXECUTION_POLICY.md](REACH_E2E_FINAL_EXECUTION_POLICY.md) and [REACH_USER_JOURNEY_RUNBOOK.md](REACH_USER_JOURNEY_RUNBOOK.md): 457 required cells, none of them run yet.
+
+A console view can compute for minutes in its own page: PoC APAC Threat Hunting over every index takes about three on the dev machine, with or without Reach. Such a page is answered as busy (`page_busy`, `busy_ms`) and waited for with `browser_ready`; measurements and what follows from them are in [TEST_PLAN.md](TEST_PLAN.md#pages-that-compute-for-minutes-poc-apac-threat-hunting-2026-12-25).
 
 | Group | State | What is left |
 |---|---|---|

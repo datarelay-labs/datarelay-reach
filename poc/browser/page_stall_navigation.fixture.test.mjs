@@ -53,7 +53,8 @@ test("a link click whose destination then stops answering still reports that the
   await gate.arrived();
   assert.equal(hits.filter(path=>path==="/case").length,1,"the destination was requested once");
   assert.equal(result.status,"OUTCOME_UNVERIFIED",JSON.stringify(result));
-  assert.equal(result.data.reason,"page_unresponsive",JSON.stringify(result));
+  assert.equal(result.data.reason,"page_busy",JSON.stringify(result));
+  assert.ok(result.data.busy_ms>1000,JSON.stringify(result));
   assert.equal(result.data.effect,"dispatched");
   assert.equal(result.data.outcome_facts.dispatched,true);
   // What the call had already established from the browser's own events is kept as two booleans, never as an address.

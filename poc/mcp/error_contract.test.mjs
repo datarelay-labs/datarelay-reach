@@ -34,6 +34,8 @@ test("error contracts use fixed guidance and distinguish denial, loading, sign-i
    ["INVALID_INPUT",{},"invalid_argument","after_fix"],
    // A page that does not answer is not a credential-isolation refusal (MCP-01).
    ["BROWSER_UNAVAILABLE",{reason:"page_unresponsive"},"unavailable","after_wait"],
+   ["STILL_LOADING",{reason:"page_busy",busy_ms:9000},"loading","after_wait"],
+   ["OUTCOME_UNVERIFIED",{reason:"page_busy",busy_ms:9000},"effect_unverified","after_wait"],
    ["OPERATION_TIMEOUT",{effect:"none"},"deadline","after_wait"],
    ["OPERATION_TIMEOUT",{effect:"unknown"},"deadline","after_observe"],
    ["DEADLINE_REACHED",{effect:"dispatched"},"deadline","after_observe"],

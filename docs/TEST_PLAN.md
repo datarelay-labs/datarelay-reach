@@ -1379,3 +1379,25 @@ Expand the existing affected integration scenario (no second workflow, no test w
 
 Real product, NOT_RUN until a deploy: the plan of a comment on a Case with 39 Alerts, a comment the product refuses, a candidate
 build on a product, an upgrade with people connected.
+
+### Pages that compute for minutes: PoC APAC Threat Hunting (2026-12-25)
+
+Reported: Threat Hunting opens in the owner's own Chrome, and through Reach it ended in `page_unresponsive` / `BROWSER_UNAVAILABLE` each time.
+
+What was measured, on the dev machine (Xeon E5-2620, 2.0 GHz, 2012, no AVX2):
+
+| | |
+|---|---|
+| Entering the view through Reach, menu or address, all indices | The page's main thread at 100 % for 184 s and 178 s, without one read by Reach in that time; then the page works |
+| The same view with one index (`?index=aella-adr-*`) | 40 s; changing the tenant 32 s; a search 11 s |
+| What was asked of the product | Reach's saved screen asked for less than the owner's (12 hours, 14 indices, no charts against 24 hours, all, charts), so the amount of data is not the cause |
+| The product's field list | 4.8 MB, about 110,000 entries. The view makes a table column of every field of the chosen indices; the table looks each column up in the list of all of them, so the work grows with the square |
+| The product's own page code against invented answers, same machine, 20,000 fields | Chromium with nothing attached 187 s, with the automation attached 190 s |
+
+So the time is the page's and the machine's, not Reach's reading, checking, idle rendering or attachment. The same table code ran about four times faster on a newer server processor. What was Reach's, and is changed:
+
+- The answer called a computing page unavailable and told the caller to have the site closed and opened again, which starts the computation from the beginning. It is now `STILL_LOADING` / `OUTCOME_UNVERIFIED` with `page_busy` and `busy_ms`, and says to wait and not to reload.
+- `browser_ready` waits for such a page (one question is left with it and is answered the moment it is free) for as long as the caller asks, up to 20 s in a call. It used to spend 8 s on a check that could not succeed and return an error.
+- Rows: a value drawn as a button (the addresses of this table) came back empty; without a table named, the empty grid before the results was read.
+- A control of an icon and a label (`Export CSV`) was listed by its name and not found by it.
+- A work session closed for being idle came back with the tenant another work session had chosen last: the site's one saved sign-in carries the application's choices too. Each work session now gets its own choices back, on the newest sign-in (`workers/view.rs`).

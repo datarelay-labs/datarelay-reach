@@ -11,10 +11,51 @@ export function isDocumentReplacementError(error){
 export const credentialFields=credentialSelector;
 
 export const isolationUnavailable=()=>({status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
-// The page's main document did not answer a read at all (a renderer that is busy or wedged). Nothing was proven or refused about
-// its credentials: the page is not answering, which is a different fact from "isolation could not be shown" and needs different
-// guidance (wait; if it persists the browser must be reopened), so it is reported as such.
+// The page's main document could not be asked at all: its renderer is gone. Nothing was proven or refused about its credentials,
+// which is a different fact from "isolation could not be shown", so it is reported as such.
 export const pageUnresponsive=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}});
+// The page is there and its own code keeps the main thread: it was asked and has not answered yet. A large console can compute for
+// minutes when it opens a view. That is not a lost browser: it goes on by itself, and opening or reloading the page starts the same
+// work again, so the answer says that it is busy and for how long.
+//
+// One question is left with the page. It is answered the moment the page is free again, however long that takes, so nothing has to
+// be asked again and again to know it.
+const unanswered=new WeakMap();
+function leaveQuestion(page,since){
+ const open=unanswered.get(page);
+ if(open)return open;
+ const entry={since};
+ const main=page.mainFrame?.()??page;
+ entry.answered=Promise.resolve().then(()=>main.evaluate(()=>true)).then(()=>{},()=>{}).then(()=>{if(unanswered.get(page)===entry)unanswered.delete(page);});
+ unanswered.set(page,entry);
+ return entry;
+}
+const busySince=since=>({status:"STILL_LOADING",data:{reason:"page_busy",busy_ms:Math.max(0,Math.round(performance.now()-since))}});
+// What was read of the page, or null when it did not answer in time: it became busy after it was looked at.
+export async function askedOf(page,read,ms){
+ const since=performance.now();
+ let timer;
+ read.catch(()=>{});
+ try{
+   const result=await Promise.race([read.then(value=>({value})),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms);})]);
+   if(result)return result.value;
+   leaveQuestion(page,since);
+   return null;
+ }finally{clearTimeout(timer);}
+}
+// How the page is described while it still owes an answer, or null.
+export function pageBusy(page){
+ const open=unanswered.get(page);
+ return open?busySince(open.since):null;
+}
+// Waits for the page to be free for at most `ms`; true when it is.
+export async function pageFree(page,ms){
+ const open=unanswered.get(page);
+ if(!open)return true;
+ let timer;
+ try{return await Promise.race([open.answered.then(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),Math.max(0,ms));})]);}
+ finally{clearTimeout(timer);}
+}
 
 // Which check ended a refused scan. The refusal itself is unchanged; the reporter receives one content-free event
 // (a cause word, the stage the scan was in and a few counts) so a refusal can be explained from the journal.
@@ -37,8 +78,8 @@ async function mainDocumentState(page){
    const main=page.mainFrame?.()??page;
    if(typeof main.evaluate!=="function")return "unknown";
    const state=await Promise.race([main.evaluate(()=>document.readyState),
-     new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("unresponsive")),250);})]);
-   return READY_STATES.includes(state)?state:"unknown";
+     new Promise(resolve=>{timer=setTimeout(()=>resolve("busy"),250);})]);
+   return state==="busy"||READY_STATES.includes(state)?state:"unknown";
  }catch{return "unresponsive";}finally{clearTimeout(timer);}
 }
 // The scan ended because the page could not be read in time. When the main frame is waiting for the response of its next
@@ -61,6 +102,9 @@ function mainDocumentAge(page){
 }
 function deny(page,trace,cause,main){
  noteNavigation(page,trace);
+ // The journal keeps one word for a main document that gave no answer; the caller is told whether it is busy or gone.
+ const busy=main==="busy";
+ if(busy)main="unresponsive";
  const unresponsive=cause==="scan_deadline"&&main==="unresponsive"&&trace.navigations.size===0&&mainDocumentAge(page)>=FRAME_SCAN_MS;
  const loading=loadingCauses.has(cause)&&trace.navigations.size===1;
  if(loading)cause="navigation_pending";
@@ -74,7 +118,7 @@ function deny(page,trace,cause,main){
        ms:Math.max(0,Math.round(performance.now()-trace.started))});}catch{/* a diagnostic never changes the answer */}
    }
  }
- return {denial:loading?documentLoading():unresponsive?pageUnresponsive():isolationUnavailable()};
+ return {denial:loading?documentLoading():unresponsive?busy?busySince(leaveQuestion(page,trace.started).since):pageUnresponsive():isolationUnavailable()};
 }
 
 // Counts the controls that belong to no credential, up to `enough`: more of them say nothing new, and a document can have a

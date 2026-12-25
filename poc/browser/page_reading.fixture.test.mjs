@@ -105,6 +105,21 @@ test("content and tables are read through frames and component trees, and hidden
  }finally{await close();}
 });
 
+// PoC APAC Threat Hunting, 2026-12-25: the page keeps an empty grid before the one with the results, and rows came back empty.
+test("rows without a table named are those of the first table that has some, and a named table is read as it is",{timeout:60000},async()=>{
+ const grid=body=>`<div role=grid><div role=row><div role=columnheader>Host</div></div>${body}</div>`;
+ const {ui,close}=await open({"/":grid("")+grid("<div role=row><div role=gridcell>sensor-a</div></div>"),"/none":grid("")+grid("")});
+ try{
+  const {data}=await ui.observe({view:"rows"});
+  assert.equal(data.table_index,1);
+  assert.deepEqual(data.rows.map(({cells})=>cells),[["sensor-a"]]);
+  assert.equal((await ui.observe({view:"rows",table:0})).data.total_rows,0);
+  await ui.navigate({path:"/none",surface:"page"});
+  const none=(await ui.observe({view:"rows"})).data;
+  assert.equal(none.table_index,0);assert.equal(none.total_rows,0);
+ }finally{await close();}
+});
+
 test("a list that only draws the rows in view is not called complete",{timeout:60000},async()=>{
  const rows=Array.from({length:12},(_,i)=>`<div role=row style="height:20px"><div role=gridcell>row ${i}</div></div>`).join("");
  const {ui,close}=await open({"/":`<div style="height:200px;overflow:auto"><div style="height:20000px"><div role=grid>${rows}</div></div></div><div role=grid>${rows}</div>`});

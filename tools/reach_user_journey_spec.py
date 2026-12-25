@@ -178,6 +178,8 @@ b REC BR 1 PUB/WEBLAB M | S07 T06 | A page that never settles, an alert and a le
 c NEG BR 1 PUB/WEBLAB M | S07 ARCH-08 T06 | A click whose effect is not seen is told as unverified; the AI looks before it does anything again
 d REC BR 1 AIO/APAC M | FR-02 U18 | After 15 idle minutes the browser is gone; the next call comes back signed in and says that pages have to be opened again
 e NEG BR 1 PUB M | FR-22 | A CAPTCHA or a bot block is reported as a limit of the site and not gone round
+f REC BR 1 APAC M | S07 T06 | A console view that computes for minutes (Threat Hunting over every index) is told as busy, is waited for without a reload or a new browser, and is then searched, read row by row, opened in detail and exported
+g REC BR 1 APAC M | FR-02 S07 | Two jobs on one site choose different tenants; the one that was closed for being idle comes back in its own tenant, not in the other's
 """,skip="POS")
 
 # ------------------------------------------------------------------ J03 reports

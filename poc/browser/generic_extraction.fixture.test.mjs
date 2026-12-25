@@ -105,7 +105,7 @@ test("C17 case-style extraction keeps labelled statuses and filters action and b
    <tr><td>A-104</td><td><span class="sr-only">Available</span></td><td></td></tr></table>`);
   assert.deepEqual(result.columns,["Alert","Status","Actions"]);
   assert.deepEqual(result.rows.map(({cells})=>cells),[
-   ["A-101","Open",""],["A-102","Closed",""],["A-103","Needs review",""],["A-104","Available",""]
+   ["A-101","Open","Open menu"],["A-102","Closed",""],["A-103","Needs review",""],["A-104","Available",""]
   ]);
   assert.equal(result.total_rows,4);
  });
@@ -121,6 +121,14 @@ test("C17 AG Grid uses column IDs and virtual rows omit repeated headers",{timeo
    <div class="ag-row"><div class="ag-cell" col-id="state">Busy</div></div></div>`);
   assert.deepEqual(ag.columns,["Host","State"]);
   assert.deepEqual(ag.rows.map(({cells})=>cells),[["sensor-a","Available"],["","Busy"]]);
+  // PoC APAC Threat Hunting, 2026-12-25: addresses are drawn as buttons, and the rows came back without them.
+  const values=await rowsOf(page,`<style>.pictures{font-family:"Material Icons"}</style><div class="ag-root"><div class="ag-header-row">
+   <div class="ag-header-cell" col-id="time">Time</div><div class="ag-header-cell" col-id="srcip">Source Host</div><div class="ag-header-cell" col-id="more">Actions</div></div>
+   <div class="ag-row"><div class="ag-cell" col-id="time">16:03:41</div><div class="ag-cell" col-id="srcip"><button><span>192.0.2.13</span><i class="pictures">expand_more</i></button></div>
+   <div class="ag-cell" col-id="more"><button aria-label="More info"><i class="pictures">visibility</i></button></div></div>
+   <div class="ag-row"><div class="ag-cell" col-id="time">16:03:42</div><div class="ag-cell" col-id="srcip"><button style="display:none">192.0.2.99</button></div>
+   <div class="ag-cell" col-id="more"></div></div></div>`);
+  assert.deepEqual(values.rows.map(({cells})=>cells),[["16:03:41","192.0.2.13","More info"],["16:03:42","",""]]);
   const virtual=await rowsOf(page,`<div role="treegrid" aria-rowcount="100">
    <div role="row"><div role="columnheader" aria-colindex="1">Alert</div><div role="columnheader" aria-colindex="2">State</div></div>
    <div role="row"><div role="gridcell" aria-colindex="2">Open</div><div role="gridcell" aria-colindex="1">A-101</div></div>

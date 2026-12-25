@@ -57,7 +57,8 @@ test("a click accepted by a page that then stops answering is reported as dispat
   await gate.arrived();
   assert.equal(hits.filter(path=>path==="/applied").length,1,"the page received the click once");
   assert.equal(result.status,"OUTCOME_UNVERIFIED",JSON.stringify(result));
-  assert.equal(result.data.reason,"page_unresponsive",JSON.stringify(result));
+  assert.equal(result.data.reason,"page_busy",JSON.stringify(result));
+  assert.ok(result.data.busy_ms>1000,JSON.stringify(result));
   assert.equal(result.data.effect,"dispatched");
   assert.equal(result.data.outcome_facts.dispatched,true);
   assert.ok(diagnostics.some(event=>event.kind==="isolation_denied"&&event.main==="unresponsive"),JSON.stringify(diagnostics));
@@ -69,8 +70,32 @@ test("a click accepted by a page that then stops answering is reported as dispat
  });
 });
 
+test("a page that is still computing is waited for with ready, is never called lost, and is not asked to do anything again",async()=>{
+ await withBusyPage(async({ui,hits,gate,click})=>{
+  await ui.act_ref(click);
+  await gate.arrived();
+  const wait=wait_ms=>({target:{surface:"page"},witnesses:[{role:"heading",name:"Cases"}],wait_ms});
+  // Known to be busy: the answer comes when the caller's own wait is over, not after another scan of the page.
+  const began=performance.now(),still=await ui.ready(wait(600));
+  assert.equal(still.status,"STILL_LOADING",JSON.stringify(still));
+  assert.equal(still.data.reason,"page_busy");
+  assert.ok(performance.now()-began<3000,"answered at the caller's wait: "+Math.round(performance.now()-began));
+  assert.ok(still.data.busy_ms>1000,JSON.stringify(still));
+  // A longer wait ends as soon as the page is free, and says it is ready in the same call.
+  setTimeout(gate.release,1200);
+  const at=performance.now(),ready=await ui.ready(wait(20000));
+  assert.equal(ready.status,"OK",JSON.stringify(ready));
+  assert.equal(ready.data.state,"READY",JSON.stringify(ready));
+  assert.ok(performance.now()-at<9000,"not held longer than the page was busy: "+Math.round(performance.now()-at));
+  assert.equal(hits.filter(path=>path==="/list").length,1,"the page was not loaded again");
+  assert.equal(hits.filter(path=>path==="/applied").length,1,"nothing was replayed");
+ });
+});
+
 test("the journal reason vocabulary carries page_unresponsive for an unverified outcome as well",()=>{
  assert.equal(browserOutcomeReason("browser_act_ref","OUTCOME_UNVERIFIED","page_unresponsive"),"page_unresponsive");
  assert.equal(browserOutcomeReason("browser_act_ref","BROWSER_UNAVAILABLE","page_unresponsive"),"page_unresponsive");
  assert.equal(browserOutcomeReason("browser_act_ref","OK","page_unresponsive"),undefined);
+ assert.equal(browserOutcomeReason("browser_act_ref","OUTCOME_UNVERIFIED","page_busy"),"page_busy");
+ assert.equal(browserOutcomeReason("browser_observe","STILL_LOADING","page_busy"),"page_busy");
 });

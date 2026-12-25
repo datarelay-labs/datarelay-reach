@@ -212,6 +212,25 @@ function pageRows([skip,{index,start,count}]){
   for(const node of element.querySelectorAll("[aria-label],[aria-labelledby],[aria-describedby],[title],img[alt],svg"))named(node);
   return normalized([...names].join(", "));
  };
+ // A value can be drawn as a button (an address that opens a menu when it is pressed). It is the only thing its cell shows, so the
+ // cell is not reported as empty. Text of icon fonts is a drawing, not a value.
+ const buttons="button,[role=button]",otherControls=controls.split(",").filter(control=>!buttons.split(",").includes(control)).join(",");
+ const notShown=skip+","+otherControls+",[inert],[data-secret]";
+ const buttonText=cell=>{
+  const parts=[];
+  for(const button of cell.querySelectorAll(buttons)){
+   if(!eligible(button,notShown)||button.parentElement.closest(buttons))continue;
+   const walker=document.createTreeWalker(button,NodeFilter.SHOW_TEXT);
+   let text="";
+   for(let node=walker.nextNode();node;node=walker.nextNode()){
+    const parent=node.parentElement;
+    if(eligible(parent,notShown)&&!/(?:^|[ _-])(?:icons?|symbols)(?:[ _-]|["',]|$)/iu.test(getComputedStyle(parent).fontFamily))text+=node.nodeValue;
+   }
+   const shown=normalized(text.replace(/\p{Co}/gu,""))||normalized(button.getAttribute("aria-label")??button.getAttribute("title"));
+   if(shown)parts.push(shown);
+  }
+  return normalized(parts.join(", "));
+ };
  const cellsOf=(row,owner)=>[...row.querySelectorAll(cellSelector)].filter(cell=>cell.closest(tableSelector)===owner&&
   cell.closest(rowSelector)===row&&cell.parentElement.closest(cellSelector)?.closest(rowSelector)!==row);
  // The part of a row that is shown. A scrolling pane's row is as wide as all its columns and extends under the pinned panes
@@ -287,7 +306,7 @@ function pageRows([skip,{index,start,count}]){
   positions.push(index);
   paneColumns.set(pane,positions);
  }
- const values=parts=>{
+ const values=(parts,cellText)=>{
   if(!columns.length)return parts.flatMap(({cells})=>cells.map(cellText));
   const mapped=Array(columns.length).fill("");
   let offset=0;
@@ -319,8 +338,9 @@ function pageRows([skip,{index,start,count}]){
    rowsByTop.set(top,bucket);
   }
  }
- const body=logical.map(parts=>values(parts.sort(byLeft))).filter(cells=>
-  cells.some(Boolean)&&!(declared>0&&repeatedHeader(cells)));
+ // Whether a row holds data is decided without its buttons: a row of nothing but commands is not one.
+ const body=logical.map(parts=>({parts:parts.sort(byLeft),cells:values(parts,cellText)})).filter(({cells})=>
+  cells.some(Boolean)&&!(declared>0&&repeatedHeader(cells))).map(({parts,cells})=>cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell)));
  const total=body.length;
  const slice=body.slice(start,start+count).map((cells,offset)=>({row_index:start+offset,cells}));
  const declaredData=declared>0?Math.max(0,declared-(lead?1:0)):0;

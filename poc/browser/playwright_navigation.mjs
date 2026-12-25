@@ -1,7 +1,7 @@
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
 import {callEnded,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
-import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe} from "./playwright_protected_view.mjs";
+import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe,askedOf,pageBusy,pageFree,pageUnresponsive} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,refFillMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
@@ -140,6 +140,8 @@ const validUniversalObserve=input=>{
   if(input.view==="target")return supplied.length===1;
   return input.view!=="region"||supplied.length===2;
 };
+// The longest single wait a caller can ask of `ready`; a page that computes for minutes is waited for with a few calls, not dozens.
+const readyWaitMs=20000;
 const readinessLevels=["document","rendering","app_data","task_semantic"];
 const readyOptional=["quiet_ms","level","semantic_witness"];
 const validWitnesses=(witnesses,max)=>Array.isArray(witnesses)&&witnesses.length>=1&&witnesses.length<=max&&
@@ -149,7 +151,7 @@ const validWitnesses=(witnesses,max)=>Array.isArray(witnesses)&&witnesses.length
 const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",...readyOptional.filter(key=>Object.hasOwn(input??{},key))])&&isTarget(input.target)&&
   (!Object.hasOwn(input,"level")||readinessLevels.includes(input.level))&&
   (!Object.hasOwn(input,"semantic_witness")||text(input.semantic_witness)&&!!input.semantic_witness.trim())&&
-  Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=timeout&&
+  Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=readyWaitMs&&
   (!Object.hasOwn(input,"quiet_ms")||Number.isInteger(input.quiet_ms)&&input.quiet_ms>=0&&input.quiet_ms<=2000)&&
   validWitnesses(input.witnesses,3);
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
@@ -284,6 +286,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   let expectNewPage=false;
   // Set when an operation that acts on the page (an effect lease) has started in the current call; reads never set it.
   let effectStarted=false;
+  // This call had to wait for a page that was computing.
+  let heldUp=false;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page);
   async function nativeSignIn(waitMs){
@@ -353,7 +357,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
-    busy=Promise.withResolvers();busySince=performance.now();busyKind=readOnly?"read":"action";expectNewPage=false;effectStarted=false;
+    busy=Promise.withResolvers();busySince=performance.now();busyKind=readOnly?"read":"action";expectNewPage=false;effectStarted=false;heldUp=false;
+    const scanUntil=busySince+(scanWaitMs??0);
     let stopWatchingPopups,result,prior;
     const freshPages=()=>openedPages().filter(entry=>!prior.has(entry.id));
     const includeOpened=async(fresh)=>{
@@ -398,7 +403,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
       if((registeredSite&&ready&&!overview)||(publicContext&&!allowNavigationRecovery&&!overview&&scope())){
-        const denial=await nativeSignIn(scanWaitMs);
+        const denial=await (scanWaitMs===undefined?nativeSignIn():whenFree(nativeSignIn,scanUntil));
         if(page.isClosed?.())return await onClosed();
         if(denial)return denial;
       }
@@ -452,7 +457,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         await includeOpened(fresh);
       }
       if(page.isClosed?.())return await onClosed();
-      if(registeredSite&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
+      // Nothing was read of a page that is still computing, so there is nothing to check, and checking could only wait for it again.
+      const nothingRead=result.status==="STILL_LOADING"&&result.data?.reason==="page_busy";
+      if(!nothingRead&&(registeredSite&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope())){
         const denial=await nativeSignIn(scanWaitMs);
         if(page.isClosed?.())return await onClosed();
         // The action already reached the page; only the check that keeps a sign-in form out of what is read could not
@@ -461,13 +468,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const publicFacts=publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined;
         // A page whose main thread does not answer after the action was delivered is the same fact: the input reached the page,
         // nothing could be read back. It is told as such, never as a browser failure that reads as if nothing happened.
-        const stalled=denial?.status==="BROWSER_UNAVAILABLE"&&denial.data?.reason==="page_unresponsive";
+        const stalled=["page_busy","page_unresponsive"].includes(denial?.data?.reason);
         if((denial?.data?.credential_isolation||stalled)&&effectStarted&&result.status==="OK"&&!publicFacts){
           // Only what the call produced outside the page is kept: files it delivered and pages it opened.
           const {downloads,downloads_pending,download_failures,page_ids,opened_pages}=result.data??{};
           // A document that is still being waited for, and a page that does not answer, are told apart from a check that could not finish.
-          return {status:"OUTCOME_UNVERIFIED",data:{reason:stalled?"page_unresponsive":denial.data.reason==="document_loading"?"document_loading":"credential_isolation_unavailable",
-            ...(stalled?{}:{credential_isolation:"unavailable"}),
+          return {status:"OUTCOME_UNVERIFIED",data:{reason:stalled?denial.data.reason:denial.data.reason==="document_loading"?"document_loading":"credential_isolation_unavailable",
+            ...(stalled?{...(denial.data.busy_ms===undefined?{}:{busy_ms:denial.data.busy_ms})}:{credential_isolation:"unavailable"}),
             effect:"dispatched",outcome_facts:{...(stalled?stalledFacts(result.data?.outcome_facts):{}),dispatched:true},...(downloads?{downloads}:{}),...(downloads_pending?{downloads_pending}:{}),...(download_failures?{download_failures}:{}),
             ...(page_ids?{page_ids,opened_pages}:{})}};
         }
@@ -1411,8 +1418,21 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {target,...rest}=input;
     return actRef({...rest,revision:boundPlaceholder,ref:boundPlaceholder},reservation,{target,...observations});
   }
+  // Runs a check of the page. One that is still computing is waited for until the given moment, and is not checked before: the
+  // check could only run into it.
+  async function whenFree(check,until){
+    const left=()=>Math.max(0,until-performance.now());
+    for(let first=true;;first=false){
+      const owed=pageBusy(page);
+      if(owed)heldUp=true;
+      if(owed&&!await pageFree(page,left()))return pageBusy(page)??owed;
+      const denial=await check(left());
+      if(denial?.data?.reason!=="page_busy"||!first&&left()===0)return denial;
+    }
+  }
   function ready(input,reservation=null){
     if(!validReady(input,isTarget))return invalid();
+    const asked=performance.now();
     return run(()=>measurePhase("ready_wait",async()=>{
       if(!targetIsCurrent(input.target,true))return {status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}};
       baselineMainDocument(page);
@@ -1436,8 +1456,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
 
       try{
         const mark=await tracker?.begin();
-        const initial=await protectedBrowserView(page,{waitMs:budget(input.wait_ms,reservation)});
-        if(initial.denial)return initial.denial;
+        // A page whose own code holds its main thread is waited for here, for as long as the caller asked and no longer: this is
+        // the call to wait with. A page that is already known to be busy is not scanned first, the scan could only run into it.
+        const patience=heldUp?asked+input.wait_ms:performance.now()+budget(input.wait_ms,reservation);
+        const denial=await whenFree(async waitMs=>(await protectedBrowserView(page,{waitMs})).denial,patience);
+        if(denial)return denial;
         const requested=input.level??(input.semantic_witness?"task_semantic":"app_data");
         const protectedText=credentialFields+",input,textarea,[contenteditable],[role=textbox],[data-secret]";
         const semantic=input.semantic_witness?page.getByText(input.semantic_witness,{exact:true}).filter({visible:true})
@@ -1448,7 +1471,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             role:(node.getAttribute("role")||node.localName==="section"&&node.hasAttribute("aria-label")&&"region"||node.localName).slice(0,40),
             name:(node.getAttribute("aria-label")??"").replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim().slice(0,120)
           })),credentialFields);
-        const started=performance.now(),until=started+budget(input.wait_ms,reservation);
+        // The time the page was busy counts; a page that has just become free still gets a moment to show what was asked for.
+        const started=performance.now(),until=heldUp?Math.max(patience,started+Math.min(1000,budget(input.wait_ms,reservation))):
+          started+budget(input.wait_ms,reservation);
         const changed={status:"SURFACE_NOT_OBSERVED",data:{reason:"document_changed"}};
         let results,regions,witnessesReady,reached,rendering,appData,pending,hitCeiling=false,ceilingActivity;
         trackCause=trackSettleCause();
@@ -1464,7 +1489,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             const surface=signals?.surface;
             const documentReady=!tracker||!signals.navigation&&
               (signals.activity?.domLoaded??signals.activity?.loading===false);
-            [results,regions]=await Promise.all([measure(),busyRegions()]);
+            const sampled=await askedOf(page,Promise.all([measure(),busyRegions()]),Math.max(250,until-performance.now()));
+            if(sampled===null)return pageBusy(page)??pageUnresponsive();
+            [results,regions]=sampled;
             witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semantic.count()===1);
             // A hand-back or other untracked page has no dispatch evidence. Keep observing it
             // for the original quiet period, including mutation bursts with gaps between frames.

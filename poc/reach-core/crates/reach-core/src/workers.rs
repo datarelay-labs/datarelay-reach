@@ -11,6 +11,7 @@ use native_worker::PinnedNative;
 mod public;
 mod public_soc;
 mod soc_analysis;
+mod view;
 use crate::evidence::{digest, Durable, EvidenceVault};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
@@ -1295,6 +1296,7 @@ impl Workers {
             &settings.store,
             &settings.state_key,
             &lease.member,
+            work,
             &site,
             settings.session_max_age_ms,
         )
@@ -1480,7 +1482,13 @@ impl Workers {
             )
             .with_owner(lease.member.clone()),
         ));
-        self.events(worker.clone(), control.clone(), lease.clone(), site.clone());
+        self.events(
+            worker.clone(),
+            control.clone(),
+            lease.clone(),
+            work.to_owned(),
+            site.clone(),
+        );
         Ok(Live {
             forced_login: false,
             work: work.to_owned(),
@@ -1496,7 +1504,14 @@ impl Workers {
         })
     }
 
-    fn events(&self, worker: Arc<WorkerHandle>, control: Arc<Control>, lease: Lease, site: Site) {
+    fn events(
+        &self,
+        worker: Arc<WorkerHandle>,
+        control: Arc<Control>,
+        lease: Lease,
+        work: String,
+        site: Site,
+    ) {
         let auth = self.settings.auth.clone();
         let registry = self.settings.registry.clone();
         let leases = self.settings.leases.clone();
@@ -1610,6 +1625,7 @@ impl Workers {
                                     &registry,
                                     &worker,
                                     &lease,
+                                    &work,
                                     &site,
                                     control.opened_at,
                                 );
@@ -2166,7 +2182,7 @@ impl Workers {
         let key = self.settings.state_key.clone();
         let registry = self.settings.registry.clone();
         let (worker, control) = (entry.worker.clone(), entry.control.clone());
-        let (lease, site) = (entry.lease.clone(), entry.site.clone());
+        let (lease, work, site) = (entry.lease.clone(), entry.work.clone(), entry.site.clone());
         tokio::task::spawn_blocking(move || {
             {
                 let _saving = control.save_lock.lock().unwrap();
@@ -2178,6 +2194,7 @@ impl Workers {
                         &registry,
                         &worker,
                         &lease,
+                        &work,
                         &site,
                         control.opened_at,
                     );
@@ -2211,6 +2228,7 @@ impl Workers {
                     &registry,
                     &entry.worker,
                     &entry.lease,
+                    &entry.work,
                     &entry.site,
                     entry.control.opened_at,
                 );
@@ -3133,14 +3151,16 @@ fn restore(
     site: &Site,
     max_age_ms: u64,
 ) -> io::Result<Option<Value>> {
-    restore_checked(store, key, member, site, max_age_ms).map(|(state, _)| state)
+    restore_checked(store, key, member, "ws_test", site, max_age_ms).map(|(state, _)| state)
 }
 
 /// `restore`, and when a saved sign-in was there but could not be used, the word that says why (`judge_reason`).
+/// The state is the site's newest saved sign-in with what this work session had chosen on the site (see `view`).
 fn restore_checked(
     store: &StateStore,
     key: &[u8; 32],
     member: &str,
+    work: &str,
     site: &Site,
     max_age_ms: u64,
 ) -> io::Result<(Option<Value>, Option<&'static str>)> {
@@ -3152,7 +3172,10 @@ fn restore_checked(
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
     let record = legacy::open_envelope(key, &aad, bytes)?;
     match judge_reason(&record, now(), max_age_ms) {
-        Ok(state) => Ok((Some(state), None)),
+        Ok(mut state) => {
+            view::put_back(record.get("works"), work, &mut state);
+            Ok((Some(state), None))
+        }
         Err(reason) => {
             // Expired or empty: it can never be used again, so what it held (cookies, storage) goes. What stays is that
             // the member had signed in and why that ended, so the site is still told as expired, with its reason, to
@@ -3179,6 +3202,7 @@ fn save_state(
     registry: &Registry,
     worker: &WorkerHandle,
     lease: &Lease,
+    work: &str,
     site: &Site,
     opened_at: Instant,
 ) -> io::Result<Save> {
@@ -3209,7 +3233,7 @@ fn save_state(
             if !registered.contains(site) {
                 return Ok(Save::Skipped("site_not_registered"));
             }
-            persist_state(store, key, &lease.member, site, result)
+            persist_state(store, key, &lease.member, work, site, result)
                 .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
         },
     )
@@ -3369,7 +3393,7 @@ pub(crate) fn persist(
     result: Value,
 ) -> io::Result<bool> {
     Ok(matches!(
-        persist_state(store, key, member, site, result)?,
+        persist_state(store, key, member, "ws_test", site, result)?,
         Save::Written | Save::WrittenPartial
     ))
 }
@@ -3378,6 +3402,7 @@ fn persist_state(
     store: &StateStore,
     key: &[u8; 32],
     member: &str,
+    work: &str,
     site: &Site,
     mut result: Value,
 ) -> io::Result<Save> {
@@ -3403,13 +3428,20 @@ fn persist_state(
     let mut tx = store.begin()?;
     let path = state_path(member, site);
     let partial = result["partial"].as_str() == Some("origins_unreadable");
+    let earlier = match tx.get("session-state", &path)? {
+        Some(bytes) => legacy::open_envelope(key, &aad, bytes).ok(),
+        None => None,
+    };
+    let mut works = earlier
+        .as_ref()
+        .and_then(|record| record.get("works"))
+        .cloned();
+    if !partial {
+        works = Some(view::remember(works.as_ref(), work, &state, now()));
+    }
     if partial {
         // The pages did not hand over their localStorage. The cookies are fresh; the localStorage is what the last good save held,
         // which is more of the sign-in than none. Without an earlier save there is nothing to complete, and the cookies stand alone.
-        let earlier = match tx.get("session-state", &path)? {
-            Some(bytes) => legacy::open_envelope(key, &aad, bytes).ok(),
-            None => None,
-        };
         if let Some(origins) = earlier
             .as_ref()
             .and_then(|record| record["state"]["origins"].as_array())
@@ -3417,7 +3449,11 @@ fn persist_state(
             state["origins"] = Value::Array(origins.clone());
         }
     }
-    let ciphertext = legacy::seal_envelope(key, &aad, &json!({"savedAt":now(), "state":state}))?;
+    let mut record = json!({"savedAt":now(), "state":state});
+    if let Some(works) = works {
+        record["works"] = works;
+    }
+    let ciphertext = legacy::seal_envelope(key, &aad, &record)?;
     tx.put("session-state", &path, ciphertext)?;
     tx.commit()?;
     Ok(if partial {
@@ -4007,7 +4043,7 @@ mod tests {
             "sessionExpiresAt":now() + 30_000
         });
         assert_eq!(
-            persist_state(&store, &key, "alice", &site, first).unwrap(),
+            persist_state(&store, &key, "alice", "ws_test", &site, first).unwrap(),
             Save::Written
         );
         // Fresh cookies, no origins: the page did not answer. The earlier origins stand and the save says it was partial.
@@ -4017,7 +4053,7 @@ mod tests {
             "sessionExpiresAt":now() + 30_000
         });
         assert_eq!(
-            persist_state(&store, &key, "alice", &site, second).unwrap(),
+            persist_state(&store, &key, "alice", "ws_test", &site, second).unwrap(),
             Save::WrittenPartial
         );
         let restored = restore(&store, &key, "alice", &site, 86_400_000)
@@ -4031,6 +4067,7 @@ mod tests {
                 &store,
                 &key,
                 "alice",
+                "ws_test",
                 &site,
                 json!({"state":null,"reason":reason}),
             )
@@ -4046,6 +4083,53 @@ mod tests {
         assert_eq!(
             known_word(&io::Error::other("something odd"), "snapshot_failed"),
             "snapshot_failed"
+        );
+    }
+
+    /// PoC APAC, 2026-12-25: a work session that had chosen one tenant was closed for being idle, two others saved after it,
+    /// and it came back in their tenant.
+    #[test]
+    fn a_work_session_that_comes_back_opens_with_its_own_choices_on_the_newest_sign_in() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let key = [93; 32];
+        let save = |work: &str, cookie: &str, tenant: &str| {
+            let state = json!({
+                "state":{"cookies":[{"value":cookie}],"origins":[{"origin":"https://site.example",
+                    "localStorage":[{"name":"viewedEntity","value":tenant}]}]},
+                "sessionExpiresAt":now() + 30_000
+            });
+            persist_state(&store, &key, "alice", work, &site, state).unwrap()
+        };
+        assert_eq!(save("ws_a", "first", "Rick Test"), Save::Written);
+        assert_eq!(save("ws_b", "renewed", "Sales"), Save::Written);
+        for (work, tenant) in [("ws_a", "Rick Test"), ("ws_b", "Sales"), ("ws_c", "Sales")] {
+            let (state, _) =
+                restore_checked(&store, &key, "alice", work, &site, 86_400_000).unwrap();
+            let state = state.unwrap();
+            assert_eq!(state["cookies"][0]["value"], "renewed", "{work}");
+            assert_eq!(
+                state["origins"][0]["localStorage"],
+                json!([{"name":"viewedEntity","value":tenant}]),
+                "{work}"
+            );
+        }
+        // A sign-in that ended takes the choices with it.
+        end_saved(&store, &key, "alice", &site, "rejected_by_site").unwrap();
+        assert_eq!(save("ws_b", "again", "Sales"), Save::Written);
+        let (state, _) = restore_checked(&store, &key, "alice", "ws_a", &site, 86_400_000).unwrap();
+        assert_eq!(
+            state.unwrap()["origins"][0]["localStorage"][0]["value"],
+            "Sales"
         );
     }
 
@@ -4367,12 +4451,12 @@ mod tests {
         });
         assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
         // A zero age limit makes the record too old the moment it is read.
-        let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
+        let (state, why) = restore_checked(&store, &key, "alice", "ws_test", &site, 0).unwrap();
         assert!(state.is_none());
         assert_eq!(why, Some("too_old"));
         // What it held is gone, but not that it ended and why: a second look, and whoever asks for the site's status,
         // is told the same word instead of a site nobody ever signed in to.
-        let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
+        let (state, why) = restore_checked(&store, &key, "alice", "ws_test", &site, 0).unwrap();
         assert!(state.is_none());
         assert_eq!(why, Some("too_old"));
         assert_eq!(
@@ -4398,7 +4482,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .to_vec();
-        restore_checked(&store, &key, "alice", &site, 60_000).unwrap();
+        restore_checked(&store, &key, "alice", "ws_test", &site, 60_000).unwrap();
         let after = store
             .begin()
             .unwrap()

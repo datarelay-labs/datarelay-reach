@@ -947,7 +947,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    }
    if(view==="rows"){
      const previous=rowPage;
-     const index=table??(row_cursor===undefined?0:previous?.table);
+     let index=table??(row_cursor===undefined?0:previous?.table);
      // A refused continuation says why, in fixed words and counters, so that it can be told from a page that really changed.
      const refuse=(cause,now)=>{
        const event={kind:"cursor_stale",cause,mutations:now?mutationDelta(previous?.mark,now):null};
@@ -960,7 +960,15 @@ export function createSemanticObserver(page,fileTransfer=false,
      }
      const mark=await mutationProbe?.();
      if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return refuse("observation_changed",mark);
-     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames:readableFrames()});
+     let result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames:readableFrames()});
+     // Nobody asked for the first table: when it has no rows (the header a grid keeps apart from its body, a layout table), the
+     // first one that has some is the one that is meant. table_index says which it was.
+     if(table===undefined&&row_cursor===undefined&&result.status==="OK"&&result.total_rows===0){
+       for(let other=1;other<Math.min(result.tables,16);other++){
+         const next=await extractRows(page,{table:other,cursor:0,limit,frames:readableFrames()});
+         if(next.status==="OK"&&next.total_rows>0){result=next;index=other;break;}
+       }
+     }
      const afterMark=await mutationProbe?.();
      const denial=await finish();
      if(denial)return denial;
@@ -1109,8 +1117,11 @@ export function createSemanticObserver(page,fileTransfer=false,
        // confirm a guess at its value, so such a control is never offered.
        if(boxes.length&&!detail?.safeName)continue;
        const tree=await bounded(one.ariaSnapshotJSON({mode:"ai",depth:1,timeout:caps.timeout}));
-       const node=tree.find(node=>node.role===role);
+       let node=tree.find(node=>node.role===role);
        if(!node)continue;
+       // This view leaves the name out when it is the text of what the control contains, and that is beyond the depth asked for
+       // (a button of an icon and a label). The plain view always has it.
+       if(!node.name)node=(await bounded(one.ariaSnapshotJSON({mode:"default",depth:1,timeout:caps.timeout}))).find(plain=>plain.role===role)??node;
        const rawName=node.name??"";
        if(!await bounded(one.evaluate((node,expected)=>node===expected,handle,{timeout:caps.timeout})))continue;
        const field=formFields.has(role)||role==="listbox"&&identity.tag==="select"?

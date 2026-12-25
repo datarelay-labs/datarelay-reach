@@ -325,6 +325,8 @@ pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
         "BROWSER_UNAVAILABLE" if data["reason"] == "page_unresponsive" => {
             &special["pageUnresponsive"]
         }
+        "STILL_LOADING" if data["reason"] == "page_busy" => &special["pageBusy"],
+        "OUTCOME_UNVERIFIED" if data["reason"] == "page_busy" => &special["pageBusyAfterAction"],
         "DEADLINE_REACHED" | "OPERATION_TIMEOUT"
             if matches!(data["effect"].as_str(), Some("dispatched" | "unknown")) =>
         {
@@ -763,6 +765,16 @@ mod tests {
             error_contract("BROWSER_UNAVAILABLE", &json!({})).unwrap()["retry"],
             "after_observe"
         );
+        // A page that is still computing is waited for, and nobody is told to open it again.
+        for (status, class) in [
+            ("STILL_LOADING", "loading"),
+            ("OUTCOME_UNVERIFIED", "effect_unverified"),
+        ] {
+            let busy = error_contract(status, &json!({"reason":"page_busy"})).unwrap();
+            assert_eq!(busy["class"], class);
+            assert_eq!(busy["retry"], "after_wait");
+            assert!(busy["next"].as_str().unwrap().contains("Do not reload"));
+        }
         for status in [
             "NATIVE_EFFECT_QUIESCED",
             "NATIVE_CREATION_RECEIPT",

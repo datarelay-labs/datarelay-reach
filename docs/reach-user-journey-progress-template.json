@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "d7207586b7cde8d673fc2ebbcc3b32192e5408e1c7e341c3f6d377e54ef6c044",
+ "plan_sha256": "ff4b597e9fdec1cd7eba985446111f0645b122f41488948e265cfbe8fd425ae9",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -128,6 +128,8 @@
   {"cell": "J02-06-C_ANY_PUB-OR-WEBLAB", "assertion": "J02.06-c", "client": "ANY", "target": "PUB/WEBLAB", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
   {"cell": "J02-06-D_ANY_AIO-OR-APAC", "assertion": "J02.06-d", "client": "ANY", "target": "AIO/APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
   {"cell": "J02-06-E_ANY_PUB", "assertion": "J02.06-e", "client": "ANY", "target": "PUB", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
+  {"cell": "J02-06-F_ANY_APAC", "assertion": "J02.06-f", "client": "ANY", "target": "APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
+  {"cell": "J02-06-G_ANY_APAC", "assertion": "J02.06-g", "client": "ANY", "target": "APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
   {"cell": "J02-06-Z_ANY_DEV", "assertion": "J02.06-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
   {"cell": "J03-01-A_CHATGPT_DOCS", "assertion": "J03.01-a", "client": "CHATGPT", "target": "DOCS", "level": "L3", "mandatory": true, "needs": ["SERVED", "DOCS", "CHATGPT"], "status": "NOT_RUN"},
   {"cell": "J03-01-A_CLAUDE_DOCS", "assertion": "J03.01-a", "client": "CLAUDE", "target": "DOCS", "level": "L3", "mandatory": true, "needs": ["SERVED", "DOCS"], "status": "NOT_RUN"},

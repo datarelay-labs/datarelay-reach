@@ -22,6 +22,7 @@ const html=`<!doctype html><meta charset=utf-8><title>locate</title><body><h1>Lo
 <div role="region" aria-label="Twin"><button type="button" data-i="twin-2">Twin action</button></div>
 <button type="button" style="display:none">Hidden thing</button>
 <div aria-hidden="true"><button type="button">Aria hidden thing</button></div>
+<button type="button" data-i="export" style="cursor:pointer"><span class="ripple"></span><span class="label"><i role="img" aria-hidden="true" style="font-family:'Material Icons'"> save_alt </i> Export CSV </span></button>
 <iframe title="inner" srcdoc='${frameInner}'></iframe>
 ${Array.from({length:900},(_,index)=>`<button type="button">Item number ${index} with a reasonably long accessible name</button>`).join("")}
 <script>
@@ -101,6 +102,18 @@ test("several matches act on nothing and return candidates that are references w
   const acted=await ui.act_ref({revision:again.data.revision,ref:second.ref,kind:"click"});
   assert.equal(acted.status,"OK",JSON.stringify(acted).slice(0,300));
   assert.deepEqual(await hits(page),["d2"]);
+ });
+});
+
+// PoC APAC Threat Hunting, 2026-12-25: an observation listed the control under this very name, and the lookup said there was none.
+test("a control of an icon and a label is found by the name an observation gives it",{timeout:90000},async()=>{
+ await withPage(async({page,ui})=>{
+  const found=await locate(ui,{role:"button",name:"Export CSV"});
+  assert.equal(found.status,"OK",JSON.stringify(found).slice(0,300));
+  assert.equal(found.data.items[0].name,"Export CSV");
+  const batch=await ui.batch({steps:[{op:"act_target",args:{target:{role:"button",name:"Export CSV"},kind:"click"}}]});
+  assert.equal(batch.data.results[0].status,"OK",JSON.stringify(batch).slice(0,400));
+  assert.deepEqual(await hits(page),["export"]);
  });
 });
 

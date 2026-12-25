@@ -21,6 +21,9 @@ const deadline = contract("deadline", "after_wait", "Wait briefly before trying 
 const dispatchedDeadline = contract("deadline", "after_observe", observe);
 const upstream = contract("upstream", "after_wait", "Wait for the upstream service to recover before trying again.");
 const unavailable = contract("unavailable", "after_observe", "Check current availability before deciding whether to try again.");
+const busyText = "busy_ms says for how long it has been computing. It has not failed and goes on by itself. Wait with browser_ready (wait_ms up to 20000) as often as needed. Do not reload it, navigate to it again or reopen the site: its work would start from the beginning. Tell the person if it stays busy for many minutes.";
+const pageBusy = contract("loading", "after_wait", "The page's own code is still working and has not answered yet; " + busyText);
+const pageBusyAfterAction = contract("effect_unverified", "after_wait", "The input reached the page, and the page's own code is still working on it; " + busyText + " Do not repeat the action.");
 const pageUnresponsive = contract("unavailable", "after_wait", "The page is not answering. Wait briefly and observe again; if it still does not answer, ask the person to close the site and open it again.");
 // What is not there for this call, and the call that brings it back.
 const notOpen = contract("unavailable", "after_fix", "No site or page of that name is open in this work session. Call site_list for the registered sites and their state, open one with site_login (a desktop with desktop_login), then observe the page it returns.");
@@ -164,6 +167,8 @@ export function errorContract(status, data) {
   if (status === "FORBIDDEN" &&
       (data?.credential_isolation === "unavailable" || data?.reason === "credential_isolation_unavailable")) return isolation;
   if (status === "BROWSER_UNAVAILABLE" && data?.reason === "page_unresponsive") return pageUnresponsive;
+  if (status === "STILL_LOADING" && data?.reason === "page_busy") return pageBusy;
+  if (status === "OUTCOME_UNVERIFIED" && data?.reason === "page_busy") return pageBusyAfterAction;
   if ((status === "DEADLINE_REACHED" || status === "OPERATION_TIMEOUT") &&
       ["dispatched", "unknown"].includes(data?.effect)) return dispatchedDeadline;
   if (Object.hasOwn(STATUS_CONTRACTS, status)) return STATUS_CONTRACTS[status];
