@@ -356,9 +356,9 @@
           ]
         },
         {
-          "title": "alice made alice a Member",
+          "title": "Refused: alice made alice a Member",
           "lines": [
-            "2026-12-25 05:38 UTC · Refused: the last Team Admin has to stay"
+            "2026-12-25 05:38 UTC · The last Team Admin has to stay"
           ]
         }
       ]

@@ -79,16 +79,26 @@ fn told(e: &crate::member::team::Audit) -> (String, String) {
             None => format!("{who}: {other}"),
         },
     };
-    let came = match e.outcome.as_str() {
-        "applied" | "authorized" => String::new(),
-        "refused:LastAdmin" => " \u{b7} Refused: the last Team Admin has to stay".into(),
-        "refused:Forbidden" => " \u{b7} Refused: not allowed".into(),
-        "refused:Expired" => " \u{b7} Refused: the enrollment code had expired".into(),
-        "refused:Limited" => " \u{b7} Refused: too many codes were tried".into(),
-        "outcome_unknown" => " \u{b7} It is not known whether it was done".into(),
-        _ => " \u{b7} Refused: it did not fit the state of the team".into(),
+    let why = match e.outcome.as_str() {
+        "applied" | "authorized" => return (done, when(e.time)),
+        "outcome_unknown" => {
+            let line = format!(
+                "{} \u{b7} It is not known whether it was done",
+                when(e.time)
+            );
+            return (done, line);
+        }
+        "refused:LastAdmin" => "The last Team Admin has to stay",
+        "refused:Forbidden" => "Not allowed",
+        "refused:Expired" => "The enrollment code had expired",
+        "refused:Limited" => "Too many codes were tried",
+        _ => "It did not fit how the team was",
     };
-    (done, format!("{}{came}", when(e.time)))
+    // What was refused did not happen, so the line does not begin as if it had.
+    (
+        format!("Refused: {done}"),
+        format!("{} \u{b7} {why}", when(e.time)),
+    )
 }
 
 pub(super) async fn redeem(State(c): State<Console>, request: Request) -> Response {

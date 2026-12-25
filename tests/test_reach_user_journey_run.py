@@ -276,7 +276,7 @@ class Run(unittest.TestCase):
             self.assertEqual([e.message for e in Draft202012Validator(schema).iter_errors(got)], [])
         self.led.db.execute("update cells set status='PASS'")
         states = run.gate_states(self.led)
-        self.assertEqual((states["SOC-T05"], states["S03"], states["T13"]), ("GAP", "CONTRACT", "LATER"))
+        self.assertEqual((states["SOC-T05"], states["S03"], states["T09"], states["T13"]), ("GAP", "PASS", "PASS", "LATER"))
 
     def test_formal_runs_belong_to_the_profile_and_the_candidate(self):
         head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()

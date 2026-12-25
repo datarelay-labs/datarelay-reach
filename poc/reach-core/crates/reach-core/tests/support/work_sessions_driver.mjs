@@ -619,6 +619,67 @@ async function movingPages(chats, count) {
   metric(`moving_click_p50_ms_${count}`, percentile(clicks, 0.5));
   metric(`moving_click_p95_ms_${count}`, percentile(clicks, 0.95));
   metric(`moving_pss_mb_${count}`, pssKb(browsers().flatMap(entry => entry.tree)) / 1024);
+  if (env.REACH_LONG_MINUTES) await longDay(chats, pages, count, Number(env.REACH_LONG_MINUTES));
+}
+
+/** Everybody goes on working at a person's pace for `minutes`, on the pages that are open (`REACH_LONG_MINUTES`; nothing runs this
+ *  by itself). Nobody signs in again, no answer is lost, and neither the times nor what the Core holds go up from window to window. */
+async function longDay(chats, pages, count, minutes) {
+  const every = 60_000, windowMs = 10 * 60_000, begun = Date.now(), end = begun + minutes * 60_000;
+  const windows = [], wrong = [];
+  let window, renewals = 0, asked = 0, calls = 0;
+  const work = async (chat, index) => {
+    await new Promise(resolve => setTimeout(resolve, index * every / count));
+    for (let turn = 0; Date.now() < end; turn += 1) {
+      const next = Date.now() + every, name = `Open ${turn % 40}`;
+      const use = async (kind, call, right) => {
+        let from = Date.now(), answer = await call();
+        if (answer.http === 401) {
+          // The access token ended: the client refreshes, as clients do, and goes on under the same grant.
+          const renewed = await refreshed(chat);
+          if (!renewed.ok) { wrong.push(`${kind}: refresh refused`); return; }
+          Object.assign(chat, renewed.connection);
+          const init = await rpc(chat, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "driver-long", version: "1" } });
+          chat.session = init.headers["mcp-session-id"] ?? null;
+          await rpc(chat, "notifications/initialized", undefined, true);
+          renewals += 1; from = Date.now(); answer = await call();
+        }
+        calls += 1;
+        window[kind].push(Date.now() - from);
+        if (/login_url|AUTH_REQUIRED/u.test(textOf(answer))) asked += 1;
+        if (!right(answer)) wrong.push(`${Math.round((Date.now() - begun) / 60000)} min ${kind}: ${textOf(answer).slice(0, 160)}`);
+      };
+      await use("read", () => observe(chat, undefined, pages[index], "interactive"), answer => textOf(answer).includes(name));
+      await use("click", () => tool(chat, "browser_batch", { site_id: chat.site ?? SITE, page_id: pages[index], steps: [{ op: "act_target", args: { target: { role: "button", name }, kind: "click" } }] }), succeeded);
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, next - Date.now())));
+    }
+  };
+  const turnWindow = () => {
+    if (window) {
+      const core = coreFacts(), live = browsers();
+      Object.assign(window, { core_pss: Math.round(core.pss), core_anon: Math.round(core.anon), threads: core.threads, fds: core.fds, browsers: live.length, browsers_pss: Math.round(pssKb(live.flatMap(entry => entry.tree)) / 1024) });
+      windows.push(window);
+      log(`WINDOW ${windows.length} ${JSON.stringify({ ...window, read: [window.read.length, percentile(window.read, 0.5), percentile(window.read, 0.95)], click: [window.click.length, percentile(window.click, 0.5), percentile(window.click, 0.95)] })}`);
+    }
+    window = { read: [], click: [] };
+  };
+  turnWindow();
+  const clock = setInterval(turnWindow, windowMs);
+  await Promise.all(chats.map(work));
+  clearInterval(clock);
+  if (window.read.length) turnWindow();
+  metric(`long_minutes_${count}`, (Date.now() - begun) / 60000);
+  metric(`long_calls_${count}`, calls);
+  metric(`long_token_refreshes_${count}`, renewals);
+  check(`${count} members worked for ${minutes} minutes and every answer was right`, wrong.length === 0, `${wrong.length} of ${calls}: ${wrong.slice(0, 3).join(" | ")}`);
+  check("nobody was asked to sign in again", asked === 0, `${asked}`);
+  check("every browser that was opened is still the one in use", browsers().length === count, `${browsers().length}`);
+  const first = windows[0], last = windows.at(-1);
+  check("the Core holds no more at the end than at the start", last.core_anon <= first.core_anon * 1.25 + 8 && last.fds <= first.fds + 2 * count && last.threads <= first.threads + 8, words([first, last].map(({ core_anon, fds, threads }) => ({ core_anon, fds, threads }))));
+  check("the browsers hold no more at the end than at the start", last.browsers_pss <= first.browsers_pss * 1.3 + 50, `${first.browsers_pss} ${last.browsers_pss}`);
+  check("the answers take no longer at the end than at the start", percentile(last.read, 0.5) <= percentile(first.read, 0.5) * 1.5 + 100 && percentile(last.click, 0.5) <= percentile(first.click, 0.5) * 1.5 + 200, "");
+  const own = await Promise.all(chats.map(async chat => sees(chat, undefined, pageOf(await navigate(chat, undefined, "/who")))));
+  check("and each member still holds their own tenant", own.every((text, index) => holds(text, `t${index}`)), own.find((text, index) => !holds(text, `t${index}`))?.slice(0, 200) ?? "");
 }
 
 /** The same load from N members, each with one work session and one browser on its own registration of the site, so that N browsers

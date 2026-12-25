@@ -129,7 +129,8 @@ def surface():
     commands |= {"team " + name for name in re.findall(r'\["team", "([a-z]+)", "--config"', main)}
     commands |= {p.name for p in (ROOT / "poc/reach-core/deploy").glob("*.sh") if not p.name.startswith("test-") and p.name != "deploy-lib.sh"}
     config = cut(text(CORE + "config.rs"), "pub struct Config {", "\n}\n", "configuration")
-    keys = re.findall(r"^    pub\(crate\) ([a-z0-9_]+):", re.sub(r"    #\[cfg\(test\)\]\n(?:    #\[[^\n]*\n)*    pub\(crate\) [a-z0-9_]+:[^\n]*\n", "", config), re.M)
+    # What is only for tests, or not read from the file, is not a key.
+    keys = re.findall(r"^    pub\(crate\) ([a-z0-9_]+):", re.sub(r"    #\[(?:cfg\(test\)|serde\(skip\))\]\n(?:    #\[[^\n]*\n)*    pub\(crate\) [a-z0-9_]+:[^\n]*\n", "", config), re.M)
     facets = {}
     for field in spec.FACETS:
         tool, path = field.split(".", 1)

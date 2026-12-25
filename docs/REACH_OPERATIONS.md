@@ -212,6 +212,23 @@ was written; a new object is named by a digest of its name.
 `ALLOW_SESSION_LOSS=1` accepts the loss that was named. A Core from before 2026-12-24 cannot make room (`/health` has no
 `draining`): it is replaced only while no client is connected, as before.
 
+#### Security updates of the host restart it too
+
+Ubuntu's `unattended-upgrades` restarts every service that uses a library it replaced, the Core included, at a time nobody
+chose. It did so on the dev host on 2026-12-25 06:14 UTC (`libc6`), in the middle of a Work. The stop was orderly, the Core
+listened again within a second, the portal sign-ins and the saved DP sign-in were kept, and the Work's client went on 39
+seconds later without a sign-in. What such a restart does cost is what any restart costs: open pages are opened again, Windows
+sessions end, and a write that was under way is answered `OUTCOME_UNKNOWN` until it is looked up by its `request_id`.
+
+A host that must not do this to people at work leaves the Core out and restarts it at a quiet time:
+
+```sh
+echo '$nrconf{override_rc}{qr(^reach-core)} = 0;' > /etc/needrestart/conf.d/reach-core.conf
+```
+
+`needrestart -b` then still lists it (`NEEDRESTART-SVC`), so the update is not forgotten: an upgrade or the ordinary restart
+steps above bring the new library in. Until then the Core runs with the old one.
+
 ## 9. Incident response and rollback
 
 | Situation | Action |

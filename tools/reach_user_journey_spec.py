@@ -15,15 +15,15 @@ Assertion line:  letter KIND ENGINE CLIENTS TARGETS ROLES | gate ids | what has 
 
 # key: (what is missing, who gives it, state on 2026-12-25, smallest action)
 PREREQS = {
-"SERVED": ("the exact candidate is what the dev service runs", "owner", "dev serves 81cf78e; 55e6c24 is not deployed", "approve one deploy of the final candidate while /health shows no session"),
+"SERVED": ("the exact candidate is what the dev service runs", "owner", "dev serves 55e6c24 since 2026-12-25; the final candidate is not deployed", "approve one deploy of the final candidate while /health shows no session"),
 # CHATGPT belongs to every cell of the ChatGPT client and to no step as a whole.
 "CHATGPT": ("somebody works in a real ChatGPT chat", "owner or ChatGPT", "not started", "start the ChatGPT lane with the actor cards"),
 "DOCS": ("sign-in to the official Docs where it asks for one", "owner", "public pages need none", "sign in once in the viewer if asked"),
 "AIO": ("sign-in to the AIO lab", "owner", "no saved sign-in known to be valid", "one sign-in in the viewer"),
 "APAC": ("sign-in to PoC APAC (Rick Test, salesdemo read only)", "owner", "last saved sign-in expired or unknown", "one sign-in in the viewer"),
 "WIN": ("sign-in to the designated Windows test PC", "owner", "NOT_RUN on the candidate", "one Windows sign-in per desktop session"),
-"WRITE_AIO": ("writes on AIO MCP-Test-A: tenant in native_write_tenants, the named native_change_actions, provisioned native history", "owner", "closed: the dev configuration names no tenant and no action", "approve the exact actions and the configuration change"),
-"WRITE_APAC": ("the same for PoC APAC Rick Test", "owner", "closed", "approve the exact actions, objects and the configuration change; never Case #1087"),
+"WRITE_AIO": ("writes on AIO MCP-Test-A: provisioned native history, and an opening for the member, connection, Work, tenant, operation, object and time (reach-core native-writes open)", "owner", "closed: the dev configuration names no tenant and no action, and nothing is opened", "approve the exact operations, objects and time; no restart is needed"),
+"WRITE_APAC": ("the same for PoC APAC Rick Test", "owner", "closed", "approve the exact operations, objects and time; never Case #1087 or #1089"),
 "UI_WRITE": ("a run-owned lab object that may be changed in the product's own UI", "owner", "not named", "name the object per step"),
 "WEBLAB": ("a non-DP web application with a disposable form, upload and login", "owner", "not named", "name one; otherwise the fixture gives L2 only"),
 "TWO_ACCOUNTS": ("two accounts on one URL", "owner", "not known", "name a second lab account"),
@@ -72,6 +72,7 @@ c NEG MC 1 DEV M | S03 U06 | search_operations, describe_operation and the four 
 d NEG MC B DEV M | T01 C43 S07 | Missing, extra and wrongly typed arguments name the field; the error class, retry and next match what then helps
 e NEG NA 1 AIO/APAC M | S03 U06 | An unknown operation_id, and each of the 66 frozen descriptors that is not one of the 16 served operations, answers unknown_operation without a request to the product
 f POS PO P DEV M | S03 S13 | Every menu entry, button and form of the Portal is written down as seen, before it is compared with the source inventory
+g POS NA B AIO/APAC M | S03 FR-04 | From what tools/list says alone, the client finds the operation that fits a task told in ordinary words, says what it needs and does, and runs it; nobody names the operation or its fields
 """,skip="REC")
 
 # ------------------------------------------------------------------ J01 portal and sign-ins
@@ -247,6 +248,9 @@ b NEG NA 1 AIO M | U05 S05 S07 CALL-05 | Tenant or action not opened answers WRI
 c REC NA 1 AIO M | API-FR-04 S07 | The Work ends between sending and answer: OUTCOME_UNKNOWN with request_id, settled from another Work by reading only
 d NEG NA T FIX M | API-T03 | Five kinds of fault, 200 runs each: no request sent twice
 e NEG NA T FIX M | CALL-06 | No branch sends an unmarked change, and deferred operations do not run in a deployed worker
+f NEG NA 1 AIO MW | U05 S05 W12 | A write is opened for one Work and one object: that Work writes it, while another Work of the same person, another connection and another object are refused with write_not_open and send nothing
+g REC OP 1 DEV MO | S05 S07 | The opening is over when it is used, withdrawn or expired, stays as it was over a Core restart, and no restart is needed to open or withdraw it; a request already sent is still settled by reading
+h EVD OP O DEV O | U08 S07 | native-writes history names member, connection, Work, tenant, operation, object, request_id, result and how it was checked, or why it was refused, and holds no credential and no text of the comment
 """,skip="POS")
 
 # ------------------------------------------------------------------ J05 SOC analysis
@@ -382,7 +386,7 @@ c NEG PO P DEV AMX | PH-T02 PH-T01 U15 S06 | A Member and the other team's admin
 d NEG PO P DEV A | PH-FR-05 | The last Team Admin cannot be demoted or removed, not even by two requests at once
 e NEG PO P DEV A | PH-FR-05 PH-FR-06 U08 | A used, expired and wrong code are refused; the history names who, whom, what and result and holds no code
 f NEG PO P DEV A | PH-T02 PH-FR-06 | The admin finds no password, sign-in, evidence or tool access of a member
-g REC PO P DEV AZ | PH-FR-05 U15 | Somebody removed is refused in Portal, client, viewer and evidence at once; invited again under the same name they do not get the old things back
+g REC PO P DEV AZ | PH-FR-05 U15 | Somebody removed is refused in Portal, client, viewer and evidence at once; the ID is not given out again, and under a new one they do not get the old things back
 """)
 step("J08.02","LIVE","team","J08.01","SERVED TEAM MEMBER2 AIO","dev-core:S","work","calls=20 human=8","""
 a POS PO P DEV A | PH-T03 PH-FR-03 S05 | Browser, RDP and Native API are switched off and on one at a time for one team
@@ -546,7 +550,7 @@ CLAUSES = {
 "U19": [("original file download/materialization", "J02.05-a J03.01-b"), ("client evidence", "J02.05-a J10.02-b"), ("authorized upload with native readback when supported", "J02.05-b"), ("Both actual clients", "J02.05-a J02.05-b")],
 "S01": [("Central Linux start/config", "J00.01-a J09.09-a"), ("real ChatGPT/Claude connection", "J00.02-b"), ("health/version/discovery", "J00.01-b J00.02-b")],
 "S02": [("Native login/MFA/SSO where required", "J01.05-a"), ("status", "J01.08-a"), ("expiry/relogin/logout", "J01.04-e J08.05-a J02.06-a"), ("human-only credentials", "J01.05-b")],
-"S03": [("Actual tool/schema discovery", "J00.03-a J00.03-b"), ("search/describe/execute supported operations", "J00.03-c J00.03-e J09.05-a"), ("pagination/limits", "J05.01-d J02.04-a"), ("invalid inputs", "J00.03-d")],
+"S03": [("Actual tool/schema discovery", "J00.03-a J00.03-b"), ("search/describe/execute supported operations", "J00.03-g J00.03-c J00.03-e J09.05-a"), ("pagination/limits", "J05.01-d J02.04-a"), ("invalid inputs", "J00.03-d")],
 "S04": [("Existing supported system/sensor/connector/data/detection/events/cases/parser/IDS operations", "J06.01-a J06.05-a J04.01-a J05.01-a J06.02-a"), ("native role/scope/results", "J01.06-d J05.01-e J05.04-a")],
 "S05": [("Ordinary changes without invented approval", "J02.02-a"), ("existing applicable high-risk confirmation/cancel/expiry", "J01.08-b J01.07-a"), ("denied actions", "J04.05-b J06.01-e J05.04-d")],
 "S06": [("Central admission", "J01.03-d"), ("ten-user independent same/mixed-site contexts", "J09.08-a J08.03-f"), ("registry/profile/active lifecycle", "J01.01-b J10.02-a"), ("capacity", "J09.01-e"), ("cleanup", "J09.01-f")],
@@ -616,7 +620,7 @@ PORTAL_ACTIONS = {
 OPERATOR_COMMANDS = {
 "check-config": "J00.01-a J00.01-c", "backup-state": "J09.04-e", "restore-state": "J09.06-d", "migrate-state": "J09.09-a", "provision-native-history": "J04.05-b", "check-native-history": "J04.05-b",
 "native-builds list": "J09.05-a", "native-builds candidate": "J09.05-c", "native-builds approve": "J09.05-c", "native-builds withdraw": "J09.05-b", "team list": "J08.01-b", "team bootstrap": "J08.01-a",
-"deploy.sh": "J09.04-b", "deploy-core.sh": "J09.04-b J09.04-c", "rollback-core.sh": "J09.04-b", "provision-native-history.sh": "J04.05-b",
+"native-writes": "J04.05-g J04.05-h", "deploy.sh": "J09.04-b", "deploy-core.sh": "J09.04-b J09.04-c", "rollback-core.sh": "J09.04-b", "provision-native-history.sh": "J04.05-b",
 }
 CONFIG_KEYS = {
 "J00.01-a": "listen origin state_dir state_startup state_key_file members_file node worker_script worker_manifest_sha256 openssl owner redirects headed",
@@ -699,8 +703,6 @@ GOALS = {
 # Gates that the cells below them cannot settle, whatever the cells say. The ledger never reports them as PASS.
 OPEN_GATES = {
 "SOC-T05": "GAP: no write contract for the native Summary, Verdict and Key Findings is known; a comment or a tag does not count",
-"S03": "CONTRACT: the gate asks for search and describe of operations; no served profile has these tools. Owner: change the gate text or serve them",
-"T09": "CONTRACT: the row asks for the 66 operations through the public MCP surface; only the 16 operations of execute_operation are served",
 "API-T07": "LATER: automatic read learning is a later milestone", "PH-T07": "LATER: future credential providers", "T13": "LATER: compatibility follow-up",
 }
 

@@ -1644,8 +1644,8 @@ mod tests {
             for line in [
                 "admin invited alice",
                 "alice joined with the enrollment code",
-                "admin made admin a Member",
-                "Refused: the last Team Admin has to stay",
+                "Refused: admin made admin a Member",
+                "The last Team Admin has to stay",
                 " UTC",
             ] {
                 assert!(page.contains(line), "{line}: {page}");

@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "dc673eab5e875d60f2029384f9405a84ca272bea1c62950262f8ae2b4f2ddcb7",
+ "plan_sha256": "1a0aaba4ddc9d859dbe7ee6fae17f52de4d53228c613af3c5303dd53dfcba934",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -25,6 +25,8 @@
   {"cell": "J00-03-D_CLAUDE_DEV", "assertion": "J00.03-d", "client": "CLAUDE", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
   {"cell": "J00-03-E_ANY_AIO-OR-APAC", "assertion": "J00.03-e", "client": "ANY", "target": "AIO/APAC", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
   {"cell": "J00-03-F_PERSON_DEV", "assertion": "J00.03-f", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
+  {"cell": "J00-03-G_CHATGPT_AIO-OR-APAC", "assertion": "J00.03-g", "client": "CHATGPT", "target": "AIO/APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "CHATGPT"], "status": "NOT_RUN"},
+  {"cell": "J00-03-G_CLAUDE_AIO-OR-APAC", "assertion": "J00.03-g", "client": "CLAUDE", "target": "AIO/APAC", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
   {"cell": "J01-01-A_PERSON_DEV", "assertion": "J01.01-a", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "PHONE"], "status": "NOT_RUN"},
   {"cell": "J01-01-B_PERSON_DEV", "assertion": "J01.01-b", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "PHONE"], "status": "NOT_RUN"},
   {"cell": "J01-01-C_PERSON_DEV", "assertion": "J01.01-c", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "PHONE"], "status": "NOT_RUN"},
@@ -206,6 +208,9 @@
   {"cell": "J04-05-C_ANY_AIO", "assertion": "J04.05-c", "client": "ANY", "target": "AIO", "level": "L3", "mandatory": true, "needs": ["SERVED", "WRITE_AIO"], "status": "NOT_RUN"},
   {"cell": "J04-05-D_TECH_FIX", "assertion": "J04.05-d", "client": "TECH", "target": "FIX", "level": "L2", "mandatory": true, "needs": ["SERVED", "WRITE_AIO"], "status": "NOT_RUN"},
   {"cell": "J04-05-E_TECH_FIX", "assertion": "J04.05-e", "client": "TECH", "target": "FIX", "level": "L2", "mandatory": true, "needs": ["SERVED", "WRITE_AIO"], "status": "NOT_RUN"},
+  {"cell": "J04-05-F_ANY_AIO", "assertion": "J04.05-f", "client": "ANY", "target": "AIO", "level": "L3", "mandatory": true, "needs": ["SERVED", "WRITE_AIO"], "status": "NOT_RUN"},
+  {"cell": "J04-05-G_ANY_DEV", "assertion": "J04.05-g", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WRITE_AIO"], "status": "NOT_RUN"},
+  {"cell": "J04-05-H_OPERATOR_DEV", "assertion": "J04.05-h", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WRITE_AIO"], "status": "NOT_RUN"},
   {"cell": "J04-05-Z_ANY_DEV", "assertion": "J04.05-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WRITE_AIO"], "status": "NOT_RUN"},
   {"cell": "J05-01-A_CHATGPT_APAC", "assertion": "J05.01-a", "client": "CHATGPT", "target": "APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC", "CHATGPT"], "status": "NOT_RUN"},
   {"cell": "J05-01-A_CLAUDE_APAC", "assertion": "J05.01-a", "client": "CLAUDE", "target": "APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},
