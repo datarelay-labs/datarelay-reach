@@ -197,7 +197,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {expect,...args}=input;
     return validate(args);
   };
-  const validNavigate=withExpectation(navigationTarget);
+  // An address always means the page. The listed schema has always called `surface` optional, so a call without it is complete.
+  const addressed=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&!Object.hasOwn(input,"surface")&&
+    (Object.hasOwn(input,"path")||Object.hasOwn(input,"url"))?{surface:"page",...input}:input;
+  const validNavigate=withExpectation(input=>navigationTarget(addressed(input)));
+  // Which part of a refused address was wrong, where that can be told.
+  const refusedNavigation=input=>{
+    if(!publicContext&&typeof input?.url==="string"&&!Object.hasOwn(input,"path")&&URL.canParse(input.url)&&!siteMatcher.contains(new URL(input.url)))
+      return Promise.resolve({status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
+    return invalid();
+  };
   const validPoint=withExpectation(validPointAction);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (!Object.hasOwn(input,"control")&&opaque(input.revision)&&opaque(input.ref)));
@@ -1696,10 +1705,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   function navigate(parameters,reservation=null){
     const path=validNavigate(parameters);
-    if(!path)return invalid();
-    const {expect,...target}=parameters;
+    if(!path)return refusedNavigation(parameters);
+    const {expect,...target}=addressed(parameters);
     return run(()=>navigationResult(()=>leased(()=>followTarget(target,path,reservation,false,expect),
-      {surface:parameters.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||reservation===null);
+      {surface:target.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||reservation===null);
   }
   async function followTarget(parameters,path,reservation,exactAddress=false,expect){
     const fileMark=transfer?.mark();

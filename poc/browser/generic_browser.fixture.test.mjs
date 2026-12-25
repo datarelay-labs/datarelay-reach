@@ -128,6 +128,13 @@ test("D6 Chromium captures record the page url and title they show",{timeout:600
   await withUniversalBinding(registered,async({ui},viewer)=>{
    assert.equal(await viewer.returnControl(),true);
    assert.equal((await ui.navigate({surface:"page",path:"/source-facts?id=7"})).status,"OK");
+   // `surface` is optional, alone and in a batch; an address of another site is refused by name.
+   assert.equal((await ui.navigate({path:"/source-facts?id=7"})).status,"OK");
+   assert.equal((await ui.navigate({url:registered.origin+"/source-facts?id=7"})).status,"OK");
+   assert.equal((await ui.batch({steps:[{op:"navigate",args:{path:"/source-facts?id=7"}}]})).status,"OK");
+   assert.deepEqual(await ui.navigate({url:"https://elsewhere.example/"}),{status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
+   for(const input of [{},{path:"/a",url:registered.origin},{surface:"frame",path:"/a"},{path:"//elsewhere.example"}])
+    assert.equal((await ui.navigate(input)).status,"INVALID_INPUT");
    const shot=await ui.capture({kind:"viewport"});
    assert.equal(shot.status,"OK",JSON.stringify(shot));
    assert.deepEqual([shot.data.source_url,shot.data.source_title],[registered.origin+"/source-facts?id=7","Source facts"]);
