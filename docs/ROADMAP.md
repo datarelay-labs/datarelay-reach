@@ -1,16 +1,16 @@
 # DataRelay Reach — Development roadmap — Rev20
 
-## Where it stands — 2026-12-24 (read this first)
+## Where it stands — 2026-12-25 (read this first)
 
-One candidate carries the work: `claude/reach-integration-20261224`, Draft PR #130 (#128 and #129 and the repairs of the full audit). On dev runs `81cf78e`; nothing is merged or released. The sections below keep the decisions and their history; where they differ from this one, this one is current.
+One candidate carries the work: `claude/reach-integration-20261224`, Draft PR #130 (#128 and #129, the repairs of the full audit, and what the real use of 2026-12-25 showed). On dev runs `55e6c24`; nothing is merged or released. Test results belong to one commit and are in PR #130, not here. The sections below keep the decisions and their history; where they differ from this one, this one is current. How the product is accepted is in [REACH_E2E_FINAL_EXECUTION_POLICY.md](REACH_E2E_FINAL_EXECUTION_POLICY.md) and [REACH_USER_JOURNEY_RUNBOOK.md](REACH_USER_JOURNEY_RUNBOOK.md): 455 required cells, none of them run yet.
 
 | Group | State | What is left |
 |---|---|---|
 | G1 ATH and Threat Hunting | Public creation, change, enable, run and review work on both test tenants | Event search for the public tools (F-07) is the owner's decision |
-| G2 Independent AI SOC | Case evidence, analysis, Case tags, Alert status and tags, Case comment implemented | Comment on a 39-Alert Case on the real product with the final candidate |
+| G2 Independent AI SOC | Case evidence, analysis, Case tags, Alert status and tags. A Case comment was written once, read back and seen on the product's page (PoC APAC, 2026-12-25). A write is opened for one Work, object and time, without a restart, and every write leaves a record | A write through such an opening on the real product; AIO |
 | G3 Configuration automation | Deferred. Its code does not run in a deployed worker | Nothing until the owner takes it up |
-| G4 One product | Work isolation, sign-ins apart from connections and Works, builds approved as data, restarts with people connected | Real acceptance of the final candidate: sign-in, connections, team page, Windows desktop |
-| G5 Operating qualification | State, continuity, limits and deploy repairs of the audit; ten members side by side | Long real use, installation on a new host, how many copies of the state to keep |
+| G4 One product | Work isolation, sign-ins apart from connections and Works, restarts with people connected, a team page of its own | Real acceptance of the final candidate: ChatGPT and Claude, team, several Windows sessions |
+| G5 Operating qualification | First installation, upgrade and way back rehearsed on real systemd units; one, five and ten members and hours of work with the test site | The 24 hours of mixed work with real people; how many copies of the state to keep |
 
 ## Integrated delivery order — owner decision, 2026-12-18
 
