@@ -502,7 +502,7 @@ test("generic actions report route, document and no-op facts and verify selectio
  const element={
   ownerFrame:async()=>frame,dispose:async()=>{},isEnabled:async()=>true,
   click:async()=>dispatch(),selectOption:async()=>["second"],
-  evaluate:async(fn,value)=>value==="tab"?selected:fn({isConnected:true,selectedOptions:[{label:"First"}]},value)
+  evaluate:async(fn,value)=>value==="tab"?selected:fn({localName:"select",isConnected:true,selectedOptions:[{label:"First"}]},value)
  };
  Object.assign(page,{url:()=>current,mainFrame:()=>frame,
   evaluate:async code=>{

@@ -1401,3 +1401,25 @@ So the time is the page's and the machine's, not Reach's reading, checking, idle
 - Rows: a value drawn as a button (the addresses of this table) came back empty; without a table named, the empty grid before the results was read.
 - A control of an icon and a label (`Export CSV`) was listed by its name and not found by it.
 - A work session closed for being idle came back with the tenant another work session had chosen last: the site's one saved sign-in carries the application's choices too. Each work session now gets its own choices back, on the newest sign-in (`workers/view.rs`).
+
+Run on dev with `240a499` the same evening, in the product itself, with no reload and no new browser:
+
+| | |
+|---|---|
+| Entering over every index, three jobs at once | 206 s of the page's own work, told as `page_busy` throughout, then `READY` |
+| From 12 to 24 hours, charts shown | 25 s, the same way; 612,112 records |
+| One index, one sensor, an absolute range of ten minutes | 211 records; a narrower search 3, the test traffic |
+| Row detail as JSON, export of every column | Byte for byte what had been kept from the build before (49,371 bytes) |
+| Intrusion records of the test traffic | The search works and finds none in any index: not collected, not a failed read |
+| Two jobs in two tenants | Each stayed in its own while the other computed; the one closed for being idle after 15 minutes came back in its own tenant without a sign-in |
+| The Case list, on the page and through the Native API | The same 20 Cases in the same order |
+
+The time over every index is recorded here and is not a pass mark: it is the product's page on this processor.
+
+Met on the way, and changed after that build (`act_as_a_person.fixture.test.mjs`):
+
+- A click on a control that a panel covers waited out its time and was then called an unknown outcome. Nothing had been sent; it now says so, and that something lies over the control.
+- A text field could not be clicked by reference, which is how a date picker is opened.
+- A slider in a date picker closed the picker: the focus was given by script, and that picker only stays open for the mouse. The mouse now goes first, to the place of the value, and the exact value follows.
+- `choose` on a list the page draws itself ended as an unknown outcome. It now sends nothing and says to click the list and then the option.
+- A control the page did not answer for in time was counted as not there. The lookup is now undecided and says so.

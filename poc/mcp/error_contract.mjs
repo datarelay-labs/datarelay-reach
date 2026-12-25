@@ -24,6 +24,9 @@ const unavailable = contract("unavailable", "after_observe", "Check current avai
 const busyText = "busy_ms says for how long it has been computing. It has not failed and goes on by itself. Wait with browser_ready (wait_ms up to 20000) as often as needed. Do not reload it, navigate to it again or reopen the site: its work would start from the beginning. Tell the person if it stays busy for many minutes.";
 const pageBusy = contract("loading", "after_wait", "The page's own code is still working and has not answered yet; " + busyText);
 const pageBusyAfterAction = contract("effect_unverified", "after_wait", "The input reached the page, and the page's own code is still working on it; " + busyText + " Do not repeat the action.");
+const coveredControl = contract("conflict", "after_observe", "Nothing was sent: something lies over the control, such as an open panel, menu or dialog, or it is outside the view. Observe or preview the page, close what covers it, then act on it again.");
+const notASelect = contract("conflict", "after_observe", "Nothing was sent: this list is drawn by the page and has no options to choose by label. Click it (or fill it to narrow the list), observe the page, then click the option.");
+const notForRole = contract("invalid_argument", "after_fix", "A control of this role does not take this action. Nothing was sent. Choose an action that fits its role.");
 const pageUnresponsive = contract("unavailable", "after_wait", "The page is not answering. Wait briefly and observe again; if it still does not answer, ask the person to close the site and open it again.");
 // What is not there for this call, and the call that brings it back.
 const notOpen = contract("unavailable", "after_fix", "No site or page of that name is open in this work session. Call site_list for the registered sites and their state, open one with site_login (a desktop with desktop_login), then observe the page it returns.");
@@ -169,6 +172,9 @@ export function errorContract(status, data) {
   if (status === "BROWSER_UNAVAILABLE" && data?.reason === "page_unresponsive") return pageUnresponsive;
   if (status === "STILL_LOADING" && data?.reason === "page_busy") return pageBusy;
   if (status === "OUTCOME_UNVERIFIED" && data?.reason === "page_busy") return pageBusyAfterAction;
+  if (status === "ELEMENT_NOT_ACTIONABLE" && data?.reason === "covered_or_off_screen") return coveredControl;
+  if (status === "ELEMENT_NOT_ACTIONABLE" && data?.reason === "not_a_select") return notASelect;
+  if (status === "INVALID_INPUT" && data?.reason === "action_not_for_role") return notForRole;
   if ((status === "DEADLINE_REACHED" || status === "OPERATION_TIMEOUT") &&
       ["dispatched", "unknown"].includes(data?.effect)) return dispatchedDeadline;
   if (Object.hasOwn(STATUS_CONTRACTS, status)) return STATUS_CONTRACTS[status];

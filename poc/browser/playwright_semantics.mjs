@@ -1100,18 +1100,23 @@ export function createSemanticObserver(page,fileTransfer=false,
      const one=countCandidates===1?locator:locator.nth(index);
      const handle=await one.elementHandle({timeout:caps.timeout}).catch(()=>null);
      let retained=false;
+     // A candidate the page did not answer for in time is not one that does not match: the lookup stays undecided.
+     const unread=()=>{partial=true;return undefined;};
      try{
-       if(!handle)continue;
+       if(!handle){
+         if(await search(one)!==0)partial=true;
+         continue;
+       }
        // Null for a credential field, anything inside one, and anything hidden: those are never offered.
        const identity=await bounded(handle.evaluate(fastElementIdentity,{selector:credentialFields,generic:false,link:role==="link"}))
-         .catch(()=>null);
+         .catch(unread);
        if(!identity)continue;
        const readSources=()=>bounded(handle.evaluate(nameSources,{selector:credentialFields,generic:false,link:role==="link"})).catch(()=>null);
-       const [box,before]=await Promise.all([handle.boundingBox({timeout:caps.timeout}).then(geometry,()=>null),readSources()]);
+       const [box,before]=await Promise.all([bounded(handle.boundingBox({timeout:caps.timeout})).then(geometry,unread),readSources()]);
        // The credential rectangles are in the frame's own viewport, so the control is compared in that same space.
-       const own=boxes.length?await bounded(handle.evaluate(ownRect)).catch(()=>null):null;
+       const own=boxes.length?await bounded(handle.evaluate(ownRect)).catch(unread):null;
        if(!box||boxes.length&&(!own||boxes.some(credential=>sameBox(own,credential))))continue;
-       const detail=boxes.length?await bounded(handle.evaluate(readProjection,detailArgs(false,false,true))).catch(()=>null):null;
+       const detail=boxes.length?await bounded(handle.evaluate(readProjection,detailArgs(false,false,true))).catch(unread):null;
        if(detail?.credential||boxes.length&&!detail)continue;
        // The caller supplies the name, and it was matched exactly: a name that comes from a credential field would
        // confirm a guess at its value, so such a control is never offered.

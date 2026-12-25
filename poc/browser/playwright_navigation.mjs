@@ -101,6 +101,14 @@ function recoveryHint(op,reason,dispatched,requestFailures){
   if(dispatched===true)return "The failed step was dispatched but its outcome is not confirmed. Observe the page before deciding; do not repeat the step blindly.";
   return "The failed step may or may not have taken effect. Observe the page before deciding; do not repeat the step blindly.";
 }
+// Playwright waits until a control can take the pointer, and writes down each step. While the step that presses is not among
+// them, nothing reached the page, and the last thing it waited for is the reason.
+function neverPressed(error){
+  const log=String(error?.message??"");
+  if(!log.includes("Call log:")||/ performing /u.test(log))return null;
+  const seen=[...log.matchAll(/intercepts pointer events|outside of the viewport|element is not (?:visible|stable|enabled)/gu)].at(-1)?.[0];
+  return seen===undefined?null:seen.endsWith("stable")?"not_stable":seen.endsWith("enabled")?"disabled":"covered_or_off_screen";
+}
 const complexRefActions=new Set(["dblclick","contextclick","drag","slide"]);
 const actionFields={drag:["target_ref"],slide:["value"],type:["text"],fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
@@ -175,6 +183,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});
+  const notForRole=()=>({status:"INVALID_INPUT",data:{reason:"action_not_for_role"}});
   if(!effectGate)throw Error("Generic browser effect gate required");
   const genericPath=input=>pageTarget(input)&&typeof input.path==="string"?input.path:null;
   function absoluteTarget(input){
@@ -871,21 +880,37 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function slideTo(value,initial,element,stillCurrent,actionTimeout){
     const result={dispatched:false,tolerance:0,eventsConfirmed:true};
     if(initial.native){
-      await element.focus({timeout:actionTimeout()});
-      if(!await stillCurrent()||!await hasKeyboardFocus(element))return {...result,eventsConfirmed:false};
-      const watch=await element.evaluateHandle(node=>{
-        const events={input:false,change:false};
-        const record=event=>{events[event.type]=true;};
+      const watch=await element.evaluateHandle((node,wanted)=>{
+        const events={input:false,change:false,reached:false};
+        const record=event=>{events[event.type]=true;events.reached=node.valueAsNumber===wanted;};
         for(const type of ["input","change"])node.addEventListener(type,record,true);
-        return {stop(){
+        // `reached` is what the slider held when it told the page. A page that then puts another value back has decided so, and
+        // is not asked a second time.
+        return {reached:()=>events.input&&events.change&&events.reached,stop(){
           for(const type of ["input","change"])node.removeEventListener(type,record,true);
           return events.input&&events.change;
         }};
-      });
+      },value);
       try{
+        // The mouse goes first, to the place of the value: a panel may stay open only while it is used with the mouse, and closes
+        // when the focus arrives any other way. The exact value is then set on the slider that has the focus.
+        const position=await element.evaluate((node,wanted)=>{
+          node.scrollIntoView({block:"nearest",inline:"nearest"});
+          const box=node.getBoundingClientRect(),min=Number(node.min||0),max=Number(node.max||100);
+          const inset=Math.min(8,box.width/2),part=max>min?(wanted-min)/(max-min):0;
+          const x=inset+(box.width-2*inset)*(getComputedStyle(node).direction==="rtl"?1-part:part),y=box.height/2;
+          return node.getRootNode().elementFromPoint(box.x+x,box.y+y)===node?{x,y}:null;
+        },value);
+        if(!await stillCurrent())return {...result,eventsConfirmed:false};
+        if(position){
+          result.dispatched=true;
+          await element.click(whileCallLives({position,timeout:actionTimeout()}));
+        }else await element.focus({timeout:actionTimeout()});
         if(!await stillCurrent()||!await hasKeyboardFocus(element))return {...result,eventsConfirmed:false};
-        await element.fill(String(value),{timeout:actionTimeout()});
-        result.dispatched=true;
+        if(!await watch.evaluate(state=>state.reached())){
+          await element.fill(String(value),{timeout:actionTimeout()});
+          result.dispatched=true;
+        }
       }finally{
         result.eventsConfirmed=await watch.evaluate(state=>state.stop()).catch(()=>false);
         await disposeHandles([watch]);
@@ -1054,12 +1079,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const replaceSelection=selectAllTarget?.revision===input.revision&&selectAllTarget.ref===input.ref;
     selectAllTarget=null;
     const applicable=["hover","scroll"].includes(kind)||(
-      ["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||data.clickable===true:
+      ["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||fillable.has(role)||data.clickable===true:
       kind==="slide"?role==="slider":kind==="fill"?fillable.has(role):
       kind==="type"?["textbox","searchbox","combobox"].includes(role):kind==="check"?togglable.has(role):
       kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
-    if(!applicable)return unsupportedAction();
+    if(!applicable)return notForRole();
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
+    // Only a select has options that can be chosen by their label; what a page draws as one is opened and its option is clicked.
+    if(kind==="choose"&&await element.evaluate(node=>node.localName!=="select"))
+      return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_a_select",effect:"none"}};
     if(!await stillCurrent())return staleReference();
     if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const shown={surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref};
@@ -1255,7 +1283,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return {status:"OK",data:{...shown,...(changed?shownAfter:{}),
           outcome,...detail,...expectedDetail(facts),
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
-      }catch{
+      }catch(error){
+        const reason=["click","select","dblclick","contextclick","hover"].includes(kind)&&!dispatched&&dispatchAttempted?neverPressed(error):null;
+        if(reason)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason,effect:"none"}};
         if(link&&dispatchAttempted&&mark&&scope()&&page.url()!==mark.url&&sameAddress(page.url(),link)){
           return {status:"OK",data:{...shown,...scope(),outcome:"DISPATCHED",outcome_detail:"destination_reached",
             phase_ms:{dispatch:null,url_change:Date.now()-mark.startedAt,ready:null},outcome_facts:{dispatched:true,...unobservedExpectation(input.expect)}}};
@@ -1327,7 +1357,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return semantics.resolve({revision:input.revision,ref:input.target_ref},scope,target=>
           navigationResult(()=>dragRef(source,target,actionTimeout,reservation,input.expect),reservation));
       }
-      if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return unsupportedAction();
+      if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return notForRole();
       if(input.kind==="upload"){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
