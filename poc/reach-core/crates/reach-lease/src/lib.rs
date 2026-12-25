@@ -25,9 +25,10 @@
 //! during a call means nothing any more and is dropped when the store is opened for serving.
 
 mod native_ledger;
+pub mod openings;
 pub mod origins;
 pub mod work;
-pub use native_ledger::NativeLedger;
+pub use native_ledger::{NativeLedger, SendGate, Settled};
 
 use reach_state::{
     native_intent::{self, DispatchPermit, KeyedNativeIntent, NativeIntentKey},

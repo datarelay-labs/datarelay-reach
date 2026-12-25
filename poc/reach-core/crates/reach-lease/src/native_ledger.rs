@@ -5,6 +5,25 @@ use reach_state::native_intent::NativeLedgerOwner;
 
 type ScopeCheck<'a> = std::sync::Arc<dyn Fn(&Txn) -> io::Result<()> + Send + Sync + 'a>;
 
+/// Whether a request may still leave, asked in the transaction that marks it as sent, and told once it was marked.
+pub trait SendGate: Send + Sync {
+    /// An error keeps the request here.
+    fn admits(&self, txn: &Txn) -> io::Result<()>;
+    /// Whether `admits` was what kept it.
+    fn refused(&self) -> bool;
+    fn sent(&self);
+}
+
+/// How far a request has come, by the sealed history alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settled {
+    Confirmed(Option<String>),
+    Cancelled,
+    Open,
+    /// It was never put on record.
+    Absent,
+}
+
 /// Trusted internal adapter, never a wire credential or dispatch permit.
 /// Scoped calls require an external current-generation check on the SAME
 /// transaction; no nested StateStore locks or member-only fallback.
@@ -14,6 +33,7 @@ pub struct NativeLedger<'a> {
     lease: &'a Lease,
     owner: NativeLedgerOwner<'a>,
     work: Option<(&'a str, ScopeCheck<'a>)>,
+    gate: Option<std::sync::Arc<dyn SendGate>>,
 }
 impl LeaseManager {
     pub fn native_ledger<'a>(&'a self, lease: &'a Lease) -> NativeLedger<'a> {
@@ -22,6 +42,7 @@ impl LeaseManager {
             lease,
             owner: (&lease.member, &lease.site).into(),
             work: None,
+            gate: None,
         }
     }
     /// Future platform adoption must supply the check from the actual shared
@@ -43,6 +64,7 @@ impl LeaseManager {
             lease,
             owner,
             work: Some((work, std::sync::Arc::new(check))),
+            gate: None,
         })
     }
 }
@@ -87,7 +109,20 @@ impl<'a> NativeLedger<'a> {
             lease: self.lease,
             owner: NativeLedgerOwner::work(&self.lease.member, &self.lease.site, work)?,
             work: self.work.clone(),
+            // Nothing is sent from here.
+            gate: None,
         })
+    }
+
+    /// The same ledger, whose requests leave only while `gate` lets them.
+    pub fn gated(mut self, gate: std::sync::Arc<dyn SendGate>) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// Whether the gate, and nothing else, kept the last request from being sent.
+    pub fn turned_away(&self) -> bool {
+        self.gate.as_ref().is_some_and(|gate| gate.refused())
     }
 }
 impl NativeLedger<'_> {
@@ -209,12 +244,25 @@ impl NativeLedger<'_> {
         )
     }
 
-    /// Whether the request is on record and still open. This reveals nothing else, so it asks for no live lease.
-    pub fn unsettled(&self, key: &NativeIntentKey, request: Uuid) -> Result<bool, Error> {
-        Ok(key
-            .discover(&self.manager.store, self.owner, |_| Ok(()))?
-            .iter()
-            .any(|open| open.request == request))
+    /// What the history says of the request. This reveals nothing of the product, so it asks for no live lease: the
+    /// browser of the request may be gone by now.
+    pub fn how_far(&self, key: &NativeIntentKey, request: Uuid) -> Result<Settled, Error> {
+        let store = &self.manager.store;
+        Ok(
+            match key.terminal_receipt(store, request, self.owner, |_| Ok(()))? {
+                Some(native_intent::TerminalReceipt::Verified) => Settled::Confirmed(
+                    key.creation_receipt(store, request, self.owner, |_| Ok(()))?,
+                ),
+                Some(native_intent::TerminalReceipt::Cancelled) => Settled::Cancelled,
+                None => {
+                    let open = key.discover(store, self.owner, |_| Ok(()))?;
+                    match open.iter().any(|open| open.request == request) {
+                        true => Settled::Open,
+                        false => Settled::Absent,
+                    }
+                }
+            },
+        )
     }
 
     pub fn discover_native(
@@ -325,19 +373,20 @@ impl NativeLedger<'_> {
         key: &NativeIntentKey,
         permit: DispatchPermit,
     ) -> Result<bool, Error> {
-        Ok(if self.work.is_some() {
-            key.begin_dispatch_owned(
-                &self.manager.store,
-                permit,
-                self.owner,
-                &self.lease.id,
-                |txn| self.check(txn),
-            )?
+        let check = |txn: &Txn| {
+            self.check(txn)?;
+            self.gate.as_ref().map_or(Ok(()), |gate| gate.admits(txn))
+        };
+        let store = &self.manager.store;
+        let begun = if self.work.is_some() {
+            key.begin_dispatch_owned(store, permit, self.owner, &self.lease.id, check)?
         } else {
-            key.begin_dispatch(&self.manager.store, permit, &self.lease.id, |txn| {
-                self.check(txn)
-            })?
-        })
+            key.begin_dispatch(store, permit, &self.lease.id, check)?
+        };
+        if let Some(gate) = self.gate.as_ref().filter(|_| begun) {
+            gate.sent();
+        }
+        Ok(begun)
     }
 
     pub fn cancel_native_unsent(

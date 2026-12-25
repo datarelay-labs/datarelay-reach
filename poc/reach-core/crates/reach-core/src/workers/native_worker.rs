@@ -69,6 +69,8 @@ pub(super) struct PinnedNative<'a> {
     pub(super) generation: u64,
     pub(super) control_epoch: u64,
     pub(super) scoped_alert_read: Option<&'static str>,
+    /// What a request of this call has to pass when it leaves.
+    pub(super) gate: std::sync::OnceLock<Arc<dyn reach_lease::SendGate>>,
     _operation: Operation,
 }
 
@@ -256,11 +258,16 @@ impl PinnedNative<'_> {
     }
     pub(super) fn ledger(&self) -> reach_lease::NativeLedger<'_> {
         // pin_native validates the authenticated member and work ID before construction.
-        self.workers
+        let ledger = self
+            .workers
             .settings
             .leases
             .scoped_native_ledger(&self.lease, &self.workers.settings.works, self.scope)
-            .expect("validated native scope")
+            .expect("validated native scope");
+        match self.gate.get() {
+            Some(gate) => ledger.gated(gate.clone()),
+            None => ledger,
+        }
     }
     pub(super) fn ready(&self) -> bool {
         self.workers
@@ -354,6 +361,7 @@ impl Workers {
         let operation = Operation::begin(&control);
         Some(PinnedNative {
             scoped_alert_read: None,
+            gate: std::sync::OnceLock::new(),
             _operation: operation,
             workers: self,
             scope,

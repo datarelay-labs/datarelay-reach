@@ -102,8 +102,7 @@ pub(crate) struct Settings {
     #[cfg(test)]
     pub(crate) native_dormant: bool,
     pub(crate) native_builds: Arc<crate::native_builds::NativeBuilds>,
-    pub native_write_tenants: Vec<String>,
-    pub native_change_actions: Vec<String>,
+    pub(crate) native_writes: Arc<crate::native_writes::NativeWrites>,
     /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
     pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
@@ -2057,12 +2056,17 @@ impl Workers {
         deleted
     }
 
-    /// The one stable link that opens a site's own sign-in screen for the member (never a viewer address).
     /// Reads the operator's product builds again. Browsers that open from now on take them.
     pub(crate) fn reload_native_builds(&self) -> io::Result<usize> {
         self.settings.native_builds.reload()
     }
 
+    /// Reads again which tenants and changes the configuration opens. The next request is asked by it.
+    pub(crate) fn reload_native_writes(&self) -> io::Result<(usize, usize)> {
+        self.settings.native_writes.reload()
+    }
+
+    /// The one stable link that opens a site's own sign-in screen for the member (never a viewer address).
     pub(crate) fn login_link(&self, id: &str) -> String {
         format!(
             "{}/native-login/site-add?site_id={id}",

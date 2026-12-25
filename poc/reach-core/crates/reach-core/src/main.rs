@@ -128,6 +128,12 @@ async fn serve() -> io::Result<()> {
     }
     if arguments
         .first()
+        .is_some_and(|name| name == "native-writes")
+    {
+        return native_writes(&arguments[1..]);
+    }
+    if arguments
+        .first()
         .is_some_and(|name| name == "migrate-state")
     {
         return migrate(&arguments[1..]);
@@ -228,6 +234,54 @@ fn native_builds(arguments: &[std::ffi::OsString]) -> io::Result<()> {
     reach_core::native_builds_command(&Config::load(Path::new(config))?, request)
 }
 
+/// The writes this deployment opens for one Work, and what became of every write (REACH_OPERATIONS, "Writes to a product").
+fn native_writes(arguments: &[std::ffi::OsString]) -> io::Result<()> {
+    use reach_core::NativeWritesRequest as Request;
+    let usage = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: reach-core native-writes CONFIG list | history [LAST] | open WORK SITE TENANT OPERATION OBJECT MINUTES [REQUESTS] | withdraw ID",
+        )
+    };
+    let words = arguments
+        .iter()
+        .map(|word| word.to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(usage)?;
+    let (config, request) = match words.as_slice() {
+        [config, "list"] => (config, Request::List),
+        [config, "history"] => (config, Request::History { last: 50 }),
+        [config, "history", last] => (
+            config,
+            Request::History {
+                last: last.parse().map_err(|_| usage())?,
+            },
+        ),
+        [config, "open", work, site, tenant, operation, object, minutes, uses @ ..]
+            if uses.len() <= 1 =>
+        {
+            (
+                config,
+                Request::Open {
+                    work,
+                    site,
+                    tenant,
+                    operation,
+                    object,
+                    minutes: minutes.parse().map_err(|_| usage())?,
+                    uses: match uses {
+                        [uses] => uses.parse().map_err(|_| usage())?,
+                        _ => 1,
+                    },
+                },
+            )
+        }
+        [config, "withdraw", id] => (config, Request::Withdraw { id }),
+        _ => return Err(usage()),
+    };
+    reach_core::native_writes_command(&Config::load(Path::new(config))?, request)
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     match serve().await {
@@ -237,6 +291,7 @@ async fn main() -> ExitCode {
             if std::env::args_os().nth(1).is_some_and(|name| {
                 name == "migrate-state"
                     || name == "native-builds"
+                    || name == "native-writes"
                     || name == "team"
                     || name == "restore-state"
                     || name == "backup-state"

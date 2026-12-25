@@ -8,6 +8,7 @@ mod evidence;
 mod migrate;
 mod native;
 mod native_builds;
+mod native_writes;
 mod observe;
 mod owner_projection;
 mod pages;
@@ -269,6 +270,7 @@ fn assemble_with(
     let policy = config.policy(&roster)?;
     let build_policy =
         || reach_netproxy::DpPolicy::new(&policy).map_err(|_| invalid("invalid network policy"));
+    let native_writes = Arc::new(native_writes::NativeWrites::new(&config));
     let prober = Arc::new(OpenSslProber::new(config.openssl).map_err(invalid)?);
     let key = secret_bytes(&config.state_key_file, 32)?;
     let mut state_key = Zeroizing::new([0; 32]);
@@ -442,8 +444,7 @@ fn assemble_with(
             #[cfg(test)]
             native_dormant: config.native_dormant,
             native_builds: native_builds.clone(),
-            native_write_tenants: config.native_write_tenants.clone(),
-            native_change_actions: config.native_change_actions.clone(),
+            native_writes,
             session_max_age_ms: config.session_state.max_age_ms,
             session_periodic_ms: config.session_state.periodic_ms,
             // A site needs a browser of its own, so no more sites than the member may hold browsers.
@@ -779,6 +780,13 @@ pub async fn run(
                     Ok(builds) => observe::event("native_builds_reloaded", &[("count", &builds)]),
                     Err(_) => observe::event("native_builds_reload_failed", &[]),
                 }
+                match workers.reload_native_writes() {
+                    Ok((tenants, changes)) => observe::event(
+                        "native_writes_reloaded",
+                        &[("tenants", &tenants), ("changes", &changes)],
+                    ),
+                    Err(_) => observe::event("native_writes_reload_failed", &[]),
+                }
                 match reload_roster(&members_file, &auth, &desktop_roster) {
                     Ok(done) => {
                         if !done.ended.is_empty() {
@@ -957,6 +965,7 @@ async fn shutdown_in_order<
 }
 
 pub use native_builds::{command as native_builds_command, Request as NativeBuildsRequest};
+pub use native_writes::{command as native_writes_command, Request as NativeWritesRequest};
 
 pub fn team_command(config: &Config, bootstrap: Option<(&str, &str, bool)>) -> io::Result<()> {
     use member::team::Directory;

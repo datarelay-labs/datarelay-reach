@@ -590,6 +590,19 @@ impl WorkRegistry {
         }
     }
 
+    /// The work session with this identifier, whoever it belongs to. For the operator's own commands and for a check inside
+    /// a transaction of the caller.
+    pub fn record_in(txn: &Txn, id: &str) -> io::Result<Option<Record>> {
+        let mut book = Self::decode(txn.get(NAMESPACE, KEY)?).map_err(io::Error::other)?;
+        Ok(book.works.remove(id))
+    }
+
+    /// The connection this scope's work session belongs to.
+    pub fn connection_of(&self, scope: &Scope) -> Option<String> {
+        let record = self.book().ok()?.works.remove(&scope.work)?;
+        (record.member == scope.member).then_some(record.principal)
+    }
+
     /// Whether `id` is still open at `generation`: what a call that was admitted earlier checks before it delivers.
     pub fn is_current(&self, id: &str, generation: u64) -> bool {
         self.book().ok().is_some_and(|book| {

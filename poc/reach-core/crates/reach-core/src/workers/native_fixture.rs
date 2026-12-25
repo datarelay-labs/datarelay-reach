@@ -9,6 +9,8 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+mod opened;
+
 fn fixture_scope(workers: &Workers, member: &str) -> reach_lease::work::Scope {
     workers
         .settings
@@ -781,7 +783,7 @@ async fn fixture_body(mode: Fault) {
     fs::write(&config, json!({
         "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.path().join("state"),
         "state_key_file":key_file,"members_file":roster,"node":node,"openssl":openssl,
-        "worker_script":worker,"native_reads":true,"native_dormant":!public_soc,"native_builds_file":builds_file,"native_change_actions":crate::native::CHANGE_ACTIONS,"native_write_tenants":(if public_soc && mode!=Fault::PublicSoc("disabled") {vec!["tenant-a"]}else{vec![]}),
+        "worker_script":worker,"native_reads":true,"native_dormant":!public_soc,"native_builds_file":builds_file,"native_change_actions":crate::native::CHANGE_ACTIONS,"native_write_tenants":(if public_soc && !matches!(mode,Fault::PublicSoc("disabled"|"opened")) {vec!["tenant-a"]}else{vec![]}),
         "network":{"allow_cidrs":["127.0.0.1/32"],"allow_hosts":["127.0.0.1"],"approved_pins":[{"address":format!("127.0.0.1:{port}"),"pin_file":pin_file}]}
     }).to_string()).unwrap();
     let app = crate::assemble(
@@ -1181,6 +1183,23 @@ async fn fixture_body(mode: Fault) {
             std::panic::resume_unwind(error);
         }
         return;
+    }
+    if mode == Fault::PublicSoc("opened") {
+        // The other person has the same product on their own list, signed in there as the same product user.
+        let theirs = Site {
+            site_id: Uuid::new_v4(),
+            ..site.clone()
+        };
+        let settings = &workers.settings;
+        let owner = "fixture-peer-member";
+        settings.registry.add(owner, vec![theirs.clone()]).unwrap();
+        assert!(persist(&settings.store, &settings.state_key, owner, &theirs, json!({
+            "state":{"cookies":[{"name":"fixture_session","value":"valid","domain":"127.0.0.1","path":"/",
+              "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
+        })).unwrap());
+        let their_id = theirs.site_id.to_string();
+        let sites = [id.as_str(), their_id.as_str()];
+        return Box::pin(opened::run(app, &config, sites, &mut fixture, &mut output)).await;
     }
     let result = async {
         assert!(
@@ -8613,6 +8632,13 @@ async fn public_soc_faults() {
     for mode in ["disabled", "unprovisioned", "mismatch", "lost"] {
         run_fixture(Fault::PublicSoc(mode)).await;
     }
+}
+
+/// One Work's write is opened, used, withdrawn and outlived, beside three others that ask for the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "synthetic loopback DP and Chromium"]
+async fn public_soc_opened_for_one_work() {
+    run_fixture(Fault::PublicSoc("opened")).await;
 }
 
 /// A build nobody approved is refused with its digest. As a candidate it is read and never written, and what it answered

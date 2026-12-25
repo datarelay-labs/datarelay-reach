@@ -112,6 +112,9 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
 fn keep_what_was_ended(grants: &GrantStore, now: &Txn, restored: &mut Txn) -> io::Result<()> {
     let connections = grants.carry(now, restored)?;
     let works = WorkRegistry::carry(now, restored, crate::now())?;
+    // A write that was sent stays on record, and one that was closed stays closed.
+    reach_lease::origins::carry(now, restored)?;
+    reach_lease::openings::carry(now, restored)?;
     let teams = match now.get("team", "directory.json")? {
         None => false,
         Some(bytes) => {

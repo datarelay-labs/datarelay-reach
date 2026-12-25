@@ -55,7 +55,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-pub(crate) use intent::object_change::preview as change_preview;
+pub(crate) use intent::object_change::{creates as change_creates, preview as change_preview};
 /// Every object change this build can plan. Each one is opened by its own name.
 pub(crate) const CHANGE_ACTIONS: [&str; 15] = [
     "ath.edit",

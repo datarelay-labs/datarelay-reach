@@ -1,0 +1,534 @@
+//! Writes the operator opens for one Work, through the public tool, the real Worker and a synthetic product.
+//!
+//! The tenant is not open by configuration. Four desks look at the same product at once: two Works of one connection,
+//! one Work of another connection of the same person, and one of another person.
+use super::*;
+use crate::native_writes::{command, Request};
+use reach_gateway::mcp::{BindingReply, BindingRuntime, Identity, ToolCall};
+use reach_lease::{
+    openings::{self, Opening},
+    origins::{self, Origin, Outcome},
+};
+
+const TENANT: &str = "tenant-a";
+const INDEX: &str = "aella-ser-2026.12.22-tenant-a";
+
+struct Desk<'a> {
+    app: &'a crate::Application,
+    identity: Identity,
+    work: String,
+    site: &'a str,
+    page: String,
+}
+
+impl<'a> Desk<'a> {
+    /// Opens the site in the Work and proves the tenant there.
+    async fn at(
+        app: &'a crate::Application,
+        who: [&str; 2],
+        work: &str,
+        site: &'a str,
+    ) -> Desk<'a> {
+        let [member, connection] = who;
+        assert!(matches!(
+            app.workers.open_for_connection(member, work, site).await,
+            SiteActivation::Ready
+        ));
+        let page = app
+            .workers
+            .pages(member, work, site)
+            .await
+            .unwrap()
+            .remove(0);
+        let desk = Desk {
+            app,
+            identity: Identity {
+                member: member.into(),
+                connection: connection.into(),
+            },
+            work: work.into(),
+            site,
+            page,
+        };
+        let v = desk.call("work.tenant.verify", json!({})).await;
+        assert_eq!(v["status"], "OK", "{v}");
+        desk
+    }
+
+    async fn new(app: &'a crate::Application, who: [&str; 2], site: &'a str) -> Desk<'a> {
+        let works = &app.workers.settings.works;
+        let work = works.open(who[0], who[1], "desk").unwrap().id;
+        Self::at(app, who, &work, site).await
+    }
+
+    async fn call(&self, op: &str, mut p: Value) -> Value {
+        p["selected_tenant_id"] = json!(TENANT);
+        let reply = self
+            .app
+            .runtime
+            .tool(ToolCall {
+                identity: &self.identity,
+                session: "synthetic",
+                name: "execute_operation",
+                arguments: json!({"work_session":self.work,"site_id":self.site,"page_id":self.page,
+                    "operation_id":op,"parameters":p}),
+                deadline: fixture_bounds().deadline,
+                cancellation: fixture_bounds().cancellation,
+                resource_links: false,
+            })
+            .await;
+        let BindingReply::Status(body) = reply else {
+            panic!("expected status")
+        };
+        body
+    }
+
+    /// A plan that sets the status of the one Alert, as the receipt `change.apply` takes, with the plan itself.
+    async fn plan(&self, status: &str) -> (Value, Value) {
+        let p = json!({"object":"alert","action":"status","id":"lab-alert","index":INDEX,"status":status});
+        let plan = self.call("change.plan", p).await;
+        assert_eq!(plan["status"], "OK", "{plan}");
+        let receipt = &plan["data"]["plan"];
+        let write = json!({"plan":{"id":receipt["id"],"sha256":receipt["sha256"]}});
+        (write, plan["data"].clone())
+    }
+
+    async fn apply(&self, write: &Value) -> Value {
+        self.call("change.apply", write.clone()).await
+    }
+}
+
+struct Product<'a>(
+    &'a mut Fixture,
+    &'a mut BufReader<std::process::ChildStdout>,
+);
+
+impl Product<'_> {
+    fn ask(&mut self, line: &str) -> Value {
+        writeln!(self.0 .0.stdin.as_mut().unwrap(), "{line}").unwrap();
+        let mut answer = String::new();
+        self.1.read_line(&mut answer).unwrap();
+        serde_json::from_str(&answer).unwrap()
+    }
+    /// How many requests to change the Alert the product has received in all.
+    fn changes(&mut self) -> u64 {
+        self.ask("alert-change-count")["changes"].as_u64().unwrap()
+    }
+}
+
+/// A write as the operator opens it: from the plan's own words, with the command that runs beside the Core.
+fn open(config: &Path, desk: &Desk<'_>, target: &Value, uses: u32) -> Opening {
+    let config = crate::Config::load(config).unwrap();
+    command(
+        &config,
+        Request::Open {
+            work: &desk.work,
+            site: desk.site,
+            tenant: TENANT,
+            operation: target["operation"].as_str().unwrap(),
+            object: target["object"].as_str().unwrap(),
+            minutes: 15,
+            uses,
+        },
+    )
+    .unwrap();
+    let mut all = openings::list(&desk.app.workers.settings.store).unwrap();
+    all.pop().unwrap().0
+}
+
+fn withdraw(config: &Path, opening: &Opening) {
+    let id = opening.id.to_string();
+    let config = crate::Config::load(config).unwrap();
+    command(&config, Request::Withdraw { id: &id }).unwrap();
+}
+
+fn row(app: &crate::Application, request: &Value) -> Option<Origin> {
+    origins::list(&app.workers.settings.store)
+        .unwrap()
+        .into_iter()
+        .find(|row| json!(row.request) == *request)
+}
+
+fn refused(v: &Value, reason: &str) {
+    assert_eq!(v["status"], "WRITE_NOT_ENABLED", "{v}");
+    assert_eq!(v["data"]["reason"], reason, "{v}");
+    assert_eq!(v["data"]["effect"], "none", "{v}");
+}
+
+/// Applies the plan, and does `meanwhile` once the request was let through and before it could leave.
+async fn interrupted(desk: &Desk<'_>, plan: &(Value, Value), meanwhile: impl FnOnce()) -> Value {
+    let pin = {
+        let scope = desk
+            .app
+            .workers
+            .settings
+            .works
+            .scope(
+                &desk.identity.member,
+                &desk.identity.connection,
+                Some(&desk.work),
+            )
+            .unwrap();
+        let pin = desk.app.workers.pin_native(&scope, desk.site).await;
+        pin.unwrap().control.clone()
+    };
+    // The browser answers one native call at a time, and this one holds its turn.
+    let turn = pin.native_scope_gate.lock().await;
+    let between = async {
+        let started = Instant::now();
+        while row(desk.app, &plan.1["request_id"]).is_none() {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "never let through"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        meanwhile();
+        drop(turn);
+    };
+    tokio::join!(desk.apply(&plan.0), between).0
+}
+
+pub(super) async fn run(
+    app: crate::Application,
+    config: &Path,
+    sites: [&str; 2],
+    fixture: &mut Fixture,
+    output: &mut BufReader<std::process::ChildStdout>,
+) {
+    let mut product = Product(fixture, output);
+    let first = first_run(&app, config, sites, &mut product);
+    let (kept, spare, sent) = closing(&app, first).await;
+    drop(app);
+    let app = crate::assemble(
+        crate::Config::load(config).unwrap(),
+        "127.0.0.1:4000".parse().unwrap(),
+    )
+    .unwrap();
+    let second = after_a_restart(&app, config, sites, &mut product, [&kept, &spare], sent);
+    closing(&app, second).await;
+}
+
+/// Closes the browsers whatever became of the run.
+async fn closing<T>(app: &crate::Application, run: impl std::future::Future<Output = T>) -> T {
+    use futures_util::FutureExt;
+    let result = std::panic::AssertUnwindSafe(run).catch_unwind().await;
+    assert!(app.workers.close_all().await);
+    result.unwrap_or_else(|error| std::panic::resume_unwind(error))
+}
+
+const RICK: [&str; 2] = ["fixture-member", "native-fixture"];
+
+/// Answers the Work that still has an opening when the Core ends, the one whose opening was withdrawn, and how many
+/// requests were sent.
+async fn first_run(
+    app: &crate::Application,
+    config: &Path,
+    [site, peer_site]: [&str; 2],
+    product: &mut Product<'_>,
+) -> (String, String, u64) {
+    let store = &app.workers.settings.store;
+    assert_eq!(product.ask("public-comment mismatch")["ready"], true);
+    let mine = Desk::new(app, RICK, site).await;
+    let beside = Desk::new(app, RICK, site).await;
+    let elsewhere = Desk::new(app, ["fixture-member", "another-chat"], site).await;
+    let other = Desk::new(app, ["fixture-peer-member", "native-fixture"], peer_site).await;
+
+    // Everybody plans the same change. Nothing is open, and each plan says what would have to be.
+    let (a, b, c, d) = tokio::join!(
+        mine.plan("Ignored"),
+        beside.plan("Ignored"),
+        elsewhere.plan("Ignored"),
+        other.plan("Ignored")
+    );
+    let target = a.1["write_target"].clone();
+    for plan in [&a, &b, &c, &d] {
+        assert_eq!(plan.1["write_enabled"], false);
+        assert_eq!(plan.1["write_target"], target);
+    }
+    assert_eq!(
+        target,
+        json!({"operation":"alert.status","object":format!("alert:{INDEX}/lab-alert")})
+    );
+    let v = mine.apply(&a.0).await;
+    refused(&v, "write_not_open");
+    assert_eq!(v["data"]["write_target"], target, "{v}");
+
+    // It is opened for one Work, while the Core runs and without a word to it. The four ask at the same time.
+    let first = open(config, &mine, &target, 1);
+    assert_eq!(first.member, "fixture-member");
+    assert_eq!(first.connection, "native-fixture");
+    let (v, vb, vc, vd) = tokio::join!(
+        mine.apply(&a.0),
+        beside.apply(&b.0),
+        elsewhere.apply(&c.0),
+        other.apply(&d.0)
+    );
+    assert_eq!(v["status"], "OK", "{v}");
+    for v in [vb, vc, vd] {
+        refused(&v, "write_not_open");
+    }
+    assert_eq!(product.changes(), 1);
+    // The record says who sent it, where it went, and that it is there.
+    let kept = row(app, &a.1["request_id"]).unwrap();
+    assert_eq!((&*kept.member, &*kept.site), ("fixture-member", site));
+    assert_eq!(kept.work, mine.work);
+    assert_eq!(kept.object.as_deref(), target["object"].as_str());
+    let trail = &kept.trail;
+    assert_eq!(trail.connection.as_deref(), Some("native-fixture"));
+    assert_eq!(trail.tenant.as_deref(), Some(TENANT));
+    assert_eq!(trail.operation.as_deref(), Some("alert.status"));
+    assert_eq!(trail.opening, Some(first.id));
+    assert_eq!(
+        (kept.settled, trail.outcome),
+        (true, Some(Outcome::Confirmed))
+    );
+    assert!(
+        trail.asked_ms <= trail.sent_ms
+            && trail.sent_ms <= trail.ended_ms
+            && trail.sent_ms.is_some()
+    );
+    // The refused ones were never let through, so there is nothing to look for.
+    for plan in [&b, &c, &d] {
+        assert!(row(app, &plan.1["request_id"]).is_none());
+    }
+
+    // The same plan does not go twice, and the one use is gone.
+    let again = mine.apply(&a.0).await;
+    assert_eq!(again["status"], "REQUEST_ID_IN_USE", "{again}");
+    let next = mine.plan("New").await;
+    assert_eq!(next.1["write_enabled"], false);
+    refused(&mine.apply(&next.0).await, "write_opening_used");
+    assert_eq!(product.changes(), 1);
+
+    // Another operation on the same object, and the same operation on another object, are not what was opened.
+    open(
+        config,
+        &mine,
+        &json!({"operation":"alert.tag","object":target["object"]}),
+        1,
+    );
+    open(
+        config,
+        &mine,
+        &json!({"operation":"alert.status","object":format!("alert:{INDEX}/another")}),
+        1,
+    );
+    refused(&mine.apply(&next.0).await, "write_opening_used");
+    assert_eq!(product.changes(), 1);
+
+    // Withdrawn while the request waits for its turn in the browser: it does not leave, and nothing holds the object.
+    let second = open(config, &mine, &target, 2);
+    let next = mine.plan("New").await;
+    assert_eq!(next.1["write_enabled"], true);
+    let v = interrupted(&mine, &next, || withdraw(config, &second)).await;
+    refused(&v, "write_closed_before_sending");
+    assert_eq!(product.changes(), 1);
+    let gone = row(app, &next.1["request_id"]).unwrap();
+    assert_eq!(
+        (gone.settled, gone.trail.outcome),
+        (true, Some(Outcome::NotSent))
+    );
+    assert_eq!(gone.trail.sent_ms, None);
+    refused(
+        &mine.apply(&mine.plan("New").await.0).await,
+        "write_opening_withdrawn",
+    );
+
+    // Its time runs out in the same place: nothing leaves either.
+    let short = |lasts: u64| {
+        openings::open(
+            store,
+            &mine.work,
+            site,
+            TENANT,
+            "alert.status",
+            target["object"].as_str().unwrap(),
+            1,
+            lasts,
+            now(),
+        )
+        .unwrap()
+    };
+    let next = mine.plan("New").await;
+    let brief = short(1_500);
+    let v = interrupted(&mine, &next, || {
+        while now() < brief.until_ms {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })
+    .await;
+    refused(&v, "write_closed_before_sending");
+    refused(
+        &mine.apply(&mine.plan("New").await.0).await,
+        "write_opening_expired",
+    );
+    assert_eq!(product.changes(), 1);
+
+    // Two requests at once for a single use: one is sent.
+    let last = open(config, &mine, &target, 1);
+    let (one, two) = (mine.plan("New").await, mine.plan("New").await);
+    let (v1, v2) = tokio::join!(mine.apply(&one.0), mine.apply(&two.0));
+    let (won, lost) = if v1["status"] == "OK" {
+        (&v1, &v2)
+    } else {
+        (&v2, &v1)
+    };
+    assert_eq!(won["status"], "OK", "{v1} {v2}");
+    refused(lost, "write_opening_used");
+    assert_eq!(product.changes(), 2);
+    assert!(openings::list(store).unwrap().contains(&(last, 1)));
+
+    unknown_outcome(&mine, &beside, config, product).await;
+
+    // The configuration opens the tenant for everybody, and closes it again, with a signal and no restart.
+    let configure = |tenants: Value| {
+        let mut text: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+        text["native_write_tenants"] = tenants;
+        fs::write(config, text.to_string()).unwrap();
+        app.workers.reload_native_writes().unwrap()
+    };
+    assert_eq!(configure(json!([TENANT])).0, 1);
+    let plan = beside.plan("Ignored").await;
+    assert_eq!(plan.1["write_enabled"], true);
+    let v = beside.apply(&plan.0).await;
+    assert_eq!(v["status"], "OK", "{v}");
+    let kept = row(app, &plan.1["request_id"]).unwrap();
+    assert_eq!((kept.work, kept.trail.opening), (beside.work.clone(), None));
+    let next = beside.plan("New").await;
+    let v = interrupted(&beside, &next, || {
+        configure(json!([]));
+    })
+    .await;
+    refused(&v, "write_closed_before_sending");
+    refused(&beside.apply(&next.0).await, "write_not_open");
+    assert_eq!(product.changes(), 3);
+
+    // What a restart has to keep: an opening that was not used, and one that was withdrawn.
+    open(config, &mine, &target, 1);
+    let taken = open(config, &beside, &target, 1);
+    withdraw(config, &taken);
+    (mine.work.clone(), beside.work.clone(), 3)
+}
+
+/// A comment was sent and cannot be confirmed. Another Work with an opening of its own does not send a second one, and
+/// whoever sent it can ask again after the write was closed.
+async fn unknown_outcome(
+    mine: &Desk<'_>,
+    beside: &Desk<'_>,
+    config: &Path,
+    product: &mut Product<'_>,
+) {
+    let comment = |desk: &'static str| (desk, json!({"id":"case-tenant-a"}));
+    let mut plans = Vec::new();
+    for (desk, (name, case)) in [(mine, comment("mine")), (beside, comment("beside"))] {
+        let evidence = desk.call("soc.case.evidence", case).await;
+        assert_eq!(evidence["status"], "OK", "{evidence}");
+        let pair = |r: &Value| json!({"id":r["id"],"sha256":r["sha256"]});
+        let reference = json!({"id":"12345678-1234-4123-8123-123456789aba1797468000000-YWVsbGEtc2VyLWZpeHR1cmU=","index":"aella-ser-fixture"});
+        let assessment = json!({"summary":format!("Synthetic observation by {name}"),"verdict":"unknown_inconclusive","confidence":40,
+            "key_findings":[{"text":"Observed","evidence":[reference]}],"supporting_evidence":[reference],"mitre_attack":[],
+            "investigation_reasoning":"Fixture only","impact_assessment":"Unknown","timeline":[],"related_entities":[],"recommended_actions":[]});
+        let analysis = json!({"tenant_id":TENANT,"target":{"kind":"case","id":"case-tenant-a"},"analysis_timestamp_ms":now(),
+            "model":"fixture","model_version":"1","assessment":assessment,"alerts":[{"alert":reference,"assessment":assessment}],"proposed_tags":[]});
+        let admitted = desk
+            .call(
+                "soc.analysis.admit",
+                json!({"target":pair(&evidence["data"]["target_receipt"]),
+                    "sources":[pair(&evidence["data"]["source_receipts"][0])],"analysis":analysis}),
+            )
+            .await;
+        assert_eq!(admitted["status"], "OK", "{admitted}");
+        let plan = desk
+            .call(
+                "soc.case.comment.plan",
+                json!({"analysis":pair(&admitted["data"]["analysis"])}),
+            )
+            .await;
+        assert_eq!(plan["status"], "OK", "{plan}");
+        assert_eq!(plan["data"]["write_enabled"], false, "{plan}");
+        assert_eq!(
+            plan["data"]["write_target"],
+            json!({"operation":"case.comment","object":"case:case-tenant-a"})
+        );
+        plans.push((
+            json!({"plan":pair(&plan["data"]["plan"])}),
+            plan["data"].clone(),
+        ));
+    }
+    let target = plans[0].1["write_target"].clone();
+    let (first, second) = (
+        open(config, mine, &target, 1),
+        open(config, beside, &target, 1),
+    );
+    let write = "soc.case.comment.write";
+    let v = mine.call(write, plans[0].0.clone()).await;
+    assert_eq!(v["status"], "OUTCOME_UNKNOWN", "{v}");
+    let request = plans[0].1["request_id"].clone();
+    let held = beside.call(write, plans[1].0.clone()).await;
+    assert_ne!(held["status"], "OK", "{held}");
+    assert_eq!(product.ask("case-comment-count")["writes"], 1);
+    // What never left gave its use back.
+    let used = |opening: &Opening| {
+        let all = openings::list(&mine.app.workers.settings.store).unwrap();
+        all.iter().find(|(o, _)| o.id == opening.id).unwrap().1
+    };
+    assert_eq!((used(&first), used(&second)), (1, 0));
+    withdraw(config, &first);
+    withdraw(config, &second);
+    let ask = json!({"request_id":request,"recover_only":true});
+    for asked in 1..=2 {
+        let v = mine.call(write, ask.clone()).await;
+        assert_eq!(v["status"], "OUTCOME_UNKNOWN", "{v}");
+        let row = row(mine.app, &request).unwrap();
+        assert_eq!(
+            (row.settled, row.trail.outcome),
+            (false, Some(Outcome::Unknown))
+        );
+        assert_eq!(row.trail.checks, asked);
+        assert!(row.trail.sent_ms.is_some());
+    }
+    let v = beside.call(write, ask).await;
+    assert_eq!(v["status"], "FORBIDDEN", "{v}");
+    assert_eq!(product.ask("case-comment-count")["writes"], 1);
+}
+
+async fn after_a_restart(
+    app: &crate::Application,
+    config: &Path,
+    [site, _]: [&str; 2],
+    product: &mut Product<'_>,
+    [mine, beside]: [&str; 2],
+    sent: u64,
+) {
+    let mine = Desk::at(app, RICK, mine, site).await;
+    let beside = Desk::at(app, RICK, beside, site).await;
+    let plan = mine.plan("New").await;
+    assert_eq!(plan.1["write_enabled"], true, "kept over the restart");
+    let v = mine.apply(&plan.0).await;
+    assert_eq!(v["status"], "OK", "{v}");
+    let next = mine.plan("Ignored").await;
+    refused(&mine.apply(&next.0).await, "write_opening_used");
+    let theirs = beside.plan("Ignored").await;
+    refused(&beside.apply(&theirs.0).await, "write_opening_withdrawn");
+    assert_eq!(product.changes(), sent + 1);
+    // Every request the product has seen is on record as sent, and no other.
+    let rows = origins::list(&app.workers.settings.store).unwrap();
+    let marked = rows.iter().filter(|row| row.trail.sent_ms.is_some());
+    assert_eq!(
+        marked.count() as u64,
+        sent + 1 + 1,
+        "the changes and one comment"
+    );
+    // Closing the Work ends what was opened for it.
+    let last = open(config, &mine, &next.1["write_target"], 1);
+    app.workers
+        .settings
+        .works
+        .close(RICK[0], RICK[1], &mine.work)
+        .unwrap();
+    let v = mine.apply(&next.0).await;
+    assert_eq!(v["status"], "NOT_FOUND", "{v}");
+    assert_eq!(last.work, mine.work);
+    assert_eq!(product.changes(), sent + 1);
+}

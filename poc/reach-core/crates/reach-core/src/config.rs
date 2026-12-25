@@ -44,6 +44,9 @@ pub(crate) enum WorkAudit {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// The file it was read from, for what is read again while the Core runs.
+    #[serde(skip)]
+    pub(crate) source: Option<PathBuf>,
     pub(crate) listen: SocketAddr,
     pub(crate) origin: String,
     pub(crate) state_dir: PathBuf,
@@ -66,6 +69,8 @@ pub struct Config {
     /// Product builds this deployment adds to the ones the release approves, or withdraws. Changed with
     /// `reach-core native-builds`, taken at the start and with SIGHUP. An absent file adds none.
     pub(crate) native_builds_file: Option<PathBuf>,
+    /// The tenants whose Cases and ATHs everybody who may sign in there may write to. Taken again with SIGHUP, as
+    /// `native_change_actions` is. One write for one Work is opened with `reach-core native-writes` instead.
     #[serde(default)]
     pub(crate) native_write_tenants: Vec<String>,
     /// Object changes opened on those tenants, one exact `object.action` each. Closed by default: a tenant alone
@@ -354,7 +359,7 @@ pub(crate) fn invalid(message: &'static str) -> io::Error {
 impl Config {
     pub fn load(path: &Path) -> io::Result<Self> {
         let text = fs::read_to_string(path).map_err(|_| invalid("cannot read configuration"))?;
-        let config: Self = match path.extension().and_then(|ext| ext.to_str()) {
+        let mut config: Self = match path.extension().and_then(|ext| ext.to_str()) {
             Some("json") => {
                 serde_json::from_str(&text).map_err(|_| invalid("invalid JSON configuration"))?
             }
@@ -363,6 +368,7 @@ impl Config {
             }
             _ => return Err(invalid("configuration requires a .json or .toml extension")),
         };
+        config.source = Some(path.to_owned());
         config.validate()
     }
 

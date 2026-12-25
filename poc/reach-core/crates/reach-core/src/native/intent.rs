@@ -1942,6 +1942,16 @@ impl ScheduleExecution<'_> {
             self.ledger.begin_native_dispatch(self.key, permit),
             Ok(true)
         ) {
+            if self.ledger.turned_away() {
+                // The write was closed before the mark was made, in the same transaction: it is not marked, and with
+                // the reservation given up nothing holds the object.
+                return match self.ledger.cancel_native_before_dispatch(self.key, &intent) {
+                    Ok(Cancellation::Cancelled | Cancellation::AlreadyCancelled) => {
+                        status("WRITE_NOT_ENABLED")
+                    }
+                    _ => status("PENDING"),
+                };
+            }
             return status("OUTCOME_UNKNOWN");
         }
         // From here on the request may be with the product. Neither a caller that left nor the rest of its time decides

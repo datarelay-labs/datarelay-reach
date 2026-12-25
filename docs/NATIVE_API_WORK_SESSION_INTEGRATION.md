@@ -127,7 +127,13 @@ Coverage describes observed evidence only. SER source does not prove original
 event coverage. External verdicts and proposed tags remain analyst content.
 
 `native_write_tenants` is a Core JSON array of exact DP tenant IDs. Omitted or
-`[]` denies every comment write and ATH creation with `WRITE_NOT_ENABLED`. It grants no authority.
+`[]` closes every comment write and ATH creation for everybody, except what the operator
+opens for one Work ([Writes to a product](REACH_OPERATIONS.md#writes-to-a-product)). It grants no authority.
+A plan says in `write_enabled` whether its write is open in this Work, and in `write_target`
+(`operation`, `object`) what would have to be. A closed write answers `WRITE_NOT_ENABLED` with
+`effect: "none"` and a `reason`: `write_not_open`, `write_opening_expired`,
+`write_opening_withdrawn`, `write_opening_used`, `write_closed_before_sending` or
+`write_history_missing`.
 The live allocation, page proof, source checks, actor, build and revisions must
 still match. A verified POST returns the assigned ID and independent readback.
 A used plan cannot POST again. On `OUTCOME_UNKNOWN` use recovery only. Never
@@ -145,7 +151,7 @@ request is settled, so a second write to it answers `TARGET_BUSY`.
   ID still works after the browser, its artifacts or its Work are gone, and after a
   Core restart or upgrade. It needs a signed-in session of the same person on the
   same site and a fresh `work.tenant.verify`. It only reads, so it does not need
-  the tenant in `native_write_tenants`.
+  the write to be open any more.
 - **Whose request.** The Work that sent it settles it. Once that Work has ended,
   any Work of the same member may. While it is open, another Work gets
   `FORBIDDEN`. Another member gets `NOT_OBSERVED`, like an unknown ID. The
@@ -176,8 +182,9 @@ request is settled, so a second write to it answers `TARGET_BUSY`.
 in `unsettled_request_ids`.
 
 State: `native-origins.json` in the lease namespace maps a request to its member,
-site and Work. It is written before the send. Up to 1,024 are kept; settled ones
-make room for new ones, open ones never do (`CAPACITY`, nothing is sent).
+site and Work, and keeps what became of it (`reach-core native-writes CONFIG history`).
+It is written before the send. Up to 1,024 are kept; settled ones make room for new
+ones, open ones never do (`CAPACITY`, nothing is sent).
 It carries no authority: the authenticated history is sealed to the original owner,
 and an older Core ignores the file.
 
@@ -210,7 +217,7 @@ ID. If it stays unknown, look at the Automation list, because the playbook may e
 `native_write_tenants` alone never opens a change. The Core setting
 `native_change_actions` lists each one by its exact name, for example
 `["ath.edit","ath.disable"]`. It is empty by default, and an unknown name stops
-the Core from starting. A closed change can still be planned, with
+the Core from starting. An opening for one Work names its change itself. A closed change can still be planned, with
 `write_enabled: false`.
 
 - Same session, organization, tenant and history rules as `ath.create`. Only the
