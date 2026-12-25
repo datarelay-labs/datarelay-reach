@@ -1491,7 +1491,7 @@ mod tests {
                 .await
                 .cookie("__Host-isoc_member=");
             assert_eq!(admin_page(&admin).await.status, StatusCode::OK);
-            assert!(!admin_page(&other).await.text().contains("red ·"));
+            assert!(!admin_page(&other).await.text().contains("Invite to red"));
             assert_eq!(
                 send(
                     "GET",
@@ -1520,8 +1520,78 @@ mod tests {
                 .status,
                 StatusCode::FORBIDDEN
             );
+            // The pages' models, for `npm run test:models` to hold against the schema the portal is built for.
+            let kept = |name: &str, r: &Reply| {
+                let text = r.text();
+                let model = text
+                    .split_once(r#"id="reach-model">"#)
+                    .and_then(|(_, rest)| rest.split_once("</script>"))
+                    .expect("a page of the portal")
+                    .0;
+                assert!(serde_json::from_str::<Value>(model).is_ok(), "{name}");
+                if let Some(dir) = std::env::var_os("REACH_PORTAL_MODEL_DUMP") {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let file = std::path::Path::new(&dir).join(format!("{name}-team.json"));
+                    std::fs::write(file, model).unwrap();
+                }
+            };
+            // What cannot be done is said on the page itself, and nothing is changed by it.
+            let as_admin = |op: &str, member: &str| {
+                send(
+                    "POST",
+                    "/native-login/member/portal".into(),
+                    form_headers(&admin),
+                    form(&[
+                        ("action", op),
+                        ("surface", "red"),
+                        ("site", member),
+                        ("confirm", "yes"),
+                    ]),
+                )
+            };
+            for (op, member, why) in [
+                (
+                    "team_demote",
+                    "admin",
+                    "The last active Team Admin must remain.",
+                ),
+                (
+                    "team_remove",
+                    "admin",
+                    "The last active Team Admin must remain.",
+                ),
+                (
+                    "team_invite",
+                    "guest one!",
+                    "A member ID has up to 64 letters",
+                ),
+                ("team_invite", "admin", "This member ID is taken"),
+                ("team_cancel", "nobody", "This is not there any more."),
+            ] {
+                let refused = as_admin(op, member).await;
+                kept(&format!("refused-{op}"), &refused);
+                assert_eq!(refused.status, StatusCode::CONFLICT, "{op} {member}");
+                let text = refused.text();
+                assert!(text.contains(why), "{op} {member}: {text}");
+                assert!(text.contains("Nothing was changed") && text.contains("Invite to red"));
+            }
             let invited = manage(&admin, "team_invite", "").await;
             assert_eq!(invited.status, StatusCode::OK);
+            // The page with the code says for whom, for which team and where, and leads back.
+            kept("invited", &invited);
+            let text = invited.text();
+            for part in [
+                "Enrollment code for alice",
+                "with the team name red and the address",
+                &format!("{ORIGIN}/native-login/member/join"),
+                "/native-login/member/portal/team",
+                "id=\"reach-root\"",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            let taken = manage(&admin, "team_invite", "").await;
+            assert_eq!(taken.status, StatusCode::CONFLICT);
+            assert!(taken.text().contains("This member ID is taken"));
             let secret = |r: &Reply| {
                 r.text()
                     .split_once("<code>")
@@ -1543,10 +1613,44 @@ mod tests {
             };
             let joined = redeem().await;
             assert_eq!(joined.status, StatusCode::OK);
-            assert_eq!(redeem().await.status, StatusCode::FORBIDDEN);
+            // A used code, and a team or a person that is not there, get one and the same page to try again on.
+            kept("joined", &joined);
+            let again = redeem().await;
+            kept("join-refused", &again);
+            assert_eq!(again.status, StatusCode::FORBIDDEN);
+            assert!(
+                again.text().contains("This did not work")
+                    && again.text().contains("name=\"team\"")
+            );
+            let unknown = send(
+                "POST",
+                "/native-login/member/join".into(),
+                form_headers(""),
+                form(&[
+                    ("team", "nowhere"),
+                    ("member", "nobody"),
+                    ("code", &enrollment),
+                ]),
+            )
+            .await;
+            assert_eq!(unknown.status, StatusCode::FORBIDDEN);
+            assert!(unknown.text().contains("This did not work"));
             let s = secret(&joined);
-            let page = admin_page(&admin).await.text();
+            let page = admin_page(&admin).await;
+            kept("page", &page);
+            let page = page.text();
             assert!(!page.contains(&s) && !page.contains(&enrollment));
+            // The history is in words and in times a person reads.
+            for line in [
+                "admin invited alice",
+                "alice joined with the enrollment code",
+                "admin made admin a Member",
+                "Refused: the last Team Admin has to stay",
+                " UTC",
+            ] {
+                assert!(page.contains(line), "{line}: {page}");
+            }
+            assert!(!page.contains("refused:"));
             s
         } else {
             INVITATION.to_owned()

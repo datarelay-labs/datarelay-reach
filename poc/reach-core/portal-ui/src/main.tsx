@@ -19,6 +19,8 @@ import { Applications } from "./pages/applications";
 import { Overview } from "./pages/overview";
 
 import { Activity } from "./pages/activity";
+import { Team } from "./pages/team";
+import { CopyField } from "./ui/copy";
 import { ReachMark } from "./brand";
 
 const descriptions = {
@@ -29,6 +31,7 @@ const descriptions = {
   files: "Files captured during your Work.",
   administration: "What this Reach deployment provides to you.",
   target: "Sign in to a target and return control in the trusted viewer.",
+  team: "Who is in your team, what it may use, and what was changed.",
   "sign-ins": "Browsers signed in to Reach as you, and what ends what.",
 };
 
@@ -59,11 +62,16 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
         brandMark={<ReachMark size="login" />}
         title={m.title}
         subtitle={m.subtitle}
-        description="Use your own invitation code. Never enter your DP password here."
+        description={m.secret ? "This code is for one person only." : m.login?.action.endsWith("/join")
+          ? "Use the code your team administrator sent you. Never enter your DP password here."
+          : "Use your own invitation code. Never enter your DP password here."}
       >
         {notice}
+        {m.secret && <CopyField value={m.secret} />}
         {m.login ? (
           <Form form={m.login} />
+        ) : m.back ? (
+          <a href={m.back.path}>{m.back.label}</a>
         ) : (
           <a href="/native-login/member/">Return to sign-in</a>
         )}
@@ -107,6 +115,8 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
           <Applications viewers={viewers} cards={m.cards} pending={pending} empty={m.empty} />
         ) : m.page === "overview" ? (
           <Overview model={m} />
+        ) : m.page === "team" ? (
+          <Team cards={m.cards} />
         ) : (
           <Activity model={m} pending={pending} />
         )}

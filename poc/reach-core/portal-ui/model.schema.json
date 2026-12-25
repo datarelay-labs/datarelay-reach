@@ -19,7 +19,8 @@
             "/native-login/member/sites",
             "/native-login/member/portal",
             "/native-login/member/batch",
-            "/native-login/member/target"
+            "/native-login/member/target",
+            "/native-login/member/join"
           ]
         },
         "method": {
@@ -78,7 +79,8 @@
                   "account",
                   "genericOrigin",
                   "origins",
-                  "dp"
+                  "dp",
+                  "team"
                 ]
               },
               "label": {
@@ -249,8 +251,14 @@
               "type": "string",
               "maxLength": 2048
             },
-            "created": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$" },
-            "last_used": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$" },
+            "created": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$"
+            },
+            "last_used": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$"
+            },
             "expires": {
               "type": "string",
               "maxLength": 2048
@@ -1035,7 +1043,8 @@
           "type": "string",
           "enum": [
             "sessions",
-            "sign-ins"
+            "sign-ins",
+            "team"
           ]
         },
         "principal": {
@@ -1225,6 +1234,31 @@
         },
         "login": {
           "$ref": "#/definitions/form"
+        },
+        "secret": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "back": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "label",
+            "path"
+          ],
+          "properties": {
+            "label": {
+              "type": "string",
+              "maxLength": 64
+            },
+            "path": {
+              "type": "string",
+              "enum": [
+                "/native-login/member/",
+                "/native-login/member/portal/team"
+              ]
+            }
+          }
         }
       }
     },

@@ -339,6 +339,11 @@ pub(super) struct Model {
     attention: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<Value>>,
+    /// A code that this page alone shows, and where to go from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    back: Option<Value>,
 }
 pub(super) fn client_label(host: &str) -> &'static str {
     match host {
@@ -396,6 +401,31 @@ impl Model {
             ),
             ..Self::new("login", "Team sign-in")
         }
+    }
+    pub fn join() -> Self {
+        Self {
+            login: Some(
+                Post::new("join", "Join")
+                    .input("team", "Team", None, true)
+                    .input("member", "Member ID", None, true)
+                    .input("code", "Enrollment code", None, true),
+            ),
+            ..Self::new("login", "Join a team")
+        }
+    }
+    pub fn once(title: &str, secret: &str, (label, to): (&str, &str)) -> Self {
+        Self {
+            secret: Some(secret.into()),
+            back: Some(json!({"label":label,"path":to})),
+            ..Self::new("login", title)
+        }
+    }
+    pub(super) fn titled(&self) -> &str {
+        &self.title
+    }
+    pub(super) fn told(&self) -> Option<(&str, &str)> {
+        let notice = self.notice.as_ref()?;
+        Some((notice["title"].as_str()?, notice["text"].as_str()?))
     }
     pub fn notice(mut self, tone: &str, title: &str, text: &str) -> Self {
         self.notice = Some(json!({"tone":tone,"title":title,"text":text}));
@@ -1277,6 +1307,21 @@ impl Model {
             }
         }
         self.nav.push(json!({"id":"team","label":"Team administration","group":"SYSTEM","icon":"audit","path":path("team"),"current":current}));
+    }
+}
+impl Block {
+    /// The block without the island: what it says, and its forms.
+    pub(super) fn team_html(&self) -> String {
+        let lines: String = self
+            .lines
+            .iter()
+            .map(|line| format!("<p>{}</p>", escape(line)))
+            .collect();
+        let forms: String = self.forms.iter().map(Post::team_html).collect();
+        format!(
+            "<section><h3>{}</h3>{lines}{forms}</section>",
+            escape(&self.title)
+        )
     }
 }
 impl Post {

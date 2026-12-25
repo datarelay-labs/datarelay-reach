@@ -1,0 +1,367 @@
+{
+  "version": 1,
+  "page": "team",
+  "title": "Team administration",
+  "nav": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "home"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "check"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "key"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "activity"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "download"
+    },
+    {
+      "id": "sign-ins",
+      "label": "Sign-ins",
+      "path": "/native-login/member/portal/sign-ins",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "key"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "audit"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target",
+      "current": false,
+      "group": "SCREENS",
+      "icon": "info"
+    },
+    {
+      "id": "team",
+      "label": "Team administration",
+      "path": "/native-login/member/portal/team",
+      "current": true,
+      "group": "SYSTEM",
+      "icon": "audit"
+    }
+  ],
+  "principal": {
+    "displayName": "Example member"
+  },
+  "logout": {
+    "method": "post",
+    "action": "/native-login/member/logout",
+    "fields": [],
+    "submit": {
+      "label": "Sign out",
+      "variant": "primary"
+    }
+  },
+  "empty": "No items available.",
+  "cards": [
+    {
+      "title": "Invite to research",
+      "sections": [
+        {
+          "title": "New member",
+          "lines": [
+            "You get a code to send to the person."
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "action",
+                  "value": "team_invite"
+                },
+                {
+                  "name": "surface",
+                  "value": "research"
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                }
+              ],
+              "submit": {
+                "label": "Invite",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "name": "member",
+                  "label": "Member ID",
+                  "required": true
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "People",
+      "sections": [
+        {
+          "title": "dana",
+          "lines": [
+            "Invited · the code works until 2026-12-26 05:37 UTC"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "action",
+                  "value": "team_cancel"
+                },
+                {
+                  "name": "surface",
+                  "value": "research"
+                },
+                {
+                  "name": "site",
+                  "value": "dana"
+                }
+              ],
+              "submit": {
+                "label": "Take back",
+                "variant": "primary"
+              }
+            }
+          ]
+        },
+        {
+          "title": "alice",
+          "lines": [
+            "Team Admin",
+            "The only Team Admin: make somebody else one before changing this."
+          ]
+        },
+        {
+          "title": "bob",
+          "lines": [
+            "Member"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "action",
+                  "value": "team_promote"
+                },
+                {
+                  "name": "surface",
+                  "value": "research"
+                },
+                {
+                  "name": "site",
+                  "value": "bob"
+                }
+              ],
+              "submit": {
+                "label": "Make Team Admin",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "action",
+                  "value": "team_remove"
+                },
+                {
+                  "name": "surface",
+                  "value": "research"
+                },
+                {
+                  "name": "site",
+                  "value": "bob"
+                }
+              ],
+              "submit": {
+                "label": "Stop access",
+                "variant": "primary"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "End this person's access, Work and connections"
+              }
+            }
+          ]
+        },
+        {
+          "title": "bob · Claude",
+          "lines": [
+            "AI connection · callback claude.ai",
+            "Connected 2026-12-20 09:12 UTC · last used 2026-12-25 04:02 UTC"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "action",
+                  "value": "team_disconnect"
+                },
+                {
+                  "name": "surface",
+                  "value": "research"
+                },
+                {
+                  "name": "site",
+                  "value": "bob"
+                },
+                {
+                  "name": "id",
+                  "value": "grant-1"
+                }
+              ],
+              "submit": {
+                "label": "Revoke connection",
+                "variant": "primary"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Confirm this item only"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "What the team may use",
+      "sections": [
+        {
+          "title": "Browser",
+          "lines": [
+            "Allowed, as far as this server offers it"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "action",
+                  "value": "team_disable"
+                },
+                {
+                  "name": "surface",
+                  "value": "research"
+                },
+                {
+                  "name": "site",
+                  "value": "alice"
+                },
+                {
+                  "name": "id",
+                  "value": "Browser"
+                }
+              ],
+              "submit": {
+                "label": "Disable",
+                "variant": "primary"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Disable it for the whole team now"
+              }
+            }
+          ]
+        },
+        {
+          "title": "RDP",
+          "lines": [
+            "Disabled for this team"
+          ],
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "action",
+                  "value": "team_enable"
+                },
+                {
+                  "name": "surface",
+                  "value": "research"
+                },
+                {
+                  "name": "site",
+                  "value": "alice"
+                },
+                {
+                  "name": "id",
+                  "value": "Rdp"
+                }
+              ],
+              "submit": {
+                "label": "Allow",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "History",
+      "sections": [
+        {
+          "title": "alice disabled RDP for the team",
+          "lines": [
+            "2026-12-25 05:40 UTC"
+          ]
+        },
+        {
+          "title": "alice made alice a Member",
+          "lines": [
+            "2026-12-25 05:38 UTC · Refused: the last Team Admin has to stay"
+          ]
+        }
+      ]
+    }
+  ]
+}

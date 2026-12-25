@@ -143,7 +143,7 @@ pub struct Change {
     pub ended: Option<String>,
     pub directory: Directory,
 }
-fn valid(id: &str) -> bool {
+pub(crate) fn valid(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()

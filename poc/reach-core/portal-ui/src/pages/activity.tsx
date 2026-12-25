@@ -1,37 +1,18 @@
 import { WorkFacts } from "../ui/workFacts";
 import { workIdentity, type Identity } from "../ui/work";
 import { DesktopFacts } from "../ui/desktop";
-import { useRef, useState } from "react";
-import { Button, Card } from "@datarelay-labs/foundation";
+import { Card } from "@datarelay-labs/foundation";
 import type { Block, Model } from "../model";
 import { ActionMenu, Grid, ItemList, KeyValueList, ListRow, PageSection, StatusPill } from "../ui";
+import { CopyField } from "../ui/copy";
 import { Form } from "../ui/forms";
 
 function Address({ address }: { address: string }) {
-  const code = useRef<HTMLElement>(null);
-  const [feedback, set] = useState("");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(address);
-      set("Copied");
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code.current!);
-      const s = getSelection();
-      s?.removeAllRanges();
-      s?.addRange(range);
-      set("Press Ctrl+C");
-    }
-  }
   return (
     <Card>
       <div className="reach-stack">
         <h2>Your Reach address</h2>
-        <div className="reach-line">
-          <code className="reach-field reach-grow" ref={code} id="mcp-address">{address}</code>
-          <Button id="copy-mcp" onClick={copy}>Copy</Button>
-        </div>
-        <span id="copy-status" role="status">{feedback}</span>
+        <CopyField value={address} id="mcp-address" button="copy-mcp" />
       </div>
     </Card>
   );

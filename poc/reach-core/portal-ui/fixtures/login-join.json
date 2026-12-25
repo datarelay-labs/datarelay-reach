@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "page": "login",
+  "title": "Join a team",
+  "nav": [],
+  "login": {
+    "method": "post",
+    "action": "/native-login/member/join",
+    "fields": [],
+    "submit": {
+      "label": "Join",
+      "variant": "primary"
+    },
+    "inputs": [
+      {
+        "name": "team",
+        "label": "Team",
+        "required": true
+      },
+      {
+        "name": "member",
+        "label": "Member ID",
+        "required": true
+      },
+      {
+        "name": "code",
+        "label": "Enrollment code",
+        "required": true
+      }
+    ]
+  }
+}
