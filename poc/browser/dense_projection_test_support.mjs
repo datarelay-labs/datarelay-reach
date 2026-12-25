@@ -26,7 +26,7 @@ export async function assertDenseParity(t,page,ui){
    if(!forceAX)return array;
    try{
      return await array.evaluateHandle(([rows,...elements])=>[
-       rows.map(row=>({selector:row.selector,needs_ax:true})),...elements
+       rows.map(row=>({selector:row.selector,place:row.place,needs_ax:true})),...elements
      ]);
    }finally{await array.dispose();}
  };

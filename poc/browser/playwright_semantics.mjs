@@ -308,12 +308,16 @@ const viewportHint="use browser_scroll and observe interactive again; use browse
 const viewportCandidates='a[href], area[href], button, input:not([type=hidden]), select, textarea, summary, '+
  '[role], [tabindex], [onclick], [contenteditable]:not([contenteditable=false])';
 
+// What such an answer never lists: an element whose own role is one of these is no control, whatever else it carries. A grid has
+// hundreds of them on the screen, and looked up one by one they used up the time and the number of targets of an answer.
+const structuralRoles=[...roles].filter(role=>!interactive.has(role)&&role!=="text");
+
 // Playwright serializes this function into the document. Only model cases where both
 // the accessible name and the snapshot's text/role shape can be determined locally.
 async function denseViewportInPage(root,args){
  // Page.evaluateHandle supplies just the argument object. A locator can also
  // supply its document root as the first argument.
- const {selector,credentials,scanLimit,targetLimit,budgetMs,totalMs,prior,mixed,valueLimit,detailLimit,detailDepth}=args??root;
+ const {selector,structural=[],credentials,scanLimit,targetLimit,budgetMs,totalMs,prior,mixed,valueLimit,detailLimit,detailDepth}=args??root;
  const documentRoot=args?root:document.documentElement;
  const started=performance.now();
  const walker=document.createTreeWalker(document.body??documentRoot,NodeFilter.SHOW_ELEMENT);
@@ -356,6 +360,7 @@ async function denseViewportInPage(root,args){
    const node=walker.nextNode();
    if(!node)break;
    if(!node.matches(selector)&&!pointerTarget(node))continue;
+   if(structural.includes(node.getAttribute("role")?.trim().split(/\s+/u)[0].toLowerCase()))continue;
    if(node.closest(credentials))continue;
    const box=node.getBoundingClientRect();
    const expanded=node.closest("details[open], [aria-expanded=true]");
@@ -384,8 +389,12 @@ async function denseViewportInPage(root,args){
    const box=node.getBoundingClientRect();
    if(box.width<=0||box.height<=0||!revealed&&(box.left>=innerWidth||box.top>=innerHeight||box.right<=0||box.bottom<=0))return [];
    const path=[];
-   for(let ancestor=node;ancestor.parentElement;ancestor=ancestor.parentElement)path.push(":nth-child("+index(ancestor)+")");
-   return [{node,box,selector:":root > "+path.reverse().join(" > ")}];
+   for(let ancestor=node;ancestor.parentElement;ancestor=ancestor.parentElement)path.push(index(ancestor));
+   path.reverse();
+   // The same place twice: as a selector the element can be checked against, and as a path the browser itself walks down. Playwright
+   // looks a CSS path up from its end, among every element that is a child of the same number, which took five times as long in a grid.
+   return [{node,box,selector:":root > "+path.map(at=>":nth-child("+at+")").join(" > "),
+     place:"xpath=/*"+path.map(at=>"/*["+at+"]").join("")}];
  });
  const normalize=text=>text.replace(/[\u200b\u00ad]/gu,"").trim().replace(/\s+/gu," ");
  const referenceAttributes=["aria-labelledby","aria-describedby","aria-owns"];
@@ -571,10 +580,10 @@ async function denseViewportInPage(root,args){
  const previous=new Map(prior.map(({element,key})=>[element,key]));
  const rows=[],elements=[];
  const guardDependencies=mixed||document.querySelector(credentials)!==null;
- for(const {node,box,selector} of placed.slice(0,targetLimit)){
+ for(const {node,box,selector,place} of placed.slice(0,targetLimit)){
    // The AX path decides what a control that depends on a credential subtree may show; the page read never does.
    const projected=guardDependencies&&credentialDependency(node)?{fallback:"credential_dependency"}:project(node,box);
-   rows.push({selector,needs_ax:!projected.node,prior:previous.get(node),...projected});
+   rows.push({selector,place,needs_ax:!projected.node,prior:previous.get(node),...projected});
    elements.push(node);
  }
  return [rows,...elements,{ended,omitted}];
@@ -1539,7 +1548,7 @@ export function createSemanticObserver(page,fileTransfer=false,
          [{key,element:selected.pinned}]:[]);
        const source=own?page:entry.frame;
        const viewport=await readDenseViewport(source,{
-         selector:viewportCandidates,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
+         selector:viewportCandidates,structural:structuralRoles,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
          budgetMs:Math.min(250,remaining()),totalMs:Math.floor(remaining()/2),mixed:!!entry.count,valueLimit:controlValueOptions.limit,
          detailLimit:caps.visited,detailDepth:caps.depth,prior
        },remaining()).catch(error=>{if(own)throw error;return null;});
@@ -1554,7 +1563,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        try{
          for(const row of viewport.rows){
            if(remaining()===1){reason="snapshot_budget";break;}
-           const locator=source.locator(row.selector);
+           const locator=source.locator(row.place);
            if(row.needs_ax){
              // Playwright resolves aria-ref against only the most recent snapshot.
              // Recheck the light-DOM credential boundary in the snapshot selector

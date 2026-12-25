@@ -148,6 +148,8 @@ test("a nested grid with an open menu is read within the time an observation has
   assert.equal(observed.status,"OK",JSON.stringify(observed).slice(0,300));
   assert.equal(observed.data.reason,"viewport_scope",JSON.stringify([observed.data.reason,observed.data.items.length,observed.data.snapshot_ms]));
   assert.deepEqual(observed.data.items.filter(item=>item.role==="checkbox").map(item=>item.name),names);
+  const onScreen=await page.evaluate(()=>[...document.querySelectorAll("button[title=More]")].filter(node=>node.getBoundingClientRect().top<innerHeight).length);
+  assert.equal(observed.data.items.filter(item=>item.role==="button"&&item.name==="More").length,onScreen,"the cells around them do not use up the answer");
   const asked=performance.now();
   const ready=await ui.ready({target:{surface:"page"},witnesses:[{role:"button",name:"Indices"}],semantic_witness:"Traffic",wait_ms:5000});
   assert.equal(ready.data?.state,"READY",JSON.stringify(ready));
