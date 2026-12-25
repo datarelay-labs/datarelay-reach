@@ -121,21 +121,27 @@ test("closing at rest lets the browser go on first, so nothing of it stays",{tim
 
 test("a worker that is killed at rest leaves a paused process that the cleanup of its profile removes",{timeout:60000},async()=>{
  const profile=await mkdtemp("/dev/shm/isoc-playwright-");
+ let child;
  try{
   // The product's worker opens its browser in the profile directory, so everything of it is found there.
-  const child=spawn(process.execPath,["--input-type=module","-e",`import {chromium} from "playwright";import {createFrameRest} from "./frame_rest.mjs";
+  child=spawn(process.execPath,["--input-type=module","-e",`import {chromium} from "playwright";import {createFrameRest} from "./frame_rest.mjs";
    const cwd=process.cwd(),context=await(async()=>{process.chdir(process.argv[1]);try{return await chromium.launchPersistentContext(process.argv[1]+"/user",{headless:true,chromiumSandbox:true});}finally{process.chdir(cwd);}})();
    createFrameRest({context,restAfterMs:100,recheckMs:50,signal:(pid,name)=>{process.kill(pid,name);console.log(pid);}}).start();setInterval(()=>{},1000);`,profile],
    {cwd:import.meta.dirname,stdio:["ignore","pipe","inherit"]});
   const pid=+(await once(child.stdout,"data"))[0];
-  assert.equal(state(pid),"T");
+  // The signal is sent; the process stops when the system next lets it run.
+  await until("the process is paused",()=>state(pid)==="T");
   child.kill("SIGKILL");
   await once(child,"exit");
   await until("the rest of the browser ends with its worker",async()=>(await browserProcessTable(profile)).filter(row=>row.owned).length<=1);
   await reapBrowserProcesses(profile);
   // An ended process keeps its entry for the moment until its new parent has collected it; what may not stay is a paused one.
   await until("the paused process is gone",()=>{try{return state(pid)==="Z";}catch{return true;}});
- }finally{await rm(profile,{recursive:true,force:true});}
+ }finally{
+  // A worker that outlives a failed check would hold the whole run.
+  child?.kill("SIGKILL");
+  await rm(profile,{recursive:true,force:true});
+ }
 });
 
 test("a page that waits for the paused process in its own code gets its frames back, and its timers go on",{timeout:90000},async()=>{
