@@ -220,8 +220,13 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       if(!approvedPages.has(candidate)&&tabs?.find(candidate)?.visitedApproved!==true)return;
       const current=revision,epoch=clientEpoch;
       if(waitForForm){
-        // SPA routing can commit before the sign-in form is rendered. Wait in the DOM only.
-        try{await candidate.waitForSelector(credentialFields+", "+identifierFields,{state:"attached",timeout:2500});}catch{return;}
+        // SPA routing can commit before the sign-in form is rendered. Wait in the DOM only. A page that has drawn nothing by then
+        // has not answered: it is waited for until it does, or for as long as a restore waits.
+        const form=timeout=>candidate.waitForSelector(credentialFields+", "+identifierFields,{state:"attached",timeout}).then(()=>true,()=>false);
+        let found=await form(2500);
+        for(let more=0;!found&&more<5&&phase==="AI"&&current===revision&&!candidate.isClosed?.()&&await pageBlank(candidate);more++)found=await form(2500);
+        // What was drawn last may be the form itself.
+        if(!found&&!await form(500))return;
       }
       if(phase!=="AI"||current!==revision||epoch!==clientEpoch)return;
       const {loginPage}=await protectedBrowserView(candidate,{identifierFirst:true});

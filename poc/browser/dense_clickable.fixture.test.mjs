@@ -132,7 +132,7 @@ test("a dense scan that runs out of time says that time was the limit, not the v
 // A console with a grid of fifty rows is just under the size at which the page is read by its screen, and an open menu takes it over.
 // Each control of the menu was then looked up by a selector whose credential part was asked of the whole document: seconds for each
 // in a nested grid, so the time was gone before the first one and the answer was empty.
-test("a nested grid with an open menu is read within the time an observation has",{timeout:120000},async()=>{
+test("a nested grid with an open menu is read by its controls, and all of them are there",{timeout:120000},async()=>{
  const wrap=(inner,depth)=>depth?"<div>"+wrap(inner,depth-1)+"</div>":inner;
  const cell=(row,column)=>'<div role="gridcell" style="width:150px">'+wrap("<span><span>x</span><i></i><b></b></span>",5)+
   wrap(column<2?'<button type="button" title="More"><svg width="10" height="10"><path d="M0 0h10v10z"/></svg></button>':"<span>10.0.0."+row+"</span>",5)+"</div>";
@@ -144,18 +144,23 @@ test("a nested grid with an open menu is read within the time an observation has
  const html='<!doctype html><meta charset=utf-8><body style="margin:0;font:13px sans-serif">'+menu+wrap(grid,8)+"</body>";
  await withDensePage(html,async({page,ui})=>{
   assert.ok(await page.evaluate(()=>document.querySelectorAll("*").length)>6000,"the fixture must take the dense path");
-  const observed=await ui.observe({view:"interactive"});
+  // Counted, not timed: other suites run beside this one. Looked up the old way each control ran into its own 2 s and was left out,
+  // whatever the budget of the whole answer.
+  const prototype=Object.getPrototypeOf(page.locator("html")),snapshot=prototype.ariaSnapshotJSON;
+  let looked=0;
+  prototype.ariaSnapshotJSON=function(...args){looked++;return snapshot.apply(this,args);};
+  let observed;
+  try{observed=await ui.observe({view:"interactive"});}finally{prototype.ariaSnapshotJSON=snapshot;}
   assert.equal(observed.status,"OK",JSON.stringify(observed).slice(0,300));
+  assert.ok(looked<=observed.data.items.length,"only what is listed is looked up: "+looked+" for "+observed.data.items.length);
   assert.equal(observed.data.reason,"viewport_scope",JSON.stringify([observed.data.reason,observed.data.items.length,observed.data.snapshot_ms]));
   assert.deepEqual(observed.data.items.filter(item=>item.role==="checkbox").map(item=>item.name),names);
   const onScreen=await page.evaluate(()=>[...document.querySelectorAll("button[title=More]")].filter(node=>node.getBoundingClientRect().top<innerHeight).length);
   assert.equal(observed.data.items.filter(item=>item.role==="button"&&item.name==="More").length,onScreen,"the cells around them do not use up the answer");
-  const asked=performance.now();
-  const ready=await ui.ready({target:{surface:"page"},witnesses:[{role:"button",name:"Indices"}],semantic_witness:"Traffic",wait_ms:5000});
+  const ready=await ui.ready({target:{surface:"page"},witnesses:[{role:"button",name:"Indices"}],semantic_witness:"Traffic",wait_ms:8000});
   assert.equal(ready.data?.state,"READY",JSON.stringify(ready));
-  assert.ok(performance.now()-asked<4000,"a text is looked for in the time the wait has");
   const traffic=observed.data.items.find(item=>item.name==="Traffic");
   assert.equal((await serveUnder(new AbortController().signal,()=>ui.act_ref({revision:observed.data.revision,ref:traffic.ref,kind:"check",checked:false}))).status,"OK");
   assert.equal(await page.locator("#k5").isChecked(),false);
- },{snapshotBudgetMs:8000,compactBudgetMs:4000});
+ });
 });

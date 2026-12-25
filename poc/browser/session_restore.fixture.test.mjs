@@ -237,7 +237,7 @@ test("D2 the browser reports how much sessionStorage and IndexedDB it holds, as 
 // session the application had ended looked signed in: it was reported as restored, and the sign-in page was saved as the sign-in.
 async function twoStepSite(t){
  const {key,cert,pin}=await createRelayCertificate();
- const site={accepted:true};
+ const site={accepted:true,drawsAfter:2000};
  const step='<main><img alt=""><form onsubmit="return false"><label>Email <input name="username" type="text"></label><button>Next</button></form><small>Powered by Fixture</small></main>';
  const app='<nav><a href="/">Home</a><a href="/cases">Cases</a><a href="/hunt">Hunt</a><a href="/invite">Invite</a><button>Menu</button></nav><main>Signed in</main>';
  const pages={"/":app,"/cases":app,"/hunt":app,
@@ -245,7 +245,7 @@ async function twoStepSite(t){
  const server=createServer({key,cert},(req,res)=>{
   const html=body=>res.writeHead(200,{"content-type":"text/html"}).end("<!doctype html><meta charset=utf-8><body>"+body);
   if(req.url==="/start"){res.setHeader("set-cookie","sid=fixture; Secure; HttpOnly; Path=/; Max-Age=3600");return html(app);}
-  if(req.url==="/signin")return html("<script>setTimeout(()=>{document.body.innerHTML="+JSON.stringify(step)+"},2000)</script>");
+  if(req.url==="/signin")return html("<script>setTimeout(()=>{document.body.innerHTML="+JSON.stringify(step)+"},"+site.drawsAfter+")</script>");
   // The application starts, asks whether it is still signed in, and only then goes to its sign-in: nothing is drawn meanwhile.
   if(!site.accepted||!(req.headers.cookie??"").includes("sid="))return html('<script>setTimeout(()=>location.replace("/signin"),2000)</script>');
   return html(pages[req.url]??app);
@@ -307,7 +307,9 @@ test("an unused browser whose application goes back to such a sign-in ends as si
  const {site,origin,signedIn}=await twoStepSite(t);
  const {page,ends}=await signedIn();
  site.accepted=false;
+ // Later than a form is waited for on a page that shows something.
+ site.drawsAfter=4000;
  await page.goto(origin+"/signin").catch(()=>{});
- for(let left=40;left&&!ends.length;left--)await new Promise(resolve=>setTimeout(resolve,250));
+ for(let left=80;left&&!ends.length;left--)await new Promise(resolve=>setTimeout(resolve,250));
  assert.deepEqual(ends,["UPSTREAM_SIGNED_OUT"]);
 });
