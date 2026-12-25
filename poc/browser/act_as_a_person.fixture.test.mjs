@@ -15,6 +15,8 @@ const html=`<!doctype html><meta charset=utf-8><title>person</title><body style=
 <label>Hour <input id="hour" type="range" min="0" max="23" value="16" tabindex="9"></label></div>
 <label>Plain range <input id="plain" type="range" min="0" max="100" value="5"></label>
 <label>Unseen range <span style="position:relative"><input id="unseen" type="range" min="0" max="10" value="5"><i style="position:absolute;inset:-4px;background:#ccc8"></i></span></label>
+<label>Until <input id="until" readonly value="2026-12-25 16:00"></label>
+<div id="panel" tabindex="32767" hidden><label>Late minute <input id="late" type="range" min="0" max="59" value="0" tabindex="90000" style="width:129px"></label></div>
 <label>Period <input id="period" role="combobox" aria-expanded="false" value="last 12 hours"></label>
 <button id="menu" type="button" style="position:absolute;left:20px;top:300px">Cases</button>
 <button id="free" type="button" style="position:absolute;left:20px;top:360px">Free</button>
@@ -30,6 +32,14 @@ for(const id of ["minute","hour","plain","unseen"]){
  const field=document.getElementById(id);
  field.onchange=()=>log.push(id+"="+field.value);
 }
+// A picker that takes the focus back to its own panel each time a value changes, and closes when that panel loses it.
+const until=document.getElementById("until"),panel=document.getElementById("panel"),late=document.getElementById("late");
+let pressedPanel=false;
+until.onclick=()=>{panel.hidden=false;};
+panel.onmousedown=()=>{pressedPanel=true;};
+panel.onmouseup=()=>{pressedPanel=false;};
+panel.onblur=()=>{if(!pressedPanel){panel.hidden=true;log.push("panel closed");}};
+late.onchange=()=>{until.value="2026-12-25 16:"+late.value.padStart(2,"0");log.push("late="+late.value);panel.focus();};
 for(const id of ["menu","free"])document.getElementById(id).onclick=()=>log.push(id);
 </script>`;
 
@@ -40,7 +50,7 @@ async function withPage(body){
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
   const page=await (await browser.newContext({viewport:{width:1280,height:720},serviceWorkers:"block"})).newPage();
-  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),downloadBrowserOriginal:async()=>assert.fail("nothing to fetch")});
   await page.goto(origin+"/");
   const call=run=>serveUnder(new AbortController().signal,run);
   const act=async(role,name,kind,more={})=>{
@@ -78,6 +88,47 @@ test("a slider in a panel that only stays open for the mouse is set to the exact
    assert.equal(await page.locator("#picker").isVisible(),true,"the panel is still open after "+name);
   }
   assert.ok(!(await log()).includes("closed"),JSON.stringify(await log()));
+ });
+});
+
+test("a slider whose panel takes the focus back when the value changes is confirmed by its value",{timeout:90000},async()=>{
+ await withPage(async({page,act,slide,log})=>{
+  await act("textbox","Until","click");
+  for(const value of [10,37,59,0,23,24]){
+   const moved=await slide("Late minute",value);
+   assert.equal(moved.status,"OK",value+" "+JSON.stringify(moved));
+   assert.equal(moved.data.outcome_facts.value_confirmed,true);
+   assert.equal(await page.locator("#until").inputValue(),"2026-12-25 16:"+String(value).padStart(2,"0"));
+   assert.equal(await page.locator("#panel").isVisible(),true,"the panel is still open after "+value);
+  }
+  assert.ok(!(await log()).includes("panel closed"),JSON.stringify(await log()));
+ });
+});
+
+test("a slider that the page sets to another value is not confirmed",{timeout:60000},async()=>{
+ await withPage(async({page,act,slide})=>{
+  await act("textbox","Until","click");
+  await page.evaluate(()=>{const late=document.getElementById("late");late.addEventListener("change",()=>{late.value="5";});});
+  const moved=await slide("Late minute",40);
+  assert.equal(moved.status,"OUTCOME_UNVERIFIED",JSON.stringify(moved));
+  assert.equal(moved.data.outcome_facts.value_confirmed,false);
+ });
+});
+
+test("a step of a batch that pressed nothing says so, and what follows is not run",{timeout:60000},async()=>{
+ await withPage(async({page,ui,log})=>{
+  await page.evaluate(()=>{document.getElementById("cover").hidden=false;});
+  const done=await serveUnder(new AbortController().signal,()=>ui.batch({steps:[
+   {op:"observe",args:{view:"interactive"}},
+   {op:"act_target",args:{target:{role:"button",name:"Cases"},kind:"click"}},
+   {op:"act_target",args:{target:{role:"button",name:"Free"},kind:"click"}}]}));
+  const step=done.data.results[1];
+  assert.equal(step.status,"ELEMENT_NOT_ACTIONABLE",JSON.stringify(done));
+  assert.equal(step.data.effect,"none");
+  assert.equal(step.dispatched,false);
+  assert.match(done.data.recovery,/refused before it was dispatched/u);
+  assert.equal(done.data.not_executed,1);
+  assert.deepEqual(await log(),[]);
  });
 });
 
@@ -138,6 +189,17 @@ test("an action a control does not take is refused with the reason",{timeout:600
   assert.equal(refused.status,"INVALID_INPUT");
   assert.equal(refused.data.reason,"action_not_for_role");
   assert.equal(refused.data.effect,"none");
+ });
+});
+
+test("a download asked of a button says why it is refused and what to do instead",{timeout:60000},async()=>{
+ await withPage(async({act,log})=>{
+  const refused=await act("button","Free","download");
+  assert.equal(refused.status,"FILE_TRANSFER_UNAVAILABLE",JSON.stringify(refused));
+  assert.equal(refused.data.reason,"not_an_image_or_file_link");
+  assert.equal(refused.data.effect,"none");
+  assert.match(refused.data.hint,/click/u);
+  assert.deepEqual(await log(),[]);
  });
 });
 

@@ -80,6 +80,8 @@ const refusedBeforeDispatch=new Set(["BROWSER_BUSY","INVALID_INPUT","TARGET_NOT_
 function dispatchMarker(op,result){
   if(!dispatchingOps.has(op))return {};
   if(result.data?.outcome_facts?.dispatched===true||result.status==="OK")return {dispatched:true};
+  // The action itself says that nothing left for the page (it counts what the call sent), whatever it was refused for.
+  if(result.data?.effect==="none")return {dispatched:false};
   // A reported false from a step that ended unverified can follow a partial dispatch (a drag that pressed and failed).
   return {dispatched:refusedBeforeDispatch.has(result.status)?false:"unknown"};
 }
@@ -300,7 +302,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page);
   async function nativeSignIn(waitMs){
-    const {loginPage,denial}=await protectedBrowserView(page,{loginDominanceK,mainStatus,waitMs,
+    const {loginPage,denial}=await protectedBrowserView(page,{loginDominanceK,mainStatus,waitMs,identifierFirst:registeredSite&&!publicContext,
       overview:true,onLoginDominance:counts=>recordBrowserDiagnostic(page,{login_dominance:counts})});
     return denial??(loginPage?publicContext?{status:"AUTH_REQUIRED",reason:"site_registration_required"}:{status:"AUTH_REQUIRED",native_sign_in:true}:null);
   }
@@ -881,12 +883,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const result={dispatched:false,tolerance:0,eventsConfirmed:true};
     if(initial.native){
       const watch=await element.evaluateHandle((node,wanted)=>{
-        const events={input:false,change:false,reached:false};
-        const record=event=>{events[event.type]=true;events.reached=node.valueAsNumber===wanted;};
+        const events={input:false,change:false,reached:false,told:NaN};
+        const record=event=>{events[event.type]=true;events.told=node.valueAsNumber;events.reached=events.told===wanted;};
         for(const type of ["input","change"])node.addEventListener(type,record,true);
         // `reached` is what the slider held when it told the page. A page that then puts another value back has decided so, and
         // is not asked a second time.
-        return {reached:()=>events.input&&events.change&&events.reached,stop(){
+        return {reached:()=>events.input&&events.change&&events.reached,
+          overruled:()=>events.change&&node.valueAsNumber!==events.told,stop(){
           for(const type of ["input","change"])node.removeEventListener(type,record,true);
           return events.input&&events.change;
         }};
@@ -894,20 +897,41 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       try{
         // The mouse goes first, to the place of the value: a panel may stay open only while it is used with the mouse, and closes
         // when the focus arrives any other way. The exact value is then set on the slider that has the focus.
-        const position=await element.evaluate((node,wanted)=>{
+        // A press that lands beside the value is corrected by how far off it was.
+        const place=missed=>element.evaluate((node,[wanted,missed])=>{
           node.scrollIntoView({block:"nearest",inline:"nearest"});
           const box=node.getBoundingClientRect(),min=Number(node.min||0),max=Number(node.max||100);
-          const inset=Math.min(8,box.width/2),part=max>min?(wanted-min)/(max-min):0;
-          const x=inset+(box.width-2*inset)*(getComputedStyle(node).direction==="rtl"?1-part:part),y=box.height/2;
+          const inset=Math.min(8,box.width/2),track=box.width-2*inset,part=max>min?(wanted-min)/(max-min):0;
+          const rtl=getComputedStyle(node).direction==="rtl",y=box.height/2;
+          let x=inset+track*(rtl?1-part:part);
+          if(missed){
+            const off=(wanted-node.valueAsNumber)/(max-min)*track;
+            x=Math.min(box.width-1,Math.max(1,missed.x+(rtl?-off:off)));
+            if(!Number.isFinite(x)||Math.abs(x-missed.x)<.25)return null;
+          }
           return node.getRootNode().elementFromPoint(box.x+x,box.y+y)===node?{x,y}:null;
-        },value);
-        if(!await stillCurrent())return {...result,eventsConfirmed:false};
-        if(position){
+        },[value,missed]);
+        const reached=()=>watch.evaluate(state=>state.reached());
+        let position=await place(null),done=false;
+        if(!position){
+          if(!await stillCurrent())return result;
+          await element.focus({timeout:actionTimeout()});
+        }
+        for(let press=0;position&&!done&&press<4;press++){
+          if(!await stillCurrent())return result;
           result.dispatched=true;
           await element.click(whileCallLives({position,timeout:actionTimeout()}));
-        }else await element.focus({timeout:actionTimeout()});
-        if(!await stillCurrent()||!await hasKeyboardFocus(element))return {...result,eventsConfirmed:false};
-        if(!await watch.evaluate(state=>state.reached())){
+          // The slider told the page the value that was asked for. Where the page then puts the focus is its own business: a panel
+          // that takes it back after every change is no reason to doubt the value.
+          done=await reached();
+          if(!done){
+            if(await watch.evaluate(state=>state.overruled()))return result;
+            position=await place(position);
+          }
+        }
+        if(!done){
+          // The rest needs the slider to have the focus. A page that has moved it elsewhere is not overruled.
+          if(!await stillCurrent()||!await hasKeyboardFocus(element))return result;
           await element.fill(String(value),{timeout:actionTimeout()});
           result.dispatched=true;
         }
@@ -1323,7 +1347,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     return semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,documentCurrent,matchesLink,checkLink})=>{
       if(input.kind==="download"){
-        if(!downloadBrowserOriginal||!["img","figure","link"].includes(data.role)||!data.enabled||
+        // `download` fetches what an image or a link points to. What a menu or a button makes the page send is had by clicking it.
+        if(downloadBrowserOriginal&&!["img","figure","link"].includes(data.role))
+          return {status:"FILE_TRANSFER_UNAVAILABLE",data:{reason:"not_an_image_or_file_link",effect:"none",
+            hint:"Use click on this control. A file the page then sends is kept and reported with the result."}};
+        if(!downloadBrowserOriginal||!data.enabled||
            !await element.isEnabled())return {status:"FILE_TRANSFER_UNAVAILABLE"};
         const readSource=()=>element.evaluate((node,role)=>{
           if(role==="link")return node instanceof HTMLAnchorElement&&node.getAttribute("href")?
@@ -1493,8 +1521,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(denial)return denial;
         const requested=input.level??(input.semantic_witness?"task_semantic":"app_data");
         const protectedText=credentialFields+",input,textarea,[contenteditable],[role=textbox],[data-secret]";
-        const semantic=input.semantic_witness?page.getByText(input.semantic_witness,{exact:true}).filter({visible:true})
-          .and(page.locator(`:not(:is(${protectedText}), :is(${protectedText}) *, :has(${protectedText}))`)):null;
+        // The text is found first and only what was found is asked whether it lies in or around a protected field. Asked of the
+        // whole document in the same selector, a nested grid took longer than the wait.
+        const semantic=input.semantic_witness?page.getByText(input.semantic_witness,{exact:true}).filter({visible:true}):null;
+        const semanticShown=()=>semantic.evaluateAll((nodes,selector)=>{
+          const holds=root=>!!root.querySelector(selector)||[...root.querySelectorAll("*")].some(node=>node.shadowRoot&&holds(node.shadowRoot));
+          const inside=node=>{for(let at=node;at;at=at.parentElement??at.getRootNode().host)if(at.matches(selector))return true;return false;};
+          return nodes.filter(node=>!inside(node)&&!holds(node)&&!(node.shadowRoot&&holds(node.shadowRoot))).length;
+        },protectedText);
         const measure=witnessMeasure(input.witnesses);
         const busyRegions=()=>page.locator('[aria-busy="true"]:visible').evaluateAll((nodes,selector)=>
           nodes.filter(node=>!node.closest?.(selector)).slice(0,8).map(node=>({
@@ -1522,7 +1556,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             const sampled=await askedOf(page,Promise.all([measure(),busyRegions()]),Math.max(250,until-performance.now()));
             if(sampled===null)return pageBusy(page)??pageUnresponsive();
             [results,regions]=sampled;
-            witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semantic.count()===1);
+            witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semanticShown()===1);
             // A hand-back or other untracked page has no dispatch evidence. Keep observing it
             // for the original quiet period, including mutation bursts with gaps between frames.
             const quietMs=tracker?(surface?.framesAvailable===false?Math.max(400,input.quiet_ms??0):

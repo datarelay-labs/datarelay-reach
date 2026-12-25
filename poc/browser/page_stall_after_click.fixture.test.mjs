@@ -92,6 +92,25 @@ test("a page that is still computing is waited for with ready, is never called l
  });
 });
 
+test("a page that lets go for a moment between two parts of its work is busy since the first of them",async()=>{
+ await withBusyPage(async({tab,ui,gate,click})=>{
+  await tab.evaluate(()=>{
+   const open=XMLHttpRequest.prototype.send;let parts=0;
+   XMLHttpRequest.prototype.send=function(){open.call(this);if(++parts===1)setTimeout(()=>{const next=new XMLHttpRequest();next.open("GET","/hold",false);try{next.send();}catch{}},200);};
+  });
+  const wait=wait_ms=>({target:{surface:"page"},witnesses:[{role:"heading",name:"Cases"}],wait_ms});
+  await ui.act_ref(click);
+  await gate.arrived();
+  const first=await ui.ready(wait(600));
+  assert.equal(first.data.reason,"page_busy",JSON.stringify(first));
+  gate.release();
+  await gate.arrived();
+  const second=await ui.ready(wait(600));
+  assert.equal(second.data.reason,"page_busy",JSON.stringify(second));
+  assert.ok(second.data.busy_ms>=first.data.busy_ms,JSON.stringify([first.data.busy_ms,second.data.busy_ms]));
+ });
+});
+
 test("the journal reason vocabulary carries page_unresponsive for an unverified outcome as well",()=>{
  assert.equal(browserOutcomeReason("browser_act_ref","OUTCOME_UNVERIFIED","page_unresponsive"),"page_unresponsive");
  assert.equal(browserOutcomeReason("browser_act_ref","BROWSER_UNAVAILABLE","page_unresponsive"),"page_unresponsive");

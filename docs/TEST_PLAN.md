@@ -1423,3 +1423,22 @@ Met on the way, and changed after that build (`act_as_a_person.fixture.test.mjs`
 - A slider in a date picker closed the picker: the focus was given by script, and that picker only stays open for the mouse. The mouse now goes first, to the place of the value, and the exact value follows.
 - `choose` on a list the page draws itself ended as an unknown outcome. It now sends nothing and says to click the list and then the option.
 - A control the page did not answer for in time was counted as not there. The lookup is now undecided and says so.
+
+Run on dev with `d219147` the same night: every index again, 24 hours, 621,887 records with charts, entered from the menu with no reload; the test traffic is found in 12 hours over every index. A covered button is told as covered with nothing sent. What that build still did wrong, each repeated by a test before it was changed:
+
+- A date picker's slider was set to the exact value and told as unconfirmed. That picker puts the focus back on its own panel after every change, and the focus was taken for the proof. The value the slider told the page is the proof now; a press that lands beside it is corrected with the mouse (`act_as_a_person.fixture.test.mjs`).
+- A batch step that pressed nothing was told as perhaps dispatched. What the action says about itself (`effect: none`) now decides.
+- With 50 rows and an open menu or picker the page passes 6,000 nodes and is read by its screen, and the answer was empty after 8 s. Each control was looked up by a selector whose credential part was asked of the whole document: 2.6 s for one checkbox in a page of 4,600 nodes, 0.04 s when it is asked of that control alone (`dense_clickable.fixture.test.mjs`). `browser_ready` had the same in `semantic_witness`.
+- A `download` asked of a menu item was refused without a reason. It names one and says to click.
+- `busy_ms` began again whenever a long computation let go of the page for a moment.
+
+### A sign-in the application has ended (2026-12-25)
+
+The product asks for the email first and for the password on the next step. A sign-in page was known by a password or one-time-code field only, so the first step was never recognised: an ended session was told as restored, and the sign-in page was saved as the sign-in. It is not a matter of waiting longer. The page is now known by what it is made of (one text field, which names the person, a button, next to nothing else), on registered sites only (`session_restore.fixture.test.mjs`):
+
+- A restore that ends there is a failed restore (`sign_in_form`), the saved sign-in is ended and the person is asked.
+- While the AI works, such a page is answered `AUTH_REQUIRED`.
+- A browser that shows it saves nothing (`session_not_saved result=signed_out`).
+- The product draws nothing for six to eight seconds while it asks its server. An empty page is no longer taken for a page without a sign-in (`restore_quiet.test.mjs`).
+
+Checked against the product's own sign-in page, opened without a session: the rule before says it is none, the rule now says it is one. An ended session on dev with this build: not run.

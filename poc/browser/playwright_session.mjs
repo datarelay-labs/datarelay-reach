@@ -12,7 +12,7 @@ import {mimeValue} from "./file_spool.mjs";
 import {settings} from "./target_settings.mjs";
 import {createFrameRest} from "./frame_rest.mjs";
 import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
-import {credentialFields,protectedBrowserView} from "./playwright_protected_view.mjs";
+import {credentialFields,identifierFields,pageBlank,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {prepareRestore} from "./session_restore.mjs";
 import {waitUntilQuiet} from "./restore_quiet.mjs";
 
@@ -221,10 +221,10 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       const current=revision,epoch=clientEpoch;
       if(waitForForm){
         // SPA routing can commit before the sign-in form is rendered. Wait in the DOM only.
-        try{await candidate.waitForSelector(credentialFields,{state:"attached",timeout:2500});}catch{return;}
+        try{await candidate.waitForSelector(credentialFields+", "+identifierFields,{state:"attached",timeout:2500});}catch{return;}
       }
       if(phase!=="AI"||current!==revision||epoch!==clientEpoch)return;
-      const {loginPage}=await protectedBrowserView(candidate);
+      const {loginPage}=await protectedBrowserView(candidate,{identifierFirst:true});
       if(loginPage&&phase==="AI"&&aiCalls===0&&current===revision&&epoch===clientEpoch&&!candidate.isClosed?.())
         upstreamEnded("UPSTREAM_SIGNED_OUT");
     };
@@ -597,7 +597,10 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       // sign-in form after the document has loaded, so the page must stay free of credential fields for a short window.
       // A scan that cannot conclude because the page is changing is retried, not treated as a login form.
       const quiet=await waitUntilQuiet({
-        scan:()=>protectedBrowserView(page),
+        scan:async()=>{
+          const seen=await protectedBrowserView(page,{identifierFirst:true});
+          return seen.denial||seen.count?seen:{...seen,blank:await pageBlank(page)};
+        },
         settle:()=>page.waitForLoadState("networkidle",{timeout:3000}).catch(()=>{}),
         sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
       if(!quiet)return refuse("sign_in_form");
@@ -625,10 +628,20 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     let timer;
     return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})]).finally(()=>clearTimeout(timer));
   };
+  async function signInShown(){
+    const open=(tabs?tabs.app().map(entry=>entry.page):[page]).filter(candidate=>onApprovedSite(candidate));
+    if(!open.length)return false;
+    // One page of the application that is not a sign-in is enough: another tab may show a sign-in of its own.
+    const views=await Promise.all(open.map(candidate=>protectedBrowserView(candidate,{identifierFirst:true,overview:true,budgetMs:1500}).catch(()=>null)));
+    return views.every(view=>view?.loginPage===true);
+  }
   // `{state}` or `{state:null,reason}`; `partial` is set when the origins could not be read. Reasons are fixed words.
   const captureStateExplained=quietly(async()=>{
     if(phase!=="AI")return {state:null,reason:"not_ai_phase"};
     const epoch=clientEpoch;
+    // A browser that shows the application's sign-in page holds no sign-in, whatever its cookies say. What was saved before is not
+    // replaced by it. A page that is too busy to be looked at in time is saved as before.
+    const signedOut=generic&&registeredSite?signInShown():false;
     let state,partial=null;
     try{state=await within(context.storageState(),STATE_READ_MS);}
     catch(error){
@@ -638,7 +651,9 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         partial="origins_unreadable";
       }catch{return {state:null,reason:"state_timeout"};}
     }
+    const ended=await signedOut;
     if(phase!=="AI"||epoch!==clientEpoch)return {state:null,reason:"superseded"};
+    if(ended)return {state:null,reason:"signed_out"};
     try{
       const {cookies,items}=prepareRestore(state,siteMatcher,origin);
       const origins=new Map();

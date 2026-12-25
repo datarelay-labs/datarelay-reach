@@ -1559,8 +1559,11 @@ export function createSemanticObserver(page,fileTransfer=false,
              // Playwright resolves aria-ref against only the most recent snapshot.
              // Recheck the light-DOM credential boundary in the snapshot selector
              // itself, since the candidate path can be retargeted after the batch.
+             // The path finds the element first and the boundary is then asked of that element alone: in one selector it was
+             // asked of every element of the document that is a child of the same number, seconds for each control of a grid.
+             // A credential field is an input, which holds no element, so there is no "inside one" to ask about.
              const credential=`:is(${credentialFields})`;
-             const snapshotLocator=source.locator(row.selector+`:not(${credential}, ${credential} *, :has(${credential}))`);
+             const snapshotLocator=locator.locator(`:scope:not(${credential}, :has(${credential}))`);
              const nodes=await snapshotLocator.ariaSnapshotJSON({mode:"ai",boxes:true,depth:1,timeout:projectionTimeout()})
                .catch(()=>[]);
              await project(nodes,entry,0,locator,row.selector);

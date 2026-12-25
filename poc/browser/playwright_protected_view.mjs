@@ -21,12 +21,21 @@ export const pageUnresponsive=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"p
 // One question is left with the page. It is answered the moment the page is free again, however long that takes, so nothing has to
 // be asked again and again to know it.
 const unanswered=new WeakMap();
+// A long computation lets go of the page for a moment between two parts of it. What it was asked then is not the end of the wait:
+// a question that follows an answer this closely counts from where the wait began.
+const RESUMED_MS=2000;
+const lastBusy=new WeakMap();
 function leaveQuestion(page,since){
  const open=unanswered.get(page);
  if(open)return open;
- const entry={since};
+ const last=lastBusy.get(page);
+ const resumed=last&&since-last.until<RESUMED_MS&&(mainChanges.get(page)??-Infinity)<=last.since;
+ const entry={since:resumed?last.since:since};
  const main=page.mainFrame?.()??page;
- entry.answered=Promise.resolve().then(()=>main.evaluate(()=>true)).then(()=>{},()=>{}).then(()=>{if(unanswered.get(page)===entry)unanswered.delete(page);});
+ entry.answered=Promise.resolve().then(()=>main.evaluate(()=>true)).then(()=>{},()=>{}).then(()=>{
+  lastBusy.set(page,{since:entry.since,until:performance.now()});
+  if(unanswered.get(page)===entry)unanswered.delete(page);
+ });
  unanswered.set(page,entry);
  return entry;
 }
@@ -154,6 +163,54 @@ function outsideControls(fields,[selector,enough]){
  return seen;
 }
 const ENOUGH_CONTROLS=64;
+
+// A sign-in often asks who the person is first and for the password on the next step. That first step has no credential field, so
+// it is known by what it is made of: the page's one text field is the one that names the person, there is a button to go on, and
+// next to nothing else to do. An application page with such a field has its navigation around it. Only a registered site is asked:
+// there a sign-in page means that the site no longer accepts the session, whereas a public page may ask anyone for an address.
+const identifierNames=["username","user_name","user","userid","user_id","login","loginid","login_id","loginname","identifier",
+  "email","e-mail","email_address","emailaddress"];
+export const identifierFields=['input[type="email"]','input[autocomplete~="username" i]','input[autocomplete~="email" i]',
+  ...identifierNames.flatMap(name=>[`input[name="${name}" i]`,`input[id="${name}" i]`])].join(", ");
+const OUTSIDE_IDENTIFIER=3;
+function identifierStep([identifiers,limit]){
+  const shown=node=>node.getClientRects().length>0&&(node.checkVisibility?.({visibilityProperty:true})??true);
+  const entry='input:not([type=hidden],[type=checkbox],[type=radio],[type=button],[type=submit],[type=reset],[type=image],[type=range],'+
+    '[type=color],[type=file]), textarea, [contenteditable]:not([contenteditable=false])';
+  let field=null;
+  for(const node of document.querySelectorAll(entry)){
+    if(!shown(node))continue;
+    if(field||!node.matches(identifiers)||node.disabled||node.readOnly)return false;
+    field=node;
+  }
+  if(!field)return false;
+  const controls='a[href], area[href], button, input[type=button], input[type=submit], input[type=image], input[type=checkbox], '+
+    'input[type=radio], input[type=range], input[type=file], select, summary, [role=button], [role=link], [role=tab], [role=menuitem], '+
+    '[role=combobox], [role=checkbox], [role=switch], [role=option], [role=treeitem]';
+  let outside=0,goOn=false;
+  for(const node of document.querySelectorAll(controls)){
+    if(!shown(node))continue;
+    goOn||=node.matches("button, input[type=button], input[type=submit], input[type=image], [role=button]");
+    if((!field.form||node.form!==field.form&&!field.form.contains(node))&&++outside>limit)return false;
+  }
+  return goOn&&"identifier_step";
+}
+// Whether the page has shown anything yet: text, or a control. A page that is still empty says nothing about the sign-in.
+const drawn=()=>{
+  const body=document.body;
+  if(!body)return false;
+  if(body.innerText?.trim())return true;
+  for(const node of body.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, canvas, iframe"))
+    if(node.getClientRects().length>0&&(node.checkVisibility?.({visibilityProperty:true})??true))return true;
+  return false;
+};
+export async function pageBlank(page,ms=1500){
+  let timer;
+  // A page that does not answer is busy, and a busy page is not an empty one.
+  try{return await Promise.race([page.evaluate(drawn),new Promise(resolve=>{timer=setTimeout(resolve,ms,true);})])===false;}
+  catch{return true;}
+  finally{clearTimeout(timer);}
+}
 
 const frameVersions=new WeakMap();
 // When the main frame last changed its document or address.
@@ -347,7 +404,7 @@ export async function protectedBrowserView(page,options={}){
 }
 
 async function scanProtectedView(page,options,deadline,trace){
- const {overview=false,loginDominanceK=0,mainStatus,onLoginDominance}=options;
+ const {overview=false,loginDominanceK=0,mainStatus,onLoginDominance,identifierFirst=false}=options;
  try{
    const main=page.mainFrame?.()??page;
    trace.stage="scan";
@@ -394,6 +451,9 @@ async function scanProtectedView(page,options,deadline,trace){
      if(!proven||performance.now()>=deadline)return deny(page,trace,"tree_unproven");
      onLoginDominance?.({credential_fields:top.count,outside_controls:outside});
      loginPage=status===401||top.count>0&&outside<=loginDominanceK;
+     // A document that is replaced while it is asked answers nothing; the next look sees the new one.
+     if(!loginPage&&identifierFirst&&!top.count)
+       loginPage=await Promise.resolve().then(()=>page.evaluate(identifierStep,[identifierFields,OUTSIDE_IDENTIFIER])).catch(()=>false)==="identifier_step";
    }
    const result={entries,count,loginPage,omitted};
    return loginPage&&!overview?{...result,denial:{status:"FORBIDDEN"}}:result;

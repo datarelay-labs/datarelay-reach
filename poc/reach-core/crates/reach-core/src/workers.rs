@@ -3313,7 +3313,7 @@ enum Save {
     /// The sign-in was saved without its localStorage, which the page did not hand over in time; the localStorage of the last
     /// good save was kept in its place.
     WrittenPartial,
-    /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `session_end_passed`
+    /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `signed_out` (it shows the site's sign-in page), `session_end_passed`
     /// (the session's own end or the application's has passed or is not a time), `site_not_registered` or `stale`
     /// (another browser of the site saved a snapshot taken after this one).
     Skipped(&'static str),
@@ -3428,6 +3428,7 @@ fn persist_state(
                 "state_timeout" => "state_timeout",
                 "state_error" => "state_error",
                 "superseded" => "superseded",
+                "signed_out" => "signed_out",
                 _ => "no_state",
             },
         ));
@@ -4087,6 +4088,12 @@ mod tests {
         };
         assert_eq!(nothing("state_timeout"), Save::Skipped("state_timeout"));
         assert_eq!(nothing("anything else"), Save::Skipped("no_state"));
+        // A browser that shows the site's sign-in page has no sign-in to hand over, and the one that was saved is not replaced.
+        assert_eq!(nothing("signed_out"), Save::Skipped("signed_out"));
+        let kept = restore(&store, &key, "alice", &site, 86_400_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept["cookies"][0]["value"], "two");
         // A failed save names its cause when it is one of the known ones.
         assert_eq!(
             known_word(&io::Error::other("snapshot_timeout"), "snapshot_failed"),

@@ -4,6 +4,7 @@ import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {assertDenseParity} from "./dense_projection_test_support.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {serveUnder} from "./call_signal.mjs";
 import {denseOrigin,denseObservationHtml,toolbarNames,rowActionNames} from "./observe_fixture_page.mjs";
 
 // A page with more than 6,000 DOM nodes is observed through the viewport-scoped path. That path started from a fixed list of
@@ -126,4 +127,33 @@ test("a dense scan that runs out of time says that time was the limit, not the v
   assert.equal(observed.data.truncated,true);
   assert.equal(observed.data.reason,"snapshot_budget");
  },{snapshotBudgetMs:1000,compactBudgetMs:1000});
+});
+
+// A console with a grid of fifty rows is just under the size at which the page is read by its screen, and an open menu takes it over.
+// Each control of the menu was then looked up by a selector whose credential part was asked of the whole document: seconds for each
+// in a nested grid, so the time was gone before the first one and the answer was empty.
+test("a nested grid with an open menu is read within the time an observation has",{timeout:120000},async()=>{
+ const wrap=(inner,depth)=>depth?"<div>"+wrap(inner,depth-1)+"</div>":inner;
+ const cell=(row,column)=>'<div role="gridcell" style="width:150px">'+wrap("<span><span>x</span><i></i><b></b></span>",5)+
+  wrap(column<2?'<button type="button" title="More"><svg width="10" height="10"><path d="M0 0h10v10z"/></svg></button>':"<span>10.0.0."+row+"</span>",5)+"</div>";
+ const grid=Array.from({length:50},(_,row)=>'<div role="row" style="height:40px;display:flex">'+
+  Array.from({length:9},(_,column)=>cell(row,column)).join("")+"</div>").join("");
+ const names=["Select All","Alerts","Assets","AWS Events","Hyperautomation","Traffic"];
+ const menu='<button type="button" aria-expanded="true" aria-controls="indices">Indices</button><div id="indices" style="position:absolute;top:60px;left:200px;background:#eee">'+
+  names.map((name,index)=>'<div><div><input type="checkbox" id="k'+index+'" checked></div><label for="k'+index+'"><span></span>'+name+"</label></div>").join("")+"</div>";
+ const html='<!doctype html><meta charset=utf-8><body style="margin:0;font:13px sans-serif">'+menu+wrap(grid,8)+"</body>";
+ await withDensePage(html,async({page,ui})=>{
+  assert.ok(await page.evaluate(()=>document.querySelectorAll("*").length)>6000,"the fixture must take the dense path");
+  const observed=await ui.observe({view:"interactive"});
+  assert.equal(observed.status,"OK",JSON.stringify(observed).slice(0,300));
+  assert.equal(observed.data.reason,"viewport_scope",JSON.stringify([observed.data.reason,observed.data.items.length,observed.data.snapshot_ms]));
+  assert.deepEqual(observed.data.items.filter(item=>item.role==="checkbox").map(item=>item.name),names);
+  const asked=performance.now();
+  const ready=await ui.ready({target:{surface:"page"},witnesses:[{role:"button",name:"Indices"}],semantic_witness:"Traffic",wait_ms:5000});
+  assert.equal(ready.data?.state,"READY",JSON.stringify(ready));
+  assert.ok(performance.now()-asked<4000,"a text is looked for in the time the wait has");
+  const traffic=observed.data.items.find(item=>item.name==="Traffic");
+  assert.equal((await serveUnder(new AbortController().signal,()=>ui.act_ref({revision:observed.data.revision,ref:traffic.ref,kind:"check",checked:false}))).status,"OK");
+  assert.equal(await page.locator("#k5").isChecked(),false);
+ },{snapshotBudgetMs:8000,compactBudgetMs:4000});
 });
