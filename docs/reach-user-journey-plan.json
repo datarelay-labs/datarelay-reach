@@ -41,7 +41,7 @@
   "docs/DECISIONS.md": "c9c06d6a7562145c6308fda7b9bc768d40525951a996ffa04876aba597389426",
   ".engineering/release.yaml": "afb64f0c0d5ef7b6804c133ef07d97cc48128257f3a8f4861ce55f329f881aad",
   ".engineering/execution-profile.yaml": "b56e21380cb4450dd7ea3891c475e7b0455fbe8004894a2f348797efcc74982c",
-  "poc/reach-core/contract/gateway_catalog.json": "f6ba96918818139c0dd1da926ff68cdd472230beeec2de16035c760182814f10",
+  "poc/reach-core/contract/gateway_catalog.json": "06e973376f698f6ef6a54971d7dac18d666150979c05e1ef119d977971004c8d",
   "poc/reach-core/crates/reach-core/src/native.rs": "b67bdae754d909759fea8d05a902d48845827b5f79d12cb5ce17cefa2c3df732",
   "poc/reach-core/crates/reach-core/src/runtime.rs": "c348bb96cf44bf8a1d71685d746071efd0f7bd014af40286248426dc9fe96532",
   "poc/reach-core/crates/reach-core/src/config.rs": "2ff7569eb5e5620e568b4ff52efc5adb4d4aec0f2f78eb1a4a9d71a6bbaa11e3",
