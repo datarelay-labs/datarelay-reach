@@ -16,6 +16,7 @@ source "$HERE/deploy-lib.sh"
 
 take_lock
 if [[ ${1:-} == --previous-release ]]; then
+  [[ -e $SET || -L $SET ]] || die "there is no earlier release here to go back to" 6
   ROOM=0
   if can_drain; then ROOM=1; fi
   trap 'resume_core || true' EXIT
@@ -33,6 +34,8 @@ if [[ ${1:-} == --previous-release ]]; then
   exit 0
 fi
 [[ $# == 0 ]] || die "unknown rollback mode" 2
+# A host that was installed without the Node gateway has nothing to return to. Say so before anything is stopped.
+[[ -d $LEGACY ]] || die "refusing Node rollback: there is no Node gateway on this host ($LEGACY); for the previous Core use --previous-release" 6
 # Never knowingly stop a healthy service to switch to a runtime which does
 # not share the durable intent history.
 if native_history_present; then

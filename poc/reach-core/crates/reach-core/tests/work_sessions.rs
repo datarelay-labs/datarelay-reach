@@ -673,7 +673,68 @@ fn an_upgrade_from_the_previous_core_keeps_connections_works_and_target_sign_ins
             journal(&world);
         }
         assert!(result.success(), "{step}: scenario {scenario} failed");
+        match step {
+            "upgraded" => a_write_is_opened_beside_the_core(&world, &state),
+            "upgraded again" => what_was_opened_is_still_there(&world),
+            _ => {}
+        }
     }
+}
+
+/// `reach-core native-writes`, as the operator runs it while the Core serves: the rows it prints, or `None` when refused.
+fn native_writes(world: &World, words: &[&str]) -> Option<Vec<serde_json::Value>> {
+    let output = Command::new(env!("CARGO_BIN_EXE_reach-core"))
+        .arg("native-writes")
+        .arg(&world.config)
+        .args(words)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    output.status.success().then(|| {
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    })
+}
+
+fn a_write_is_opened_beside_the_core(world: &World, state: &Path) {
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+    let config: serde_json::Value =
+        serde_json::from_slice(&fs::read(&world.config).unwrap()).unwrap();
+    let sites = Path::new(config["state_dir"].as_str().unwrap()).join("metadata/registered-sites");
+    let registered = fs::read_dir(sites).unwrap().find_map(|entry| {
+        let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+        let at = text.find("\"site_id\"")?;
+        text[at..].split('"').nth(3).map(str::to_owned)
+    });
+    let (work, site) = (saved["a"].as_str().unwrap(), registered.unwrap());
+    let open = |site: &str, operation: &str| {
+        let words = ["open", work, site, "tenant-1", operation, "case:1", "60"];
+        native_writes(world, &words)
+    };
+    let stranger = "00000000-0000-4000-8000-000000000001";
+    assert!(open(stranger, "case.comment").is_none());
+    assert!(open(&site, "case.delete").is_none());
+    let row = open(&site, "case.comment").unwrap().remove(0);
+    assert_eq!(
+        (&row["work"], &row["state"]),
+        (&json!(work), &json!("open"))
+    );
+    assert_eq!(row["member"], member_name(0), "taken from the Work");
+    assert!(!row["connection"].as_str().unwrap().is_empty());
+}
+
+fn what_was_opened_is_still_there(world: &World) {
+    let row = native_writes(world, &["list"]).unwrap().remove(0);
+    assert_eq!((&row["state"], &row["used"]), (&json!("open"), &json!(0)));
+    let id = row["id"].as_str().unwrap();
+    let row = native_writes(world, &["withdraw", id]).unwrap().remove(0);
+    assert_eq!(row["state"], "withdrawn");
+    assert_eq!(
+        native_writes(world, &["list"]).unwrap()[0]["state"],
+        "withdrawn"
+    );
+    assert_eq!(native_writes(world, &["history"]).unwrap().len(), 0);
 }
 
 #[test]

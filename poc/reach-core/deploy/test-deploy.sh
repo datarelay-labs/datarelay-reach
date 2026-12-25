@@ -299,8 +299,12 @@ ok "it has a key of its own, 32 bytes, mode 0600" is "$(stat -c '%a %s' "$T/etc/
 ok "the operator's configuration was taken, with the places of this deployment" is \
   "$(jq -r '[.origin,.state_dir,.state_key_file]|join(" ")' "$T/etc/core.json")" "https://reach.example $T/core-state/state $T/etc/session-state.key"
 ok "the unit names them too" bash -c "grep -Fxq 'ExecStart=$T/rel/reach-core $T/etc/core.json' $T/units/reach-core-dev.service && grep -Fxq 'ReadWritePaths=$T/core-state' $T/units/reach-core-dev.service"
-key=$(sha256sum "$T/etc/session-state.key")
 mkdir -p "$T/core-state/state/metadata"
+run_rollback
+ok "there is no Node gateway to return to: exit 6, and the Core goes on" is "$RC$([[ -e $S/active.reach-core-dev.service ]] && echo on)" 6on
+run_rollback --previous-release
+ok "nor an earlier release: exit 6, and the Core goes on" is "$RC$([[ -e $S/active.reach-core-dev.service ]] && echo on)" 6on
+key=$(sha256sum "$T/etc/session-state.key")
 FIRST_CONFIG=$T/first.json run_deploy $SHA2
 ok "from then on a deploy is an upgrade, with the key and the configuration it has" is "$RC$(mentions 'mode: upgrade' && echo up)$(sha256sum "$T/etc/session-state.key")" "0up$key"
 run_rollback --previous-release

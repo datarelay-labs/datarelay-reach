@@ -65,7 +65,8 @@ On a host that has neither a Core nor the Node gateway, name the configuration t
 4. `FIRST_CONFIG=/root/core.json deploy.sh SHA` as root. It refuses when it finds anything of an installation, makes the
    session key, builds, installs the unit, starts it, waits until it is ready and stable, and enables it. When the Core does
    not come up, everything is taken back (exit 4) and the command can be repeated.
-5. A reverse proxy with the certificate in front of `listen`.
+5. A reverse proxy with the certificate in front of `listen`: `poc/reach-core/deploy/nginx.example.conf`. The Core answers to
+   its own address only, so the proxy has to send `Host: 127.0.0.1:PORT`.
 
 The key (`session-state.key`) opens the saved sign-ins and the write history. Keep a copy of it apart from the backups of the
 state. Writes to a product need the write history once: `provision-native-history.sh --first-use`. A first team administrator
