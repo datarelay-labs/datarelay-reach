@@ -1624,9 +1624,11 @@ impl Workers {
                                     &key,
                                     &registry,
                                     &worker,
-                                    &lease,
-                                    &work,
-                                    &site,
+                                    Opened {
+                                        lease: &lease,
+                                        work: &work,
+                                        site: &site,
+                                    },
                                     control.opened_at,
                                 );
                                 note_save(&control, &lease, &site, "hand_back", &saved, true);
@@ -2193,9 +2195,11 @@ impl Workers {
                         &key,
                         &registry,
                         &worker,
-                        &lease,
-                        &work,
-                        &site,
+                        Opened {
+                            lease: &lease,
+                            work: &work,
+                            site: &site,
+                        },
                         control.opened_at,
                     );
                     note_save(&control, &lease, &site, "periodic", &saved, false);
@@ -2227,9 +2231,11 @@ impl Workers {
                     &key,
                     &registry,
                     &entry.worker,
-                    &entry.lease,
-                    &entry.work,
-                    &entry.site,
+                    Opened {
+                        lease: &entry.lease,
+                        work: &entry.work,
+                        site: &entry.site,
+                    },
                     entry.control.opened_at,
                 );
                 note_save(
@@ -3194,6 +3200,13 @@ fn restore_checked(
     }
 }
 
+/// Whose browser of which site a save is for.
+struct Opened<'a> {
+    lease: &'a Lease,
+    work: &'a str,
+    site: &'a Site,
+}
+
 /// Captures the open session's state from its worker and saves it, sealed to the member and site. `false` when there
 /// is nothing to save (no state yet, or the site is no longer registered).
 fn save_state(
@@ -3201,11 +3214,10 @@ fn save_state(
     key: &[u8; 32],
     registry: &Registry,
     worker: &WorkerHandle,
-    lease: &Lease,
-    work: &str,
-    site: &Site,
+    of: Opened<'_>,
     opened_at: Instant,
 ) -> io::Result<Save> {
+    let Opened { lease, work, site } = of;
     let captured = Instant::now();
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
     if !snapshot.is_ok() {

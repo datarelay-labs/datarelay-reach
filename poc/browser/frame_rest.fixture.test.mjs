@@ -133,7 +133,8 @@ test("a worker that is killed at rest leaves a paused process that the cleanup o
   await once(child,"exit");
   await until("the rest of the browser ends with its worker",async()=>(await browserProcessTable(profile)).filter(row=>row.owned).length<=1);
   await reapBrowserProcesses(profile);
-  assert.throws(()=>state(pid),undefined,"the paused process is gone");
+  // An ended process keeps its entry for the moment until its new parent has collected it; what may not stay is a paused one.
+  await until("the paused process is gone",()=>{try{return state(pid)==="Z";}catch{return true;}});
  }finally{await rm(profile,{recursive:true,force:true});}
 });
 
