@@ -20,8 +20,11 @@ BACKUPS=${BACKUPS:-/home/aella/backups}
 E2E_MARKER=${E2E_MARKER:-/home/aella/isoc-reports/e2e-active}
 LOCK_FILE=${LOCK_FILE:-/run/lock/reach-core-deploy.lock}
 UNIT_DIR=${UNIT_DIR:-/etc/systemd/system}
-# "-o aella -g aella" in production; the tests run unprivileged and clear it.
-INSTALL_OWNER=${INSTALL_OWNER--o aella -g aella}
+# Who the Core runs as and builds as, and where that account lives.
+SERVICE_USER=${SERVICE_USER:-aella}
+SERVICE_HOME=${SERVICE_HOME:-/home/$SERVICE_USER}
+# "-o USER -g USER" in production; the tests run unprivileged and clear it.
+INSTALL_OWNER=${INSTALL_OWNER--o $SERVICE_USER -g $SERVICE_USER}
 # Seconds the replacement must keep answering, unrestarted, before the switch counts as done.
 READY_TIMEOUT=${READY_TIMEOUT:-40}
 STABLE_SECONDS=${STABLE_SECONDS:-15}
@@ -279,16 +282,30 @@ take_lock() {
   flock -n 9 || die "another deploy or rollback is running ($LOCK_FILE)" 7
 }
 
-RUN_AS=${RUN_AS-/usr/sbin/runuser -u aella --}
-as_aella() { $RUN_AS env HOME=/home/aella PATH=/home/aella/.cargo/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
+RUN_AS=${RUN_AS-/usr/sbin/runuser -u $SERVICE_USER --}
+as_aella() { $RUN_AS env HOME="$SERVICE_HOME" PATH="$SERVICE_HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" "$@"; }
 install_owned() { install ${INSTALL_OWNER:+$INSTALL_OWNER} "$@"; }
 digest() { sha256sum -- "$1" | cut -d' ' -f1; }
 LIVE=$CONFIG_DIR/core.json
 SET=$RELEASE_DIR/previous.set
-UNIT=$UNIT_DIR/reach-core-dev.service
-BROWSERS=$(sed -n 's/^Environment=PLAYWRIGHT_BROWSERS_PATH=//p' "$HERE/reach-core-dev.service.example")
+UNIT=$UNIT_DIR/$CORE_UNIT
+BROWSERS=${BROWSERS:-$(sed -n 's/^Environment=PLAYWRIGHT_BROWSERS_PATH=//p' "$HERE/reach-core-dev.service.example")}
 NODE=$(jq -er .node "$HERE/core.dev.example.json")
 OPENSSL=$(jq -er .openssl "$HERE/core.dev.example.json")
+
+# The unit for this host: the example with the account and the places this deployment uses.
+install_unit() {
+  local state="ReadWritePaths=$CORE_STATE" runtime
+  [[ $CORE_STATE != /var/lib/* ]] || state="StateDirectory=${CORE_STATE#/var/lib/}"
+  runtime=$(basename "$(dirname "$RESTART_REPORT")")
+  sed -e "s|/home/aella/reach-core-release|$RELEASE_DIR|g" -e "s|/etc/reach-core/|$CONFIG_DIR/|g" \
+    -e "s|^Environment=PLAYWRIGHT_BROWSERS_PATH=.*|Environment=PLAYWRIGHT_BROWSERS_PATH=$BROWSERS|" \
+    -e "s|^User=.*|User=$SERVICE_USER|" -e "s|^Group=.*|Group=$SERVICE_USER|" \
+    -e "s|^StateDirectory=.*|$state|" -e "s|^RuntimeDirectory=.*|RuntimeDirectory=$runtime|" \
+    "$HERE/reach-core-dev.service.example" >"$UNIT.new"
+  chmod 0644 "$UNIT.new"
+  mv -f "$UNIT.new" "$UNIT"
+}
 
 bundle_tool() {
   as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$NODE" --experimental-vm-modules "$HERE/worker-bundle.mjs" "$@"

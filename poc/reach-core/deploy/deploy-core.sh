@@ -2,6 +2,7 @@
 # Development switch from the Node gateway to Reach Core (run as root on dev-atlas).
 #
 #   deploy-core.sh SHA
+#   FIRST_CONFIG=/path/core.json deploy-core.sh SHA      on a host that never had a Core or the Node gateway
 #
 # Follows the development deploy rules: it refuses to run while an E2E marker exists or while a restart would end a sign-in
 # that nothing brings back (and says whose), lets the calls under way finish before it stops the Core, backs
@@ -42,7 +43,8 @@ WORKER_TARGET=${WORKER_TARGET:-/home/aella/cargo-target-rdp-worker}
 # The host that builds serves at the same time: the build takes what is left, and never more than half of the processors.
 BUILD_NICE=(nice -n 19 ionice -c 3 env "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$((($(nproc) + 1) / 2))}")
 PHASE=prepare   # prepare -> switching -> done; only "switching" has something to undo
-MODE=initial    # initial (Node -> Core) or upgrade (Core -> newer Core)
+MODE=initial    # initial (Node -> Core), first (nothing -> Core) or upgrade (Core -> newer Core)
+FIRST_CONFIG=${FIRST_CONFIG:-}
 PREVIOUS_RELEASE=""
 RECOVERING=0
 # ---- Recovery ------------------------------------------------------------------------------------------------------
@@ -60,6 +62,16 @@ recover() {
   if [[ $MODE == upgrade ]]; then
     restore_previous
     log "verified previous release restored" >&2
+    exit 4
+  fi
+  if [[ $MODE == first ]]; then
+    # Nothing served before, so nothing is started. What was put in place is taken back, and what the Core wrote is set
+    # aside, so that the next try finds the host as this one did.
+    [[ ! -e $LIVE ]] || mv -f "$LIVE" "$NEW"
+    rm -f -- "$UNIT" "$RELEASE_DIR/reach-core"
+    "$SYSTEMCTL" daemon-reload
+    if [[ -e $CORE_STATE/state ]]; then mv "$CORE_STATE/state" "$CORE_STATE/state.failed-$STAMP"; fi
+    log "the first installation was taken back; the configuration it tried is $NEW" >&2
     exit 4
   fi
   local adoption_config=$LIVE
@@ -128,8 +140,20 @@ if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT"; then
   # A restart ends every browser a person is signing in to or holds, every signed-in browser whose sign-in is not
   # saved, and every desktop session (a Windows sign-in is never saved); asking first keeps a deploy from costing anyone a sign-in. ALLOW_SESSION_LOSS=1 accepts the loss knowingly.
   check_session_risk
+elif [[ -n $FIRST_CONFIG ]]; then
+  MODE=first
+  # Only where there is nothing to lose: whatever is found here belongs to an installation, and is not guessed about.
+  for found in "$LIVE" "$UNIT" "$CORE_STATE/state" "$LEGACY"; do
+    [[ ! -e $found && ! -L $found ]] || die "refusing a first installation: $found exists" 6
+  done
+  ! "$SYSTEMCTL" is-active --quiet "$NODE_UNIT" || die "refusing a first installation: $NODE_UNIT is running" 6
+  [[ -z $("$SS" -Htln "( sport = :$PORT )") ]] || die "refusing a first installation: port $PORT is in use" 6
+  [[ -f $FIRST_CONFIG ]] || die "no such configuration: $FIRST_CONFIG" 6
+  [[ $(jq -r '.listen // empty' "$FIRST_CONFIG" 2>/dev/null) == "127.0.0.1:$PORT" ]] ||
+    die "the configuration has to listen on 127.0.0.1:$PORT" 6
 else
-  "$SYSTEMCTL" is-active --quiet "$NODE_UNIT" || die "refusing: neither gateway is running; start the Node gateway first" 5
+  "$SYSTEMCTL" is-active --quiet "$NODE_UNIT" ||
+    die "refusing: neither gateway is running; start the one that is installed, or name FIRST_CONFIG on a host that has none" 5
   gateway_ready || die "refusing: the Node gateway is not ready ($READY_WHY)" 5
 fi
 log "mode: $MODE"
@@ -173,12 +197,18 @@ log "release $BIN ($(cut -c1-12 "$RELEASE_DIR/reach-core.$SHA.sha256"))"
 install_owned -d -m 0700 "$CONFIG_DIR"
 # The Core's state parent is what StateDirectory= creates at first start; the pre-flight needs it now.
 install_owned -d -m 0700 "$CORE_STATE"
-if [[ ! -e $CONFIG_DIR/session-state.key ]]; then
+if [[ $MODE == first ]]; then
+  # A key an earlier try made was never used for anything that is kept.
+  if [[ ! -e $CONFIG_DIR/session-state.key ]]; then
+    install_owned -m 0600 /dev/null "$CONFIG_DIR/session-state.key"
+    head -c 32 /dev/urandom >"$CONFIG_DIR/session-state.key"
+  fi
+elif [[ ! -e $CONFIG_DIR/session-state.key ]]; then
   # The session key must be the legacy one so saved sign-ins stay readable.
   install_owned -m 0600 "$LEGACY/session-state/state.key" "$CONFIG_DIR/session-state.key"
 fi
 if [[ $MODE == upgrade && ! -f $LIVE ]]; then die "missing live configuration" 6; fi
-BASE_CONFIG=$HERE/core.dev.example.json
+BASE_CONFIG=${FIRST_CONFIG:-$HERE/core.dev.example.json}
 if [[ -e $LIVE ]]; then
   [[ $(stat -c %a "$LIVE") == 600 ]] || die "config must have mode 0600" 6
   BASE_CONFIG=$LIVE
@@ -204,9 +234,15 @@ jq --arg worker "$RDP_WORKER" --arg digest "$rdp_hash" --arg node "$NODE" --arg 
    --arg script "$BUNDLE/worker-host/worker_main.mjs" --arg pin "$PIN" '
    .node=$node | .openssl=$ssl | .worker_script=$script | .worker_manifest_sha256=$pin |
    if .rdp then .rdp.worker=$worker | .rdp.worker_sha256=$digest else . end' "$BASE_CONFIG" >"$NEW" || die "invalid configuration" 6
+if [[ $MODE == first ]]; then
+  # Where the state and its key lie is this script's to say.
+  jq --arg state "$CORE_STATE/state" --arg key "$CONFIG_DIR/session-state.key" \
+    '.state_dir=$state | .state_key_file=$key' "$NEW" >"$NEW.bound" && cat "$NEW.bound" >"$NEW"
+  rm -f -- "$NEW.bound"
+fi
 NEW_HASH=$(digest "$NEW")
 verify_files "$SHA" "$NEW" "$PIN" || die "candidate verification failed" 6
-if [[ $MODE == initial ]]; then
+if [[ $MODE != upgrade ]]; then
   if native_history_present "$NEW" initial; then die "refusing legacy adoption over existing native intent history" 6; fi
 else
   history_check "$BIN" "$NEW" || die "candidate cannot authenticate/read native intent history" 6
@@ -214,7 +250,9 @@ fi
 
 # ---- 4. Verified backup --------------------------------------------------------------------------------------------
 install_owned -d -m 0700 "$BACKUPS"
-if [[ $MODE == initial ]]; then
+if [[ $MODE == first ]]; then
+  BACKUP="none, there was nothing"
+elif [[ $MODE == initial ]]; then
   BACKUP=$BACKUPS/isoc-mcp-state-$STAMP-predeploy-core-${SHA:0:7}
   backup_verified "$LEGACY" "$BACKUP"
 else
@@ -276,9 +314,12 @@ if [[ $MODE == upgrade ]]; then
   SET=$published_set
 fi
 PHASE=switching
-install -m 0644 "$HERE/reach-core-dev.service.example" "$UNIT"
+install_unit
 "$SYSTEMCTL" daemon-reload
-if [[ $MODE == initial ]]; then
+if [[ $MODE == first ]]; then
+  mv -f "$NEW" "$LIVE"
+  ln -sfn "$BIN" "$RELEASE_DIR/reach-core"
+elif [[ $MODE == initial ]]; then
   "$SYSTEMCTL" stop "$NODE_UNIT"
   wait_stopped "$NODE_UNIT" || {
     READY_WHY="the Node gateway did not stop cleanly"
@@ -311,8 +352,14 @@ wait_ready "$CORE_UNIT" core_ready || recover "the Core did not become ready: $R
 stable_for "$CORE_UNIT" core_ready || recover "the Core was not stable: $READY_WHY"
 verify_loaded "$SHA" "$NEW_HASH" "$PIN" || recover "loaded release mismatch"
 record_current "$SHA"
+# A host that is started again starts its Core again.
+if [[ $MODE == first ]]; then "$SYSTEMCTL" enable "$CORE_UNIT"; fi
 PHASE=done
 trap - ERR
-if [ "$MODE" = upgrade ]; then BACK="deploy the earlier SHA to go back to it"; else BACK="return to the Node gateway with rollback-core.sh"; fi
+case $MODE in
+  upgrade) BACK="deploy the earlier SHA to go back to it" ;;
+  first) BACK="there is no earlier release to go back to" ;;
+  *) BACK="return to the Node gateway with rollback-core.sh" ;;
+esac
 log "reach-core $SHA is serving on $PORT (backup: $BACKUP); $BACK"
 log "$(find "$BACKUPS" -maxdepth 1 -name 'reach-core-state-*' ! -name '*.manifest' | wc -l) copies of the state are kept in $BACKUPS; none is removed by itself"

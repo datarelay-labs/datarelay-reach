@@ -123,6 +123,7 @@ case $cmd in
       fi
     fi ;;
   reset-failed|daemon-reload) ;;
+  enable) touch "$S/enabled.$1" ;;
   show)
     shift   # -p
     prop=$1; shift; shift   # PROP --value
@@ -280,6 +281,44 @@ ok "the legacy state is untouched" is "$(cat "$T/legacy/oauth/grants.json")" '{"
 ok "the key was copied with mode 0600" is "$(stat -c %a "$T/etc/session-state.key")" 600
 ok "the legacy manifest was recorded" test -s "$T/rel/legacy.manifest"
 ok "the current revision was recorded" is "$(cat "$T/rel/current-sha")" $SHA1
+
+echo "== a first installation, on a host that has neither"
+bare() { # what a new host has: a configuration the operator wrote, and nothing else
+  setup
+  rm -rf "$T/legacy" "$T/core-state" "$T/etc" "$S/active.isoc-mcp-dev.service"
+  printf '{"listen":"127.0.0.1:18999","origin":"https://reach.example","members_file":"%s","worker_script":"-"}' "$T/members.json" >"$T/first.json"
+}
+bare
+run_deploy $SHA1
+ok "without a configuration it says what is missing: exit 5" is "$RC$(mentions FIRST_CONFIG && echo said)" 5said
+ok "and leaves nothing behind" bash -c "[[ ! -e $T/etc/core.json && ! -e $T/units/reach-core-dev.service ]]"
+FIRST_CONFIG=$T/first.json run_deploy $SHA1
+ok "exit status 0 (first)" is "$RC" 0
+ok "the Core runs and comes back with the host" bash -c "[[ -e $S/active.reach-core-dev.service && -e $S/enabled.reach-core-dev.service ]]"
+ok "it has a key of its own, 32 bytes, mode 0600" is "$(stat -c '%a %s' "$T/etc/session-state.key")" "600 32"
+ok "the operator's configuration was taken, with the places of this deployment" is \
+  "$(jq -r '[.origin,.state_dir,.state_key_file]|join(" ")' "$T/etc/core.json")" "https://reach.example $T/core-state/state $T/etc/session-state.key"
+ok "the unit names them too" bash -c "grep -Fxq 'ExecStart=$T/rel/reach-core $T/etc/core.json' $T/units/reach-core-dev.service && grep -Fxq 'ReadWritePaths=$T/core-state' $T/units/reach-core-dev.service"
+key=$(sha256sum "$T/etc/session-state.key")
+mkdir -p "$T/core-state/state/metadata"
+FIRST_CONFIG=$T/first.json run_deploy $SHA2
+ok "from then on a deploy is an upgrade, with the key and the configuration it has" is "$RC$(mentions 'mode: upgrade' && echo up)$(sha256sum "$T/etc/session-state.key")" "0up$key"
+run_rollback --previous-release
+ok "and it goes back" is "$RC$(cat "$T/rel/current-sha")" "0$SHA1"
+for left in etc/core.json core-state/state legacy units/reach-core-dev.service; do
+  bare
+  mkdir -p "$(dirname "$T/$left")"
+  touch "$T/$left"
+  FIRST_CONFIG=$T/first.json run_deploy $SHA1
+  ok "something of an installation is there ($left): exit 6, untouched" is "$RC$(find "$T/$left" -empty | wc -l)$(ls "$S" | grep -c '^active')" 610
+done
+bare
+touch "$S/start_fails.reach-core-dev.service"
+FIRST_CONFIG=$T/first.json run_deploy $SHA1
+ok "a first Core that does not start: exit 4, and nothing is left in place" bash -c "[[ $RC == 4 && ! -e $T/etc/core.json && ! -e $T/units/reach-core-dev.service && ! -e $T/core-state/state && ! -L $T/rel/reach-core ]]"
+rm -f "$S/start_fails.reach-core-dev.service"
+FIRST_CONFIG=$T/first.json run_deploy $SHA1
+ok "the next try works" is "$RC" 0
 
 echo "== refusals leave everything as it was"
 setup

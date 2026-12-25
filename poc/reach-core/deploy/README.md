@@ -12,6 +12,8 @@ Run `deploy.sh SHA` as root after separate cutover approval. Supply a full lower
 | Config | Candidate executable paths plus existing site policy and state bindings, or candidate example on first install | C/core.json, C/core.json.pre-S | Unit argument | Config digest in R/config.S.sha256 and rollback digest in R/previous.set | check-config, process arguments, live file hash and exact worker paths |
 | State | Current store or one-time legacy adoption | /var/lib/isoc-mcp-core/state | state_dir | State key and authenticated Native history | Verified backup, startup checks and previous binary compatibility with current history |
 
+A host without a Core or the Node gateway is installed with `FIRST_CONFIG=/path/core.json deploy.sh SHA`; see "A first installation" in [the operations guide](../../../docs/REACH_OPERATIONS.md#a-first-installation).
+
 ## Preparation and proof
 
 Keep Node, npm, OpenSSL, curl, the locked Cargo dependencies and the Playwright browser cache available to the service account. The browser cache path comes from the candidate unit. The Chromium revision is the entry named `chromium` in the installed `playwright-core/browsers.json`. A missing revision directory aborts preparation. The check does not launch Chromium.
