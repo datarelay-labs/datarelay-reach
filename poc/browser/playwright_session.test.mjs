@@ -432,7 +432,7 @@ test("UB13 hand-back verifies the selected app tab and a surviving tab keeps the
  assert.deepEqual(await selected.ui.observe({view:"compact"}),{status:"AUTH_REQUIRED"});
  assert.deepEqual(await selected.ui.act_ref({kind:"click",revision:"a".repeat(36),ref:"b".repeat(36)}),{status:"AUTH_REQUIRED"});
  assert.deepEqual(await selected.ui.capture({kind:"viewport"}),{status:"AUTH_REQUIRED"});
- assert.deepEqual(await selected.ui.navigate({surface:"page",url:external}),{status:"INVALID_INPUT"});
+ assert.deepEqual(await selected.ui.navigate({surface:"page",url:external}),{status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
  assert.equal(chosen.url(),external);
  assert.equal((await selected.ui.navigate({surface:"page",path:"/app"})).status,"OK");
  assert.equal(binding.navigationRecoverable(chosen),false);

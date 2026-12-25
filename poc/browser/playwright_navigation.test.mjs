@@ -384,9 +384,10 @@ test("universal navigation accepts pinned absolute URLs and rejects foreign or a
   {effectGate:createEffectGate()});
  const target={surface:"page",url:origin+"/preferences?mode=compact"};
  assert.deepEqual(await browser.navigate(target),{status:"OK",data:{surface:"page"}});
+ assert.deepEqual(await browser.navigate({...target,url:"https://another.invalid/preferences"}),
+  {status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
  for(const invalid of [
   {...target,path:"/preferences"},
-  {...target,url:"https://another.invalid/preferences"},
   {...target,url:"https://user@fixture.invalid/preferences"},
   {...target,url:"//fixture.invalid/preferences"}
  ])assert.deepEqual(await browser.navigate(invalid),{status:"INVALID_INPUT"});

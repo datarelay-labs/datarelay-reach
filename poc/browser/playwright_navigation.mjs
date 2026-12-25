@@ -203,7 +203,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const validNavigate=withExpectation(input=>navigationTarget(addressed(input)));
   // Which part of a refused address was wrong, where that can be told.
   const refusedNavigation=input=>{
-    if(!publicContext&&typeof input?.url==="string"&&!Object.hasOwn(input,"path")&&URL.canParse(input.url)&&!siteMatcher.contains(new URL(input.url)))
+    const url=!publicContext&&typeof input?.url==="string"&&!Object.hasOwn(input,"path")&&URL.canParse(input.url)?new URL(input.url):null;
+    if(url&&/^https?:$/u.test(url.protocol)&&!url.username&&!url.password&&!siteMatcher.contains(url))
       return Promise.resolve({status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
     return invalid();
   };

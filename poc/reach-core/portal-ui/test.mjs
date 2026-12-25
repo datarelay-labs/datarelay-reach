@@ -398,6 +398,8 @@ async function checkApplications(p, m, width) {
         await p.keyboard.press("Enter");
         assert.ok(await summary.evaluate(el => el.parentElement.open));
         if (await summary.locator("..").locator('input[value="disconnect"]').count()) assert.ok(await note.isVisible());
+        // The keys come from a person, who sees the menu before going on: its content is laid out by then.
+        await summary.locator("..").locator(".dr-button--danger").waitFor();
         await p.keyboard.press("Tab");
         assert.ok(await summary.evaluate(el => el.parentElement.contains(document.activeElement)));
         assert.equal(await summary.locator("..").locator(".dr-button--danger:visible").count(), 1);
