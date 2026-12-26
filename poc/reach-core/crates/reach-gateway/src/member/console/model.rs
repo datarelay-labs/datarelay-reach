@@ -1295,6 +1295,35 @@ fn desktop_registration_binds_logins_to_current_member_works() {
     }
 }
 
+/// Each administrator's navigation and every Administration page fit the schema: a page that does not is not drawn.
+#[test]
+fn administration_pages_fit_the_schema() {
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../../portal-ui/model.schema.json")).unwrap();
+    for task in [
+        "hub",
+        "https",
+        "users",
+        "password",
+        "sessions",
+        "timezone",
+        "network",
+        "retention",
+        "backup",
+        "audit",
+        "health",
+    ] {
+        let mut m = Model::member("admin", "root");
+        m.team_menu(false);
+        m.administer("Administration", json!({"task": task, "authority": "server", "role": "Platform Administrator",
+            "team": "lab", "timezone": "UTC", "offers": ["network", "retention", "backup", "health"]}));
+        let m: Value = serde_json::from_str(&m.encoded()).unwrap();
+        assert!(conforms(&schema, &schema, &m), "{m}");
+    }
+    let m: Value = serde_json::from_str(&Model::choose_password("root").encoded()).unwrap();
+    assert!(conforms(&schema, &schema, &m), "{m}");
+}
+
 impl Model {
     pub(super) fn team_menu(&mut self, current: bool) {
         if current {
@@ -1303,7 +1332,7 @@ impl Model {
                 n["current"] = json!(false)
             }
         }
-        self.nav.push(json!({"id":"team","label":"Teams","group":"SYSTEM","icon":"user","path":path("team"),"current":current}));
+        self.nav.push(json!({"id":"team","label":"Teams","group":"SYSTEM","icon":"users","path":path("team"),"current":current}));
     }
 }
 impl Block {

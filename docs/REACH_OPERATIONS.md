@@ -57,9 +57,8 @@ On a host that has neither a Core nor the Node gateway, name the configuration t
    `jq`, `git` and `iproute2` on the host. As that account, install the browser once into its cache:
    `npx playwright install chromium` at the version `poc/browser/package-lock.json` names, and its system libraries as root
    (`npx playwright install-deps chromium`).
-2. A roster, owned by the account and with mode 0600: a JSON array of `{"id": "...", "code_hash": "..."}`. The code is a
-   random text of 32 characters or more that the person gets from you, and the roster holds its SHA-256 only:
-   `code=$(openssl rand -hex 24); printf %s "$code" | sha256sum`.
+2. A roster file for `members_file`, owned by the account and with mode 0600, that holds `[]`. People are accounts, made in the
+   portal; the file only names those of an installation from before there were accounts.
 3. A configuration, starting from `poc/reach-core/deploy/core.dev.example.json`: `origin` (the public https address), `listen`
    (`127.0.0.1` and the port), `members_file`, `redirects`. Paths to the state, its key and the workers are filled in.
 4. `FIRST_CONFIG=/root/core.json deploy.sh SHA` as root. It refuses when it finds anything of an installation, makes the
@@ -69,10 +68,42 @@ On a host that has neither a Core nor the Node gateway, name the configuration t
    its own address only, so the proxy has to send `Host: 127.0.0.1:PORT`.
 
 The key (`session-state.key`) opens the saved sign-ins and the write history. Keep a copy of it apart from the backups of the
-state. Writes to a product need the write history once: `provision-native-history.sh --first-use`. A first team administrator
-is named with `reach-core team bootstrap`. The places can be changed with the variables at the top of `deploy-lib.sh`
+state. Writes to a product need the write history once: `provision-native-history.sh --first-use`. The first administrator and
+the service for the address come next: "Administration of a server". The places can be changed with the variables at the top of `deploy-lib.sh`
 (`RELEASE_DIR`, `CONFIG_DIR`, `CORE_STATE`, `BACKUPS`, `CORE_UNIT`, `PORT`, `RESTART_REPORT`, `BROWSERS`). Give the same ones to
 every later deploy and rollback.
+
+### Administration of a server
+
+What the pages do is in [ADMINISTRATION](ADMINISTRATION.md). Two things are done on the server once.
+
+**The first administrator.** With the Core stopped, as its user. The password is asked for and never an argument; the person
+replaces it at the first sign-in.
+
+```sh
+systemctl stop reach-core-dev
+runuser -u aella -- /home/aella/reach-core-release/reach-core account create /etc/reach-core/core.json rick Operations --server-admin
+# or, for somebody who had an invitation code: account grant-admin /etc/reach-core/core.json rick
+systemctl start reach-core-dev
+```
+
+**The address service.** `deploy/edge.sh` takes over the address nginx serves now, after the Core of the same revision was
+deployed. It sets the present nginx site aside, adds `edge` to `core.json`, restarts the Core and waits until Reach answers. When
+a step fails, everything is put back.
+
+```sh
+EDGE_HOST=reach.example EDGE_SITE=/etc/nginx/sites-enabled/reach.example \
+EDGE_CERT=/etc/letsencrypt/live/reach.example/fullchain.pem EDGE_KEY=/etc/letsencrypt/live/reach.example/privkey.pem \
+EDGE_CERTBOT_NAME=reach.example EDGE_WEBROOT=/var/www/reach-acme \
+  bash deploy/edge.sh install SHA
+bash deploy/edge.sh remove          # back to that nginx site; refuses while another address is in use
+```
+
+`/etc/reach-edge/edge.json` holds what only the operator decides: the commands for nginx, the Core and certbot, the webroot and
+how long a trial lasts. The certificates and the state are in `/var/lib/reach-edge`; back them up with the server. When an
+address was applied and nobody can open it, wait for the end of the trial, or run
+`reach-edge restore /etc/reach-edge/edge.json`. An upgrade of the Core keeps the service; `edge.sh install SHA` replaces its
+program.
 
 ## 5. Configuration and data migration
 
@@ -130,8 +161,8 @@ Members stay signed in across a restart and an upgrade. The journal says at ever
 `portal_sign_ins_not_written` means that the state directory takes no writes: sign-ins and sign-outs hold in the running
 process and are written every minute as soon as it does.
 
-To end every sign-in of one member, replace the invitation in the members file and reload (SIGHUP): that also ends the
-member's connections and Works. A member ends single browsers on the Sign-ins page. The first upgrade from a build before
+To end everything of one person, disable the account in User Management. A person ends single browsers under Administration,
+Sessions. The first upgrade from a build before
 2026-12-24 asks every member to sign in to the portal once, because those builds kept sign-ins in memory only. AI
 connections, Works and saved target sign-ins are not affected by that.
 

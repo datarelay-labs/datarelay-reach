@@ -351,6 +351,9 @@ async fn open(
                 &format!("<meta http-equiv=\"refresh\" content=\"0;url={path}?b=1\"><h1>Opening the desktop</h1><p><a href=\"{path}?b=1\">Continue</a></p>"),
             );
         }
+        if let Some(body) = view.auth.sign_in_for(&path) {
+            return page(200, PLAIN_CSP, &body);
+        }
         return page(
             200,
             PLAIN_CSP,

@@ -136,7 +136,7 @@ fn team_epochs_never_reassign_first_storage_key() {
             .unwrap(),
     );
     assert_eq!(a.identify(&h).unwrap(), "second");
-    // Somebody of two teams is no one Team Admin's to delete.
+    // Somebody of two teams is no one Team Administrator's to delete.
     assert_eq!(delete(&a, "admin", "second"), Err(Refusal::Forbidden));
     a.operate_account(&Change::CreateTeam("c".into()), None)
         .unwrap();

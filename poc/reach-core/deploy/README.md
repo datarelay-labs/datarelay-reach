@@ -9,6 +9,7 @@ Run `deploy.sh SHA` as root after separate cutover approval. Supply a full lower
 | Browser worker | S, worker_main.mjs closure and browser lock | R/reach-worker.S | worker_script | worker_manifest_sha256 | Core checks files and versions. Deploy verifies package inventory, Chromium revision, source SHA and child handshake |
 | Portal UI | S, portal-ui/dist | Embedded in Core | Core routes | Core digest | Verified running executable |
 | Viewer assets | S, contract/viewer_assets.json and favicon | Embedded in Core | Viewer routes | Core digest | Verified running executable |
+| Address service (optional) | S, reach-edge | R/reach-edge.S | R/reach-edge link in reach-edge.service | Binary SHA-256 sidecar | `edge.sh install S` after the Core serves S; checked by the page that it serves, and put back when that fails |
 | Config | Candidate executable paths plus existing site policy and state bindings, or candidate example on first install | C/core.json, C/core.json.pre-S | Unit argument | Config digest in R/config.S.sha256 and rollback digest in R/previous.set | check-config, process arguments, live file hash and exact worker paths |
 | State | Current store or one-time legacy adoption | /var/lib/isoc-mcp-core/state | state_dir | State key and authenticated Native history | Verified backup, startup checks and previous binary compatibility with current history |
 

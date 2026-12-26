@@ -117,8 +117,8 @@ impl Refusal {
         match self {
             Self::Forbidden => "You may not do this.",
             Self::Invalid => "An ID or team name has up to 64 letters, digits, dots, hyphens and underscores, and no spaces.",
-            Self::LastAdmin => "The last active Team Admin must remain. Make another member a Team Admin first.",
-            Self::LastServerAdmin => "The last active Server Administrator must remain. Make somebody else one first.",
+            Self::LastAdmin => "The last active Team Administrator must remain. Make another member a Team Administrator first.",
+            Self::LastServerAdmin => "The last active Platform Administrator must remain. Make somebody else one first.",
             Self::AlreadyAdmin => "This team already has an administrator.",
             Self::Taken => "This name is taken.",
             Self::Gone => "This is not there any more. Look at the current list.",

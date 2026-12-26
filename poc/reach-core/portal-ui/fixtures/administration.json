@@ -1,7 +1,7 @@
 {
   "version": 1,
   "page": "administration",
-  "title": "Administration",
+  "title": "Workspace status",
   "nav": [
     {
       "id": "overview",
@@ -44,20 +44,20 @@
       "icon": "download"
     },
     {
-      "id": "administration",
-      "label": "Administration",
-      "path": "/native-login/member/portal/administration",
-      "current": true,
-      "group": "SYSTEM",
-      "icon": "audit"
-    },
-    {
       "id": "target",
       "label": "Target login",
       "path": "/native-login/member/portal/target",
       "current": false,
-      "group": "SCREENS",
+      "group": "WORKSPACE",
       "icon": "info"
+    },
+    {
+      "id": "admin",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": true,
+      "group": "SYSTEM",
+      "icon": "settings"
     }
   ],
   "principal": {

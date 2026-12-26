@@ -74,20 +74,7 @@ export function Form({
             key={name}
             name={name}
             label={label}
-            type={
-              name === "code"
-                ? "password"
-                : name === "genericOrigin"
-                  ? "url"
-                  : "text"
-            }
-            autoComplete={
-              name === "member"
-                ? "username"
-                : name === "code"
-                  ? "off"
-                  : undefined
-            }
+            type={name === "genericOrigin" ? "url" : "text"}
             required={required}
             defaultValue={value}
           />

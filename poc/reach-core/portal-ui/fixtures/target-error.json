@@ -44,20 +44,20 @@
       "icon": "download"
     },
     {
-      "id": "administration",
-      "label": "Administration",
-      "path": "/native-login/member/portal/administration",
-      "current": false,
-      "group": "SYSTEM",
-      "icon": "audit"
-    },
-    {
       "id": "target",
       "label": "Target login",
       "path": "/native-login/member/portal/target",
       "current": true,
-      "group": "SCREENS",
+      "group": "WORKSPACE",
       "icon": "info"
+    },
+    {
+      "id": "admin",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "settings"
     }
   ],
   "principal": {

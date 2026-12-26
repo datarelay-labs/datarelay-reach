@@ -10,7 +10,7 @@
   "capabilities": [
     {
       "id": "administration",
-      "availability": "read_only"
+      "availability": "supported"
     }
   ],
   "navigation": [
@@ -40,19 +40,14 @@
       "path": "/native-login/member/portal/files"
     },
     {
-      "id": "sign-ins",
-      "label": "Sign-ins",
-      "path": "/native-login/member/portal/sign-ins"
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target"
     },
     {
       "id": "administration",
       "label": "Administration",
       "path": "/native-login/member/portal/administration"
-    },
-    {
-      "id": "target",
-      "label": "Target login",
-      "path": "/native-login/member/portal/target"
     }
   ]
 }

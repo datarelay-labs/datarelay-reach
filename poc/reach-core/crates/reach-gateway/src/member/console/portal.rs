@@ -705,10 +705,14 @@ const TASKS: [(&str, &str, &str); 10] = [
     ("timezone", "Display timezone", "all"),
     ("network", "Network", "server"),
     ("retention", "Retention", "server"),
-    ("backup", "Backup & Recovery", "server"),
+    ("backup", "Backup & Restore", "server"),
     ("audit", "Audit", "admin"),
     ("health", "System Health", "server"),
 ];
+
+pub(super) fn is_task(id: &str) -> bool {
+    TASKS.iter().any(|(task, ..)| *task == id)
+}
 
 async fn administration_task(
     State(c): State<Console>,
@@ -716,7 +720,8 @@ async fn administration_task(
     headers: HeaderMap,
 ) -> Response {
     let Some((a, cookie)) = actor(&c, &headers) else {
-        return signed_out(&c, &headers);
+        let next = format!("{PREFIX}/portal/administration/{task}");
+        return signed_out_on(&c, &headers, Some(next.as_str()).filter(|v| admin_next(v)));
     };
     let Some((_, _, who)) = TASKS.iter().find(|(id, ..)| *id == task) else {
         return failure("INVALID");

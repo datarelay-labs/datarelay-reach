@@ -404,6 +404,9 @@ async fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
         if !matches!(bounced.as_slice(), [value] if value == "1") {
             return page(200, &format!("<meta http-equiv=\"refresh\" content=\"0;url={path}?b=1\"><h1>Opening the sign-in</h1><p><a href=\"{path}?b=1\">Continue</a></p>"));
         }
+        if let Some(body) = login.auth.sign_in_for(&path) {
+            return page(200, &body);
+        }
         return page(200, &format!("<meta name=\"referrer\" content=\"strict-origin\"><h1>Sign in to continue</h1><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{path}\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form>"));
     };
     let token = digest(token);

@@ -22,7 +22,7 @@ pub struct Event {
     /// `account`, `team`, `network`, `certificate`, `backup`, `retention` or `sign_in`.
     pub kind: String,
     pub target: String,
-    /// The team whose administrators may read it. Without one only server administrators do.
+    /// The team whose administrators may read it. Without one only platform administrators do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
     pub success: bool,

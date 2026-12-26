@@ -208,7 +208,13 @@ fn link_page(code: StatusCode, body: String) -> Response {
     allow_favicon(html(code, format!("{}{body}", brand()), false))
 }
 
-fn bounce(selection: Selection, bounced: bool) -> Response {
+fn bounce(auth: &MemberAuth, selection: Selection, bounced: bool) -> Response {
+    if let Some(body) = bounced
+        .then(|| auth.sign_in_for(&selection.path()))
+        .flatten()
+    {
+        return link_page(StatusCode::OK, body);
+    }
     let target = escape(&selection.path());
     let body = if bounced {
         format!("<h1>Sign in to continue</h1><p>Sign in with your own member name and invitation code.</p><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{target}\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter the target site's password on this page.</p>")
@@ -281,6 +287,7 @@ async fn handle(State(tickets): State<SiteTickets>, request: Request) -> Respons
         };
         let Some(session) = tickets.auth.browser_session(&parts.headers) else {
             return bounce(
+                &tickets.auth,
                 selection,
                 fields.get("b").and_then(Option::as_deref) == Some("1"),
             );

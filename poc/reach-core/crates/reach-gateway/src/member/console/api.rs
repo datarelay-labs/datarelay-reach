@@ -80,7 +80,7 @@ pub struct Asker {
 }
 
 /// What administers the machine around the accounts: the public address, certificates, backups, retention, health.
-/// Only calls of a server administrator reach it, and the changing ones only with the password given again.
+/// Only calls of a platform administrator reach it, and the changing ones only with the password given again.
 pub trait Platform: Send + Sync {
     /// The areas this deployment really has: `network`, `retention`, `backup`, `health`.
     fn offers(&self) -> Vec<&'static str>;
@@ -465,7 +465,7 @@ fn users(c: &Console, actor: &portal::Actor) -> Answer {
         json!({"revision": revision, "currentUserId": c.auth.display_member(&actor.member), "complete": true,
         "accounts": views.iter().map(|view| account(c, view)).collect::<Vec<_>>(), "roles": roles,
         "teams": teams.iter().map(|team| json!({"ref": team, "label": team})).collect::<Vec<_>>(),
-        "canManageTeams": server, "features": features, "passwordPolicy": policy()}),
+        "canManageTeams": server, "mfaManaged": false, "features": features, "passwordPolicy": policy()}),
     )
 }
 

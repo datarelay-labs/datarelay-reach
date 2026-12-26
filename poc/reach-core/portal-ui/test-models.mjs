@@ -95,7 +95,9 @@ for (const name of files) {
   }
   pages.add(model.page);
 }
-assert.equal(pages.size, 12);
+// "password" stands alone in the gateway test administration_pages_fit_the_schema.
+assert.deepEqual([...pages].sort(), ["admin","administration","applications","clients","docs","files","login","overview",
+  "public","sessions","sign-ins","target","team"]);
 for (const page of ["clients","files"]) {
   const rows = files.map(name => JSON.parse(readFileSync(dir+"/"+name,"utf8")))
     .filter(m => m.page === page).flatMap(m => m.cards.flatMap(c => c.sections));

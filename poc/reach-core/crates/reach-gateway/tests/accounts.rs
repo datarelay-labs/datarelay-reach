@@ -396,7 +396,7 @@ fn who_may_administer_whom_is_decided_by_the_server() {
             .remove(0)
     };
     let (lead, mate, far) = (key("lead"), key("mate"), key("far"));
-    // A Team Admin sees and manages the members of the own team only.
+    // A Team Administrator sees and manages the members of the own team only.
     let (authority, seen, teams) = auth.accounts(&lead).unwrap();
     assert_eq!(authority, Authority::Team("red".into()));
     assert_eq!(teams, ["red"]);
@@ -404,7 +404,7 @@ fn who_may_administer_whom_is_decided_by_the_server() {
     assert_eq!(
         seen,
         ["lead", "mate"],
-        "not the server administrator either"
+        "not the platform administrator either"
     );
     assert!(auth.administers(&lead, &mate) && !auth.administers(&lead, &far));
     assert!(auth.administers(&rick, &far));
@@ -467,7 +467,7 @@ fn who_may_administer_whom_is_decided_by_the_server() {
         auth.set_timezone(&lead, Some("Asia/Seoul"), true).err(),
         Some(Forbidden)
     );
-    // What a Team Admin may do, done.
+    // What a Team Administrator may do, done.
     change(
         &auth,
         &lead,
@@ -476,7 +476,7 @@ fn who_may_administer_whom_is_decided_by_the_server() {
     )
     .unwrap();
     change(&auth, &lead, Change::Delete("mate".into()), None).unwrap();
-    // The last server administrator stays, whoever asks.
+    // The last platform administrator stays, whoever asks.
     assert_eq!(
         refused(&rick, Change::Delete("rick".into()), None),
         Some(Own)

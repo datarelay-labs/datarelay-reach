@@ -1,0 +1,85 @@
+import type { ReactNode } from "react";
+import {
+  AdministrationHub, createStandardAdministrationTasks, type AdministrationCoreTask, type AdministrationExtensionGroup, type StandardAdministrationTaskBindings,
+} from "@datarelay-labs/foundation";
+import type { Admin } from "../model";
+import { Audit, HealthPage, Password, Sessions, Timezone, Users } from "./accounts";
+import { Https, Network, TrialNotice } from "./address";
+import { Backup, Retention } from "./keeping";
+import { PasswordAgain } from "./parts";
+
+const HOME = "/native-login/member/portal/administration";
+const PORTAL = "/native-login/member/portal/";
+
+/** Reach's own words where the shared description names something Reach does differently. */
+const WORDS: Record<string, Partial<Pick<AdministrationCoreTask, "label" | "description">>> = {
+  "core.https": { description: "Certificate in use, issue, import and renew, and what plain HTTP does." },
+  "core.users": { description: "Accounts, roles, teams, and whether a person may use Browser, RDP and Native API." },
+  "core.password": { description: "Change your own password." },
+  "core.sessions": { description: "Browsers that are signed in to Reach, and signing them out." },
+  "core.network": { description: "Service domain, HTTP and HTTPS ports, and a reverse proxy in front." },
+  "core.retention": { description: "How long audit entries and backups are kept." },
+  "core.backup-import": { label: "Backup & Restore", description: "Back up this Reach on the server and restore it." },
+  "core.audit": { description: "Who changed what, and what was refused." },
+};
+
+/** The tasks this person can really use here. What this server or person does not have is not listed. */
+export function tasksOf(admin: Admin): readonly AdministrationCoreTask[] {
+  const server = admin.authority === "server", some = admin.authority !== "none";
+  const offered = (area: Admin["offers"][number]) => server && admin.offers.includes(area);
+  const open: [string, string, boolean][] = [
+    ["core.https", "https", offered("network")],
+    ["core.users", "users", some],
+    ["core.password", "password", true],
+    ["core.sessions", "sessions", true],
+    ["core.timezone", "timezone", true],
+    ["core.network", "network", offered("network")],
+    ["core.retention", "retention", offered("retention")],
+    ["core.backup-import", "backup", offered("backup")],
+    ["core.audit", "audit", some],
+    ["core.health", "health", offered("health")],
+  ];
+  const looked = (id: string) => id === "core.audit" || id === "core.health";
+  const bindings = Object.fromEntries(open.filter(([, , on]) => on).map(([id, page]) => [id, {
+    availability: looked(id) ? "read_only" : "supported",
+    access: looked(id) ? "view" : "manage",
+    target: { kind: "path", path: `${HOME}/${page}` },
+  }])) as StandardAdministrationTaskBindings;
+  return createStandardAdministrationTasks(bindings).map((task) => ({ ...task, ...WORDS[task.id] }));
+}
+
+function more(admin: Admin): AdministrationExtensionGroup[] {
+  const teams = {
+    id: "reach.teams", label: "Teams", description: "What the people of a team have open, and what the team may use.",
+    availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: PORTAL + "team" },
+  };
+  const status = {
+    id: "reach.status", label: "Workspace status", description: "Which parts of Reach work for you right now.",
+    availability: "read_only" as const, access: "view" as const, target: { kind: "path" as const, path: PORTAL + "workspace-status" },
+  };
+  return [{
+    id: "reach.own", title: "Reach", description: "What only this product has.",
+    tasks: admin.authority === "none" ? [status] : [teams, status],
+  }];
+}
+
+const PAGES: Record<Exclude<Admin["task"], "hub">, (props: { admin: Admin }) => ReactNode> = {
+  https: Https, network: Network, users: Users, password: Password, sessions: Sessions, timezone: Timezone,
+  retention: Retention, backup: Backup, audit: Audit, health: HealthPage,
+};
+
+export function Administration({ admin }: { admin: Admin }) {
+  const Page = admin.task === "hub" ? null : PAGES[admin.task];
+  const own = admin.task === "https" || admin.task === "network";
+  return (
+    <>
+      <PasswordAgain />
+      {Page && <nav aria-label="Administration"><a href={HOME}>← All administration tasks</a></nav>}
+      {admin.authority === "server" && admin.offers.includes("network") && !own && <TrialNotice />}
+      {Page ? <Page admin={admin} /> : (
+        <AdministrationHub productId="reach" showHeader={false} tasks={tasksOf(admin)} extensionGroups={more(admin)}
+          onOpen={(task) => { if (task.target?.kind === "path") location.assign(task.target.path); }} />
+      )}
+    </>
+  );
+}

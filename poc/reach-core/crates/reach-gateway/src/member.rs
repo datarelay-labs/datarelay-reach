@@ -395,6 +395,19 @@ fn now_ms() -> u64 {
 
 pub mod console;
 
+impl MemberAuth {
+    /// Where somebody who opened a link signs in first: the page everybody signs in at, which leads back to the link. The
+    /// standalone console has codes and no such page, so there the link shows the form of the Node gateway itself.
+    pub(crate) fn sign_in_for(&self, link: &str) -> Option<String> {
+        self.config.passwords.then(|| {
+            let to = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("next", link)
+                .finish();
+            format!("<meta http-equiv=\"refresh\" content=\"0;url=/native-login/member/?{to}\"><h1>Sign in to continue</h1><p><a href=\"/native-login/member/?{to}\">Sign in to Reach</a></p>")
+        })
+    }
+}
+
 /// Hash a provisioned invitation without retaining the plaintext.
 pub fn hash_invitation(invitation: &str) -> Result<String, &'static str> {
     if !(32..=256).contains(&invitation.encode_utf16().count())

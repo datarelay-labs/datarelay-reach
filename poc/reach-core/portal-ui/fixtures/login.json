@@ -1,9 +1,8 @@
 {
   "version": 1,
   "page": "login",
-  "title": "Team sign-in",
+  "title": "Welcome to DataRelay Reach",
   "nav": [],
-  "subtitle": "Gateway: https://example.invalid",
   "login": {
     "method": "post",
     "action": "/native-login/member/session",
@@ -20,14 +19,15 @@
     "inputs": [
       {
         "name": "member",
-        "label": "Member",
+        "label": "Username",
         "required": true
       },
       {
-        "name": "code",
-        "label": "Invitation code",
+        "name": "password",
+        "label": "Password",
         "required": true
       }
     ]
-  }
+  },
+  "address": "https://example.invalid"
 }

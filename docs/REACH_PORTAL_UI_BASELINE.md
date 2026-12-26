@@ -1,5 +1,7 @@
 # Reach external web UI — screen baseline
 
+> Sign-in and Administration changed on 2026-12-27: accounts have a password, invitation codes are gone, and Administration works. [ADMINISTRATION.md](ADMINISTRATION.md) is current where this page differs.
+
 Status: O-23 design baseline, 2026-12-18 KST. The nine-screen mock-up is a visual proposal with synthetic data, not a deployed UI, Foundation SDK build or backend acceptance result. PH1 inventories the existing console, registry and OAuth; verify the exact usable package and public exports before writing production adapters.
 
 ## Foundation code and Reach boundaries

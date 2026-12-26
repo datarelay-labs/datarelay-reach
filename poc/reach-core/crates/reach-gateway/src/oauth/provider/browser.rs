@@ -310,7 +310,7 @@ async fn get(
         // A browser that comes here from an AI client's page does not send the cookie of its sign-in along. The step to
         // the team page is Reach's own, so there it does: a person who is signed in goes straight on, and only somebody
         // who is not sees the form.
-        let reply = html(StatusCode::UNAUTHORIZED, None, format!("{HEAD}<meta http-equiv=\"refresh\" content=\"0;url={PREFIX}/?resume={token}\"><h1>Continuing with your Reach sign-in</h1><p>If this page stays, open <a href=\"{PREFIX}/?resume={token}\">the team sign-in page</a>. If you are not signed in there yet, use your own invitation to continue this connection.</p>"));
+        let reply = html(StatusCode::UNAUTHORIZED, None, format!("{HEAD}<meta http-equiv=\"refresh\" content=\"0;url={PREFIX}/?resume={token}\"><h1>Continuing with your Reach sign-in</h1><p>If this page stays, open <a href=\"{PREFIX}/?resume={token}\">the team sign-in page</a>. If you are not signed in there yet, sign in with your own account to continue this connection.</p>"));
         set_browser_cookie(reply, &key, RETURN_TTL)
     }
 }

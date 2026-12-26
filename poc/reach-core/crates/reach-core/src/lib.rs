@@ -1091,7 +1091,7 @@ pub enum AccountRequest<'a> {
         team: &'a str,
         admin: bool,
     },
-    /// Makes an account a server administrator.
+    /// Makes an account a platform administrator.
     GrantAdmin {
         id: &'a str,
     },
@@ -1109,7 +1109,16 @@ pub fn account_command(
     password: impl FnOnce() -> io::Result<String>,
 ) -> io::Result<()> {
     use member::accounts::{password_problem, Change, Draft, Grade};
-    let store = config::lock_state(&config.state_dir)?.open_metadata(false)?;
+    // The first administrator of a new server is made before the Core ran once.
+    let new = config.state_startup != config::StateStartup::ExistingNative;
+    if new {
+        private_dir(&config.state_dir)?;
+    }
+    let instance = config::lock_state(&config.state_dir)?;
+    if new {
+        private_dir(&config.state_dir.join("metadata"))?;
+    }
+    let store = instance.open_metadata(new)?;
     let roster = config.roster()?;
     let auth = MemberAuth::new(
         member::Config {
@@ -1487,6 +1496,26 @@ mod tests {
                 )
                 .await;
                 assert_eq!(status, StatusCode::SEE_OTHER);
+                // A link opened where nobody is signed in leads to the page everybody signs in at, and from there back.
+                let link = "/native-login/site-add?request=00000000-0000-4000-8000-000000000000";
+                let (_, _, page) =
+                    send("GET", format!("{link}&b=1"), String::new(), String::new()).await;
+                let to = format!("/native-login/member/?{}", form(&[("next", link)]));
+                assert!(page.contains(&to), "{page}");
+                let (_, _, page) = send("GET", to.clone(), String::new(), String::new()).await;
+                assert!(
+                    page.contains(r#"name="password""#)
+                        && page.contains(&format!(r#"name="next" value="{link}""#)),
+                    "{page}"
+                );
+                let (status, headers, _) = send("GET", to, cookie.clone(), String::new()).await;
+                assert_eq!(status, StatusCode::SEE_OTHER);
+                assert_eq!(headers["location"], link);
+                for elsewhere in ["https://elsewhere.example/", "//elsewhere.example", "/mcp"] {
+                    let to = format!("/native-login/member/?{}", form(&[("next", elsewhere)]));
+                    let (_, _, page) = send("GET", to, String::new(), String::new()).await;
+                    assert!(!page.contains(r#"name="next""#), "{page}");
+                }
                 let challenge = "A".repeat(43);
                 let resource = format!("{ORIGIN}/mcp");
                 let query = form(&[

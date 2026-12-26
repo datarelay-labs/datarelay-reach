@@ -5,7 +5,7 @@
 //! registrations and sign-ins hang on `seed`, which starts as what their earlier code gave them and does not change with a
 //! password. The code itself signs in only until a password is set, and never again after it.
 //!
-//! Two kinds of administrator exist. A server administrator manages every team and this server. A Team Admin manages the
+//! Two kinds of administrator exist. A platform administrator manages every team and this server. A Team Administrator manages the
 //! people of one team and nothing else. Every change is decided here, whatever a page offered.
 use super::{
     journal::{self, Entry},
@@ -253,8 +253,8 @@ impl Grade {
     pub fn label(self) -> &'static str {
         match self {
             Grade::Member => "Member",
-            Grade::TeamAdmin => "Team Admin",
-            Grade::ServerAdmin => "Server Administrator",
+            Grade::TeamAdmin => "Team Administrator",
+            Grade::ServerAdmin => "Platform Administrator",
         }
     }
     fn role(self) -> Role {
@@ -654,7 +654,7 @@ fn plan(
     }
     if servers == 0 {
         if let Authority::Team(team) = &asker.authority {
-            // Nobody else could put a Team Admin back.
+            // Nobody else could put a Team Administrator back.
             if team_admins(directory, book, &known, team) == 0 {
                 return Err(Refusal::LastAdmin);
             }
@@ -1233,7 +1233,7 @@ impl MemberAuth {
         (own, state.accounts.timezone.clone())
     }
 
-    /// Sets the person's own time zone, or the server's when `server` (server administrators only).
+    /// Sets the person's own time zone, or the server's when `server` (platform administrators only).
     pub fn set_timezone(
         &self,
         key: &str,

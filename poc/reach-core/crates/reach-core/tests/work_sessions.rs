@@ -791,7 +791,7 @@ fn team_stop_access_retires_live_browser_and_grant() {
         }
         assert!(cmd.status().unwrap().success());
     }
-    // Only a server administrator manages somebody of two teams.
+    // Only a platform administrator manages somebody of two teams.
     let granted = Command::new(env!("CARGO_BIN_EXE_reach-core"))
         .args(["account", "grant-admin"])
         .arg(&world.config)

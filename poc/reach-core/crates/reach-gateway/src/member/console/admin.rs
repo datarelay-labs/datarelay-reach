@@ -15,12 +15,12 @@ fn when(ms: u64) -> String {
 pub(super) fn told(e: &crate::member::team::Audit) -> (String, String) {
     let (who, whom) = (&e.actor, &e.target);
     let done = match e.action.as_str() {
-        "bootstrap" => format!("{whom} made the first Team Admin on the server"),
+        "bootstrap" => format!("{whom} made the first Team Administrator on the server"),
         "invite" => format!("{who} invited {whom}"),
         "enrollment_revoked" => format!("{who} took back the invitation of {whom}"),
         "redeemed" => format!("{whom} joined with the enrollment code"),
         "demote" => format!("{who} made {whom} a Member"),
-        "promote" => format!("{who} made {whom} a Team Admin"),
+        "promote" => format!("{who} made {whom} a Team Administrator"),
         "removed" => format!("{who} stopped the access of {whom}"),
         "end_work" => format!("{who} ended a Work of {whom}"),
         "disconnect" => format!("{who} revoked an AI connection of {whom}"),
@@ -47,7 +47,7 @@ pub(super) fn told(e: &crate::member::team::Audit) -> (String, String) {
             );
             return (done, line);
         }
-        "refused:LastAdmin" => "The last Team Admin has to stay",
+        "refused:LastAdmin" => "The last Team Administrator has to stay",
         "refused:Forbidden" => "Not allowed",
         "refused:Expired" => "The enrollment code had expired",
         "refused:Limited" => "Too many codes were tried",
@@ -252,7 +252,7 @@ fn show(
         let role = if x.role == Role::Member {
             "Member"
         } else {
-            "Team Admin"
+            "Team Administrator"
         };
         let mut row = Block::new(m, vec![role.to_owned()], vec![]);
         row.link(

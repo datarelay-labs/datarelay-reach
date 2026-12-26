@@ -90,6 +90,15 @@ export type Task = {
   group: string;
   availability: "read_only" | "unavailable";
 };
+/** Who administers what here. The server asks again for every call; this only decides what is shown. */
+export type Admin = {
+  task: "hub" | "https" | "users" | "password" | "sessions" | "timezone" | "network" | "retention" | "backup" | "audit" | "health";
+  authority: "server" | "team" | "none";
+  role: string;
+  team?: string;
+  timezone?: string;
+  offers: ("network" | "retention" | "backup" | "health")[];
+};
 export type Model = {
   version: 1;
   title: string;
@@ -99,7 +108,9 @@ export type Model = {
   notice?: { tone: Tone; title: string; text: string };
   logout?: Post;
 } & (
-  | { page: "login"; login?: Post; secret?: string; back?: { label: string; path: string } }
+  | { page: "login"; login?: Post; address?: string }
+  | { page: "password" }
+  | { page: "admin"; admin: Admin }
   | { page: "public"; html: string }
   | { page: "docs"; html: string }
   | { page: "administration"; tasks: Task[] }

@@ -105,7 +105,7 @@ for (const change of [{account:""},{account:"x".repeat(257)},{sessions:[{}]},
   invalid.push({...overview,readiness:[{...overview.readiness[0],...change}]});
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
-  assert.equal(fixtures.length, 43);
+  assert.equal(fixtures.length, 41);
   for (const [name, m] of fixtures)
     assert.ok(validate(m), name + JSON.stringify(validate.errors));
   for (const m of invalid) assert.equal(validate(m), false);
@@ -119,12 +119,17 @@ test("deterministic dist", () => {
 });
 test("bundle restrictions", () => {
   const match = read("dist/portal.js").match(
-    /\beval\s*\(|new\s+Function\b|setAttribute\(\s*["']style["']|\.cssText\s*=|\bfetch\s*\(|XMLHttpRequest|WebSocket/,
+    /\beval\s*\(|new\s+Function\b|setAttribute\(\s*["']style["']|\.cssText\s*=|XMLHttpRequest|WebSocket/,
   );
   assert.equal(match?.[0], undefined);
+  // One place asks the server for anything, and only for what the Administration pages need.
+  assert.equal(read("dist/portal.js").match(/\bfetch\s*\(/g)?.length, 1);
+  assert.ok(read("dist/portal.js").includes("/native-login/member/api/"));
+  assert.equal(readdirSync("src", { recursive: true }).filter((f) => /\.tsx?$/.test(f) && /\bfetch\(/.test(read("src/" + f))).join(), "admin/api.ts");
 });
 function forms(m) {
-  const all = [m.logout, m.login];
+  // The shared sign-in page has a form of its own; test-admin.mjs sends it.
+  const all = [m.logout];
   for (const b of [
     ...(m.cards ?? []).flatMap((c) => c.sections),
     ...(m.readiness ?? []),
@@ -495,7 +500,16 @@ async function geometry(p) {
 }
 async function contrast(p) {
   const failures = await p.evaluate(() => {
+    const pixel = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d", { willReadFrequently: true });
     const rgb = color => {
+      // The sign-in page of Foundation has its colors in oklch: the browser itself says what they are on the screen.
+      if (color.startsWith("okl") || color.startsWith("lab(") || color.startsWith("lch(")) {
+        pixel.clearRect(0, 0, 1, 1);
+        pixel.fillStyle = color;
+        pixel.fillRect(0, 0, 1, 1);
+        const [r, g, b, a] = pixel.getImageData(0, 0, 1, 1).data;
+        return [r, g, b, a / 255];
+      }
       const channels = color.match(/[\d.]+/g).map(Number);
       return color.startsWith("color(srgb") ?
         channels.map((n,i) => i < 3 ? n*255 : n) : channels;
@@ -541,12 +555,6 @@ test("Chromium", async (t) => {
     }
     if (req.url === "/native-login/member/pending")
       return res.end("<p>Updated pending link</p>");
-    if (req.url === "/continuation") {
-      const entry = structuredClone(login);
-      entry.login.fields = [];
-      res.setHeader("Content-Type", "text/html");
-      return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><form action="/native-login/member/session"><input type="hidden" name="next" value="/native-login/desktop/fixture"><input type="hidden" name="resume" value="fixture"></form></div><script type="application/json" id="reach-model">${JSON.stringify(entry)}</script><script defer src="/assets/portal.js"></script>`);
-    }
     if (req.url === "/native-login/member/portal/target") {
       res.setHeader("Content-Security-Policy", policy.replace("connect-src 'none'", "connect-src 'self'"));
       res.setHeader("Content-Type", "text/html");
@@ -684,9 +692,10 @@ test("Chromium", async (t) => {
         const levels = await p.locator("h1:visible,h2:visible,h3:visible").evaluateAll(nodes => nodes.map(n => Number(n.tagName[1])));
         for (let i=1;i<levels.length;i++) assert.ok(levels[i] <= levels[i-1]+1);
         if (m.nav.length || m.page === "login") {
-          const brand = m.page === "login" ? ".dr-auth-layout__product" : ".dr-shell__product-name";
-          assert.equal(await p.locator(brand).textContent(), "Reach");
-          assert.equal(await p.locator(".dr-auth-layout__product-subtitle, .dr-shell__product-subtitle").textContent(), "Member portal");
+          const [name, product, subtitle] = m.page === "login" ? [".dr-auth-layout__product", "DataRelay Reach", "Secure access for AI clients"]
+            : [".dr-shell__product-name", "Reach", "Access for AI clients"];
+          assert.equal(await p.locator(name).textContent(), product);
+          assert.equal(await p.locator(".dr-auth-layout__product-subtitle, .dr-shell__product-subtitle").textContent(), subtitle);
         }
         if (m.page === "overview") {
           assert.doesNotMatch(await p.locator(".reach-width").innerText(),/\bReport\b|ws_|Started \d/);
@@ -921,13 +930,8 @@ test("Chromium", async (t) => {
             assert.equal(await row.locator("details").count(), Number(forms.some(form => form.confirm)));
           }
         }
-        if (m.secret) {
-          assert.equal(await p.locator("code").innerText(), m.secret);
-          assert.ok(await p.getByRole("button", { name: "Copy", exact: true }).isVisible());
-          assert.equal(await p.getByRole("link", { name: m.back.label, exact: true }).getAttribute("href"), m.back.path);
-        }
         if (m.page === "applications") await checkApplications(p, m, width);
-        else await checkForms(p, m);
+        else if (m.page !== "login") await checkForms(p, m);
         if (m.page === "overview" && m.attention) {
           for (const row of m.readiness.filter(b => ["expired","login_required"].includes(b.auth))) {
             await p.locator(".reach-attention a").filter({hasText:row.title}).click();
@@ -942,7 +946,9 @@ test("Chromium", async (t) => {
             await p.locator(".reach-attention").waitFor();
           }
         }
-        if (m.address) {
+        if (m.page === "login" && m.address)
+          assert.ok((await p.locator("body").innerText()).includes(`You are at ${m.address}.`));
+        else if (m.address) {
           await p.locator("#copy-mcp").click();
           await p.waitForFunction(
             () =>
@@ -1079,40 +1085,6 @@ test("Chromium", async (t) => {
     }
   }
   await p.emulateMedia({ colorScheme: "dark" });
-  await t.test("Sign-in pair stays centered and detects the original layout", async () => {
-    model = login;
-    await p.goto(url);
-    await p.waitForSelector(".dr-auth-card");
-    for (const width of [1280,1920,2576]) {
-      await p.setViewportSize({width,height:900});
-      const [current, original, restored] = await p.evaluate(() => {
-        const rule = [...document.styleSheets[0].cssRules].flatMap(r => [...(r.cssRules ?? [])])
-          .find(r => r.selectorText === ".dr-auth-layout" && r.style.justifyContent === "center");
-        const measure = () => Math.abs(document.querySelector(".dr-auth-layout__identity").getBoundingClientRect().left -
-          (innerWidth - document.querySelector(".dr-auth-card").getBoundingClientRect().right));
-        const before = measure();
-        const css = rule.style.cssText;
-        let originalGap;
-        try {
-          rule.style.cssText = "";
-          originalGap = measure();
-        } finally { rule.style.cssText = css; }
-        return [before, originalGap, measure()];
-      });
-      assert.ok(current <= 2 && restored <= 2);
-      assert.ok(original > 2, "Old layout must fail centering at " + width);
-      await geometry(p);
-    }
-  });
-  await t.test("Continuation survives mount outside the model", async () => {
-    await p.goto(url + "/continuation");
-    const resume = p.locator("[data-dr-theme] form input[name=resume]");
-    assert.equal(await resume.inputValue(), "fixture");
-    assert.equal(await resume.count(), 1);
-    const next = p.locator("[data-dr-theme] form input[name=next]");
-    assert.equal(await next.inputValue(), "/native-login/desktop/fixture");
-    assert.equal(await next.count(), 1);
-  });
   for (pendingCount of [0,1,2]) {
     model = json("fixtures/target.json");
     await p.goto(url);
@@ -1387,11 +1359,11 @@ test("Reach symbol: portfolio geometry, one-line product name, symbol-only colla
       assert.deepEqual(mark.stroke, strokes[scheme], "teal on the dark portal, darker teal on the light one");
       assert.equal(await p.locator(".dr-shell__wordmark").textContent(), "DataRelay");
       assert.equal(await p.locator(".dr-shell__product-name").innerText(), "Reach");
-      assert.equal(await p.locator(".dr-shell__product-subtitle").innerText(), "Member portal");
+      assert.equal(await p.locator(".dr-shell__product-subtitle").innerText(), "Access for AI clients");
       const lines = await layout(p, ".dr-shell__wordmark", ".dr-shell__product-name", ".dr-shell__product-subtitle");
       assert.ok(lines.sameLine <= 3, "DataRelay and Reach share one line: " + JSON.stringify(lines));
       assert.ok(lines.gap >= 0 && lines.gap <= 12, JSON.stringify(lines));
-      assert.ok(lines.below >= -1, "Member portal sits below: " + JSON.stringify(lines));
+      assert.ok(lines.below >= -1, "The subtitle sits below: " + JSON.stringify(lines));
       const order = await p.evaluate(() => {
         const m = document.querySelector(".dr-shell__brand-mark img").getBoundingClientRect();
         const w = document.querySelector(".dr-shell__wordmark").getBoundingClientRect();
@@ -1428,12 +1400,9 @@ test("Reach symbol: portfolio geometry, one-line product name, symbol-only colla
         const mark = await symbolFacts(p, ".dr-auth-layout__mark img.reach-mark");
         assert.ok(mark.loaded && mark.width >= 50 && mark.width <= 60, JSON.stringify(mark));
         assert.deepEqual(mark.stroke, strokes[scheme]);
-        assert.equal(await p.locator(".dr-auth-layout__wordmark").textContent(), "DataRelay");
-        assert.equal(await p.locator(".dr-auth-layout__product").innerText(), "Reach");
-        const lines = await layout(p, ".dr-auth-layout__wordmark", ".dr-auth-layout__product", ".dr-auth-layout__product-subtitle");
-        assert.ok(lines.sameLine <= 4 && lines.gap >= 0 && lines.below >= -1 && lines.fits, JSON.stringify(lines));
-        assert.equal(await p.locator(".dr-auth-layout__product-subtitle").innerText(), "Member portal");
-        const first = await p.evaluate(() => document.querySelector(".dr-auth-layout__mark").getBoundingClientRect().bottom <= document.querySelector(".dr-auth-layout__wordmark").getBoundingClientRect().top + 1);
+        assert.equal(await p.locator(".dr-auth-layout__product").innerText(), "DataRelay Reach");
+        assert.equal(await p.locator(".dr-auth-layout__product-subtitle").innerText(), "Secure access for AI clients");
+        const first = await p.evaluate(() => document.querySelector(".dr-auth-layout__mark").getBoundingClientRect().bottom <= document.querySelector(".dr-auth-layout__product").getBoundingClientRect().top + 1);
         assert.ok(first, "symbol above the product name");
         assert.deepEqual(await p.evaluate(() => window.violations), []);
         assert.deepEqual(p.errors, []);

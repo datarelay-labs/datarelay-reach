@@ -49,7 +49,8 @@ export function toHubTasks(tasks: Task[]): HubTask[] {
   });
 }
 
-export function Administration({ tasks }: { tasks: Task[] }) {
+/** The page "Workspace status". */
+export function Status({ tasks }: { tasks: Task[] }) {
   if (!tasks.length) return <EmptyState title="Administration unavailable" />;
   const catalog = toHubTasks(tasks);
   validateAdministrationHub({ productId: "reach", tasks: catalog });

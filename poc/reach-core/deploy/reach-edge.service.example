@@ -1,0 +1,33 @@
+# /etc/systemd/system/reach-edge.service
+# Writes the nginx file of this Reach, keeps its certificates and puts a new address on trial. It runs as root, because
+# nginx, certbot and the restart of the Core need it. It answers root and the account of the Core only, over a socket that
+# nobody reaches from the network, and takes no command, path or address of a program from there.
+[Unit]
+Description=DataRelay Reach address service (reach-edge)
+After=network-online.target nginx.service
+Wants=network-online.target
+# The address is stated before the Core reads it.
+Before=reach-core-dev.service
+
+[Service]
+Type=simple
+ExecStart=/home/aella/reach-core-release/reach-edge serve /etc/reach-edge/edge.json
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=reach-edge
+RuntimeDirectoryMode=0755
+# The Core reads the address from there also while this service restarts.
+RuntimeDirectoryPreserve=yes
+StateDirectory=reach-edge
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+ProtectHome=read-only
+NoNewPrivileges=true
+LockPersonality=true
+RestrictRealtime=true
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

@@ -218,3 +218,20 @@ No row touches another member.
   and found unchanged. Without that second reading the outcome stays unknown.
 - **What is there in another form is `DEFINITION_UNSUPPORTED`**, and only what is not there is `NOT_OBSERVED`.
 - **A deploy makes room** instead of waiting for nobody (REACH_OPERATIONS, "A restart, an upgrade").
+
+## Accounts and administration in the portal — 2026-12-27 (owner instruction after the UAT)
+
+- **People have accounts with a password; codes end.** An administrator makes, changes, disables and deletes them. A person of
+  before keeps the ID and the storage key, so nothing of theirs moves. The code opens the door once more, to choose a password.
+- **Three settings, not one:** role, team, and what a person may use. A Team Administrator reaches the own team only, and a
+  Platform Administrator is named on the server, never by an upgrade.
+- **Pages of the Foundation where its contract fits, Reach's own where it does not.** HTTPS, Network, Retention and Backup of the
+  Foundation carry Control's data model (a self-signed certificate for a list of names, two ports, delivery categories, a
+  workspace as JSON). Bending them would have shown fields Reach does not have. What a second product needs in User Management
+  was added in the Foundation and not beside it.
+- **The address is changed by a service that is not the Core.** The Core stays without rights to nginx, certificates and
+  services. The other one takes checked settings and no commands.
+- **An address counts when somebody opened it.** The confirmation has to come in through the new configuration, which nginx
+  states on every request. Without it the former address comes back by itself, so nobody is locked out by a typing error.
+- **A restore does not bring back who was removed.** Accounts, teams and connections stay as they are now, as before.
+- **A password reset does not end AI connections.** The review says so, and disabling the account ends them.

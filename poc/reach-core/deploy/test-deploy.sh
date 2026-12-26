@@ -87,6 +87,13 @@ EOF
 #!/bin/bash
 S=$T/sys
 cmd=$1; shift
+# The address service and nginx beside the two gateways.
+case "$cmd $*" in
+  "restart reach-core-dev.service") "$0" stop "$1"; exec "$0" start "$1" ;;
+  "restart reach-edge.service") [[ -e $S/start_fails.$1 ]] && exit 1; touch "$S/active.$1"; exit 0 ;;
+  "disable --now reach-edge.service") rm -f "$S/active.$2" "$S/enabled.$2"; exit 0 ;;
+  "reload nginx") echo reload >>"$S/nginx"; exit 0 ;;
+esac
 case $cmd in
   is-active) [[ ${1:-} == --quiet ]] && shift; [[ -e $S/active.$1 ]] ;;
   start)
@@ -917,6 +924,74 @@ ok "a backup was taken first" is "$(backups 'reach-core-state-*-preprovision-111
 stopped=$(stops)
 run_provision --first-use
 ok "a second run is refused before the stop" bash -c "[[ $RC == 6 && $(stops) == $stopped && -s $made ]]"
+
+echo "== the address service"
+run_edge() {
+  (
+    export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl ALLOW_UNPRIVILEGED=1
+    export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
+    export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER= RUN_AS= SERVICE_USER=$(id -un)
+    export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
+    export EDGE_DIR=$T/edge EDGE_STATE=$T/edge-state EDGE_RUN=$T/edge-run EDGE_NGINX=$T/conf.d/reach.conf NGINX=$T/bin/nginx CERTBOT=/usr/bin/certbot
+    export EDGE_HOST=${EDGE_HOST-reach.example} EDGE_CERT=$T/fullchain.pem EDGE_KEY=$T/privkey.pem EDGE_SITE=$T/sites/reach EDGE_WEBROOT=$T/acme EDGE_CERTBOT_NAME=reach.example PREBUILT_EDGE=$T/reach-edge
+    bash "$HERE/edge.sh" "$@"
+  ) >"$T/out" 2>&1
+  RC=$?
+}
+edge_setup() {
+  setup
+  run_deploy $SHA1
+  jq '.origin="https://reach.example"' "$T/etc/core.json" >"$T/c" && cat "$T/c" >"$T/etc/core.json"
+  sha256sum "$T/etc/core.json" | cut -d' ' -f1 >"$T/rel/config.$SHA1.sha256"
+  mkdir -p "$T/sites" "$T/available" "$T/conf.d"
+  echo "server { }" >"$T/available/reach"
+  ln -s "$T/available/reach" "$T/sites/reach"
+  touch "$T/fullchain.pem" "$T/privkey.pem"
+  printf '#!/bin/bash\nexit 0\n' >"$T/bin/nginx"
+  cat >"$T/reach-edge" <<'EOF'
+#!/bin/bash
+[[ $1 == status && -e $T/sys/active.reach-edge.service ]] || exit 1
+working=$([[ -e $T/edge_silent ]] && echo false || echo true)
+printf '{"working":%s,"origin":"%s"}' "$working" "$(cat "$T/moved" 2>/dev/null || echo https://reach.example)"
+EOF
+  chmod +x "$T/bin/nginx" "$T/reach-edge"
+}
+config_known() { is "$(sha256sum "$T/etc/core.json" | cut -d' ' -f1)" "$(cat "$T/rel/config.$SHA1.sha256")"; }
+as_before() { [[ -L $T/sites/reach && $(readlink "$T/sites/reach") == "$T/available/reach" && ! -e $S/active.reach-edge.service && ! -e $T/edge/edge.json && -e $S/active.reach-core-dev.service && $(jq -r '.edge // "none"' "$T/etc/core.json") == none ]]; }
+edge_setup
+run_edge install $SHA2
+ok "the service of another revision than the Core: exit 2, untouched" bash -c "[[ $RC == 2 && ! -e $T/edge && -L $T/sites/reach ]]"
+EDGE_HOST=other.example run_edge install $SHA1
+ok "a name the Core does not serve: exit 2, untouched" bash -c "[[ $RC == 2 && ! -e $T/edge && -L $T/sites/reach ]]"
+echo '{"desktops":1,"signed_in":0,"saved":0,"with_person":0}' >"$S/sessions"
+run_edge install $SHA1
+ok "a desktop is open: exit 3, untouched" bash -c "[[ $RC == 3 && ! -e $T/edge && -L $T/sites/reach ]]"
+rm "$S/sessions"
+run_edge install $SHA1
+ok "it is put in place" is "$RC" 0
+ok "the site of before is set aside and the Core knows the service" bash -c "[[ ! -e $T/sites/reach && -e $S/active.reach-edge.service && -e $S/enabled.reach-edge.service && -e $S/active.reach-core-dev.service && \$(jq -r .edge.socket $T/etc/core.json) == $T/edge-run/edge.sock ]]"
+ok "the changed configuration is the one the next upgrade expects" config_known
+ok "its own configuration names what serves now, for root only" is "$(jq -r '[.initial.host,.initial.https_port,.core,.core_restart[2],.certbot]|join(" ")' "$T/edge/edge.json") $(stat -c %a "$T/edge/edge.json")" "reach.example 443 127.0.0.1:18999 reach-core-dev.service /usr/bin/certbot 600"
+run_edge install $SHA1
+ok "the program is replaced without touching the rest" bash -c "[[ $RC == 0 && ! -e $T/sites/reach ]]"
+run_deploy $SHA2
+ok "an upgrade of the Core keeps it" is "$RC$(jq -r .edge.socket "$T/etc/core.json")" "0$T/edge-run/edge.sock"
+echo https://elsewhere.example >"$T/moved"
+run_edge remove
+ok "it is not taken away while another address is in use: exit 2" bash -c "[[ $RC == 2 && -e $S/active.reach-edge.service ]]"
+rm "$T/moved"
+run_edge remove
+ok "taken away, the site and the configuration of before are back" bash -c "$(declare -f as_before); T=$T S=$S; [[ $RC == 0 ]] && as_before"
+edge_setup
+touch "$S/start_fails.reach-edge.service"
+run_edge install $SHA1
+ok "a service that does not start: exit 4, and everything is as before" bash -c "$(declare -f as_before); T=$T S=$S; [[ $RC == 4 ]] && as_before"
+ok "the configuration is the known one" config_known
+edge_setup
+touch "$T/edge_silent"
+run_edge install $SHA1
+ok "a Reach that does not answer through it: exit 4, and everything is as before" bash -c "$(declare -f as_before); T=$T S=$S; [[ $RC == 4 ]] && as_before"
+ok "the configuration is the known one again" config_known
 
 echo "== backup verification"
 setup

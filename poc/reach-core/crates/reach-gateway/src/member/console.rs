@@ -486,7 +486,17 @@ fn opaque(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+/// The administration page somebody was on the way to: the one a new address of Reach is confirmed at, among others.
+fn admin_next(value: &str) -> bool {
+    value
+        .strip_prefix("/native-login/member/portal/administration")
+        .is_some_and(|rest| rest.is_empty() || rest.strip_prefix('/').is_some_and(portal::is_task))
+}
+
 fn site_next(value: &str) -> bool {
+    if admin_next(value) {
+        return true;
+    }
     let id = |value: &str| {
         value.len() == 36
             && value
@@ -621,8 +631,13 @@ fn password_page(resume: Option<&str>, next: Option<&str>) -> Response {
 
 /// The answer to a page or an action of a browser that is not signed in: why not, and the form to sign in.
 fn signed_out(console: &Console, headers: &HeaderMap) -> Response {
+    signed_out_on(console, headers, None)
+}
+
+/// The same, for a page to come back to after signing in.
+fn signed_out_on(console: &Console, headers: &HeaderMap, next: Option<&str>) -> Response {
     if console.portal.is_some() && console.auth.standing(headers) == Standing::PasswordNeeded {
-        return password_page(None, None);
+        return password_page(None, next);
     }
     let message = console
         .auth
@@ -634,7 +649,7 @@ fn signed_out(console: &Console, headers: &HeaderMap) -> Response {
         StatusCode::UNAUTHORIZED,
         Some(("warning", "Sign-in needed", message)),
         None,
-        None,
+        next,
     )
 }
 
@@ -651,17 +666,25 @@ async fn home(
         .get("resume")
         .map(String::as_str)
         .filter(|v| opaque(v));
+    // A link somebody opened before signing in, which goes on afterwards.
+    let next = query
+        .get("next")
+        .map(String::as_str)
+        .filter(|v| site_next(v) || (console.desktop && desktop_next(v)));
     let hidden = resume_field(resume);
     let Some((actor, cookie)) = portal::actor(&console, &headers) else {
         if console.portal.is_some() && console.auth.standing(&headers) == Standing::PasswordNeeded {
-            return password_page(resume, None);
+            return password_page(resume, next);
         }
         let (code, notice) = match console.auth.standing(&headers).message() {
             Some(message) => (StatusCode::OK, Some(("warning", "Signed out", message))),
             None => (StatusCode::OK, None),
         };
-        return sign_in_page(&console, code, notice, resume, None);
+        return sign_in_page(&console, code, notice, resume, next);
     };
+    if let Some(next) = next {
+        return set_cookie(redirect(next, true), cookie);
+    }
     let member = actor.member.clone();
     let profile = console.profile(&member);
     if let Some(resume) = resume.filter(|_| console.sites.is_some() || profile.is_some()) {

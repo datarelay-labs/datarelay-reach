@@ -1,7 +1,7 @@
 //! The server behind the accounts, for its administrators: the public address and certificates (carried out by
 //! `reach-edge`), backups of the state, how long records are kept, and how the machine is doing.
 //!
-//! The gateway let only a server administrator through, and only with the password given again for a change. What was done
+//! The gateway let only a platform administrator through, and only with the password given again for a change. What was done
 //! is written to the journal here.
 use crate::{config::EdgeLink, desktop, migrate, workers::Workers};
 use axum::http::StatusCode;
