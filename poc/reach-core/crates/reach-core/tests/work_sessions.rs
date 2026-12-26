@@ -106,8 +106,14 @@ fn start_core(config: &Path, log: &Option<std::path::PathBuf>) -> (Process, Sock
         .ok()
         .filter(|path| !path.is_empty())
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_reach-core").to_owned());
-    let mut command = Command::new(binary);
+    start(Path::new(&binary), config, log)
+}
+
+fn start(program: &Path, config: &Path, log: &Option<std::path::PathBuf>) -> (Process, SocketAddr) {
+    let mut command = Command::new(program);
     command.arg(config).stdout(Stdio::piped());
+    // Where systemd would let it keep its report of what a restart ends.
+    command.env("RUNTIME_DIRECTORY", config.parent().unwrap());
     if let Some(log) = log {
         let file = fs::OpenOptions::new()
             .create(true)
@@ -286,8 +292,13 @@ impl World {
             .env("REACH_ADDR", self.address.to_string())
             .env("REACH_ORIGIN", ORIGIN)
             .env("REACH_COOKIE", &self.cookie)
+            .env("REACH_INVITATION", INVITATION)
             .env("REACH_SITE_ID", &self.site_id)
             .env("REACH_FIXTURE_ORIGIN", &self.fixture_origin)
+            .env(
+                "REACH_RESTART_REPORT",
+                self.config.with_file_name("restart.json"),
+            )
             .env(
                 "REACH_CORE_PID",
                 self.core.as_ref().map_or(0, |core| core.0.id()).to_string(),
@@ -306,11 +317,26 @@ impl World {
             .expect("node ran")
     }
 
-    /// Stops the Core the way a restart does (its state stays) and starts it again; the member signs in once more.
+    /// Stops the Core the way a restart does (its state stays) and starts it again. The member stays signed in, unless
+    /// what they may do changed meanwhile.
     fn restart(&mut self) {
+        self.restart_with(Path::new(env!("CARGO_BIN_EXE_reach-core")));
+        let home = send(
+            self.address,
+            "GET",
+            "/native-login/member/",
+            &self.cookie,
+            "",
+        );
+        if !home.contains("Signed in as") {
+            self.cookie = sign_in(self.address, &member_name(0));
+        }
+    }
+
+    /// The same with another build of the Core.
+    fn restart_with(&mut self, program: &Path) {
         drop(self.core.take());
-        let (core, address) = start_core(&self.config, &self.log);
-        self.cookie = sign_in(address, &member_name(0));
+        let (core, address) = start(program, &self.config, &self.log);
         self.address = address;
         self.core = Some(core);
     }
@@ -352,7 +378,8 @@ fn independent_work_sessions_share_nothing_but_the_saved_sign_in() {
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn a_work_session_is_refused_what_belongs_to_another_and_closing_one_leaves_the_others() {
-    run("boundaries", json!({}), &[]);
+    // Its last part is about the default work session, which only a deployment that names it has.
+    run("boundaries", json!({"work_binding": "default"}), &[]);
 }
 
 #[test]
@@ -491,6 +518,12 @@ fn members(count: usize) {
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn one_member_opens_and_works() {
+    members(1);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn two_members_open_and_work_at_once() {
     members(2);
 }
@@ -553,12 +586,164 @@ fn work_sessions_survive_a_reconnect_and_a_core_restart_without_mixing() {
         journal(&world);
     }
     assert!(before.success(), "scenario before_restart failed");
+    let signed_in = world.cookie.clone();
     world.restart();
+    assert_eq!(world.cookie, signed_in, "the restart signed the member out");
     let after = world.driver("after_restart", &more);
     if !after.success() {
         journal(&world);
     }
     assert!(after.success(), "scenario after_restart failed");
+}
+
+/// The save of a sign-in takes a moment after the person has handed the browser back. A Work that asks for the site in that
+/// moment waits for it and does not begin a sign-in of its own.
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn a_sign_in_handed_back_a_moment_ago_is_not_asked_for_again() {
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/slow_save_worker.mjs");
+    run("handed_back", json!({"worker_script": worker}), &[]);
+}
+
+/// One person with several browsers and AI clients: `works` Works at once, then what ends one sign-in, one connection or
+/// one Work, and what a restart keeps.
+fn one_person_everywhere(works: usize) {
+    let mut world = boot(json!({"max_grants_per_member": 5}));
+    let state = world._dir.path().join("driver-state.json");
+    let more = [
+        ("REACH_STATE_FILE", state.to_string_lossy().into_owned()),
+        ("REACH_WORKS", works.to_string()),
+    ];
+    for scenario in ["identity", "identity_restarted"] {
+        let result = world.driver(scenario, &more);
+        if !result.success() {
+            journal(&world);
+        }
+        assert!(result.success(), "scenario {scenario} failed");
+        world.restart_with(Path::new(env!("CARGO_BIN_EXE_reach-core")));
+    }
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn one_person_on_three_browsers_and_three_clients_with_one_work() {
+    one_person_everywhere(1);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn one_person_on_three_browsers_and_three_clients_with_five_works() {
+    one_person_everywhere(5);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn one_person_on_three_browsers_and_three_clients_with_ten_works() {
+    one_person_everywhere(10);
+}
+
+/// The build that ran before this one leaves its state: connections, Works and saved target sign-ins go on, and going back
+/// to it and forth again loses nothing. `REACH_PREVIOUS_CORE` names that build, `REACH_PREVIOUS_WORKER` its worker script.
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm, loopback and REACH_PREVIOUS_CORE"]
+fn an_upgrade_from_the_previous_core_keeps_connections_works_and_target_sign_ins() {
+    let named = |name| std::env::var_os(name).map(std::path::PathBuf::from);
+    let (Some(previous), Some(worker)) =
+        (named("REACH_PREVIOUS_CORE"), named("REACH_PREVIOUS_WORKER"))
+    else {
+        eprintln!("NOT RUN: no previous build is named");
+        return;
+    };
+    let mut world = boot(json!({"work_binding": "required"}));
+    let state = world._dir.path().join("driver-state.json");
+    let more = [("REACH_STATE_FILE", state.to_string_lossy().into_owned())];
+    let current = Path::new(env!("CARGO_BIN_EXE_reach-core"));
+    let mut own_worker = None;
+    for (step, program, scenario) in [
+        ("previous", previous.as_path(), "before_restart"),
+        ("upgraded", current, "after_restart"),
+        ("rolled back", previous.as_path(), "after_restart"),
+        ("upgraded again", current, "after_restart"),
+    ] {
+        // A build runs with the worker it was made with, as a deployment installs them together.
+        let mut config: serde_json::Value =
+            serde_json::from_slice(&fs::read(&world.config).unwrap()).unwrap();
+        if program == previous {
+            own_worker.get_or_insert_with(|| config["worker_script"].clone());
+            config["worker_script"] = json!(worker);
+        } else if let Some(own) = &own_worker {
+            config["worker_script"] = own.clone();
+        }
+        fs::write(&world.config, config.to_string()).unwrap();
+        world.restart_with(program);
+        world.cookie = sign_in(world.address, &member_name(0));
+        let result = world.driver(scenario, &more);
+        if !result.success() {
+            journal(&world);
+        }
+        assert!(result.success(), "{step}: scenario {scenario} failed");
+        match step {
+            "upgraded" => a_write_is_opened_beside_the_core(&world, &state),
+            "upgraded again" => what_was_opened_is_still_there(&world),
+            _ => {}
+        }
+    }
+}
+
+/// `reach-core native-writes`, as the operator runs it while the Core serves: the rows it prints, or `None` when refused.
+fn native_writes(world: &World, words: &[&str]) -> Option<Vec<serde_json::Value>> {
+    let output = Command::new(env!("CARGO_BIN_EXE_reach-core"))
+        .arg("native-writes")
+        .arg(&world.config)
+        .args(words)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    output.status.success().then(|| {
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    })
+}
+
+fn a_write_is_opened_beside_the_core(world: &World, state: &Path) {
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(state).unwrap()).unwrap();
+    let config: serde_json::Value =
+        serde_json::from_slice(&fs::read(&world.config).unwrap()).unwrap();
+    let sites = Path::new(config["state_dir"].as_str().unwrap()).join("metadata/registered-sites");
+    let registered = fs::read_dir(sites).unwrap().find_map(|entry| {
+        let text = fs::read_to_string(entry.unwrap().path()).unwrap();
+        let at = text.find("\"site_id\"")?;
+        text[at..].split('"').nth(3).map(str::to_owned)
+    });
+    let (work, site) = (saved["a"].as_str().unwrap(), registered.unwrap());
+    let open = |site: &str, operation: &str| {
+        let words = ["open", work, site, "tenant-1", operation, "case:1", "60"];
+        native_writes(world, &words)
+    };
+    let stranger = "00000000-0000-4000-8000-000000000001";
+    assert!(open(stranger, "case.comment").is_none());
+    assert!(open(&site, "case.delete").is_none());
+    let row = open(&site, "case.comment").unwrap().remove(0);
+    assert_eq!(
+        (&row["work"], &row["state"]),
+        (&json!(work), &json!("open"))
+    );
+    assert_eq!(row["member"], member_name(0), "taken from the Work");
+    assert!(!row["connection"].as_str().unwrap().is_empty());
+}
+
+fn what_was_opened_is_still_there(world: &World) {
+    let row = native_writes(world, &["list"]).unwrap().remove(0);
+    assert_eq!((&row["state"], &row["used"]), (&json!("open"), &json!(0)));
+    let id = row["id"].as_str().unwrap();
+    let row = native_writes(world, &["withdraw", id]).unwrap().remove(0);
+    assert_eq!(row["state"], "withdrawn");
+    assert_eq!(
+        native_writes(world, &["list"]).unwrap()[0]["state"],
+        "withdrawn"
+    );
+    assert_eq!(native_writes(world, &["history"]).unwrap().len(), 0);
 }
 
 #[test]

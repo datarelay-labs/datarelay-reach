@@ -26,4 +26,6 @@ chmod 0755 "$tree"
 # The public entry point always builds the two binaries from the detached candidate.
 unset PREBUILT_BINARY PREBUILT_WORKER PROC_ROOT
 export SRC BUILD_ROOT
-exec bash "$tree/poc/reach-core/deploy/deploy-core.sh" "$SHA"
+# What serves lies in the release directory. The tree is only where it was built, and one per deploy fills the disk.
+trap '[[ ${KEEP_TREE:-} == 1 ]] || git -C "$SRC" worktree remove --force "$tree"' EXIT
+bash "$tree/poc/reach-core/deploy/deploy-core.sh" "$SHA"

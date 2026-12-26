@@ -9,6 +9,7 @@ use axum::{
     routing::any,
     Router,
 };
+use reach_sync::Mutex;
 mod routes;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::future::BoxFuture;
@@ -17,7 +18,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
@@ -27,6 +28,8 @@ use uuid::Uuid;
 
 const TOKEN_WINDOW_MS: u64 = 900_000;
 const MAX_SPENT: usize = 4096;
+/// The most connections a service may be configured to hold.
+pub const MAX_GRANTS: usize = 200;
 const STORED_SPENT: usize = 64;
 const CLIENT_IDLE: u64 = 3600;
 
@@ -38,7 +41,10 @@ type Reply = Result<Response, OAuthError>;
 pub struct EnrollmentConfig {
     pub discovery: Discovery,
     pub callbacks: CallbackPolicy,
+    /// How many connections the service holds for all members together.
     pub max_grants: usize,
+    /// How many of them one member may hold, so that nobody takes the others' places.
+    pub max_grants_per_member: usize,
     pub grant_idle: Duration,
     pub grant_lifetime: Duration,
     pub approval_timeout: Duration,
@@ -55,6 +61,7 @@ impl EnrollmentConfig {
             discovery,
             callbacks,
             max_grants: 4,
+            max_grants_per_member: usize::MAX,
             grant_idle: Duration::from_secs(86_400),
             grant_lifetime: Duration::from_secs(172_800),
             approval_timeout: Duration::from_secs(60),
@@ -101,6 +108,10 @@ pub trait EnrollmentRuntime: Send + Sync {
     fn client_metadata<'a>(&'a self, client: &'a str) -> BoxFuture<'a, Option<ClientMetadata>>;
     fn persistence_extra(&self, connection: Uuid) -> Option<String>;
     fn persist_grant(&self, connection: Uuid) -> bool;
+    /// Whose connection it is, from the runtime's own record of it.
+    fn member_key(&self, _extra: &str) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -109,6 +120,9 @@ pub struct Enrollment {
     runtime: Arc<dyn EnrollmentRuntime>,
     state: Arc<Mutex<ProviderState>>,
     store: Option<GrantStore>,
+    /// Held while the connections are written, so that a later state is never overwritten by an earlier one. The state itself
+    /// is not locked meanwhile: every call of every member asks it whose token it carries.
+    saving: Arc<Mutex<()>>,
     browser: Option<browser::Browser>,
     metadata: Option<crate::client_metadata::MetadataResolver>,
 }
@@ -248,6 +262,16 @@ const REFRESH: OAuthError = OAuthError::client("invalid_grant", "Invalid refresh
 const PROOF: OAuthError = OAuthError::client("invalid_grant", "Native authorization unavailable");
 const CAPACITY: OAuthError =
     OAuthError::client("temporarily_unavailable", "Enrollment capacity reached");
+const MEMBER_CAPACITY: OAuthError = OAuthError::client(
+    "temporarily_unavailable",
+    "This member has as many connections as one member may have. End one that is no longer used on the Connections page, then connect again",
+);
+/// The connections cannot be written right now. Nothing is wrong with the token, and the client keeps it.
+const STORAGE: OAuthError = OAuthError {
+    status: StatusCode::SERVICE_UNAVAILABLE,
+    code: "temporarily_unavailable",
+    description: "The service cannot save the connection right now. Try again shortly",
+};
 const SCOPE_ERROR: OAuthError = OAuthError::client("invalid_scope", "Unsupported scope");
 
 impl Enrollment {
@@ -256,7 +280,8 @@ impl Enrollment {
         runtime: Arc<dyn EnrollmentRuntime>,
         store: Option<GrantStore>,
     ) -> std::io::Result<Self> {
-        if !(1..=20).contains(&config.max_grants)
+        if !(1..=MAX_GRANTS).contains(&config.max_grants)
+            || config.max_grants_per_member == 0
             || !(60..=86_400).contains(&config.grant_idle.as_secs())
             || config.grant_idle > config.grant_lifetime
             || config.grant_lifetime.as_secs() > 172_800
@@ -279,6 +304,7 @@ impl Enrollment {
             runtime,
             state: Arc::new(Mutex::new(state)),
             store,
+            saving: Arc::default(),
             browser: None,
             metadata: None,
         })
@@ -388,7 +414,8 @@ impl Enrollment {
                 return Err("DENIED");
             }
             let grant = state.remove(id).ok_or("DENIED")?;
-            (grant, self.persist(&mut state))
+            drop(state);
+            (grant, self.persist())
         };
         self.runtime.revoked(&grant, GrantEnd::ClientRevoked).await;
         if saved {
@@ -419,12 +446,11 @@ impl Enrollment {
                     }
                 });
             }
-            let grant = state.remove(connection);
-            if grant.is_some() {
-                self.persist(&mut state);
-            }
-            (grant, abandon)
+            (state.remove(connection), abandon)
         };
+        if grant.is_some() {
+            self.persist();
+        }
         if let Some(grant) = grant {
             self.runtime.revoked(&grant, reason).await;
         } else if abandon {
@@ -468,6 +494,13 @@ impl Enrollment {
                     if let Some(browser) = &self.browser {
                         browser.close();
                     }
+                    // What could not be written until now may include a connection that was ended. If it still cannot, no
+                    // connection is kept rather than one that somebody ended.
+                    if self.storage_failed() && !self.persist() {
+                        if let Some(store) = &self.store {
+                            let _ = store.clear();
+                        }
+                    }
                     break;
                 },
                 _ = ticks.tick() => self.expire().await,
@@ -510,6 +543,9 @@ impl Enrollment {
             state.reap_clients(now);
             (codes, expired)
         };
+        if self.storage_failed() {
+            self.persist();
+        }
         for owner in codes {
             self.runtime.abandon(owner).await;
         }
@@ -522,26 +558,39 @@ impl Enrollment {
         (self.config.clock)() / 1000
     }
 
-    fn persist(&self, state: &mut ProviderState) -> bool {
-        self.persist_with_display(state, None)
+    fn storage_failed(&self) -> bool {
+        self.state.lock().unwrap().storage_failed
     }
 
-    fn persist_with_display(
-        &self,
-        state: &mut ProviderState,
-        display: Option<(&str, &str, u64)>,
-    ) -> bool {
+    fn persist(&self) -> bool {
+        self.persist_with_display(None)
+    }
+
+    /// Writes the connections as they are. When that fails they go on as they are in memory, and it is tried again every
+    /// second (`expire`): a full disk for a moment must not sign everybody out. The caller holds no lock of the state.
+    fn persist_with_display(&self, display: Option<(&str, &str, u64)>) -> bool {
         let Some(store) = &self.store else {
             return true;
         };
-        let snapshot = state.snapshot((self.config.clock)());
-        if store.save(snapshot, display).is_ok() {
-            state.storage_failed = false;
-            return true;
-        }
-        state.storage_failed = true;
-        let _ = store.clear();
-        false
+        let _in_order = self.saving.lock().unwrap();
+        let snapshot = self.state.lock().unwrap().snapshot((self.config.clock)());
+        let saved = store.save(snapshot, display).is_ok();
+        self.state.lock().unwrap().storage_failed = !saved;
+        saved
+    }
+
+    /// Whether the client has a connection, or a code it can still exchange for one.
+    fn holds(&self, client: &str) -> bool {
+        let now = self.now();
+        let state = self.state.lock().unwrap();
+        state
+            .grants
+            .values()
+            .any(|grant| grant.record.client == client && grant.record.expires > now)
+            || state
+                .codes
+                .values()
+                .any(|code| code.client == client && code.expires > now)
     }
 
     async fn client(&self, id: &str) -> Option<ClientMetadata> {
@@ -787,6 +836,21 @@ impl Enrollment {
         {
             return Err(PROOF);
         }
+        let owner_of = |extra: &Option<String>| {
+            extra
+                .as_deref()
+                .and_then(|extra| self.runtime.member_key(extra))
+        };
+        if let Some(member) = owner_of(&record.extra) {
+            let held = state
+                .grants
+                .values()
+                .filter(|grant| owner_of(&grant.record.extra).as_ref() == Some(&member))
+                .count();
+            if held >= self.config.max_grants_per_member {
+                return Err(MEMBER_CAPACITY);
+            }
+        }
         let now = self.now();
         let tokens = state.issue(&mut record, now, self.config.grant_idle.as_secs())?;
         state.grants.insert(
@@ -805,9 +869,12 @@ impl Enrollment {
                 .transient_display
                 .insert(id.clone(), (host.clone(), now));
         }
-        if !self.persist_with_display(&mut state, Some((&id, &host, now))) {
+        drop(state);
+        let saved = self.persist_with_display(Some((&id, &host, now)));
+        let mut state = self.state.lock().unwrap();
+        if !saved {
             state.remove(&id);
-            return Err(PROOF);
+            return Err(STORAGE);
         }
         state.exchanges.remove(&code.owner);
         guard.armed = false;
@@ -838,7 +905,7 @@ impl Enrollment {
         let action = {
             let mut state = self.state.lock().unwrap();
             if state.storage_failed {
-                return Err(REFRESH);
+                return Err(STORAGE);
             }
             if let Some(spent) = state
                 .spent
@@ -867,11 +934,7 @@ impl Enrollment {
                     }
                     _ => {
                         let owner = spent.record.owner.clone();
-                        let removed = state.remove(&owner);
-                        if removed.is_some() {
-                            self.persist(&mut state);
-                        }
-                        Rotation::Revoke(removed)
+                        Rotation::Revoke(state.remove(&owner))
                     }
                 }
             } else {
@@ -928,6 +991,7 @@ impl Enrollment {
             Rotation::Reply(tokens) => Ok(tokens.reply(now)),
             Rotation::Revoke(record) => {
                 if let Some(record) = record {
+                    self.persist();
                     self.runtime.revoked(&record, GrantEnd::Replay).await;
                 }
                 Err(REFRESH)
@@ -951,26 +1015,35 @@ impl Enrollment {
         result: watch::Sender<RefreshResult>,
     ) {
         if self.proof(&record, &cancellation).await {
-            let mut state = self.state.lock().unwrap();
-            if !cancellation.is_cancelled()
-                && state
-                    .grants
-                    .get(&record.id)
-                    .is_some_and(|g| g.record.expires > self.now())
-            {
-                if let Ok(tokens) =
-                    state.issue(&mut record, self.now(), self.config.grant_idle.as_secs())
-                {
+            let issued = {
+                let mut state = self.state.lock().unwrap();
+                let current = !cancellation.is_cancelled()
+                    && state
+                        .grants
+                        .get(&record.id)
+                        .is_some_and(|g| g.record.expires > self.now());
+                let tokens = if current {
+                    state
+                        .issue(&mut record, self.now(), self.config.grant_idle.as_secs())
+                        .ok()
+                } else {
+                    None
+                };
+                if tokens.is_some() {
+                    let now = self.now();
                     let grant = state.grants.get_mut(&record.id).unwrap();
                     grant.record = record.clone();
                     grant.refreshing = None;
-                    // Publish before snapshotting, under the same lock: the spent key is now durable.
-                    if self.persist(&mut state) {
-                        state.last_used.insert(record.id.clone(), self.now());
-                        result.send_replace(RefreshResult::Issued(tokens));
-                        return;
-                    }
+                    state.last_used.insert(record.id.clone(), now);
                 }
+                tokens
+            };
+            if let Some(tokens) = issued {
+                // The new token is known to the state before it is written, and the client has it only afterwards. When it
+                // cannot be written, it is still the client's: the state goes on and is written as soon as it can be.
+                self.persist();
+                result.send_replace(RefreshResult::Issued(tokens));
+                return;
             }
         }
         self.revoke_connection(&record.id, GrantEnd::RefreshFailed)
@@ -1267,6 +1340,11 @@ struct RateLimits {
     connections: HashMap<String, Bucket>,
 }
 
+enum Full {
+    Member(usize),
+    Everybody,
+}
+
 #[derive(Default)]
 struct Bucket {
     count: u64,
@@ -1375,6 +1453,34 @@ impl Enrollment {
             .entry(scope)
             .or_default()
             .charge(scope, limit, window, now, false)
+    }
+
+    /// Requests to connect are counted for the person who is signed in, and for everybody together only while nobody is:
+    /// what strangers ask for does not use up what a member may ask for. The wait for a connection that is being made is
+    /// no new request.
+    fn authorize_rate(&self, member: Option<&str>) -> Rate {
+        let person = member.map(|member| format!("authorize:{member}"));
+        self.charge("authorize", person, 100, TOKEN_WINDOW_MS)
+    }
+
+    /// Why no further connection of this member would be made, if so. Asked before the person approves one.
+    fn full(&self, member: &str) -> Option<Full> {
+        let state = self.state.lock().unwrap();
+        if !self.config.allow_replacement && state.grants.len() >= self.config.max_grants {
+            return Some(Full::Everybody);
+        }
+        let held = state
+            .grants
+            .values()
+            .filter(|grant| {
+                let extra = grant.record.extra.as_deref();
+                extra
+                    .and_then(|extra| self.runtime.member_key(extra))
+                    .as_deref()
+                    == Some(member)
+            })
+            .count();
+        (held >= self.config.max_grants_per_member).then_some(Full::Member(held))
     }
 
     fn token_rate(&self, fields: Option<&Fields>) -> Rate {

@@ -83,6 +83,15 @@ test("persistent binding captures and restores cookies and localStorage before g
  assert.equal(await restored.page.evaluate(()=>document.cookie.includes("private=")),false);
  assert.deepEqual(requests.at(-1).split("; ").sort(),["private=fixture","sid=fixture"]);
 
+ // What the application removes after the restore stays removed, in the next document and in another tab.
+ await restored.page.evaluate(()=>localStorage.removeItem("token"));
+ await restored.page.reload();
+ assert.equal(await restored.page.evaluate(()=>window.initialToken),null);
+ const tab=await restored.page.context().newPage();
+ await tab.goto(origin+"/");
+ assert.equal(await tab.evaluate(()=>window.initialToken),null);
+ await tab.close();
+
  const launches=calls.mock.calls.map(({arguments:[profile,options]})=>{
   assert.match(profile,/^\/dev\/shm\/isoc-playwright-/u);
   assert.match(options.proxy.server,/^http:\/\/127\.0\.0\.1:\d+$/u);
@@ -222,4 +231,85 @@ test("D2 the browser reports how much sessionStorage and IndexedDB it holds, as 
  assert.deepEqual(usage,{session_storage_keys:1,indexeddb_databases:1,indexeddb_records:1});
  const text=JSON.stringify(usage)+JSON.stringify(await first.binding.captureState());
  for(const forbidden of ["tab-secret","app-db-name","store-name","record-value","record-key"])assert.equal(text.includes(forbidden),false,forbidden);
+});
+
+// Many applications ask who the person is first and for the password on the next step. The first step has no credential field, so a
+// session the application had ended looked signed in: it was reported as restored, and the sign-in page was saved as the sign-in.
+async function twoStepSite(t){
+ const {key,cert,pin}=await createRelayCertificate();
+ const site={accepted:true,drawsAfter:2000};
+ const step='<main><img alt=""><form onsubmit="return false"><label>Email <input name="username" type="text"></label><button>Next</button></form><small>Powered by Fixture</small></main>';
+ const app='<nav><a href="/">Home</a><a href="/cases">Cases</a><a href="/hunt">Hunt</a><a href="/invite">Invite</a><button>Menu</button></nav><main>Signed in</main>';
+ const pages={"/":app,"/cases":app,"/hunt":app,
+  "/invite":app+'<form><label>Email <input name="email" type="email"></label><button>Send</button></form>'};
+ const server=createServer({key,cert},(req,res)=>{
+  const html=body=>res.writeHead(200,{"content-type":"text/html"}).end("<!doctype html><meta charset=utf-8><body>"+body);
+  if(req.url==="/start"){res.setHeader("set-cookie","sid=fixture; Secure; HttpOnly; Path=/; Max-Age=3600");return html(app);}
+  if(req.url==="/signin")return html("<script>setTimeout(()=>{document.body.innerHTML="+JSON.stringify(step)+"},"+site.drawsAfter+")</script>");
+  // The application starts, asks whether it is still signed in, and only then goes to its sign-in: nothing is drawn meanwhile.
+  if(!site.accepted||!(req.headers.cookie??"").includes("sid="))return html('<script>setTimeout(()=>location.replace("/signin"),2000)</script>');
+  return html(pages[req.url]??app);
+ });
+ t.after(async()=>{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));});
+ server.listen(0,"127.0.0.1");
+ await once(server,"listening");
+ const origin="https://127.0.0.1:"+server.address().port;
+ const open=async options=>{
+  let page;const outcomes=[],ends=[];
+  const binding=await openBrowserBinding({origin,pin:"sha256//"+pin,generic:true,registeredSite:true,allowRequest:()=>true,
+   loginTtlMs:60000,sessionTtlMs:null,onClosed:reason=>ends.push(reason),
+   attachHuman:async attached=>{page=attached.page;return {revoke:async()=>true,close:async()=>{}};},
+   onRestoreResult:result=>outcomes.push(result),...options});
+  t.after(()=>binding.dispose());
+  return {binding,page,outcomes,ends};
+ };
+ const signedIn=async()=>{
+  const first=await open();
+  await first.page.goto(origin+"/start");
+  assert.equal(await first.binding.returnControl(),true);
+  return first;
+ };
+ return {site,origin,open,signedIn};
+}
+
+test("a restore whose application asks who the person is, without a password field, is a failed restore",{timeout:90000},async t=>{
+ const {site,open,signedIn}=await twoStepSite(t);
+ const first=await signedIn(),restoreState=await first.binding.captureState();
+ await first.binding.dispose();
+ const good=await open({restoreState});
+ assert.deepEqual(good.outcomes,[{outcome:"RESTORED"}],"a sign-in the application accepts is still restored");
+ await good.binding.dispose();
+ site.accepted=false;
+ const ended=await open({restoreState});
+ assert.deepEqual(ended.outcomes,[{outcome:"FAILED",reason:"sign_in_form"}]);
+ assert.equal(ended.binding.browserControlAvailable(),false);
+});
+
+test("a sign-in page that asks for a name first is answered as a sign-in and is not saved as one",{timeout:90000},async t=>{
+ const {site,origin,signedIn}=await twoStepSite(t);
+ const {binding,page}=await signedIn();
+ assert.equal((await binding.ui.observe({view:"interactive"})).status,"OK");
+ await page.goto(origin+"/invite");
+ assert.equal((await binding.ui.observe({view:"interactive"})).status,"OK","an application page with an email field is no sign-in");
+ assert.ok((await binding.captureStateExplained()).state);
+ site.accepted=false;
+ // The application ends the sign-in while a call is running, so nothing closes the browser.
+ const moved=await binding.ui.navigate({path:"/signin"});
+ assert.notEqual(moved.status,"BROWSER_UNAVAILABLE",JSON.stringify(moved));
+ await page.waitForSelector("input[name=username]");
+ assert.deepEqual(await binding.captureStateExplained(),{state:null,reason:"signed_out"});
+ const answer=await binding.ui.observe({view:"interactive"});
+ assert.equal(answer.status,"AUTH_REQUIRED",JSON.stringify(answer).slice(0,300));
+ assert.equal(answer.native_sign_in,true);
+});
+
+test("an unused browser whose application goes back to such a sign-in ends as signed out",{timeout:90000},async t=>{
+ const {site,origin,signedIn}=await twoStepSite(t);
+ const {page,ends}=await signedIn();
+ site.accepted=false;
+ // Later than a form is waited for on a page that shows something.
+ site.drawsAfter=4000;
+ await page.goto(origin+"/signin").catch(()=>{});
+ for(let left=80;left&&!ends.length;left--)await new Promise(resolve=>setTimeout(resolve,250));
+ assert.deepEqual(ends,["UPSTREAM_SIGNED_OUT"]);
 });

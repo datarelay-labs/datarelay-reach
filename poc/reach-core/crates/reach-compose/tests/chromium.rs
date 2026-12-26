@@ -4,18 +4,18 @@
 //! loopback. Run with `cargo test -p reach-compose --test chromium -- --ignored --nocapture`.
 
 use reach_compose::{CoreDecisions, SiteDirectory, SiteLookup};
-use reach_netproxy::proxy::{Context, PeerProbe, Proxy, ProxyConfig};
+use reach_netproxy::proxy::{Context, Destinations, PeerProbe, Proxy, ProxyConfig};
 use reach_netproxy::{CertificateFacts, DpPolicy, PolicyConfig, Resolver, Unavailable};
 use reach_scheduler::{Limits, Scheduler, Usage};
 use reach_supervisor::{
-    process_environment, CloseMode, Launch, RequestOptions, Supervisor, SupervisorConfig,
-    WorkerKind, WorkerLimits, ENVIRONMENT_ALLOW_LIST,
+    process_environment, CloseMode, DecisionPolicy, Launch, RequestOptions, Supervisor,
+    SupervisorConfig, WorkerKind, WorkerLimits, ENVIRONMENT_ALLOW_LIST,
 };
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{IpAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -28,12 +28,58 @@ use std::{
 const PAGE: &str =
     "<!doctype html><title>Fixture</title><h1>Fixture page</h1><button>Press me</button>";
 
+/// The address of the test's public site. The public context never reaches a private one, whatever the operator allows for
+/// registered sites, so the site has a public address and only this test ends a connection to it on this host.
+const PUBLIC: &str = "8.8.4.4";
+
+/// The Core's own decisions, with the one address of the test's site answered here after it was decided.
+struct Landed(CoreDecisions<Names>);
+
+fn land(address: Value) -> Value {
+    match address {
+        Value::String(address) if address == PUBLIC => json!("127.0.0.1"),
+        Value::Array(list) => Value::Array(list.into_iter().map(land).collect()),
+        other => other,
+    }
+}
+
+impl DecisionPolicy for Landed {
+    fn destination(&self, hostname: &str, port: u16) -> Value {
+        land(self.0.destination(hostname, port))
+    }
+    fn registered_origin(&self, origin: &str) -> Value {
+        self.0.registered_origin(origin)
+    }
+    fn registered_origin_for(&self, member: &str, origin: &str) -> Value {
+        self.0.registered_origin_for(member, origin)
+    }
+}
+
+impl Destinations for Landed {
+    fn public(&self, hostname: &str, port: u16) -> Option<Vec<IpAddr>> {
+        let landed = |address: IpAddr| match address.to_string().as_str() {
+            PUBLIC => IpAddr::from([127, 0, 0, 1]),
+            _ => address,
+        };
+        Some(
+            Destinations::public(&self.0, hostname, port)?
+                .into_iter()
+                .map(landed)
+                .collect(),
+        )
+    }
+    fn site(&self, hostname: &str) -> Option<IpAddr> {
+        Destinations::site(&self.0, hostname)
+    }
+}
+
 struct Names;
 
 impl Resolver for Names {
     fn resolve(&self, hostname: &str) -> Result<Vec<String>, Unavailable> {
         match hostname {
-            "public-worker.test" | "registered-worker.test" => Ok(vec!["127.0.0.1".into()]),
+            "public-worker.test" | "registered-worker.test" => Ok(vec![PUBLIC.into()]),
+            "loopback-worker.test" => Ok(vec!["127.0.0.1".into()]),
             "denied-worker.test" => Ok(vec!["169.254.169.254".into()]),
             _ => Err(Unavailable),
         }
@@ -153,11 +199,11 @@ fn supervisor(registered: String) -> Supervisor<UsageFn> {
                 env,
                 cwd: None,
             }),
-            policy: Some(Arc::new(CoreDecisions::new(
+            policy: Some(Arc::new(Landed(CoreDecisions::new(
                 policy,
                 Names,
                 Arc::new(Directory(registered)),
-            ))),
+            )))),
             ..SupervisorConfig::default()
         },
     )
@@ -245,7 +291,12 @@ fn destinations_and_registered_sites_are_decided_by_the_core_per_member() {
     let alice = navigate(
         &sup,
         "alice",
-        &[public.clone(), denied.clone(), registered.clone()],
+        &[
+            public.clone(),
+            denied.clone(),
+            registered.clone(),
+            format!("http://loopback-worker.test:{port}/"),
+        ],
     );
     assert_eq!(alice[0], "OK", "{alice:?}");
     assert_ne!(
@@ -253,6 +304,10 @@ fn destinations_and_registered_sites_are_decided_by_the_core_per_member() {
         "a refused destination is not dialled: {alice:?}"
     );
     assert_eq!(alice[2], "AUTH_REQUIRED", "{alice:?}");
+    assert_eq!(
+        alice[3], "FORBIDDEN",
+        "what the operator allows for registered sites is not reached in public: {alice:?}"
+    );
     let after_alice = served.load(Ordering::SeqCst);
     assert_eq!(after_alice, 1, "only the public page was ever fetched");
 
@@ -289,11 +344,11 @@ fn core_proxy() -> Proxy {
     .expect("policy");
     Proxy::open(ProxyConfig {
         context: Context::Public,
-        destinations: Arc::new(CoreDecisions::new(
+        destinations: Arc::new(Landed(CoreDecisions::new(
             policy,
             Names,
             Arc::new(Directory(String::new())),
-        )),
+        ))),
         probe: Arc::new(NoPeer),
         diagnostics: None,
         now_ms: || {
@@ -336,6 +391,7 @@ fn a_worker_behind_the_cores_rust_proxy_gets_the_same_decisions_and_leaves_nothi
             denied_tunnel,
             unknown_tunnel,
             registered.clone(),
+            format!("http://loopback-worker.test:{port}/"),
         ],
         Some(&alice_proxy),
         true,
@@ -363,6 +419,11 @@ fn a_worker_behind_the_cores_rust_proxy_gets_the_same_decisions_and_leaves_nothi
         status(4),
         "AUTH_REQUIRED",
         "the member's registered origin is still decided by the Core: {alice:?}"
+    );
+    assert_eq!(
+        status(5),
+        "FORBIDDEN",
+        "a loopback address the operator allows for registered sites: {alice:?}"
     );
     assert_eq!(
         served.load(Ordering::SeqCst),

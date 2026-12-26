@@ -729,7 +729,16 @@ test("C25 a witness that a style rule reveals on focus does not end the wait bef
 
 // C27: wait and download dispatch no input of their own, but a result named in expect is still watched for, on the same
 // terms as any other action: absent when the call starts, and shown only after the page changed.
-const c27Later=(page,ms)=>page.evaluate(delay=>{setTimeout(()=>{document.querySelector("h1").textContent="Result shown";},delay);},ms);
+// The delay runs from the moment the call has marked the page (`markedAt`), not from here: how long the call takes to get that far
+// is the machine's business.
+const c27Later=(page,ms)=>page.evaluate(delay=>{
+ const before=window.__isocOutcome?.markedAt??null;
+ const begun=setInterval(()=>{
+  if((window.__isocOutcome?.markedAt??null)===before)return;
+  clearInterval(begun);
+  setTimeout(()=>{document.querySelector("h1").textContent="Result shown";},delay);
+ },5);
+},ms);
 test("C27 wait reports a result witness that appears while it waits",async()=>{
  await withPage("/quiet",async({page,ui})=>{
   await installExpectedClick(page,"missing");
@@ -740,7 +749,6 @@ test("C27 wait reports a result witness that appears while it waits",async()=>{
   assert.equal(result.data.outcome,"VISIBLE_STABLE");
   assert.equal(result.data.outcome_detail,"expected_result");
   assert.equal(facts.expected,true);
-  // The page's timer starts before the call, so the witness lands a little under 300 ms into it.
   assert.ok(facts.waited_ms>=150&&facts.waited_ms<650,JSON.stringify(facts));
   assert.equal(await page.evaluate(()=>window.clicks),undefined);
  });
@@ -786,7 +794,10 @@ function c27Download(showAfter){
  const calls=[];
  return {calls,options:page=>({downloadBrowserOriginal:async target=>{
   calls.push(target);
-  if(showAfter!==null)await c27Later(page,showAfter);
+  // The transfer runs after the call has marked the page, so the delay is plain.
+  if(showAfter!==null)await page.evaluate(delay=>{
+   setTimeout(()=>{document.querySelector("h1").textContent="Result shown";},delay);
+  },showAfter);
   return {status:"OK",data:{outcome:"DOWNLOADED",outcome_facts:{bytes:4}}};
  }})};
 }

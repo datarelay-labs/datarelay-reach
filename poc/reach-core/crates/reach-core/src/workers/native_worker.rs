@@ -69,13 +69,16 @@ pub(super) struct PinnedNative<'a> {
     pub(super) generation: u64,
     pub(super) control_epoch: u64,
     pub(super) scoped_alert_read: Option<&'static str>,
+    /// What a request of this call has to pass when it leaves.
+    pub(super) gate: std::sync::OnceLock<Arc<dyn reach_lease::SendGate>>,
     _operation: Operation,
 }
 
-/// PoC APAC reads Alerts by exact GETs only, and its worker asks for which reviewed read one is made. The reads that
-/// Core itself makes around an analysis and a comment name an exact Alert or an exact Case.
-fn reviewed_read(origin: &str, input: &Value) -> Option<&'static str> {
-    if origin != "https://poc-apac.stellarcyber.cloud" || input.get("scoped_alert_read").is_some() {
+/// A build may be approved for exact GETs of Alerts only, and its worker asks for which reviewed read one is made. The
+/// reads that Core itself makes around an analysis and a comment name an exact Alert or an exact Case. Which build the
+/// site runs is known where the read is made, so every one says it.
+fn reviewed_read(input: &Value) -> Option<&'static str> {
+    if input.get("scoped_alert_read").is_some() {
         return None;
     }
     match input["operation"].as_str()? {
@@ -109,22 +112,49 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
 
     fn call(&self, mut call: PageCall) -> BoxFuture<'_, PageOutcome> {
         if call.operation == "native_read" {
-            if let Some(read) = reviewed_read(&self.record.origin, &call.input) {
+            if let Some(read) = reviewed_read(&call.input) {
                 call.input["scoped_alert_read"] = json!(read);
             }
         }
         Box::pin(async move {
-            let Ok(_gate) = self.control.native_scope_gate.try_lock() else {
-                return PageOutcome::Busy;
+            let effect = call.operation == "native_effect";
+            // Up to the call on the worker nothing has left the Core, which matters to a write alone.
+            let unsent = |other| {
+                if effect {
+                    PageOutcome::NotSent
+                } else {
+                    other
+                }
             };
+            // One page of one signed-in browser answers one of these at a time. Calls that meet there wait their turn, in the
+            // order they came and for as long as their own caller does: an AI client that asks for two things at once gets
+            // two answers.
+            let waiting = Instant::now();
+            let _gate = tokio::select! {
+                biased;
+                () = call.cancellation.cancelled() => return unsent(PageOutcome::Cancelled),
+                gate = tokio::time::timeout(
+                    Duration::from_millis(call.deadline_ms),
+                    self.control.native_scope_gate.lock(),
+                ) => match gate {
+                    Ok(gate) => gate,
+                    Err(_) => return unsent(PageOutcome::Busy),
+                },
+            };
+            let waited = waiting.elapsed().as_millis() as u64;
+            // What is left has to be enough for an answer.
+            if waited > 0 && call.deadline_ms < waited + 1000 {
+                return unsent(PageOutcome::Busy);
+            }
+            call.deadline_ms -= waited;
             if !self.ready() || !self.current().await {
-                return PageOutcome::Gone;
+                return unsent(PageOutcome::Gone);
             }
             let verify =
                 call.operation == "native_read" && call.input["operation"] == TENANT_VERIFY;
             let selected = call.input["parameters"]["selected_tenant_id"].as_str();
             if call.input["parameters"].get("selected_tenant_id").is_some() && selected.is_none() {
-                return PageOutcome::Bare(crate::tools::status("INVALID_INPUT"));
+                return unsent(PageOutcome::Bare(crate::tools::status("INVALID_INPUT")));
             }
             let epoch = self.control_epoch;
             // Explicit verification is the only way to initialize this binding.
@@ -146,7 +176,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                 }
             };
             if !permitted {
-                return PageOutcome::Bare(crate::tools::status("FORBIDDEN"));
+                return unsent(PageOutcome::Bare(crate::tools::status("FORBIDDEN")));
             }
             if verify {
                 if let Some(b) = self.control.native_tenant.lock().unwrap().as_mut() {
@@ -164,6 +194,9 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                 None,
             )
             .await;
+            if matches!(outcome, PageOutcome::NotSent) {
+                return outcome;
+            }
             if !self.ready() {
                 return PageOutcome::Gone;
             }
@@ -225,11 +258,16 @@ impl PinnedNative<'_> {
     }
     pub(super) fn ledger(&self) -> reach_lease::NativeLedger<'_> {
         // pin_native validates the authenticated member and work ID before construction.
-        self.workers
+        let ledger = self
+            .workers
             .settings
             .leases
             .scoped_native_ledger(&self.lease, &self.workers.settings.works, self.scope)
-            .expect("validated native scope")
+            .expect("validated native scope");
+        match self.gate.get() {
+            Some(gate) => ledger.gated(gate.clone()),
+            None => ledger,
+        }
     }
     pub(super) fn ready(&self) -> bool {
         self.workers
@@ -323,6 +361,7 @@ impl Workers {
         let operation = Operation::begin(&control);
         Some(PinnedNative {
             scoped_alert_read: None,
+            gate: std::sync::OnceLock::new(),
             _operation: operation,
             workers: self,
             scope,
@@ -369,6 +408,23 @@ impl Workers {
             return PageOutcome::Gone;
         }
         crate::native::validate_inspection(&transport.record, &page, &input, outcome)
+    }
+
+    /// The build the worker of the site told. It tells it before it refuses a read for it, on the event line, which is
+    /// read beside the answers: a moment is enough for the word to arrive.
+    pub(crate) async fn native_build(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+    ) -> Option<String> {
+        let (_, control, _, _) = self.native_route(scope, site).await?;
+        for _ in 0..20 {
+            if let Some((build, _)) = control.native_build.lock().unwrap().clone() {
+                return Some(build);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        None
     }
 
     /// A native read never falls through to the public context. The exact
@@ -517,6 +573,7 @@ impl Workers {
                     Some("FORBIDDEN") => "FORBIDDEN",
                     Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
                     Some("UNSUPPORTED_BUILD") => "UNSUPPORTED_BUILD",
+                    Some("READING_UNFINISHED") => "READING_UNFINISHED",
                     Some("OPERATION_UNAVAILABLE_ON_BUILD") => "OPERATION_UNAVAILABLE_ON_BUILD",
                     Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
                     Some("BROWSER_BUSY") => "BROWSER_BUSY",
@@ -1971,10 +2028,8 @@ impl Workers {
             // Private IPC provenance only. Keep the original SocRead for result
             // validation, continuation and persisted evidence.
             let mut wire = next.clone();
-            if record.origin == "https://poc-apac.stellarcyber.cloud" {
-                if let Some(operation) = transport.scoped_alert_read {
-                    wire["scoped_alert_read"] = json!(operation);
-                }
+            if let Some(operation) = transport.scoped_alert_read {
+                wire["scoped_alert_read"] = json!(operation);
             }
             let page_started = Instant::now();
             let outcome = transport
@@ -2953,8 +3008,7 @@ mod reviewed_read_tests {
     use super::*;
 
     #[test]
-    fn only_the_poc_apac_reads_of_one_alert_or_one_case_are_named() {
-        let apac = "https://poc-apac.stellarcyber.cloud";
+    fn only_the_reads_of_one_alert_or_one_case_are_named() {
         let read = |operation: &str| json!({"operation": operation, "parameters": {}});
         for (operation, name) in [
             ("internal.soc.selected_alert", Some("soc.alert.detail")),
@@ -2970,15 +3024,11 @@ mod reviewed_read_tests {
             ("internal.soc.admission.verify", None),
             ("internal.soc.case_comment.plan", None),
         ] {
-            assert_eq!(reviewed_read(apac, &read(operation)), name, "{operation}");
-            assert_eq!(
-                reviewed_read("https://aio.isoc.ooo", &read(operation)),
-                None
-            );
+            assert_eq!(reviewed_read(&read(operation)), name, "{operation}");
         }
         // A read that already says what it is for keeps that.
         let mut named = read("internal.soc.selected_case_inventory");
         named["scoped_alert_read"] = json!("soc.case.evidence");
-        assert_eq!(reviewed_read(apac, &named), None);
+        assert_eq!(reviewed_read(&named), None);
     }
 }

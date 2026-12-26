@@ -77,15 +77,19 @@ test("a page that fails outside the scan reports scan_error",async()=>{
 test("scan_deadline names the state of the main document: loading, complete or unresponsive",async()=>{
  const hang=()=>({count:()=>new Promise(()=>{}),evaluateAll:async()=>5});
  const withState=evaluate=>{const page=fakePage(hang);page.mainFrame=()=>({childFrames:()=>[],waitForLoadState:async()=>{},evaluate});return page;};
+ const silent=()=>new Promise(()=>{});
  for(const [evaluate,expected] of [[async()=>"loading","loading"],[async()=>"interactive","interactive"],
-   [async()=>"complete","complete"],[()=>new Promise(()=>{}),"unresponsive"],[async()=>{throw Error("gone");},"unresponsive"],
+   [async()=>"complete","complete"],[silent,"unresponsive"],[async()=>{throw Error("gone");},"unresponsive"],
    [async()=>"anything else","unknown"],[undefined,"unknown"]]){
   const page=withState(evaluate);
   const events=collect(page);
   const view=await protectedBrowserView(page,{overview:true,budgetMs:100});
-  const expectedDenial=expected==="unresponsive"?
-    {status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}}:refusal;
-  assert.deepEqual(view.denial,expectedDenial,String(expected));
+  // A main document that does not answer is busy; one that cannot be asked at all is gone.
+  const busy=evaluate===silent;
+  if(busy){
+   assert.equal(view.denial.status,"STILL_LOADING");assert.equal(view.denial.data.reason,"page_busy");
+   assert.ok(Number.isInteger(view.denial.data.busy_ms)&&view.denial.data.busy_ms>=100,JSON.stringify(view.denial));
+  }else assert.deepEqual(view.denial,expected==="unresponsive"?{status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}}:refusal,String(expected));
   assert.equal(view.entries,undefined);
   assert.equal(view.loginPage,undefined);
   assert.equal(events.length,1);
@@ -109,8 +113,8 @@ test("a main document that has only just replaced another is not called unrespon
  assert.equal(events[0].cause,"scan_deadline");assert.equal(events[0].main,"unresponsive");
  // The page stops changing and this one document does not answer for as long as any frame is given.
  navigated();
- assert.deepEqual((await protectedBrowserView(page,{overview:true,budgetMs:1600})).denial,
-   {status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}});
+ const {status,data}=(await protectedBrowserView(page,{overview:true,budgetMs:1600})).denial;
+ assert.deepEqual([status,data.reason],["STILL_LOADING","page_busy"]);
 });
 
 // P0 root cause (reproduced with a real browser in document_loading.fixture.test.mjs): while the main frame waits for the

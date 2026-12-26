@@ -2,10 +2,16 @@
 use super::*;
 use crate::{
     native::{source, NativeScheduleTransport},
+    native_writes::{self, Gate},
     pages::Bounds,
     tools::status,
 };
-use reach_lease::work::Scope;
+use reach_lease::{
+    openings::{self, Refusal, Wanted},
+    origins::{self, Origin, Outcome, Recorded, Trail},
+    work::Scope,
+    Settled,
+};
 use sha2::{Digest, Sha256};
 
 const PLAN: &str = "reach-case-comment-plan-v1";
@@ -20,6 +26,47 @@ fn interrupted(code: &'static str, deadline: Instant) -> &'static str {
     } else {
         code
     }
+}
+
+fn unfinished() -> Value {
+    json!({"status": "DEADLINE_REACHED",
+        "data": {"reason": "reading_unfinished", "effect": "none", "next": "repeat_the_same_call"}})
+}
+
+/// A request that has something of its own to say about not being let through.
+fn told(answer: Value) -> Result<Value, &'static str> {
+    Ok(answer)
+}
+
+/// The write a public operation makes, when its plan does not say more.
+fn write_of(op: &str) -> &'static str {
+    match op {
+        "soc.case.comment.write" | "soc.case.comment.plan" => native_writes::COMMENT,
+        "ath.create" | "ath.create.plan" => native_writes::ATH_CREATE,
+        _ => "change",
+    }
+}
+
+/// The request, the operation and the object a stored plan is about.
+fn planned(doc: &Value) -> Option<(Option<Uuid>, String, String)> {
+    let (operation, object) = match doc["format"].as_str()? {
+        PLAN => (
+            native_writes::COMMENT.to_owned(),
+            native_writes::object(native_writes::COMMENT, &json!({"id":doc["case_id"]}))?,
+        ),
+        ATH_PLAN => (
+            native_writes::ATH_CREATE.to_owned(),
+            native_writes::object(native_writes::ATH_CREATE, &doc["parameters"])?,
+        ),
+        CHANGE_PLAN => {
+            let operation = native_writes::change(&doc["parameters"]);
+            let object = native_writes::object(&operation, &doc["parameters"])?;
+            (operation, object)
+        }
+        _ => return None,
+    };
+    let request = crate::native::request_id(&doc["request_id"]);
+    Some((request, operation, object))
 }
 
 impl Workers {
@@ -48,13 +95,37 @@ impl Workers {
         if !self.settings.works.current(scope) {
             return crate::work::ended(&scope.work);
         }
-        let enabled = self
-            .settings
-            .native_write_tenants
-            .iter()
-            .any(|t| t == tenant);
+        let policy = &self.settings.native_writes;
+        let connection = self.settings.works.connection_of(scope).unwrap_or_default();
+        let wanted = |operation: &str, object: String| Wanted {
+            member: scope.member.clone(),
+            connection: connection.clone(),
+            work: scope.work.clone(),
+            site: site.to_owned(),
+            tenant: tenant.to_owned(),
+            operation: operation.to_owned(),
+            object,
+        };
+        // Where the configuration does not open the tenant, the operator may have opened a write for this very Work.
+        let opened = if policy.tenant(tenant) {
+            Vec::new()
+        } else {
+            let mut opened = tokio::task::block_in_place(|| {
+                openings::of_work(&self.settings.store, &scope.member, &scope.work, now())
+            })
+            .unwrap_or_default();
+            opened.retain(|o| o.site == site && o.tenant == tenant && o.connection == connection);
+            opened
+        };
+        let enabled = policy.tenant(tenant) || !opened.is_empty();
         if write && !recover && !enabled {
-            return status("WRITE_NOT_ENABLED");
+            let plan = self.stored_plan(scope, site, tenant, p).await;
+            let known = plan.is_some();
+            let (request, operation, object) =
+                plan.unwrap_or_else(|| (None, write_of(op).to_owned(), "unknown".to_owned()));
+            let wanted = wanted(&operation, object);
+            let why = policy.decide(&self.settings.store, &wanted).err();
+            return self.turn_away(request, &wanted, known, why.unwrap_or(Refusal::NotOpen));
         }
         // A write is sent only after its intent is recorded. Without any provisioned history nothing can be sent, so
         // say that instead of an unknown outcome. Recovery keeps the unknown answer: a lost history proves nothing.
@@ -65,11 +136,11 @@ impl Workers {
                 })
             });
         if write && !provisioned {
-            return status(if recover {
-                "OUTCOME_UNKNOWN"
+            return if recover {
+                status("OUTCOME_UNKNOWN")
             } else {
-                "WRITE_NOT_ENABLED"
-            });
+                json!({"status":"WRITE_NOT_ENABLED","data":{"reason":"write_history_missing","effect":"none"}})
+            };
         }
         let enabled = enabled && provisioned;
         let Some(mut pin) = self.pin_native(scope, site).await else {
@@ -97,9 +168,9 @@ impl Workers {
         let result = if recover && p.get("request_id").is_some() {
             Box::pin(self.recover_request(&pin, op, p, page, tenant, &bounds, &request)).await
         } else if ath {
-            Box::pin(self.dispatch_ath(&pin, args, &bounds, check, &request)).await
+            Box::pin(self.dispatch_ath(&pin, args, &bounds, check, &wanted, &request)).await
         } else {
-            Box::pin(self.dispatch_soc(&pin, args, input, &bounds, check, &request)).await
+            Box::pin(self.dispatch_soc(&pin, args, input, &bounds, check, &wanted, &request)).await
         };
         let mut answer = result.unwrap_or_else(status);
         if write {
@@ -108,6 +179,18 @@ impl Workers {
             let request = *request.lock().unwrap();
             if answer["status"] == "PENDING" {
                 answer = status("OUTCOME_UNKNOWN");
+            }
+            // A request that is asked for by its ID alone may belong to a Work that has ended, and was noted there.
+            if let Some(request) = request.filter(|_| !(recover && p.get("request_id").is_some())) {
+                let key = reach_state::native_intent::NativeIntentKey::from_state_key(
+                    &self.settings.state_key,
+                );
+                self.conclude(&pin.ledger(), &key, request, &answer, recover);
+                if answer["status"] == "WRITE_NOT_ENABLED" && answer.get("data").is_none() {
+                    // It was let through, and closed while it waited to leave.
+                    answer["data"] =
+                        json!({"reason":"write_closed_before_sending","effect":"none"});
+                }
             }
             if let (Some(request), "OUTCOME_UNKNOWN") =
                 (request, answer["status"].as_str().unwrap_or_default())
@@ -128,16 +211,70 @@ impl Workers {
             answer["status"] = json!("OK");
             answer["data"]["readback"] = json!("VERIFIED");
         }
+        // A Case too large for the time of one call: what was read of it is kept in its browser, and the same call goes on
+        // from there.
+        if answer["status"] == "READING_UNFINISHED" {
+            answer = unfinished();
+        }
+        if let Some((build, candidate)) = pin.control.native_build.lock().unwrap().clone() {
+            if answer["status"] == "OK" && candidate {
+                // The trial of a candidate is made of the reads themselves.
+                let noted = tokio::task::block_in_place(|| {
+                    crate::native_builds::note(
+                        &self.settings.store,
+                        &build,
+                        &pin.record.origin,
+                        op,
+                        crate::now(),
+                    )
+                });
+                if noted.is_err() {
+                    crate::observe::event("native_build_trial_not_written", &[]);
+                }
+            }
+        }
         if answer["status"] == "OK" {
-            if op == "change.plan" {
-                answer["data"]["write_enabled"] = json!(enabled && self.change_enabled(p));
-            } else if ath {
-                answer["data"]["write_enabled"] = json!(enabled);
-            } else {
-                answer["data"]["writeback"] = crate::native::writeback_capabilities(
-                    enabled,
-                    &self.settings.native_change_actions,
+            // What a plan would write, and whether it is open here. The operator opens exactly this when it is not.
+            let target = match op {
+                "soc.case.comment.plan" => {
+                    let case = json!({"id":answer["data"]["preview"]["parameters"]["id"]});
+                    native_writes::object(native_writes::COMMENT, &case)
+                        .map(|object| wanted(native_writes::COMMENT, object))
+                }
+                "ath.create.plan" => native_writes::object(native_writes::ATH_CREATE, p)
+                    .map(|object| wanted(native_writes::ATH_CREATE, object)),
+                "change.plan" => {
+                    let operation = native_writes::change(p);
+                    native_writes::object(&operation, p).map(|object| wanted(&operation, object))
+                }
+                _ => None,
+            };
+            if let Some(target) = &target {
+                let open = enabled && policy.decide(&self.settings.store, target).is_ok();
+                answer["data"]["write_enabled"] = json!(open);
+                answer["data"]["write_target"] = native_writes::target(target);
+            }
+            if !ath {
+                let about = match op {
+                    "soc.case.inventory" | "soc.case.evidence" => {
+                        native_writes::object(native_writes::COMMENT, p)
+                    }
+                    "soc.alert.detail" => native_writes::object("alert.tag", p),
+                    _ => target.map(|target| target.object),
+                };
+                let mut open = if enabled {
+                    policy.operations(tenant)
+                } else {
+                    Vec::new()
+                };
+                // An opening is for one object, so only the answer about that object says so.
+                open.extend(
+                    opened
+                        .iter()
+                        .filter(|o| enabled && Some(&o.object) == about.as_ref())
+                        .map(|o| o.operation.clone()),
                 );
+                answer["data"]["writeback"] = crate::native::writeback_capabilities(&open);
             }
             answer["data"]["provenance_scope"] = json!({"work_session":scope.work,"selected_tenant_id":tenant,"operation":op,
                 "request_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(args).expect("JSON request")))});
@@ -165,10 +302,9 @@ impl Workers {
         let works = &self.settings.works;
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
-        let known = tokio::task::block_in_place(|| {
-            reach_lease::origins::find(store, &scope.member, pin.site, request)
-        })
-        .map_err(|_| "OUTCOME_UNKNOWN")?;
+        let known =
+            tokio::task::block_in_place(|| origins::find(store, &scope.member, pin.site, request))
+                .map_err(|_| "OUTCOME_UNKNOWN")?;
         // A request from before origins were kept is looked for in the Works that are still remembered.
         let candidates = match known {
             Some(origin) => vec![origin.work],
@@ -217,72 +353,147 @@ impl Workers {
             }
             .recover_request(pin, op, tenant)
             .await;
-            self.close_origin(&ledger, &key, request);
+            self.conclude(&ledger, &key, request, &answer, true);
             return Ok(answer);
         }
         Err("NOT_OBSERVED")
     }
 
-    /// Before a request can be sent, note which Work it comes from. Without that it could not be found again.
-    fn note_origin(
+    /// The plan a write names, when this Work still holds it. Only to say what was refused.
+    async fn stored_plan(
+        &self,
+        scope: &Scope,
+        site: &str,
+        tenant: &str,
+        p: &Value,
+    ) -> Option<(Option<Uuid>, String, String)> {
+        let receipt = source(&p["plan"])?;
+        let pin = self.pin_native(scope, site).await?;
+        let artifacts = pin.artifacts().await?;
+        let doc = tokio::task::block_in_place(|| {
+            crate::native::read_admitted_analysis(&mut artifacts.lock().unwrap(), &receipt)
+        })
+        .ok()?;
+        (doc["work_session"] == scope.work && doc["tenant"] == tenant)
+            .then(|| planned(&doc))
+            .flatten()
+    }
+
+    /// Nothing is sent, and the journal says what was asked for and why it was refused.
+    fn turn_away(
+        &self,
+        request: Option<Uuid>,
+        wanted: &Wanted,
+        known: bool,
+        why: Refusal,
+    ) -> Value {
+        native_writes::note(
+            "native_write_refused",
+            request,
+            wanted,
+            &[("reason", why.word())],
+        );
+        native_writes::refused(why, known.then_some(wanted))
+    }
+
+    /// Before a request can be sent: whether it may be, and where it comes from. Without that it could not be found again.
+    /// From here on the request leaves only while what let it through still holds.
+    fn let_through(
         &self,
         pin: &PinnedNative<'_>,
         request: Uuid,
-        object: Option<String>,
+        wanted: Wanted,
         seen: &Mutex<Option<Uuid>>,
-    ) -> Result<(), &'static str> {
-        let origin = reach_lease::origins::Origin {
-            request,
-            member: pin.scope.member.clone(),
-            site: pin.site.to_owned(),
-            work: pin.scope.work.clone(),
-            object,
-            settled: false,
+    ) -> Result<(), Value> {
+        let store = &self.settings.store;
+        let policy = &self.settings.native_writes;
+        let turned = |why| Err(self.turn_away(Some(request), &wanted, true, why));
+        let opening = match policy.decide(store, &wanted) {
+            Ok(opening) => opening,
+            Err(why) => return turned(why),
         };
-        match tokio::task::block_in_place(|| {
-            reach_lease::origins::record(&self.settings.store, &origin)
-        }) {
-            Ok(true) => {
-                *seen.lock().unwrap() = Some(request);
-                Ok(())
-            }
-            Ok(false) => Err("CAPACITY"),
-            Err(_) => Err("ROUTE_UNAVAILABLE"),
+        let origin = Origin {
+            request,
+            member: wanted.member.clone(),
+            site: wanted.site.clone(),
+            work: wanted.work.clone(),
+            object: Some(wanted.object.clone()),
+            settled: false,
+            trail: Trail {
+                connection: Some(wanted.connection.clone()),
+                tenant: Some(wanted.tenant.clone()),
+                operation: Some(wanted.operation.clone()),
+                opening: opening.as_ref().map(|o| o.id),
+                opening_until_ms: opening.as_ref().map(|o| o.until_ms),
+                asked_ms: Some(now()),
+                ..Trail::default()
+            },
+        };
+        match tokio::task::block_in_place(|| origins::record(store, &origin, now())) {
+            Ok(Recorded::Kept) => {}
+            Ok(Recorded::NoRoom) => return Err(status("CAPACITY")),
+            Ok(Recorded::Refused(why)) => return turned(why),
+            Err(_) => return Err(status("ROUTE_UNAVAILABLE")),
         }
+        *seen.lock().unwrap() = Some(request);
+        let gate = Gate::new(
+            policy.clone(),
+            store.clone(),
+            request,
+            wanted,
+            opening.map(|o| o.id),
+        );
+        // One call sends one request, so there is one gate.
+        pin.gate
+            .set(Arc::new(gate))
+            .map_err(|_| status("ROUTE_UNAVAILABLE"))
     }
 
-    /// Note when nothing is left open under this request: it was settled, or it never left. A failure costs one open row.
-    fn close_origin(
+    /// Notes what became of a request, by the sealed history and not by the answer: the answer of a call whose Work ended
+    /// meanwhile says less than what is known. A failure costs one open row.
+    fn conclude(
         &self,
         ledger: &reach_lease::NativeLedger<'_>,
         key: &reach_state::native_intent::NativeIntentKey,
         request: Uuid,
+        answer: &Value,
+        recover: bool,
     ) {
-        tokio::task::block_in_place(|| {
-            // The browser of the request may be gone by now, and with it the lease the usual reading asks for.
-            if ledger.unsettled(key, request).is_ok_and(|open| !open) {
-                let _ = reach_lease::origins::settle(&self.settings.store, request);
+        let store = &self.settings.store;
+        let code = answer["status"].as_str().unwrap_or("OUTCOME_UNKNOWN");
+        let row = tokio::task::block_in_place(|| {
+            let (outcome, reason, id) = match ledger.how_far(key, request).ok()? {
+                Settled::Confirmed(id) => (Outcome::Confirmed, None, id),
+                Settled::Cancelled if code == "UPSTREAM_REFUSED" => {
+                    (Outcome::RefusedByProduct, Some(code), None)
+                }
+                Settled::Cancelled | Settled::Absent => (Outcome::NotSent, Some(code), None),
+                Settled::Open => (Outcome::Unknown, Some("OUTCOME_UNKNOWN"), None),
+            };
+            if recover {
+                origins::checked(store, request, now()).ok()?;
             }
+            origins::conclude(store, request, outcome, reason, id.as_deref(), now()).ok()?
         });
-    }
-
-    /// A tenant alone never opens a change. Its exact `object.action` has to be listed too.
-    fn change_enabled(&self, p: &Value) -> bool {
-        let action = format!(
-            "{}.{}",
-            p["object"].as_str().unwrap_or_default(),
-            p["action"].as_str().unwrap_or_default()
-        );
-        self.settings.native_change_actions.contains(&action)
+        if let Some(row) = row {
+            let kind = if recover {
+                "native_write_checked"
+            } else {
+                "native_write_settled"
+            };
+            native_writes::note_row(kind, &row);
+        }
     }
 
     /// Plan first, then at most one request from that exact plan.
+    #[allow(clippy::too_many_arguments)]
     async fn dispatch_ath(
         &self,
         pin: &PinnedNative<'_>,
         args: &Value,
         bounds: &Bounds,
         check: impl Fn() -> Result<(), &'static str> + Copy,
+        wanted: &(impl Fn(&str, String) -> Wanted + Sync),
         seen: &Mutex<Option<Uuid>>,
     ) -> Result<Value, &'static str> {
         let (scope, site) = (pin.scope, pin.site);
@@ -381,9 +592,6 @@ impl Workers {
             {
                 return Err("FORBIDDEN");
             }
-            if change && !self.change_enabled(&doc["parameters"]) {
-                return Err("WRITE_NOT_ENABLED");
-            }
             match pin.ledger().native_receipt(&key, request) {
                 Ok(Some(_)) => return Err("REQUEST_ID_IN_USE"),
                 Ok(None) => {}
@@ -392,14 +600,20 @@ impl Workers {
             if !matches!(pin.ledger().recover_native(&key, request), Ok(None)) {
                 return Err("OUTCOME_UNKNOWN");
             }
-            self.note_origin(pin, request, None, seen)?;
-            let answer = if change {
+            let (_, operation, object) = planned(&doc).ok_or("INVALID_INPUT")?;
+            if let Err(answer) = self.let_through(pin, request, wanted(&operation, object), seen) {
+                return told(answer);
+            }
+            // The ledger of the execution was made before the gate was set.
+            let execution = crate::native::ScheduleExecution {
+                ledger: pin.ledger(),
+                ..execution
+            };
+            if change {
                 execution.run_planned_change(pin, &doc["worker_plan"]).await
             } else {
                 execution.run_planned_ath(pin, &doc["worker_plan"]).await
-            };
-            self.close_origin(&pin.ledger(), &key, request);
-            answer
+            }
         };
         if answer["status"] == "PENDING" {
             return Err("OUTCOME_UNKNOWN");
@@ -430,8 +644,13 @@ impl Workers {
                 answer["data"]["name"] = done["name"].clone();
             }
             // Right after our own request the later run is ours. A recovery comes at any time and may see someone else's.
-            if !run.is_null() && p["recover_only"] != true {
-                answer["data"]["observed_run"] = run;
+            // The product does not record who started one, and the answer says so then.
+            if !run.is_null() {
+                if p["recover_only"] == true {
+                    answer["data"]["started_by_this_request"] = json!("unknown");
+                } else {
+                    answer["data"]["observed_run"] = run;
+                }
             }
         } else if answer["status"] == "VERIFIED" {
             answer["data"]["name"] = doc["parameters"]["name"].clone();
@@ -440,6 +659,7 @@ impl Workers {
         Ok(answer)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn dispatch_soc(
         &self,
         pin: &PinnedNative<'_>,
@@ -447,6 +667,7 @@ impl Workers {
         input: Value,
         bounds: &Bounds,
         check: impl Fn() -> Result<(), &'static str> + Copy,
+        wanted: &(impl Fn(&str, String) -> Wanted + Sync),
         seen: &Mutex<Option<Uuid>>,
     ) -> Result<Value, &'static str> {
         let scope = pin.scope;
@@ -634,8 +855,11 @@ impl Workers {
                     if !matches!(pin.ledger().recover_native(&key, request), Ok(None)) {
                         return Err("OUTCOME_UNKNOWN");
                     }
-                    let object = format!("case:{id}");
-                    self.note_origin(pin, request, Some(object.clone()), seen)?;
+                    let (_, operation, object) = planned(&doc).ok_or("INVALID_INPUT")?;
+                    let asked = wanted(&operation, object.clone());
+                    if let Err(answer) = self.let_through(pin, request, asked, seen) {
+                        return told(answer);
+                    }
                     let mut answer = self
                         .case_comment_pinned(
                             pin,
@@ -647,19 +871,14 @@ impl Workers {
                             Some((request, Some(&doc["worker_plan"]))),
                         )
                         .await;
-                    self.close_origin(&pin.ledger(), &key, request);
                     if answer["status"] == "PENDING" {
                         return Err("OUTCOME_UNKNOWN");
                     }
                     if answer["status"] == "TARGET_BUSY" {
                         // Name the member's own request that holds the Case, so that it can be settled first.
-                        let open = reach_lease::origins::about(
-                            &self.settings.store,
-                            &scope.member,
-                            site,
-                            &object,
-                        )
-                        .unwrap_or_default();
+                        let open =
+                            origins::about(&self.settings.store, &scope.member, site, &object)
+                                .unwrap_or_default();
                         if !open.is_empty() {
                             answer["data"]["unsettled_request_ids"] = json!(open);
                         }

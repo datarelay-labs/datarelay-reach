@@ -111,6 +111,7 @@ impl StateStore {
             lock: parent.join(lock_name),
             _instance: None,
             head_witness: None,
+            known: Default::default(),
             sqlite_candidate: true,
         };
         let _lock = store.lock()?;
@@ -336,15 +337,16 @@ fn verify_locked_tree(
     validate(&tree)?;
     let snapshot = Txn {
         store: store.clone(),
+        _held: crate::lock_stats::Held::within(),
         _lock: lock.try_clone()?,
-        tree,
+        tree: std::sync::Arc::new(tree),
         changed: BTreeSet::new(),
         native_json: std::sync::Mutex::new(BTreeMap::new()),
     };
     key.verify(&snapshot)?;
     // Moving the tree out retains exact bytes; the duplicated file descriptor
     // drops without releasing the original lock held by the caller.
-    Ok(snapshot.tree)
+    Ok(std::sync::Arc::unwrap_or_clone(snapshot.tree))
 }
 
 impl StateInstance {
@@ -393,6 +395,7 @@ impl StateStore {
             lock: parent.join(lock_name),
             _instance: None,
             head_witness: None,
+            known: Default::default(),
             sqlite_candidate: false,
         };
         let lock = store.lock()?;

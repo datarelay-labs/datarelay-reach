@@ -292,6 +292,7 @@ impl Engine for IronRdp {
         .await
         .map_err(|_| classify(Failure::Timeout))?
         .map_err(|_| classify(Failure::Connect))?;
+        connect::notice_silence(&tcp);
         let local = tcp.local_addr().map_err(|_| classify(Failure::Connect))?;
         let mut connector = Connector(
             ClientConnector::new(config(), local).with_static_channel(

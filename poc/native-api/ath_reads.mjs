@@ -83,7 +83,8 @@ const validRunOutcome=r=>{
 const selectedHistoryBase={runs:{type:"array",maxItems:33,items:selectedRun},attribution:{const:"unverified"},completeness:{const:"unverified"}};
 const selectedHistory={oneOf:[
  object({...selectedHistoryBase,state:{const:"not_observed"},runs:{type:"array",maxItems:0}}),
- object({...selectedHistoryBase,state:{const:"observed"},scope:{enum:["selected","shared"]}})]};
+ object({...selectedHistoryBase,state:{const:"observed"},scope:{enum:["selected","shared"]},omitted:object({older:counter,unrecognized:counter})},
+  [...Object.keys(selectedHistoryBase),"state","scope"])]};
 const selectedLifecycleData=object({selected_tenant_id:id,definition:selectedDefinition,
  queries:{type:"array",maxItems:16,items:{oneOf:[
  object({id,state:{const:"not_observed"}}),object({id,name,scope:{enum:["selected","shared"]},definition_revision:revision,state:{const:"observed"},

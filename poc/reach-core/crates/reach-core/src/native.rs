@@ -13,7 +13,7 @@ pub(crate) use ath_observation::{
 };
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
 pub(crate) use soc::{
-    load_alert_comment_observation, load_alert_comment_observation_page,
+    case_comment_room, load_alert_comment_observation, load_alert_comment_observation_page,
     load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
     load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
     load_period_source_followup, load_selected_report_period, load_soc_handoff,
@@ -55,7 +55,7 @@ fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-pub(crate) use intent::object_change::preview as change_preview;
+pub(crate) use intent::object_change::{creates as change_creates, preview as change_preview};
 /// Every object change this build can plan. Each one is opened by its own name.
 pub(crate) const CHANGE_ACTIONS: [&str; 15] = [
     "ath.edit",
@@ -76,7 +76,7 @@ pub(crate) const CHANGE_ACTIONS: [&str; 15] = [
 ];
 pub(super) fn valid_selected_tenant(id: &str) -> bool {
     valid_id(id)
-        && !["all", "all-tenants", "all_tenants", "root"]
+        && !["all", "all-tenants", "all_tenants", "root", "root_tenant"]
             .contains(&id.to_ascii_lowercase().as_str())
 }
 fn valid_watcher_handle(id: &str) -> bool {
@@ -495,6 +495,283 @@ fn operation_input(args: &Value) -> Option<Value> {
     }
 }
 
+/// The parameters an operation takes besides `selected_tenant_id`: the ones it needs and the ones it may have. An
+/// operation with two forms lists each. `None` in the second place means any further field is the operation's own
+/// business (`change.plan` names them by object and action).
+type Form = (&'static [&'static str], Option<&'static [&'static str]>);
+fn operation_forms(operation: &str) -> Option<&'static [Form]> {
+    const PLANNED: &[Form] = &[
+        (&["plan"], Some(&["recover_only"])),
+        (&["request_id", "recover_only"], Some(&[])),
+    ];
+    Some(match operation {
+        "work.tenant.verify" | "ath.inventory" => &[(&[], Some(&[]))],
+        "ath.detail" | "soc.case.inventory" => &[(&["id"], Some(&[]))],
+        "ath.lifecycle" => &[(&["id", "desired_active"], Some(&["expected_revision"]))],
+        "soc.case.list" => &[(&[], Some(&["from_created_at", "to_created_at", "offset"]))],
+        "soc.alert.detail" => &[(&["id", "index"], Some(&["include_source"]))],
+        "soc.original_reference" => &[(&["id", "index"], Some(&[]))],
+        "soc.case.evidence" => &[
+            (&["id"], Some(&[])),
+            (&["target", "sources", "resume"], Some(&[])),
+        ],
+        "soc.analysis.admit" => &[(&["target", "sources", "analysis"], Some(&[]))],
+        "soc.case.comment.plan" => &[(&["analysis"], Some(&[]))],
+        "ath.create.plan" => &[(
+            &[
+                "name",
+                "query_id",
+                "interval_minutes",
+                "minimum_hits",
+                "alert",
+            ],
+            Some(&[]),
+        )],
+        "change.plan" => &[(&["object", "action"], None)],
+        "ath.create" | "change.apply" | "soc.case.comment.write" => PLANNED,
+        _ => return None,
+    })
+}
+
+/// Why `operation_input` refused the arguments, for the caller to correct them: the first thing that is wrong, by name.
+/// Nothing was read, sent or changed. It explains a refusal and decides none: what is accepted is `operation_input`'s.
+fn operation_fault(args: &Value) -> Value {
+    let fault = |reason: String, accepted: Option<Value>| {
+        let mut data = json!({"effect": "none", "reason": reason});
+        if let Some(accepted) = accepted {
+            data["accepted_parameters"] = accepted;
+        }
+        json!({"status": "INVALID_INPUT", "data": data})
+    };
+    let Some(object) = args.as_object() else {
+        return fault("arguments_not_an_object".into(), None);
+    };
+    for key in ["site_id", "page_id", "operation_id", "parameters"] {
+        if !object.contains_key(key) {
+            return fault(format!("missing:{key}"), None);
+        }
+    }
+    if let Some(extra) = object
+        .keys()
+        .find(|key| !["site_id", "page_id", "operation_id", "parameters"].contains(&key.as_str()))
+    {
+        return fault(format!("unexpected:{extra}"), None);
+    }
+    if !args["page_id"].as_str().is_some_and(valid_id) {
+        return fault("invalid:page_id".into(), None);
+    }
+    let Some(operation) = args["operation_id"].as_str() else {
+        return fault("invalid:operation_id".into(), None);
+    };
+    let Some(forms) = operation_forms(operation) else {
+        return fault("unknown_operation".into(), None);
+    };
+    let accepted = Value::Array(
+        forms
+            .iter()
+            .map(|(needed, optional)| {
+                json!({
+                    "required": std::iter::once("selected_tenant_id").chain(needed.iter().copied()).collect::<Vec<_>>(),
+                    "optional": optional.map(|optional| optional.to_vec()),
+                })
+            })
+            .collect(),
+    );
+    let Some(parameters) = args["parameters"].as_object() else {
+        return fault("invalid:parameters".into(), Some(accepted));
+    };
+    match parameters.get("selected_tenant_id") {
+        None => {
+            return fault(
+                "missing:parameters.selected_tenant_id".into(),
+                Some(accepted),
+            )
+        }
+        Some(tenant) if !tenant.as_str().is_some_and(valid_selected_tenant) => {
+            return fault(
+                "invalid:parameters.selected_tenant_id".into(),
+                Some(accepted),
+            )
+        }
+        Some(_) => {}
+    }
+    // The form the caller most nearly wrote: the one with the fewest of its needed fields missing.
+    let missing = |form: &Form| {
+        form.0
+            .iter()
+            .filter(|name| !parameters.contains_key(**name))
+            .count()
+    };
+    let form = forms
+        .iter()
+        .min_by_key(|form| {
+            (
+                missing(form),
+                std::cmp::Reverse(form.0.len() - missing(form)),
+            )
+        })
+        .expect("an operation has a form");
+    if let Some(name) = form.0.iter().find(|name| !parameters.contains_key(**name)) {
+        return fault(format!("missing:parameters.{name}"), Some(accepted));
+    }
+    if let Some(optional) = form.1 {
+        if let Some(extra) = parameters.keys().find(|key| {
+            key.as_str() != "selected_tenant_id"
+                && !form.0.contains(&key.as_str())
+                && !optional.contains(&key.as_str())
+        }) {
+            return fault(format!("unexpected:parameters.{extra}"), Some(accepted));
+        }
+    }
+    if operation == "soc.analysis.admit" {
+        let tenant = args["parameters"]["selected_tenant_id"]
+            .as_str()
+            .unwrap_or("");
+        if let Some(reason) = soc::public_analysis_fault(&args["parameters"]["analysis"], tenant) {
+            return fault(format!("invalid:parameters.{reason}"), Some(accepted));
+        }
+    }
+    // Every name is in place: a value has the wrong type, form or range. The tool description says what each takes.
+    fault("invalid_value".into(), Some(accepted))
+}
+
+#[cfg(test)]
+#[test]
+fn a_refused_operation_names_what_is_wrong_with_its_arguments() {
+    let call = |operation: &str, parameters: Value| json!({"site_id":"s","page_id":"p","operation_id":operation,"parameters":parameters});
+    let reason = |args: &Value| {
+        assert!(operation_input(args).is_none(), "{args}");
+        let fault = operation_fault(args);
+        assert_eq!(fault["status"], "INVALID_INPUT");
+        assert_eq!(fault["data"]["effect"], "none");
+        fault["data"]["reason"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        reason(&call(
+            "soc.case.inventory",
+            json!({"selected_tenant_id":"t"})
+        )),
+        "missing:parameters.id"
+    );
+    assert_eq!(
+        reason(&call(
+            "ath.inventory",
+            json!({"selected_tenant_id":"t","role":"root"})
+        )),
+        "unexpected:parameters.role"
+    );
+    assert_eq!(
+        reason(&call("ath.inventory", json!({"selected_tenant_id":"all"}))),
+        "invalid:parameters.selected_tenant_id"
+    );
+    assert_eq!(
+        reason(&call("ath.inventory", json!({}))),
+        "missing:parameters.selected_tenant_id"
+    );
+    assert_eq!(
+        reason(&call(
+            "internal.ath.selected_inventory",
+            json!({"selected_tenant_id":"t"})
+        )),
+        "unknown_operation"
+    );
+    assert_eq!(
+        reason(&call(
+            "ath.detail",
+            json!({"selected_tenant_id":"t","id":"not-24-hex"})
+        )),
+        "invalid_value"
+    );
+    // The form the caller began is the one explained.
+    assert_eq!(
+        reason(&call(
+            "change.apply",
+            json!({"selected_tenant_id":"t","request_id":"x"})
+        )),
+        "missing:parameters.recover_only"
+    );
+    assert_eq!(
+        reason(&call(
+            "soc.case.evidence",
+            json!({"selected_tenant_id":"t","target":{},"sources":[]})
+        )),
+        "missing:parameters.resume"
+    );
+    let mut extra = call("ath.inventory", json!({"selected_tenant_id":"t"}));
+    extra["work"] = json!("w");
+    assert_eq!(reason(&extra), "unexpected:work");
+    // Every operation explains every shape of wrong arguments without failing itself: nothing, everything missing,
+    // every field of every form at once, far too many fields, and arguments that are not objects.
+    let operations = [
+        "work.tenant.verify",
+        "ath.inventory",
+        "ath.detail",
+        "ath.lifecycle",
+        "ath.create.plan",
+        "ath.create",
+        "change.plan",
+        "change.apply",
+        "soc.original_reference",
+        "soc.case.list",
+        "soc.case.inventory",
+        "soc.alert.detail",
+        "soc.case.evidence",
+        "soc.analysis.admit",
+        "soc.case.comment.plan",
+        "soc.case.comment.write",
+    ];
+    for operation in operations {
+        let forms = operation_forms(operation).unwrap();
+        assert!(!forms.is_empty(), "{operation}");
+        let mut every = serde_json::Map::new();
+        for (needed, optional) in forms {
+            for name in needed.iter().chain(optional.unwrap_or(&[]).iter()) {
+                every.insert((*name).to_owned(), Value::Null);
+            }
+        }
+        let mut many = every.clone();
+        for extra in 0..300 {
+            many.insert(format!("extra_{extra}"), Value::Null);
+        }
+        for parameters in [
+            json!({}),
+            json!([]),
+            Value::Null,
+            Value::Object(every),
+            Value::Object(many),
+        ] {
+            for tenant in [None, Some("t"), Some("root")] {
+                let mut parameters = parameters.clone();
+                if let (Some(tenant), Some(object)) = (tenant, parameters.as_object_mut()) {
+                    object.insert("selected_tenant_id".into(), json!(tenant));
+                }
+                let args = call(operation, parameters);
+                if operation_input(&args).is_none() {
+                    let fault = operation_fault(&args);
+                    assert_eq!(fault["status"], "INVALID_INPUT", "{operation}");
+                    assert!(fault["data"]["reason"]
+                        .as_str()
+                        .is_some_and(|r| !r.is_empty()));
+                }
+            }
+        }
+    }
+    for odd in [
+        Value::Null,
+        json!([]),
+        json!("x"),
+        json!({}),
+        json!({"site_id":1,"page_id":2,"operation_id":3,"parameters":4}),
+    ] {
+        assert_eq!(operation_fault(&odd)["status"], "INVALID_INPUT");
+    }
+    let fault = operation_fault(&call("soc.alert.detail", json!({"selected_tenant_id":"t"})));
+    assert_eq!(
+        fault["data"]["accepted_parameters"][0],
+        json!({"required":["selected_tenant_id","id","index"],"optional":["include_source"]})
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn public_operation_rejects_extra_authority_and_private_ids() {
@@ -516,6 +793,26 @@ pub(crate) async fn public_read(
     args: Value,
     bounds: Bounds,
 ) -> BindingReply {
+    let site = args["site_id"].as_str().unwrap_or_default().to_owned();
+    let mut answer = Box::pin(public_answer(name, plane, scope, args, bounds)).await;
+    // Whoever is refused for the build of the product learns which build it is: its digest is what an operator approves.
+    if let BindingReply::Status(body) = &mut answer {
+        if body["status"] == "UNSUPPORTED_BUILD" {
+            if let Some(build) = plane.native_build(scope, &site).await {
+                body["data"] = json!({"build_sha256": build});
+            }
+        }
+    }
+    answer
+}
+
+async fn public_answer(
+    name: &str,
+    plane: &dyn Plane,
+    scope: &reach_lease::work::Scope,
+    args: Value,
+    bounds: Bounds,
+) -> BindingReply {
     let member = &scope.member;
     let Some(object) = args.as_object() else {
         return status("INVALID_INPUT");
@@ -528,7 +825,7 @@ pub(crate) async fn public_read(
     };
     let (input, preview) = if name == "execute_operation" {
         let Some(input) = operation_input(&args) else {
-            return status("INVALID_INPUT");
+            return BindingReply::Status(operation_fault(&args));
         };
         (input, None)
     } else {
@@ -661,6 +958,7 @@ pub(crate) async fn public_read(
                 Some(
                     "AUTH_REQUIRED"
                         | "UNSUPPORTED_BUILD"
+                        | "DEFINITION_UNSUPPORTED"
                         | "OPERATION_UNAVAILABLE_ON_BUILD"
                         | "FORBIDDEN"
                         | "CONFLICT"

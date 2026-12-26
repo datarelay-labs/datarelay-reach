@@ -3,12 +3,13 @@ use reach_netproxy::{
     canonical_site_origin, DpPolicy, Mode, Prober, Resolver, Target, Unavailable, Verifier,
 };
 use reach_state::{StateStore, Txn};
+use reach_sync::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     net::ToSocketAddrs,
-    sync::{mpsc, Arc, Mutex},
+    sync::{mpsc, Arc},
     time::Duration,
 };
 use uuid::Uuid;
@@ -164,6 +165,11 @@ pub struct Change {
     pub origin: Option<String>,
 }
 
+/// The sites a member has on record, for a command that has the state and no Core.
+pub fn stored(store: &StateStore, member: &str) -> Result<Vec<Site>, Status> {
+    read(&*store.begin_read().map_err(|_| STORAGE)?, &key(member))
+}
+
 impl Registry {
     pub fn new(
         store: StateStore,
@@ -179,7 +185,7 @@ impl Registry {
     }
 
     pub fn list(&self, member: &str) -> Result<Vec<Site>, Status> {
-        read(&self.store.begin().map_err(|_| STORAGE)?, &key(member))
+        stored(&self.store, member)
     }
 
     pub async fn prepare(&self, kind: Kind, origin: String) -> Result<Target, Status> {

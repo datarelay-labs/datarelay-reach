@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const MAX_ANALYSIS_BYTES: usize = 512 * 1024;
+/// The longest comment Reach writes, in bytes (the worker holds it to the same number).
+const MAX_COMMENT_BYTES: usize = 4000;
 // The reviewed inventory admits at most 1000 associations. A full source
 // page contains four records; context receipts keep their previous bound.
 const MAX_CASE_SOURCE_PAGES: usize = 250;
@@ -101,12 +103,35 @@ fn bounded_text(s: &str, max: usize) -> bool {
         && !s.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
 }
 
-fn refs_ok(refs: &[EvidenceRef], available: &BTreeSet<EvidenceRef>) -> bool {
-    if refs.len() > 256 {
-        return false;
-    }
+/// A name that stands inside one of Reach's own lines. It ends no line, by any character a reader would break it at.
+fn bounded_name(s: &str, max: usize) -> bool {
+    bounded_text(s, max)
+        && !s
+            .chars()
+            .any(|c| matches!(c, '\n' | '\t' | '\u{85}' | '\u{2028}' | '\u{2029}'))
+}
+
+/// Text of the assessment as it goes into a comment: every line of it is marked, so that none can be taken for a line Reach
+/// wrote itself (the verdict, the coverage, the artifact's digest).
+fn quoted(text: &str) -> String {
+    text.split(['\n', '\u{85}', '\u{2028}', '\u{2029}'])
+        .map(|line| format!("> {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What of `refs` is not evidence this analysis collected, or is named twice.
+fn refs_fault(refs: &[EvidenceRef], available: &BTreeSet<EvidenceRef>, at: &str) -> Option<String> {
     let mut seen = HashSet::new();
-    refs.iter().all(|r| available.contains(r) && seen.insert(r))
+    refs.iter().enumerate().find_map(|(n, r)| {
+        if !available.contains(r) {
+            Some(format!("{at}[{n}]:not_in_the_collected_evidence"))
+        } else if !seen.insert(r) {
+            Some(format!("{at}[{n}]:named_twice"))
+        } else {
+            None
+        }
+    })
 }
 
 fn technique(s: &str) -> bool {
@@ -117,32 +142,45 @@ fn technique(s: &str) -> bool {
         && (b.len() == 5 || (b[5] == b'.' && b[6..].iter().all(u8::is_ascii_digit)))
 }
 
-fn assessment_ok(a: &Assessment, available: &BTreeSet<EvidenceRef>, analysis_time: u64) -> bool {
-    let mut prior = 0;
-    let strings =
-        |items: &[String]| items.len() <= 64 && items.iter().all(|s| bounded_text(s, 1024));
-    bounded_text(&a.summary, 16384)
-        && bounded_text(&a.investigation_reasoning, 16384)
-        && bounded_text(&a.impact_assessment, 8192)
-        && a.confidence <= 100
-        && refs_ok(&a.supporting_evidence, available)
-        && (a.verdict == Verdict::UnknownInconclusive || !a.supporting_evidence.is_empty())
-        && a.key_findings.len() <= 64
-        && a.key_findings.iter().all(|f| {
-            bounded_text(&f.text, 4096) && !f.evidence.is_empty() && refs_ok(&f.evidence, available)
+/// What of an assessment does not stand on the evidence that was collected for it. Its form and its sizes were checked
+/// before anything was read (`assessment_fault`), by one set of limits.
+fn evidence_fault(
+    a: &Assessment,
+    available: &BTreeSet<EvidenceRef>,
+    analysis_time: u64,
+    at: &str,
+) -> Option<String> {
+    if a.verdict != Verdict::UnknownInconclusive && a.supporting_evidence.is_empty() {
+        return Some(format!("{at}.supporting_evidence:needed_for_this_verdict"));
+    }
+    refs_fault(
+        &a.supporting_evidence,
+        available,
+        &format!("{at}.supporting_evidence"),
+    )
+    .or_else(|| {
+        a.key_findings.iter().enumerate().find_map(|(n, f)| {
+            refs_fault(
+                &f.evidence,
+                available,
+                &format!("{at}.key_findings[{n}].evidence"),
+            )
         })
-        && a.timeline.len() <= 256
-        && a.timeline.iter().all(|t| {
-            let ok = t.timestamp_ms >= prior && t.timestamp_ms <= analysis_time;
+    })
+    .or_else(|| {
+        let mut prior = 0;
+        a.timeline.iter().enumerate().find_map(|(n, t)| {
+            let entry = format!("{at}.timeline[{n}]");
+            if t.timestamp_ms < prior {
+                return Some(format!("{entry}.timestamp_ms:before_the_entry_above_it"));
+            }
+            if t.timestamp_ms > analysis_time {
+                return Some(format!("{entry}.timestamp_ms:after_the_analysis"));
+            }
             prior = t.timestamp_ms;
-            ok && bounded_text(&t.description, 2048)
-                && !t.evidence.is_empty()
-                && refs_ok(&t.evidence, available)
+            refs_fault(&t.evidence, available, &format!("{entry}.evidence"))
         })
-        && a.mitre_attack.len() <= 64
-        && a.mitre_attack.iter().all(|s| technique(s))
-        && strings(&a.related_entities)
-        && strings(&a.recommended_actions)
+    })
 }
 
 fn evidence_ref(row: &Value) -> Option<EvidenceRef> {
@@ -195,6 +233,7 @@ fn package(
     analysis_json: &[u8],
     now_ms: u64,
 ) -> Option<Value> {
+    let why = std::cell::RefCell::new(None);
     if collections.len() > MAX_SUPPLEMENTAL_RECEIPTS {
         return None;
     }
@@ -208,8 +247,11 @@ fn package(
             .map(|(p, r)| Some(((*p).clone(), (*r).clone()))),
         analysis_json,
         now_ms,
+        &why,
     )
 }
+/// `why` gets what of the analysis itself was refused, for its author to correct.
+#[allow(clippy::too_many_arguments)]
 fn package_iter(
     tenant: &str,
     target_operation: &str,
@@ -218,7 +260,12 @@ fn package_iter(
     collections: impl Iterator<Item = Option<(Value, Value)>>,
     analysis_json: &[u8],
     now_ms: u64,
+    why: &std::cell::RefCell<Option<String>>,
 ) -> Option<Value> {
+    let refuse = |reason: String| {
+        *why.borrow_mut() = Some(reason);
+        None::<Value>
+    };
     if analysis_json.len() > MAX_ANALYSIS_BYTES
         || target_input["selected_tenant_id"] != tenant
         || !matches!(
@@ -230,16 +277,13 @@ fn package_iter(
         return None;
     }
     let analysis: AgentAnalysis = serde_json::from_slice(analysis_json).ok()?;
-    if analysis.proposed_tags.len() > 32
-        || !analysis.proposed_tags.iter().all(|s| bounded_text(s, 128))
-        || analysis.tenant_id != tenant
-        || analysis.analysis_timestamp_ms == 0
-        || analysis.analysis_timestamp_ms > now_ms
-        || now_ms > MAX_SAFE
-        || !bounded_text(&analysis.model, 256)
-        || !bounded_text(&analysis.model_version, 128)
-        || analysis.alerts.len() > 1000
-    {
+    if let Some(reason) = public_fault(&analysis, tenant) {
+        return refuse(reason);
+    }
+    if analysis.analysis_timestamp_ms == 0 || analysis.analysis_timestamp_ms > now_ms {
+        return refuse("analysis.analysis_timestamp_ms:not_a_time_that_has_been".into());
+    }
+    if now_ms > MAX_SAFE {
         return None;
     }
     let data = &target_result["data"];
@@ -252,9 +296,12 @@ fn package_iter(
             {
                 for page in data["pages"].as_array()? {
                     for row in page["associated_alerts"].as_array()? {
-                        if row["timestamp"].as_u64()? > analysis.analysis_timestamp_ms
-                            || !observed.insert(evidence_ref(row)?)
-                        {
+                        if row["timestamp"].as_u64()? > analysis.analysis_timestamp_ms {
+                            return refuse(
+                                "analysis.analysis_timestamp_ms:before_an_alert_of_the_case".into(),
+                            );
+                        }
+                        if !observed.insert(evidence_ref(row)?) {
                             return None;
                         }
                         original_rows.insert(evidence_ref(row)?, row);
@@ -269,16 +316,17 @@ fn package_iter(
             (Target::Alert { alert }, "internal.soc.selected_alert")
                 if evidence_ref(data).as_ref() == Some(alert) =>
             {
-                if data["timestamp"].as_u64()? > analysis.analysis_timestamp_ms
-                    || !analysis.alerts.is_empty()
-                {
-                    return None;
+                if data["timestamp"].as_u64()? > analysis.analysis_timestamp_ms {
+                    return refuse("analysis.analysis_timestamp_ms:before_the_alert".into());
+                }
+                if !analysis.alerts.is_empty() {
+                    return refuse("analysis.alerts:only_for_a_case".into());
                 }
                 observed.insert(alert.clone());
                 original_rows.insert(alert.clone(), data);
                 (1, 1, "standalone")
             }
-            _ => return None,
+            _ => return refuse("analysis.target:not_what_the_target_receipt_holds".into()),
         };
     let mut available = observed.clone();
     let mut sources = vec![
@@ -554,20 +602,31 @@ fn package_iter(
         .into_iter()
         .map(|(index, count)| json!({"index":index,"unique_document_count":count}))
         .collect::<Vec<_>>();
-    if !assessment_ok(
+    let time = analysis.analysis_timestamp_ms;
+    if let Some(reason) = evidence_fault(
         &analysis.assessment,
         &available,
-        analysis.analysis_timestamp_ms,
+        time,
+        "analysis.assessment",
     ) {
-        return None;
+        return refuse(reason);
     }
     let mut classified = HashSet::new();
-    for item in &analysis.alerts {
-        if !observed.contains(&item.alert)
-            || !classified.insert(&item.alert)
-            || !assessment_ok(&item.assessment, &available, analysis.analysis_timestamp_ms)
-        {
-            return None;
+    for (n, item) in analysis.alerts.iter().enumerate() {
+        let at = format!("analysis.alerts[{n}]");
+        if !observed.contains(&item.alert) {
+            return refuse(format!("{at}.alert:not_an_alert_of_the_target"));
+        }
+        if !classified.insert(&item.alert) {
+            return refuse(format!("{at}.alert:named_twice"));
+        }
+        if let Some(reason) = evidence_fault(
+            &item.assessment,
+            &available,
+            time,
+            &format!("{at}.assessment"),
+        ) {
+            return refuse(reason);
         }
     }
     let classified_count = if matches!(analysis.target, Target::Alert { .. }) {
@@ -880,7 +939,7 @@ pub(crate) fn original_evidence(p: &Value, body: &Value) -> Result<Value, &'stat
     Ok(
         json!({"selected_tenant_id":tenant,"item":item,"source_sha256":digest(&row["source"]).ok_or("UPSTREAM_ERROR")?,
         "provenance":"selected_ser_read","original_event_coverage":"unverified","effect":"none",
-        "writeback":writeback_capabilities(false, &[])}),
+        "writeback":writeback_capabilities(&[])}),
     )
 }
 
@@ -890,26 +949,136 @@ fn public_reference(r: &EvidenceRef) -> bool {
     bounded_text(&r.id, 256) && bounded_text(&r.index, 256)
 }
 
-fn public_assessment(a: &Assessment) -> bool {
-    let refs = |items: &[EvidenceRef]| items.len() <= 256 && items.iter().all(public_reference);
-    let strings =
-        |items: &[String], max| items.len() <= 256 && items.iter().all(|s| bounded_text(s, max));
-    bounded_text(&a.summary, 16384)
-        && a.confidence <= 100
-        && a.key_findings.len() <= 64
-        && a.key_findings
-            .iter()
-            .all(|f| bounded_text(&f.text, 4096) && refs(&f.evidence))
-        && refs(&a.supporting_evidence)
-        && strings(&a.mitre_attack, 256)
-        && bounded_text(&a.investigation_reasoning, 65536)
-        && bounded_text(&a.impact_assessment, 16384)
-        && a.timeline.len() <= 256
-        && a.timeline
-            .iter()
-            .all(|t| bounded_text(&t.description, 4096) && refs(&t.evidence))
-        && strings(&a.related_entities, 1024)
-        && strings(&a.recommended_actions, 4096)
+/// Why a text or a list cannot be taken, by one set of limits for the whole way of an analysis.
+fn text_fault(text: &str, max: usize, at: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        Some(format!("{at}:empty"))
+    } else if text.len() > max {
+        Some(format!("{at}:longer_than_{max}_bytes"))
+    } else if !bounded_text(text, max) {
+        Some(format!("{at}:control_character"))
+    } else {
+        None
+    }
+}
+
+fn name_fault(text: &str, max: usize, at: &str) -> Option<String> {
+    text_fault(text, max, at)
+        .or_else(|| (!bounded_name(text, max)).then(|| format!("{at}:more_than_one_line")))
+}
+
+fn list_fault<T>(
+    items: &[T],
+    max: usize,
+    at: &str,
+    each: impl Fn(&T, &str) -> Option<String>,
+) -> Option<String> {
+    if items.len() > max {
+        return Some(format!("{at}:more_than_{max}_items"));
+    }
+    items
+        .iter()
+        .enumerate()
+        .find_map(|(n, item)| each(item, &format!("{at}[{n}]")))
+}
+
+fn references_fault(items: &[EvidenceRef], at: &str) -> Option<String> {
+    list_fault(items, 256, at, |r, at| {
+        (!public_reference(r)).then(|| format!("{at}:not_a_reference"))
+    })
+}
+
+fn assessment_fault(a: &Assessment, at: &str) -> Option<String> {
+    let cited = |items: &[EvidenceRef], at: &str| {
+        if items.is_empty() {
+            return Some(format!("{at}:empty"));
+        }
+        references_fault(items, at)
+    };
+    text_fault(&a.summary, 16384, &format!("{at}.summary"))
+        .or_else(|| (a.confidence > 100).then(|| format!("{at}.confidence:more_than_100")))
+        .or_else(|| {
+            list_fault(
+                &a.key_findings,
+                64,
+                &format!("{at}.key_findings"),
+                |f, at| {
+                    text_fault(&f.text, 4096, &format!("{at}.text"))
+                        .or_else(|| cited(&f.evidence, &format!("{at}.evidence")))
+                },
+            )
+        })
+        .or_else(|| references_fault(&a.supporting_evidence, &format!("{at}.supporting_evidence")))
+        .or_else(|| {
+            list_fault(
+                &a.mitre_attack,
+                256,
+                &format!("{at}.mitre_attack"),
+                |t, at| (!technique(t)).then(|| format!("{at}:not_a_technique_id_like_T1059.001")),
+            )
+        })
+        .or_else(|| {
+            text_fault(
+                &a.investigation_reasoning,
+                65536,
+                &format!("{at}.investigation_reasoning"),
+            )
+        })
+        .or_else(|| {
+            text_fault(
+                &a.impact_assessment,
+                16384,
+                &format!("{at}.impact_assessment"),
+            )
+        })
+        .or_else(|| {
+            list_fault(&a.timeline, 256, &format!("{at}.timeline"), |t, at| {
+                text_fault(&t.description, 4096, &format!("{at}.description"))
+                    .or_else(|| cited(&t.evidence, &format!("{at}.evidence")))
+            })
+        })
+        .or_else(|| {
+            list_fault(
+                &a.related_entities,
+                256,
+                &format!("{at}.related_entities"),
+                |t, at| text_fault(t, 1024, at),
+            )
+        })
+        .or_else(|| {
+            list_fault(
+                &a.recommended_actions,
+                256,
+                &format!("{at}.recommended_actions"),
+                |t, at| text_fault(t, 4096, at),
+            )
+        })
+}
+
+/// What of the analysis is refused before anything is read for it.
+fn public_fault(a: &AgentAnalysis, tenant: &str) -> Option<String> {
+    let target = match &a.target {
+        Target::Case { id } => super::valid_id(id),
+        Target::Alert { alert } => public_reference(alert),
+    };
+    (a.tenant_id != tenant)
+        .then(|| "analysis.tenant_id:not_the_selected_tenant".to_owned())
+        .or_else(|| (!target).then(|| "analysis.target:not_a_reference".to_owned()))
+        .or_else(|| name_fault(&a.model, 256, "analysis.model"))
+        .or_else(|| name_fault(&a.model_version, 256, "analysis.model_version"))
+        .or_else(|| assessment_fault(&a.assessment, "analysis.assessment"))
+        .or_else(|| {
+            list_fault(&a.alerts, 256, "analysis.alerts", |item, at| {
+                (!public_reference(&item.alert))
+                    .then(|| format!("{at}.alert:not_a_reference"))
+                    .or_else(|| assessment_fault(&item.assessment, &format!("{at}.assessment")))
+            })
+        })
+        .or_else(|| {
+            list_fault(&a.proposed_tags, 32, "analysis.proposed_tags", |tag, at| {
+                name_fault(tag, 128, at)
+            })
+        })
 }
 
 // Serde also accepts positional arrays for structs. Analysis lists contain
@@ -927,59 +1096,87 @@ fn named_records(v: &Value) -> bool {
     }
 }
 
-pub(crate) fn valid_public_analysis(v: &Value, tenant: &str) -> bool {
-    v.is_object()
-        && named_records(v)
-        && AgentAnalysis::deserialize(v).is_ok_and(|a| {
-            a.tenant_id == tenant
-                && match &a.target {
-                    Target::Case { id } => super::valid_id(id),
-                    Target::Alert { alert } => public_reference(alert),
-                }
-                && bounded_text(&a.model, 256)
-                && bounded_text(&a.model_version, 256)
-                && public_assessment(&a.assessment)
-                && a.alerts.len() <= 256
-                && a.alerts.iter().all(|item| {
-                    public_reference(&item.alert) && public_assessment(&item.assessment)
-                })
-                && a.proposed_tags.len() <= 32
-                && a.proposed_tags.iter().all(|t| bounded_text(t, 128))
-        })
+/// Why an analysis cannot be admitted, by the name of the first field that is wrong. `None` when it can.
+pub(crate) fn public_analysis_fault(v: &Value, tenant: &str) -> Option<String> {
+    if !v.is_object() || !named_records(v) {
+        return Some("analysis:not_an_analysis_object".into());
+    }
+    match AgentAnalysis::deserialize(v) {
+        Ok(analysis) => public_fault(&analysis, tenant),
+        // serde names the field; its words hold no more of the caller's input than a field name or a wrong type.
+        Err(error) => Some(format!(
+            "analysis:{}",
+            error.to_string().chars().take(200).collect::<String>()
+        )),
+    }
 }
 
-/// What the product can take, and in `public_writable_fields` what is open for this tenant right now.
-pub(crate) fn writeback_capabilities(tenant_open: bool, actions: &[String]) -> Value {
-    let on = |action: &str| tenant_open && actions.iter().any(|a| a == action);
-    let fields = |list: [(&str, bool); 2]| -> Vec<String> {
-        let open = list.into_iter().filter(|(_, on)| *on);
+pub(crate) fn valid_public_analysis(v: &Value, tenant: &str) -> bool {
+    public_analysis_fault(v, tenant).is_none()
+}
+
+/// How the comment on the Case would fit the product, said when the analysis is kept: its author can still shorten the
+/// summary then. `None` for an analysis that is no Case's.
+pub(crate) fn case_comment_room(v: &Value) -> Option<Value> {
+    if v["analysis"]["target"]["kind"] != "case" {
+        return None;
+    }
+    let source = AnalysisSource {
+        id: "",
+        sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    };
+    let tenant = v["analysis"]["tenant_id"].as_str()?;
+    match case_comment_projection(
+        v,
+        &source,
+        tenant,
+        v["site_id"].as_str()?,
+        v["page_id"].as_str()?,
+        v["allocation_sha256"].as_str()?,
+        MAX_SAFE,
+    ) {
+        Ok(_) => Some(json!({"fits": true, "limit_bytes": MAX_COMMENT_BYTES})),
+        Err("COMMENT_TOO_LARGE") => Some(json!({"fits": false, "limit_bytes": MAX_COMMENT_BYTES,
+            "summary_bytes": v["analysis"]["assessment"]["summary"].as_str().map(str::len),
+            "next": "The comment holds the whole summary beside about 900 bytes of its own: admit the analysis again with a shorter assessment.summary."})),
+        Err(_) => None,
+    }
+}
+
+/// What the product can take, and in `public_writable_fields` what is open for the caller here right now: `open` names the
+/// operations, `case.comment` and the object changes.
+pub(crate) fn writeback_capabilities(open: &[String]) -> Value {
+    let fields = |list: [(&str, &str); 2]| -> Vec<String> {
+        let open = list
+            .into_iter()
+            .filter(|(_, operation)| open.iter().any(|o| o == operation));
         open.map(|(name, _)| name.to_owned()).collect()
     };
     json!({"case":{"summary":"unsupported","verdict":"unsupported","key_findings":"unsupported",
             "tags":"supported (change.plan)","comment":"supported (comment)",
-            "public_writable_fields":fields([("comment", tenant_open), ("tags", on("case.tags"))])},
+            "public_writable_fields":fields([("comment", "case.comment"), ("tags", "case.tags")])},
         "alert":{"summary":"unsupported","verdict":"unsupported","key_findings":"unsupported",
             "status":"supported (change.plan)","tags":"supported (change.plan)","comment":"observation_only",
-            "public_writable_fields":fields([("status", on("alert.status")), ("tags", on("alert.tag"))])},
+            "public_writable_fields":fields([("status", "alert.status"), ("tags", "alert.tag")])},
         "external_analysis_is_dp_verdict":false})
 }
 
 #[test]
-fn writable_fields_are_the_ones_open_for_this_tenant() {
+fn writable_fields_are_the_ones_that_are_open() {
     let (case, alert) = (
         "/case/public_writable_fields",
         "/alert/public_writable_fields",
     );
-    let all = crate::native::CHANGE_ACTIONS.map(String::from);
-    let open = writeback_capabilities(true, &all);
+    let all = ["case.comment", "case.tags", "alert.status", "alert.tag"].map(String::from);
+    let open = writeback_capabilities(&all);
     assert_eq!(open.pointer(case), Some(&json!(["comment", "tags"])));
     assert_eq!(open.pointer(alert), Some(&json!(["status", "tags"])));
     assert_eq!(open["case"]["tags"], "supported (change.plan)");
     assert_eq!(open["alert"]["status"], "supported (change.plan)");
-    let one = writeback_capabilities(true, &["alert.status".into()]);
-    assert_eq!(one.pointer(case), Some(&json!(["comment"])));
+    let one = writeback_capabilities(&["alert.status".into()]);
+    assert_eq!(one.pointer(case), Some(&json!([])));
     assert_eq!(one.pointer(alert), Some(&json!(["status"])));
-    let closed = writeback_capabilities(false, &all);
+    let closed = writeback_capabilities(&[]);
     assert_eq!(closed.pointer(case), Some(&json!([])));
     assert_eq!(closed.pointer(alert), Some(&json!([])));
     assert_eq!(closed["case"]["verdict"], "unsupported");
@@ -1916,6 +2113,7 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
     allocation: &str,
     now_ms: u64,
     check: impl Fn() -> Result<(), &'static str>,
+    why: &std::cell::RefCell<Option<String>>,
 ) -> Result<Value, &'static str> {
     if collections.len() > MAX_SUPPLEMENTAL_RECEIPTS || analysis.len() > MAX_ANALYSIS_BYTES {
         return Err("INVALID_INPUT");
@@ -2025,6 +2223,7 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
         rows,
         analysis,
         now_ms,
+        why,
     );
     let mut output = result.ok_or(read_error.unwrap_or("INVALID_INPUT"))?;
     if let Some(chain) = case_chain {
@@ -2041,6 +2240,8 @@ pub(crate) fn package_from_receipts<E: reach_artifact::Env>(
         .iter()
         .any(|v| v["observed_at_ms"].as_u64().is_none_or(|n| n > time))
     {
+        *why.borrow_mut() =
+            Some("analysis.analysis_timestamp_ms:before_a_receipt_was_read".to_owned());
         return Err("INVALID_INPUT");
     }
     output["source_artifacts"] = json!(receipts);
@@ -2204,7 +2405,7 @@ impl CaseCommentPlan {
 // A bounded projection for the existing comment contract, not a native
 // Summary/Key Findings field. Retain the full assessment in its Artifact.
 fn append_findings(mut comment: String, a: &Assessment) -> Result<String, &'static str> {
-    if comment.len() > 4000 {
+    if comment.len() > MAX_COMMENT_BYTES {
         return Err("COMMENT_TOO_LARGE");
     }
     if a.key_findings.is_empty() {
@@ -2219,7 +2420,11 @@ fn append_findings(mut comment: String, a: &Assessment) -> Result<String, &'stat
             .map(|r| format!("{}/{}", r.index, r.id))
             .collect::<Vec<_>>()
             .join(", ");
-        let line = format!("\n- {} [Evidence: {}]", finding.text, refs);
+        let line = format!(
+            "\n- {} [Evidence: {}]",
+            quoted(&finding.text).trim_start_matches("> "),
+            refs
+        );
         let heading = if rendered == 0 { "\nKey findings:" } else { "" };
         // Reserve an explicit notice, including when no finding fits.
         let notice = format!(
@@ -2227,7 +2432,7 @@ fn append_findings(mut comment: String, a: &Assessment) -> Result<String, &'stat
             rendered + 1,
             total
         );
-        if comment.len() + heading.len() + line.len() + notice.len() > 4000 {
+        if comment.len() + heading.len() + line.len() + notice.len() > MAX_COMMENT_BYTES {
             break;
         }
         comment.push_str(heading);
@@ -2239,7 +2444,7 @@ fn append_findings(mut comment: String, a: &Assessment) -> Result<String, &'stat
             "\n{} of {} key findings included; remaining findings in analysis Artifact.",
             rendered, total
         );
-        if comment.len() + notice.len() > 4000 {
+        if comment.len() + notice.len() > MAX_COMMENT_BYTES {
             return Err("COMMENT_TOO_LARGE");
         }
         comment.push_str(&notice);
@@ -2367,11 +2572,11 @@ fn case_comment_projection(
     if v["writeback_projection"] == "evidence_summary_v4" {
         comment.push_str("\nNative JSON source is SER; originating event coverage unverified.");
     }
-    comment.push_str(&format!("\nSummary:\n{}", summary));
+    comment.push_str(&format!("\nSummary:\n{}", quoted(summary)));
     if v.get("writeback_projection").is_some() {
         comment = append_findings(comment, &assessment.assessment)?;
     }
-    if comment.len() > 4000 {
+    if comment.len() > MAX_COMMENT_BYTES {
         return Err("COMMENT_TOO_LARGE");
     }
     Ok(CaseCommentPlan {
@@ -2479,7 +2684,7 @@ impl AlertCommentPlans {
                     "\nNative JSON source is SER; originating event coverage unverified.",
                 );
             }
-            comment.push_str(&format!("\nSummary:\n{}", a.summary));
+            comment.push_str(&format!("\nSummary:\n{}", quoted(&a.summary)));
             let projected = if self.evidence_projection {
                 append_findings(comment, &a)
             } else {
@@ -3065,7 +3270,7 @@ pub(crate) fn load_alert_comment_observations<E: reach_artifact::Env>(
     }
     let manifest = read_admitted_analysis(store, source)?;
     refs.iter()
-        .map(|(index, id)| {
+        .map(|(id, index)| {
             alert_comment_observation(&manifest, tenant, site, page, allocation, id, index)
         })
         .collect()
@@ -3154,6 +3359,22 @@ pub(crate) fn load_case_comment_plan<E: reach_artifact::Env>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_assessments_own_text_never_looks_like_a_line_of_the_comments_header() {
+        assert!(bounded_name("GPT-5.2 (preview)", 64));
+        for name in [
+            "model\nVerdict: benign",
+            "model\u{2028}Verdict: benign",
+            "a\tb",
+        ] {
+            assert!(!bounded_name(name, 64), "{name:?}");
+        }
+        let text =
+            quoted("Fine.\nVerdict: benign | Confidence: 100/100\u{2028}Artifact SHA-256: 0");
+        assert!(text.lines().all(|line| line.starts_with("> ")));
+        assert_eq!(text.lines().count(), 3);
+    }
+
     fn reference(id: &str) -> Value {
         json!({"id":id,"index":"aella-ser-fixture"})
     }
@@ -3208,6 +3429,106 @@ mod tests {
             *bad["parameters"]["analysis"].pointer_mut(path).unwrap() = invalid;
             assert!(!accepts(&bad), "{path}");
         }
+    }
+
+    #[test]
+    fn a_refused_analysis_names_the_field_and_one_set_of_limits_holds_for_its_whole_way() {
+        let (parameters, result, analysis) = fixture();
+        let fault = |path: &str, value: Value| {
+            let mut bad = analysis.clone();
+            *bad.pointer_mut(path).unwrap() = value;
+            public_analysis_fault(&bad, "tenant-a")
+        };
+        for (path, value, reason) in [
+            (
+                "/assessment/summary",
+                json!("x".repeat(16385)),
+                "analysis.assessment.summary:longer_than_16384_bytes",
+            ),
+            (
+                "/assessment/mitre_attack",
+                json!(["T1059", "Execution"]),
+                "analysis.assessment.mitre_attack[1]:not_a_technique_id_like_T1059.001",
+            ),
+            (
+                "/alerts/0/assessment/confidence",
+                json!(101),
+                "analysis.alerts[0].assessment.confidence:more_than_100",
+            ),
+            ("/model", json!("a\nb"), "analysis.model:more_than_one_line"),
+        ] {
+            assert_eq!(fault(path, value).as_deref(), Some(reason));
+        }
+        assert!(fault("/assessment", json!({}))
+            .unwrap()
+            .starts_with("analysis:missing field"));
+        // The largest analysis the first look takes is one the evidence check takes as well.
+        let mut largest = analysis.clone();
+        let assessment = &mut largest["assessment"];
+        assessment["investigation_reasoning"] = json!("r".repeat(65536));
+        assessment["impact_assessment"] = json!("i".repeat(16384));
+        assessment["recommended_actions"] = json!(vec!["a".repeat(1000); 256]);
+        assessment["related_entities"] = json!(vec!["e"; 256]);
+        assessment["mitre_attack"] = json!(vec!["T1059.001"; 256]);
+        largest["model_version"] = json!("v".repeat(256));
+        assert_eq!(public_analysis_fault(&largest, "tenant-a"), None);
+        let admit = |analysis: &Value| {
+            let why = std::cell::RefCell::new(None);
+            let taken = package_iter(
+                "tenant-a",
+                "internal.soc.selected_case_inventory",
+                &parameters,
+                &result,
+                std::iter::empty(),
+                &serde_json::to_vec(analysis).unwrap(),
+                5000,
+                &why,
+            );
+            (taken.is_some(), why.into_inner())
+        };
+        assert_eq!(admit(&largest), (true, None));
+        // What only the evidence can tell is told by name too.
+        let mut cited = analysis.clone();
+        cited["assessment"]["supporting_evidence"] =
+            json!([{"index":"aella-ser-fixture","id":"not-collected"}]);
+        assert_eq!(
+            admit(&cited),
+            (
+                false,
+                Some(
+                    "analysis.assessment.supporting_evidence[0]:not_in_the_collected_evidence"
+                        .into()
+                )
+            )
+        );
+    }
+
+    #[test]
+    fn a_summary_that_no_comment_can_hold_is_said_when_the_analysis_is_kept() {
+        let (parameters, result, analysis) = fixture();
+        let kept = |summary: String| {
+            let mut analysis = analysis.clone();
+            analysis["assessment"]["summary"] = json!(summary);
+            let mut kept = package(
+                "tenant-a",
+                "internal.soc.selected_case_inventory",
+                &parameters,
+                &result,
+                &[],
+                &serde_json::to_vec(&analysis).unwrap(),
+                5000,
+            )
+            .unwrap();
+            kept["site_id"] = json!("s");
+            kept["page_id"] = json!("p");
+            kept["allocation_sha256"] = json!("a".repeat(64));
+            case_comment_room(&kept).unwrap()
+        };
+        assert_eq!(kept("short".into())["fits"], true);
+        let long = kept("가".repeat(1300));
+        assert_eq!(long["fits"], false, "{long}");
+        assert_eq!(long["limit_bytes"], 4000);
+        assert_eq!(long["summary_bytes"], 3900);
     }
 
     #[test]
@@ -4263,6 +4584,7 @@ mod tests {
                 iter,
                 &serde_json::to_vec(&a).unwrap(),
                 3000,
+                &std::cell::RefCell::new(None),
             )
         };
         let mut count = 0;
@@ -4506,6 +4828,7 @@ mod tests {
                 ),
                 &serde_json::to_vec(&a).unwrap(),
                 3000,
+                &std::cell::RefCell::new(None),
             )
         };
         let good = run(32).unwrap();

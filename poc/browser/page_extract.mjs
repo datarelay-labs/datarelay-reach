@@ -2,14 +2,26 @@
 // They read text, structure and geometry only: form control values, credential fields and hidden content are
 // never read, and no caller-supplied script runs. Costs are proportional to the part of the page requested
 // (about 25 ms per 50 table rows measured), unlike a full accessibility snapshot of a dense page.
+import {withHelpers,withoutSecrets} from "./page_secrets.mjs";
+
 export const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 export const contentPageSize=20000;
 export const contentLinksDefault=false;
+// How long one read may hold the page's own thread. A page with a very large document is answered in part, and says so.
+const HOLD_MS=1500;
 export const rowLimits=Object.freeze({default:50,max:200});
 const skipSelector="script,style,noscript,template,input,textarea,select,option,[hidden],[aria-hidden='true'],"+credentialSelector;
 
 // The functions below are serialized into the page; they must not close over module scope.
-function pageOverview([skip,credentials]){
+function pageOverview([skip,credentials,holdMs]){
+ const started=performance.now();
+ let stopped=false;
+ const late=()=>stopped||=performance.now()-started>holdMs;
+ // The document and the open shadow trees in it: a component's own markup is part of what the person sees.
+ const all=[],roots=[document];
+ for(let i=0;i<roots.length;i++)for(const element of roots[i].querySelectorAll("*")){all.push(element);if(element.shadowRoot)roots.push(element.shadowRoot);}
+ const select=selector=>roots.flatMap(root=>[...root.querySelectorAll(selector)]);
+ const skipped=element=>{for(let node=element;node;node=node.getRootNode().host)if(node.closest(skip))return true;return false;};
  const visible=element=>{
   const style=getComputedStyle(element);
   if(style.display==="none"||style.visibility==="hidden")return false;
@@ -21,24 +33,31 @@ function pageOverview([skip,credentials]){
   for(const child of copy.querySelectorAll(skip))child.remove();
   return (copy.textContent??"").replace(/\s+/gu," ").trim().slice(0,160);
  };
- const all=[...document.querySelectorAll("*")];
- const count=selector=>Array.from(document.querySelectorAll(selector)).filter(visible).length;
+ const count=selector=>{
+  let shown=0,seen=0;
+  for(const element of select(selector)){
+   if(++seen%64===0&&late())break;
+   if(visible(element))shown++;
+  }
+  return shown;
+ };
  const scroll=[];
- let scrollCapped=false;
+ let scrollCapped=false,looked=0;
  for(const element of all){
+  if(++looked%256===0&&late())break;
   if(element===document.documentElement||element===document.body||element.scrollHeight<=element.clientHeight+4)continue;
   const style=getComputedStyle(element);
   if(!/(auto|scroll)/u.test(style.overflowY)||!visible(element))continue;
-  if(element.closest(skip))continue;
+  if(skipped(element))continue;
   if(scroll.length>=20){scrollCapped=true;break;}
   scroll.push({tag:element.tagName.toLowerCase(),role:element.getAttribute("role")||undefined,
    label:(element.getAttribute("aria-label")||element.id||"").slice(0,80)||undefined,
    scroll_top:Math.round(element.scrollTop),scroll_height:element.scrollHeight,client_height:element.clientHeight});
  }
  const root=document.scrollingElement??document.documentElement;
- const headings=[...document.querySelectorAll("h1,h2,h3,[role=heading]")].filter(element=>!element.closest(skip)&&visible(element));
- const landmarks=[...document.querySelectorAll("header,nav,main,aside,footer,[role=banner],[role=navigation],[role=main],[role=complementary],[role=contentinfo],[role=search]")]
-  .filter(element=>!element.closest(skip)&&visible(element));
+ const headings=select("h1,h2,h3,[role=heading]").filter(element=>!skipped(element)&&visible(element));
+ const landmarks=select("header,nav,main,aside,footer,[role=banner],[role=navigation],[role=main],[role=complementary],[role=contentinfo],[role=search]")
+  .filter(element=>!skipped(element)&&visible(element));
  return {
   title:document.title.slice(0,200),
   path:location.pathname.slice(0,300),
@@ -48,56 +67,59 @@ function pageOverview([skip,credentials]){
   counts:{
    interactive:count("a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=switch],[role=combobox],[role=textbox]"),
    tables:count("table,[role=table],[role=grid],[role=treegrid],.ag-root"),
-   frames:document.querySelectorAll("iframe,frame").length,
+   frames:select("iframe,frame").length,
    canvases:count("canvas"),
    svg:count("svg"),
    images:count("img"),
    forms:count("form"),
-   credential_fields:document.querySelectorAll(credentials).length,
+   credential_fields:select(credentials).length,
    dom_nodes:all.length,
-   busy_regions:Array.from(document.querySelectorAll('[aria-busy="true"]'))
-    .filter(element=>!element.closest(skip)&&visible(element)).length
+   ...(roots.length>1?{shadow_trees:roots.length-1}:{}),
+   busy_regions:select('[aria-busy="true"]').filter(element=>!skipped(element)&&visible(element)).length
   },
   scroll:{top:Math.round(root.scrollTop),height:root.scrollHeight,viewport:root.clientHeight},
   scroll_containers:scroll,
-  truncated:scrollCapped||headings.length>40||landmarks.length>20
+  truncated:stopped||scrollCapped||headings.length>40||landmarks.length>20,
+  ...(stopped?{reason:"time_limit"}:{})
  };
 }
 
-function pageContent(root,[skip]){
+function pageContent(root,[skip,holdMs]){
  if(!root.isConnected)return null;
- if(root.closest(skip))return {text:"",links:[],links_truncated:false};
- const visible=element=>{
-  for(let node=element;node&&node!==document.documentElement;node=node.parentElement){
-   const style=getComputedStyle(node);
-   if(style.display==="none"||style.visibility==="hidden")return false;
-  }
-  return true;
- };
- const blockOf=node=>{
-  for(let element=node.parentElement;element;element=element.parentElement){
-   const display=getComputedStyle(element).display;
-   if(!display.startsWith("inline")||element===root)return element;
-  }
-  return root;
- };
- const lines=[],order=new Map();
- const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,{acceptNode:node=>{
-  const parent=node.parentElement;
-  if(!parent||!node.nodeValue||parent.closest(skip))return NodeFilter.FILTER_REJECT;
-  return NodeFilter.FILTER_ACCEPT;
- }});
- for(let node=walker.nextNode();node;node=walker.nextNode()){
-  if(!visible(node.parentElement))continue;
-  const block=blockOf(node);
-  let entry=order.get(block);
-  // Whitespace between inline siblings is kept, but whitespace alone never opens a line.
-  if(!entry){
-   if(!node.nodeValue.trim())continue;
-   entry={block,text:""};order.set(block,entry);lines.push(entry);
-  }
-  entry.text+=node.nodeValue;
+ const none={text:"",links:[],links_truncated:false};
+ for(let node=root;node;node=node.parentElement??node.getRootNode().host){
+  if(node.matches(skip)||getComputedStyle(node).display==="none")return none;
  }
+ const started=performance.now();
+ const lines=[],order=new Map(),anchors=[];
+ let stopped=false,seen=0;
+ // What the person sees, in the order it is laid out: through open shadow trees and what is slotted into them, without what is
+ // not rendered (a closed disclosure), hidden, or fully transparent.
+ const walk=(node,block)=>{
+  if(stopped)return;
+  if(++seen%512===0&&performance.now()-started>holdMs){stopped=true;return;}
+  if(node.nodeType===Node.TEXT_NODE){
+   if(!node.nodeValue)return;
+   let entry=order.get(block);
+   // Whitespace between inline siblings is kept, but whitespace alone never opens a line.
+   if(!entry){
+    if(!node.nodeValue.trim())return;
+    entry={block,text:""};order.set(block,entry);lines.push(entry);
+   }
+   entry.text+=node.nodeValue;
+   return;
+  }
+  if(node.nodeType!==Node.ELEMENT_NODE||node!==root&&node.matches(skip))return;
+  const style=getComputedStyle(node);
+  if(style.display==="none"||style.opacity==="0"||style.display!=="contents"&&!node.checkVisibility())return;
+  if(node.matches("a[href]"))anchors.push(node);
+  const inner=style.display.startsWith("inline")&&node!==root?block:node;
+  const shown=style.visibility==="visible";
+  const slotted=node.localName==="slot"?node.assignedNodes():[];
+  for(const child of node.shadowRoot?node.shadowRoot.childNodes:slotted.length?slotted:node.childNodes)
+   if(shown||child.nodeType===Node.ELEMENT_NODE)walk(child,inner);
+ };
+ walk(root,root);
  const out=[];
  let row=null,rowText=[];
  const flushRow=()=>{if(rowText.length)out.push(rowText.join(" | "));rowText=[];row=null;};
@@ -116,8 +138,6 @@ function pageContent(root,[skip]){
   out.push(Number.isInteger(level)&&level>=1&&level<=6?"#".repeat(level)+" "+clean:block.tagName==="LI"?"- "+clean:clean);
  }
  flushRow();
- const anchors=[...(root.matches("a[href]")?[root]:[]),...root.querySelectorAll("a[href]")]
-  .filter(element=>!element.closest(skip)&&visible(element));
  const links=anchors.slice(0,200).map(element=>{
   const copy=element.cloneNode(true);
   for(const child of copy.querySelectorAll(skip))child.remove();
@@ -125,11 +145,11 @@ function pageContent(root,[skip]){
   let href;
   try{href=new URL(element.getAttribute("href"),element.baseURI);}catch{return null;}
   if(!["https:","http:"].includes(href.protocol))return null;
-  href.username="";
-  href.password="";
-  return text?{text,href:href.href}:null;
+  if(!text)return null;
+  const safe=withoutSecrets(href.href);
+  return {text,href:safe.href,...(safe.redacted?{redacted:true}:{})};
  }).filter(Boolean);
- return {text:out.join("\n"),links,links_truncated:anchors.length>200};
+ return {text:out.join("\n"),links,links_truncated:anchors.length>200,...(stopped?{stopped}:{})};
 }
 
 function pageRows([skip,{index,start,count}]){
@@ -145,14 +165,18 @@ function pageRows([skip,{index,start,count}]){
   if(displayed.has(element))return displayed.get(element);
   const style=getComputedStyle(element);
   const shown=style.display!=="none"&&style.visibility!=="hidden"&&style.visibility!=="collapse"&&
-   visible(element.parentElement);
+   visible(element.parentElement??element.getRootNode?.()?.host);
   displayed.set(element,shown);
   return shown;
  };
  const eligible=(node,omit=excluded)=>!node.closest(omit)&&visible(node);
- const tables=[...document.querySelectorAll(tableSelector)].filter(table=>eligible(table,skip));
- const table=tables[index];
- if(!table)return {status:"NOT_FOUND",tables:tables.length};
+ // Tables of the document first, then those inside the open shadow trees of its components.
+ const roots=[document];
+ for(let i=0;i<roots.length;i++)for(const element of roots[i].querySelectorAll("*"))if(element.shadowRoot)roots.push(element.shadowRoot);
+ const tables=roots.flatMap(root=>[...root.querySelectorAll(tableSelector)]).filter(table=>eligible(table,skip));
+ // No index: how much each table holds, for the caller to choose from.
+ const choosing=index===null,table=choosing?null:tables[index];
+ if(!table&&!choosing)return {status:"NOT_FOUND",tables:tables.length};
  const normalized=text=>(text??"").replace(/\s+/gu," ").trim().slice(0,300);
  const textOf=(element,reference=false)=>{
   if(!reference&&!eligible(element))return "";
@@ -189,6 +213,25 @@ function pageRows([skip,{index,start,count}]){
   for(const node of element.querySelectorAll("[aria-label],[aria-labelledby],[aria-describedby],[title],img[alt],svg"))named(node);
   return normalized([...names].join(", "));
  };
+ // A value can be drawn as a button (an address that opens a menu when it is pressed). It is the only thing its cell shows, so the
+ // cell is not reported as empty. Text of icon fonts is a drawing, not a value.
+ const buttons="button,[role=button]",otherControls=controls.split(",").filter(control=>!buttons.split(",").includes(control)).join(",");
+ const notShown=skip+","+otherControls+",[inert],[data-secret]";
+ const buttonText=cell=>{
+  const parts=[];
+  for(const button of cell.querySelectorAll(buttons)){
+   if(!eligible(button,notShown)||button.parentElement.closest(buttons))continue;
+   const walker=document.createTreeWalker(button,NodeFilter.SHOW_TEXT);
+   let text="";
+   for(let node=walker.nextNode();node;node=walker.nextNode()){
+    const parent=node.parentElement;
+    if(eligible(parent,notShown)&&!/(?:^|[ _-])(?:icons?|symbols)(?:[ _-]|["',]|$)/iu.test(getComputedStyle(parent).fontFamily))text+=node.nodeValue;
+   }
+   const shown=normalized(text.replace(/\p{Co}/gu,""))||normalized(button.getAttribute("aria-label")??button.getAttribute("title"));
+   if(shown)parts.push(shown);
+  }
+  return normalized(parts.join(", "));
+ };
  const cellsOf=(row,owner)=>[...row.querySelectorAll(cellSelector)].filter(cell=>cell.closest(tableSelector)===owner&&
   cell.closest(rowSelector)===row&&cell.parentElement.closest(cellSelector)?.closest(rowSelector)!==row);
  // The part of a row that is shown. A scrolling pane's row is as wide as all its columns and extends under the pinned panes
@@ -208,12 +251,22 @@ function pageRows([skip,{index,start,count}]){
    return {row,cells,pane:row.parentElement,rect,index:row.getAttribute("aria-rowindex"),
     key:row.getAttribute("data-row-key")??row.getAttribute("data-row-id")??row.getAttribute("row-id")};
   });
- const rows=readRows(table);
+ const rows=choosing?[]:readRows(table);
  const isColumnHeader=cell=>cell.matches("[role=columnheader],.ag-header-cell")||
   cell.localName==="th"&&cell.getAttribute("scope")!=="row"&&cell.getAttribute("role")!=="rowheader";
  const isHeader=({row,cells})=>!!row.closest("thead")||row.matches(".ag-header-row")||
   cells.some(cell=>cell.matches("[role=columnheader],.ag-header-cell"))||
   cells.length>0&&cells.every(isColumnHeader);
+ if(choosing)return {status:"OK",tables:tables.length,sizes:tables.slice(0,64).map(owner=>{
+  const own=[...owner.querySelectorAll(rowSelector)].filter(row=>row.closest(tableSelector)===owner&&eligible(row,skip))
+   .map(row=>({row,cells:cellsOf(row,owner)}));
+  // Rows without a value in them (what a layout or a grid of commands is made of) are no data.
+  const body=own.filter(entry=>!isHeader(entry)&&entry.cells.some(cell=>cell.textContent.trim()&&!cell.querySelector(tableSelector)));
+  const wide=body.slice(0,50).reduce((most,{cells})=>Math.max(most,cells.length),0);
+  const held=body.length?Math.max(body.length,Number(owner.getAttribute("aria-rowcount"))||0):0;
+  const name=(owner.caption&&textOf(owner.caption)||normalized(owner.getAttribute("aria-label"))).slice(0,120);
+  return {rows:held,cells:held*wide,...(name?{name}:{})};
+ })};
  const colIndex=cell=>cell.getAttribute("aria-colindex");
  const colId=cell=>cell.getAttribute("col-id")??cell.getAttribute("data-column-key");
  const sideBySide=(left,right)=>left.width>0&&right.width>0&&
@@ -264,7 +317,7 @@ function pageRows([skip,{index,start,count}]){
   positions.push(index);
   paneColumns.set(pane,positions);
  }
- const values=parts=>{
+ const values=(parts,cellText)=>{
   if(!columns.length)return parts.flatMap(({cells})=>cells.map(cellText));
   const mapped=Array(columns.length).fill("");
   let offset=0;
@@ -296,12 +349,25 @@ function pageRows([skip,{index,start,count}]){
    rowsByTop.set(top,bucket);
   }
  }
- const body=logical.map(parts=>values(parts.sort(byLeft))).filter(cells=>
-  cells.some(Boolean)&&!(declared>0&&repeatedHeader(cells)));
+ // Whether a row holds data is decided without its buttons: a row of nothing but commands is not one.
+ const body=logical.map(parts=>({parts:parts.sort(byLeft),cells:values(parts,cellText)})).filter(({cells})=>
+  cells.some(Boolean)&&!(declared>0&&repeatedHeader(cells))).map(({parts,cells})=>cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell)));
  const total=body.length;
  const slice=body.slice(start,start+count).map((cells,offset)=>({row_index:start+offset,cells}));
  const declaredData=declared>0?Math.max(0,declared-(lead?1:0)):0;
- const virtualized=declared>logical.length+(lead?1:0);
+ // A list that only draws the rows in view is much taller than the rows it holds, also when it does not say how many it has.
+ const drawnOnly=(()=>{
+  if(declared>0||!logical.length)return false;
+  for(let node=table;node&&node!==document.body&&node!==document.documentElement;node=node.parentElement){
+   if(!(node.scrollHeight>node.clientHeight+4)||!/(auto|scroll)/u.test(getComputedStyle(node).overflowY))continue;
+   const boxes=rows.map(row=>row.row.getBoundingClientRect()).filter(box=>box.height>0);
+   if(!boxes.length)return false;
+   const drawn=Math.max(...boxes.map(box=>box.bottom))-Math.min(...boxes.map(box=>box.top));
+   return node.scrollHeight>drawn*1.5+node.clientHeight;
+  }
+  return false;
+ })();
+ const virtualized=declared>logical.length+(lead?1:0)||drawnOnly;
  return {
   status:"OK",
   table_index:index,tables:tables.length,
@@ -317,31 +383,76 @@ const revisionOf=async text=>{
  return createHash("sha256").update(text,"utf8").digest("hex").slice(0,16);
 };
 
+const contentInPage=withHelpers(pageContent,withoutSecrets);
+
 export async function extractOverview(target){
- return target.evaluate(pageOverview,[skipSelector,credentialSelector]);
+ return target.evaluate(pageOverview,[skipSelector,credentialSelector,HOLD_MS]);
 }
 
-// Revision-checked text pagination (same contract as the existing Web MCP: revision, offset, next_offset, complete).
-export async function extractContent(target,{offset=0,limit=contentPageSize,revision=null,scoped=false,links:includeLinks=contentLinksDefault}={}){
+// Revision-checked text pagination (same contract as the existing Web MCP: revision, offset, next_offset, complete). `frames` are
+// the page's readable child frames: their text follows the page's own, each under a line that names its frame, and one that
+// cannot be read is counted, so that a page is never called complete while part of it is missing.
+export async function extractContent(target,{offset=0,limit=contentPageSize,revision=null,scoped=false,links:includeLinks=contentLinksDefault,frames=[],unread=0}={}){
  if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>contentPageSize)return {status:"INVALID_INPUT"};
- const result=scoped?
-  await target.evaluate(pageContent,[skipSelector],{timeout:2000}):
-  await target.locator("body").evaluate(pageContent,[skipSelector],{timeout:2000});
+ const own=scoped?target:target.locator("body");
+ const result=await own.evaluate(contentInPage,[skipSelector,HOLD_MS],{timeout:HOLD_MS+500});
  if(!result)return {status:"STALE_REFERENCE",data:{reason:"element_gone"}};
- const {text,links,links_truncated}=result;
+ let {text,links_truncated}=result,stopped=!!result.stopped;
+ const links=[...result.links];
+ for(const {frame,path,current=()=>true} of frames){
+  const part=current()?await frame.locator("body").evaluate(contentInPage,[skipSelector,HOLD_MS],{timeout:HOLD_MS+500}).catch(()=>null):null;
+  if(!part||!current()){unread++;continue;}
+  stopped||=!!part.stopped;
+  links_truncated||=part.links_truncated||links.length+part.links.length>200;
+  links.push(...part.links.slice(0,Math.max(0,200-links.length)));
+  if(part.text)text+=(text?"\n":"")+"[frame "+path.join(".")+"]\n"+part.text;
+ }
  // Links remain part of the revision even when the response omits them.
  const current=await revisionOf(JSON.stringify([text,links,links_truncated]));
  if(revision!==null&&revision!==current)return {status:"REVISION_CHANGED",revision:current,total_chars:text.length};
  if(offset>text.length)return {status:"INVALID_OFFSET",revision:current,total_chars:text.length};
- const end=Math.min(text.length,offset+limit);
- return {status:"OK",revision:current,offset,next_offset:end<text.length?end:null,complete:end>=text.length,total_chars:text.length,
-  text:text.slice(offset,end),...(includeLinks&&offset===0?{links,links_truncated}:{})};
+ const end=Math.min(text.length,offset+limit),last=end>=text.length;
+ return {status:"OK",revision:current,offset,next_offset:last?null:end,complete:last&&!stopped&&!unread,total_chars:text.length,
+  text:text.slice(offset,end),...(stopped?{incomplete:"time_limit"}:unread?{incomplete:"frame_unreadable"}:{}),
+  ...(includeLinks&&offset===0?{links,links_truncated}:{})};
 }
 
-export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.default}={}){
+// Which table is meant when none is named: the one that holds the most, the first of several alike. A chart's legend, a key or a table
+// that only arranges the page often stands before the data, and its rows read as data would be a wrong answer. The others are
+// given with it, so that the caller can see what was left and ask for it. Null when there is nothing to choose between.
+export async function chooseTable(target,{frames=[]}={}){
+ const sizes=[];
+ let before=0;
+ for(const place of [{frame:target,path:null},...frames]){
+  if(place.current?.()===false)continue;
+  let found=null;
+  try{found=await place.frame.evaluate(pageRows,[skipSelector,{index:null}]);}
+  catch(error){if(!place.path)throw error;}
+  if(!found||place.current?.()===false)continue;
+  for(const [index,size] of found.sizes.entries())sizes.push({table:before+index,...size});
+  before+=found.tables;
+ }
+ const held=sizes.filter(size=>size.rows>0);
+ if(!held.length||sizes.length<2)return null;
+ const best=held.reduce((most,size)=>size.cells>most.cells?size:most);
+ return {table:best.table,others:held.filter(size=>size!==best).slice(0,8).map(({table,rows,name})=>({table,rows,...(name?{name}:{})}))};
+}
+
+// Tables are numbered through the page and then through its readable child frames.
+export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.default,frames=[]}={}){
  if(![table,cursor,limit].every(Number.isSafeInteger)||table<0||cursor<0||limit<1||limit>rowLimits.max)return {status:"INVALID_INPUT"};
- const result=await target.evaluate(pageRows,[skipSelector,{index:table,start:cursor,count:limit}]);
- if(result.status!=="OK")return result;
+ let result=null,before=0,total=0,at=null;
+ for(const place of [{frame:target,path:null},...frames]){
+  if(place.current?.()===false)continue;
+  let found=null;
+  try{found=await place.frame.evaluate(pageRows,[skipSelector,{index:result?Number.MAX_SAFE_INTEGER:table-before,start:cursor,count:limit}]);}
+  catch(error){if(!place.path)throw error;}
+  if(!found||place.current?.()===false)continue;
+  total+=found.tables;
+  if(!result&&found.status==="OK"){result=found;at=place.path;}
+  before+=found.tables;
+ }
+ if(!result)return {status:"NOT_FOUND",tables:total};
  const next=cursor+result.rows.length;
- return {...result,cursor,next_cursor:next<result.rendered_rows?next:null,complete:next>=result.rendered_rows&&!result.virtualized};
+ return {...result,table_index:table,tables:total,...(at?{frame:at}:{}),cursor,next_cursor:next<result.rendered_rows?next:null,complete:next>=result.rendered_rows&&!result.virtualized};
 }

@@ -29,6 +29,9 @@ pub struct Membership {
     pub removed: Option<(String, u64)>,
     pub owner: String,
     pub inherited: bool,
+    /// What a later version wrote and this one does not know; kept as it is.
+    #[serde(flatten)]
+    later: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Team {
@@ -36,6 +39,9 @@ pub struct Team {
     pub created: u64,
     pub revision: u64,
     pub disabled: Vec<Engine>,
+    /// What a later version wrote and this one does not know; kept as it is.
+    #[serde(flatten)]
+    later: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Invite {
@@ -80,6 +86,9 @@ pub struct Directory {
     invites: BTreeMap<String, BTreeMap<String, Invite>>,
     pub(super) dynamic: BTreeMap<String, String>,
     pub audit: Vec<Audit>,
+    /// What a later version wrote and this one does not know; kept as it is.
+    #[serde(flatten)]
+    later: BTreeMap<String, serde_json::Value>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -88,6 +97,8 @@ pub enum Refusal {
     LastAdmin,
     AlreadyAdmin,
     Expired,
+    /// Too many codes were tried for this invitation. Later ones are looked at again.
+    Limited,
     Unavailable,
 }
 #[derive(Clone, Copy)]
@@ -132,7 +143,7 @@ pub struct Change {
     pub ended: Option<String>,
     pub directory: Directory,
 }
-fn valid(id: &str) -> bool {
+pub(crate) fn valid(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
@@ -233,6 +244,7 @@ impl Directory {
             role,
             removed: None,
             owner,
+            later: BTreeMap::new(),
         });
     }
     pub fn bootstrap(
@@ -514,7 +526,7 @@ impl State {
             Some(fingerprint(&self.roster.get(key)?.invitation))
         }
     }
-    fn install(&mut self, d: Directory) -> Result<(), &'static str> {
+    fn install(&mut self, d: Directory, now: u64) -> Result<(), &'static str> {
         let mut all = self.files.clone();
         all.extend(
             d.dynamic
@@ -533,23 +545,71 @@ impl State {
         }
         self.roster = merged;
         self.directory = d;
-        self.consoles.retain(|_, c| {
-            !self
-                .directory
-                .memberships
-                .iter()
-                .any(|x| x.owner == c.member && x.removed.is_some())
+        let removed = self
+            .directory
+            .memberships
+            .iter()
+            .filter(|x| x.removed.is_some())
+            .map(|x| x.owner.clone())
+            .collect::<HashSet<_>>();
+        self.end_consoles(now, Some(sign_in::End::AccessChanged), |_, c| {
+            removed.contains(&c.member)
         });
         Ok(())
     }
 }
+/// How many codes that do not fit may be tried for one invitation in one window.
+const REDEEM_WINDOW_MS: u64 = 15 * 60 * 1000;
+const REDEEM_PER_INVITATION: usize = 10;
+
+/// When a code was recently tried for an invitation (team and member) that exists.
+#[derive(Default)]
+pub(super) struct Guesses(Vec<(u64, (String, String))>);
+
 impl MemberAuth {
-    pub fn attach(&self, store: StateStore) -> std::io::Result<()> {
-        let mut s = self.state.lock().unwrap();
-        s.install(Directory::load(&store)?)
-            .map_err(io::Error::other)?;
-        s.store = Some(store);
-        Ok(())
+    /// Redeems an enrollment code. Anybody can call it: a code for an invitation that does not exist is turned away without
+    /// a look at the store, and for one that does only so many are tried.
+    pub fn redeem(&self, team: &str, member: &str, code: &str) -> Result<Change, Refusal> {
+        let now = self.clock_ms();
+        let known = {
+            let s = self.state.lock().unwrap();
+            let known = s.directory.pending(team).any(|(id, _)| id == member);
+            known
+        };
+        if !known {
+            return Err(Refusal::Forbidden);
+        }
+        let this = (team.to_owned(), member.to_owned());
+        {
+            let mut guesses = self.guesses.lock().unwrap();
+            guesses
+                .0
+                .retain(|(at, _)| now.saturating_sub(*at) < REDEEM_WINDOW_MS);
+            if guesses.0.iter().filter(|(_, who)| *who == this).count() >= REDEEM_PER_INVITATION {
+                return Err(Refusal::Limited);
+            }
+            guesses.0.push((now, this.clone()));
+        }
+        let change = self.apply_membership_change("", team, member, Action::Redeem(code))?;
+        // The right code: what was mistyped before it no longer counts.
+        self.guesses
+            .lock()
+            .unwrap()
+            .0
+            .retain(|(_, who)| *who != this);
+        Ok(change)
+    }
+
+    /// Takes the teams and the portal sign-ins from the state of the Core.
+    pub fn attach(&self, store: StateStore) -> std::io::Result<sign_in::Restored> {
+        let directory = Directory::load(&store)?;
+        {
+            let mut s = self.state.lock().unwrap();
+            s.install(directory, self.clock_ms())
+                .map_err(io::Error::other)?;
+            s.store = Some(store.clone());
+        }
+        Ok(self.restore_sign_ins(&store))
     }
     pub fn access(&self, id: &str, team: Option<&str>) -> Option<String> {
         let s = self.state.lock().unwrap();
@@ -620,10 +680,9 @@ impl MemberAuth {
         authorization: &Audit,
         result: Result<(), &str>,
     ) -> io::Result<()> {
-        let s = self.state.lock().unwrap();
-        let mut tx = s
-            .store
-            .as_ref()
+        let _one_at_a_time = self.changing.lock().unwrap();
+        let store = self.state.lock().unwrap().store.clone();
+        let mut tx = store
             .ok_or_else(|| io::Error::other("missing team state"))?
             .begin()?;
         let mut d = Directory::decode(tx.get("team", "directory.json")?)?;
@@ -649,7 +708,10 @@ impl MemberAuth {
         m: &str,
         a: Action<'_>,
     ) -> Result<Change, Refusal> {
-        let mut s = self.state.lock().unwrap();
+        // Changes follow one another here. The state itself is not locked while one is written: every call of every member
+        // asks it who is calling.
+        let _one_at_a_time = self.changing.lock().unwrap();
+        let s = self.state.lock().unwrap();
         if s.closed || matches!(a, Action::Bootstrap(_)) {
             return Err(Refusal::Forbidden);
         }
@@ -661,21 +723,21 @@ impl MemberAuth {
             "@unknown"
         };
         let files = s.files.iter().map(|r| r.id.clone()).collect();
-        let change = Directory::apply(
-            s.store.as_ref().ok_or(Refusal::Unavailable)?,
-            &files,
-            actor,
-            t,
-            m,
-            a,
-            self.clock_ms(),
-        )
-        .map_err(|_| Refusal::Unavailable)??;
-        if s.install(change.directory.clone()).is_err() {
+        let store = s.store.clone().ok_or(Refusal::Unavailable)?;
+        drop(s);
+        let change = Directory::apply(&store, &files, actor, t, m, a, self.clock_ms())
+            .map_err(|_| Refusal::Unavailable)??;
+        let mut s = self.state.lock().unwrap();
+        if s.install(change.directory.clone(), self.clock_ms())
+            .is_err()
+        {
             s.closed = true;
             s.consoles.clear();
             return Err(Refusal::Unavailable);
         }
+        drop(s);
+        // The change itself is written. A sign-in it ended is not taken over by the next start either way.
+        let _ = self.save_sign_ins();
         Ok(change)
     }
 }

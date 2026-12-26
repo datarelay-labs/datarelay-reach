@@ -105,7 +105,7 @@ for (const change of [{account:""},{account:"x".repeat(257)},{sessions:[{}]},
   invalid.push({...overview,readiness:[{...overview.readiness[0],...change}]});
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
-  assert.equal(fixtures.length, 36);
+  assert.equal(fixtures.length, 43);
   for (const [name, m] of fixtures)
     assert.ok(validate(m), name + JSON.stringify(validate.errors));
   for (const m of invalid) assert.equal(validate(m), false);
@@ -398,6 +398,8 @@ async function checkApplications(p, m, width) {
         await p.keyboard.press("Enter");
         assert.ok(await summary.evaluate(el => el.parentElement.open));
         if (await summary.locator("..").locator('input[value="disconnect"]').count()) assert.ok(await note.isVisible());
+        // The keys come from a person, who sees the menu before going on: its content is laid out by then.
+        await summary.locator("..").locator(".dr-button--danger").waitFor();
         await p.keyboard.press("Tab");
         assert.ok(await summary.evaluate(el => el.parentElement.contains(document.activeElement)));
         assert.equal(await summary.locator("..").locator(".dr-button--danger:visible").count(), 1);
@@ -543,7 +545,7 @@ test("Chromium", async (t) => {
       const entry = structuredClone(login);
       entry.login.fields = [];
       res.setHeader("Content-Type", "text/html");
-      return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><form action="/native-login/member/session"><input type="hidden" name="resume" value="fixture"></form></div><script type="application/json" id="reach-model">${JSON.stringify(entry)}</script><script defer src="/assets/portal.js"></script>`);
+      return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><form action="/native-login/member/session"><input type="hidden" name="next" value="/native-login/desktop/fixture"><input type="hidden" name="resume" value="fixture"></form></div><script type="application/json" id="reach-model">${JSON.stringify(entry)}</script><script defer src="/assets/portal.js"></script>`);
     }
     if (req.url === "/native-login/member/portal/target") {
       res.setHeader("Content-Security-Policy", policy.replace("connect-src 'none'", "connect-src 'self'"));
@@ -779,11 +781,12 @@ test("Chromium", async (t) => {
             assert.equal(await rows.nth(i).locator("a").getAttribute("href"), row.links[0].path);
           }
           if (m.stats && !m.readiness.length) assert.ok(await p.getByText("No registered applications.").isVisible());
-        } else if (m.cards && m.page !== "applications" && !m.notice) {
+        } else if (m.cards && !["applications","team"].includes(m.page) && !m.notice) {
           const titles = {
             clients: ["Your Reach address","Connect a client","Your connections"],
             sessions: ["Active Work"], files: ["Available files"],
             target: ["Pending trusted logins","Registered applications"],
+            "sign-ins": ["Your sign-ins"],
           };
           assert.deepEqual(headings, titles[m.page]);
           const items = m.cards.filter(c=>c.id !== "pending-logins");
@@ -818,7 +821,7 @@ test("Chromium", async (t) => {
           }
           if (["target.json","sessions.json"].includes(name)) await checkIdentities(p,items,m.page);
           if (!items.length && m.page !== "target") {
-            const empty = {clients:"No connected clients yet",sessions:"No open Work",files:"No available evidence"};
+            const empty = {clients:"No connected clients yet",sessions:"No open Work",files:"No available evidence","sign-ins":"No items available."};
             assert.ok(await p.getByText(empty[m.page],{exact:true}).isVisible());
           }
         }
@@ -904,6 +907,24 @@ test("Chromium", async (t) => {
           await p.waitForSelector("[data-mobile-open=false]", {
             timeout: 2000,
           });
+        }
+        if (m.page === "team") {
+          assert.deepEqual(await p.locator(".reach-width h2").allInnerTexts(), m.cards.map(card => card.title));
+          assert.doesNotMatch(await p.locator("body").innerText(), /AI clients have open|Ending Work closes/);
+          const blocks = m.cards.flatMap(card => card.sections), rows = p.locator(".reach-list > li");
+          assert.equal(await rows.count(), blocks.length);
+          for (const [i, block] of blocks.entries()) {
+            const row = rows.nth(i), forms = block.forms ?? [];
+            for (const line of [block.title, ...block.lines]) assert.ok((await row.innerText()).includes(line));
+            // Only what takes nothing away is on the row; the rest waits behind its menu.
+            assert.equal(await row.locator("form:visible").count(), forms.filter(form => !form.confirm).length);
+            assert.equal(await row.locator("details").count(), Number(forms.some(form => form.confirm)));
+          }
+        }
+        if (m.secret) {
+          assert.equal(await p.locator("code").innerText(), m.secret);
+          assert.ok(await p.getByRole("button", { name: "Copy", exact: true }).isVisible());
+          assert.equal(await p.getByRole("link", { name: m.back.label, exact: true }).getAttribute("href"), m.back.path);
         }
         if (m.page === "applications") await checkApplications(p, m, width);
         else await checkForms(p, m);
@@ -1088,6 +1109,9 @@ test("Chromium", async (t) => {
     const resume = p.locator("[data-dr-theme] form input[name=resume]");
     assert.equal(await resume.inputValue(), "fixture");
     assert.equal(await resume.count(), 1);
+    const next = p.locator("[data-dr-theme] form input[name=next]");
+    assert.equal(await next.inputValue(), "/native-login/desktop/fixture");
+    assert.equal(await next.count(), 1);
   });
   for (pendingCount of [0,1,2]) {
     model = json("fixtures/target.json");

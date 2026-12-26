@@ -1438,6 +1438,30 @@ async fn input_and_capture_keep_a_session_from_going_idle_but_not_past_its_lifet
     assert_eq!(h.state("rick", "Lab").0, "disconnected");
 }
 
+#[tokio::test]
+async fn a_deployment_says_how_long_a_desktop_may_go_unused_and_how_long_it_may_last() {
+    let h = harness(4, 2);
+    h.manager
+        .limit_sessions(Some(30 * MINUTE), Some(8 * 60 * MINUTE));
+    active(&h, "Jump").await;
+    advance(30 * MINUTE - 1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    advance(1);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+    let row = active(&h, "Lab").await;
+    for _ in 0..16 {
+        advance(29 * MINUTE);
+        first_frame(&h, &row).await;
+        h.manager.tick().await;
+        assert_eq!(h.state("rick", "Lab").0, "active");
+    }
+    advance(16 * MINUTE);
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Lab").0, "disconnected");
+}
+
 struct Gauge {
     over: AtomicBool,
     seen: Mutex<Vec<(Option<u32>, Vec<PathBuf>)>>,
@@ -2152,6 +2176,8 @@ fn spawner(root: &Path, script: &str, sha: Option<&str>) -> WorkerSpawner {
         directory: root.join("run"),
         capacity: 4,
         member_capacity: 2,
+        idle_ms: None,
+        lifetime_ms: None,
         auth_policy: None,
     })
     .unwrap()
@@ -2309,6 +2335,8 @@ fn startup_removes_only_directories_of_launchers_that_are_gone() {
         directory: run.clone(),
         capacity: 1,
         member_capacity: 1,
+        idle_ms: None,
+        lifetime_ms: None,
         auth_policy: None,
     };
     let found = WorkerSpawner::new(runtime.clone()).unwrap();
@@ -2353,6 +2381,8 @@ fn the_runtime_directory_must_be_private() {
         directory: run,
         capacity: 1,
         member_capacity: 1,
+        idle_ms: None,
+        lifetime_ms: None,
         auth_policy: None,
     };
     assert!(WorkerSpawner::new(runtime).is_err());
@@ -2382,6 +2412,8 @@ fn the_real_worker_starts_answers_hello_refuses_a_swapped_binary_and_retires_cle
         directory: run.clone(),
         capacity: 2,
         member_capacity: 1,
+        idle_ms: None,
+        lifetime_ms: None,
         auth_policy: None,
     };
 
@@ -2658,14 +2690,18 @@ async fn the_ai_observes_a_desktop_and_points_at_it_under_the_controllers_epoch(
         .map(|args| (args["action"].clone(), json!([args["x"], args["y"]])))
         .collect();
     assert_eq!(
-        drag,
+        drag[..2],
         [
             (json!("move"), json!([10, 20])),
             (json!("down"), json!([10, 20])),
-            (json!("move"), json!([300, 400])),
-            (json!("up"), json!([300, 400])),
         ]
     );
+    // The button is held along the way, not only at its two ends.
+    let way = &drag[2..drag.len() - 1];
+    assert_eq!(way.len(), 8);
+    assert!(way.iter().all(|(action, _)| action == "move"));
+    assert_eq!(way.last().unwrap().1, json!([300, 400]));
+    assert_eq!(*drag.last().unwrap(), (json!("up"), json!([300, 400])));
     assert_eq!(h.state("rick", "Jump").0, "active");
     let _ = row;
 }
@@ -3839,7 +3875,7 @@ async fn the_tools_a_desktop_has_no_use_for_say_so_and_taking_control_hands_the_
     ] {
         assert_eq!(
             drive(&h, name, json!({"site_id": "Jump"})).await,
-            json!({"status": "ROUTE_UNAVAILABLE"}),
+            json!({"status": "NOT_IMPLEMENTED", "data": {"effect": "none", "reason": "not_offered_for_a_desktop"}}),
             "{name}"
         );
     }
@@ -4413,6 +4449,8 @@ async fn a_link_alone_opens_nothing_and_only_the_member_it_was_made_for_can_use_
 #[tokio::test]
 async fn control_the_person_never_used_or_left_goes_back_to_the_ai() {
     let h = harness(4, 2);
+    // The viewer's own clock is what is looked at here, on a desktop that stays open longer.
+    h.manager.limit_sessions(Some(60 * MINUTE), None);
     let row = active(&h, "Jump").await;
     first_frame(&h, &row).await;
     // Not signed in, or not yet active: there is nothing to take.
@@ -5132,6 +5170,82 @@ async fn portal_desktop_files_belong_to_the_work_that_opened_the_session() {
     let mut stale = wanted(&a);
     stale.generation += 1;
     assert_eq!(listed(&stale, &scope_a).err(), Some("DENIED"));
+}
+
+#[tokio::test]
+async fn a_hand_over_is_not_said_to_wait_longer_than_the_desktop_does() {
+    for (idle, told) in [
+        (None, 300),
+        (Some(2 * MINUTE), 120),
+        (Some(60 * MINUTE), 600),
+    ] {
+        let h = harness(4, 2);
+        h.manager.limit_sessions(idle, None);
+        active(&h, "Jump").await;
+        let taken = drive(&h, "site_request_control", json!({"site_id": "Jump"})).await;
+        assert_eq!(taken["status"], "OK", "{taken}");
+        assert_eq!(taken["expires_in_s"], told, "{taken}");
+    }
+}
+
+/// The link of a Work that has ended cannot sign anybody in. The person is told so, on opening it where that is possible
+/// and not after typing a password, and never that the desktop was out of reach: nobody tried to reach it.
+#[tokio::test]
+async fn a_link_whose_work_has_ended_says_so() {
+    let h = harness(4, 4);
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(
+        reach_lease::work::WorkRegistry::new(
+            reach_state::StateStore::open(dir.path().join("state")).unwrap(),
+            4,
+            None,
+        )
+        .unwrap(),
+    );
+    assert!(h.targets.works.set(registry.clone()).is_ok());
+    let cookie = sign_in(&h, "rick");
+    let lab = h.row("rick", "Lab");
+    for typed in [false, true] {
+        let work = registry.open("rick", "one", "a").unwrap();
+        let row = lab.bind(Some(&reach_lease::work::Scope::from(&work)));
+        let desktop_login::Issue::Login { url, .. } = h
+            .desktop
+            .login
+            .issue(
+                "rick",
+                desktop_login::Target {
+                    id: row.key(),
+                    alias: "Lab".into(),
+                    fingerprint_prefix: "0123456789ab".into(),
+                },
+            )
+            .await
+        else {
+            panic!("a link");
+        };
+        let path = &url[url.find("/native-login").unwrap()..];
+        let form = if typed {
+            let (_, page) = login_call(&h, "GET", path, &cookie, None).await;
+            Some(format!(
+                "csrf={}&username=alice&password=pw",
+                csrf_of(&page)
+            ))
+        } else {
+            None
+        };
+        registry.close("rick", "one", &work.id).unwrap();
+        let method = if typed { "POST" } else { "GET" };
+        let (status, page) = login_call(&h, method, path, &cookie, form.as_deref()).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(
+            page.contains("the work that asked for it has ended"),
+            "{page}"
+        );
+        assert!(
+            !page.contains("in time") && !page.contains("<form"),
+            "{page}"
+        );
+    }
 }
 
 #[tokio::test]

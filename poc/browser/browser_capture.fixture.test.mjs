@@ -337,7 +337,7 @@ test("T06/T07 ordered scroll clips keep refs and publish no tiles after navigati
      await page.goto(origin+"/replacement");
      return bytes;
    });
-   assert.equal((await ui.capture({kind:"full_page"})).status,"FORBIDDEN");
+   assert.deepEqual(await ui.capture({kind:"full_page"}),{status:"STILL_LOADING",data:{reason:"document_changed"}});
    assert.equal(hook.mock.callCount(),1);
    assert.deepEqual((await artifacts.list()).data.artifacts,[]);
  }finally{artifacts.close();await browser.close();}
@@ -500,7 +500,7 @@ test("T06/T07 C2 preset captures preserve the layout and refs and render credent
      await page.goto(origin+"/replacement");
      return result;
    });
-   assert.deepEqual(await capture(),{status:"FORBIDDEN"});
+   assert.deepEqual(await capture(),{status:"STILL_LOADING",data:{reason:"document_changed"}});
    assert.equal(await page.evaluate(()=>devicePixelRatio),initial.dpr);
    for(const frame of page.frames())
      assert.equal(await frame.locator("[data-capture-credential-overlay]").count(),0);

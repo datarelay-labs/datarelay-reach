@@ -55,3 +55,18 @@ test("the last scan has to be conclusive; a few more are tried, then it fails cl
 test("a scan that throws fails closed and the wait is bounded",async()=>{
  await assert.rejects(waitUntilQuiet({scan:async()=>{throw Error("page closed");},settle:async()=>{},sleep:async()=>{},now:()=>0,windowMs:2000,pauseMs:500}),/page closed/);
 });
+
+const blank={count:0,blank:true};
+test("a page that has drawn nothing yet proves nothing: it is waited for until it shows something",async()=>{
+ const late=[...Array(12).fill(blank),form];
+ assert.equal((await run(late)).result,false,"the sign-in drawn after the window is noticed");
+ const {result,scans}=await run([...Array(12).fill(blank),quiet]);
+ assert.equal(result,true);
+ assert.ok(scans>=14,"what is drawn first is looked at again: "+scans);
+});
+
+test("a page that never draws anything the scan can name is waited for a bounded time and then accepted as before",async()=>{
+ const {result,scans}=await run([blank]);
+ assert.equal(result,true);
+ assert.ok(scans<=40,String(scans));
+});

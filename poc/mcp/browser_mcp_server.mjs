@@ -17,7 +17,7 @@ import {bindingReadiness} from "./native_login_ready.mjs";
 const artifactChunkMin=1024;
 export const empty={type:"object",properties:{},additionalProperties:false};
 const authTool={name:"auth_status",description:"Read native authentication state",inputSchema:empty};
-const genericLogoutTool={name:"logout",description:"Revoke this connection and remove its isolated browser profile",inputSchema:empty};
+const genericLogoutTool={name:"logout",description:"End this work session's browser for a site (name it with site_id). Other work sessions and the saved sign-in are not touched, as with site_close. Only with all_work_sessions: true is the member signed out of the site: its browser ends in every work session and the saved sign-in is forgotten, so the person has to sign in again. To finish a whole job call work_close",inputSchema:{type:"object",properties:{all_work_sessions:{type:"boolean",const:true,description:"Sign the member out of the site in every work session and forget the saved sign-in"}},additionalProperties:false}};
 const artifactLifetimeDescription="Successful reads refresh the idle lifetime within a fixed cap from creation (both default to 60 minutes), and expired or capacity-evicted IDs from this binding return ARTIFACT_EXPIRED.";
 const artifactTools=[
  {name:"artifact_fetch",description:"Fetch original bytes. Set limit to 1–512 KiB in bytes (default 512 KiB). Start at offset 0, base64-decode each blob, verify chunk_sha256, append in order and pass next_offset as offset until complete. Verify the joined bytes against sha256. Use artifact_view to see PNG/JPEG images. "+artifactLifetimeDescription,

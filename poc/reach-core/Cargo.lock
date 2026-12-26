@@ -762,6 +762,7 @@ name = "reach-artifact"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "reach-sync",
  "serde_json",
  "sha2",
  "url",
@@ -795,6 +796,7 @@ dependencies = [
  "reach-seal",
  "reach-state",
  "reach-supervisor",
+ "reach-sync",
  "serde",
  "serde_json",
  "sha2",
@@ -820,6 +822,7 @@ dependencies = [
  "reach-lease",
  "reach-netproxy",
  "reach-state",
+ "reach-sync",
  "serde",
  "serde_json",
  "sha1",
@@ -837,6 +840,7 @@ name = "reach-lease"
 version = "0.1.0"
 dependencies = [
  "reach-state",
+ "reach-sync",
  "serde",
  "serde_json",
  "uuid",
@@ -846,6 +850,7 @@ dependencies = [
 name = "reach-netproxy"
 version = "0.1.0"
 dependencies = [
+ "reach-sync",
  "serde_json",
 ]
 
@@ -890,10 +895,15 @@ dependencies = [
  "libc",
  "reach-artifact",
  "reach-scheduler",
+ "reach-sync",
  "serde_json",
  "sha2",
  "worker-protocol",
 ]
+
+[[package]]
+name = "reach-sync"
+version = "0.1.0"
 
 [[package]]
 name = "rsqlite-vfs"

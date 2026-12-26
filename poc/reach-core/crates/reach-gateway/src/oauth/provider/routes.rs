@@ -12,14 +12,14 @@ pub(super) async fn authorize(State(provider): State<Enrollment>, request: Reque
     if provider.browser.is_none() && !matches!(method, Method::GET | Method::POST) {
         return method_not_allowed("GET, POST");
     }
+    if provider.browser.is_some() {
+        return super::browser::authorize(&provider, request).await;
+    }
     let rate = provider.charge("authorize", None, 100, TOKEN_WINDOW_MS);
     if rate.exceeded() {
         return rate.apply(json_reply(StatusCode::TOO_MANY_REQUESTS, json!({
             "error":"too_many_requests","error_description":"You have exceeded the rate limit for authorization requests"
         })));
-    }
-    if provider.browser.is_some() {
-        return super::browser::authorize(&provider, request).await;
     }
     let (parts, body) = request.into_parts();
     let fields = if method == Method::GET {
@@ -98,7 +98,9 @@ pub(super) async fn token(State(provider): State<Enrollment>, request: Request) 
             let fields = fields?;
             provider.expire().await;
             let client = fields.get("client_id").ok_or(REQUEST)?;
-            if provider.client(client).await.is_none() {
+            // A client that holds a connection was identified when it got it. Its address need not answer again for every token:
+            // an outage over there must not cost the connection here.
+            if !provider.holds(client) && provider.client(client).await.is_none() {
                 return Err(UNKNOWN_CLIENT);
             }
             match fields.get("grant_type").map(String::as_str) {
@@ -133,7 +135,7 @@ pub(super) async fn revoke(State(provider): State<Enrollment>, request: Request)
     let reply = async {
         let fields = form(request, 100 * 1024).await?;
         let client = fields.get("client_id").ok_or(REQUEST)?;
-        if provider.client(client).await.is_none() {
+        if !provider.holds(client) && provider.client(client).await.is_none() {
             return Err(UNKNOWN_CLIENT);
         }
         let token = fields.get("token").ok_or(REQUEST)?;

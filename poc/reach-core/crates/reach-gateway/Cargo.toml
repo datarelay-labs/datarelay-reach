@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+reach-sync.workspace = true
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "original-uri", "tokio"] }
 base64 = "=0.22.1"
 sha1 = "=0.10.7"

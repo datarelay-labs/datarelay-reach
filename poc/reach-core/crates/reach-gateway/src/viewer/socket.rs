@@ -1,4 +1,5 @@
 use axum::body::Bytes;
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -6,7 +7,7 @@ use std::{
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, Weak,
+        Arc, Weak,
     },
 };
 use tokio::{

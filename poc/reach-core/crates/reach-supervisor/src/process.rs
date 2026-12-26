@@ -3,6 +3,7 @@
 //! its own sessions, so the browser tree is reaped separately (`reap.rs`).
 
 use crate::core::ProcessControl;
+use reach_sync::Mutex;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -12,7 +13,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Condvar, Mutex,
+        Arc, Condvar,
     },
 };
 

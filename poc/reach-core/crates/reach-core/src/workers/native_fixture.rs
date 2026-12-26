@@ -9,6 +9,8 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+mod opened;
+
 fn fixture_scope(workers: &Workers, member: &str) -> reach_lease::work::Scope {
     workers
         .settings
@@ -74,6 +76,23 @@ fn fixture_executables_use_path_order_and_skip_non_executable_entries() {
 // A private copy of the reviewed runtime, with only the fixture's build
 // digest substituted in its catalog and evaluator pins. Production config/catalog/code are
 // never changed and the copied worker cannot route to an external fixture.
+/// The runtime as it is released, for a product whose build it does not know, and the operator's file about that build.
+fn unknown_build(poc: &Path, root: &Path, file: &Path, build: &str, origin: &str, stage: &str) {
+    for name in ["build_approvals.json", "operation_catalog.json"] {
+        fs::copy(
+            poc.join("browser").join(name),
+            root.join("runtime/browser").join(name),
+        )
+        .unwrap();
+    }
+    if stage == "candidate" {
+        let builds = json!({"version":1,"builds":[{"label":"Synthetic candidate",
+            "build_sha256":format!("{:x}", Sha256::digest(build.as_bytes())),
+            "origins":[origin],"stage":"candidate","allow":["alert.read"]}]});
+        private_file(file, builds.to_string().as_bytes());
+    }
+}
+
 fn fixture_runtime(source: &Path, dest: &Path, build: &str) -> PathBuf {
     for dir in [
         "browser",
@@ -105,15 +124,12 @@ fn fixture_runtime(source: &Path, dest: &Path, build: &str) -> PathBuf {
     }
     let catalog = dest.join("browser/operation_catalog.json");
     let mut value: Value = serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
-    let original = value["build_sha256"].as_str().unwrap().to_owned();
     let digest = format!("{:x}", Sha256::digest(build.as_bytes()));
-    for name in ["build_policy.mjs", "read_catalog.mjs", "object_change.mjs"] {
-        let path = dest.join("browser").join(name);
-        let source = fs::read_to_string(&path).unwrap();
-        fs::write(path, source.replace(&original, &digest)).unwrap();
-    }
+    let approvals = dest.join("browser/build_approvals.json");
+    let mut approved: Value = serde_json::from_slice(&fs::read(&approvals).unwrap()).unwrap();
+    approved["builds"][0]["build_sha256"] = json!(digest);
+    fs::write(approvals, approved.to_string()).unwrap();
     value["build_sha256"] = json!(digest);
-    value["approved_builds"][0]["build_sha256"] = json!(digest);
     value["ui_build"] = json!(build);
     fs::write(catalog, serde_json::to_vec(&value).unwrap()).unwrap();
     dest.join("worker-host/worker_main.mjs")
@@ -333,6 +349,12 @@ async fn private_native_soc_investigation() {
     run_fixture(Fault::SocRead).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_soc_read_on_a_browser_that_no_longer_answers() {
+    run_fixture(Fault::SocWedged).await;
+}
+
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_condition_workflow_resume() {
@@ -528,6 +550,7 @@ enum Fault {
     WorkflowCoreLoss(u8),
     ManualPlan,
     SocRead,
+    SocWedged,
     AthLifecycle,
     SelectedQueries,
     SelectedReportPeriod,
@@ -546,7 +569,20 @@ enum Fault {
     QueryRename(u8),
 }
 
+/// One fixture body drives every kind of native call, and without optimization its frame alone takes most of the 2 MiB a test
+/// thread has (measured on 2026-12-24: the calls of the Core below it take 141 KiB). It runs on a thread with room for it.
 async fn run_fixture(mode: Fault) {
+    let runtime = tokio::runtime::Handle::current();
+    let body = std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(move || runtime.block_on(fixture_body(mode)))
+        .unwrap();
+    if let Err(panic) = tokio::task::spawn_blocking(|| body.join()).await.unwrap() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn fixture_body(mode: Fault) {
     let compound_workflow = mode == Fault::CompoundConditionWorkflow;
     let workflow_loss = match mode {
         Fault::WorkflowCoreLoss(stage) => Some(stage),
@@ -561,7 +597,7 @@ async fn run_fixture(mode: Fault) {
     let manual_dispatch = matches!(mode, Fault::ManualDispatch(_));
     let manual_lost = mode == Fault::ManualDispatch(true);
     let manual = mode == Fault::ManualPlan || manual_dispatch;
-    let soc = mode == Fault::SocRead;
+    let soc = matches!(mode, Fault::SocRead | Fault::SocWedged);
     let lifecycle = mode == Fault::AthLifecycle;
     let historical_batch = mode == Fault::HistoricalPreviewBatch;
     let historical_comparison = mode == Fault::HistoricalComparison;
@@ -725,6 +761,12 @@ async fn run_fixture(mode: Fault) {
         )
         .unwrap();
     }
+    // Two runs start with a build the release does not know, one of them as a candidate of the operator.
+    let builds_file = root.path().join("builds.json");
+    if let Fault::PublicSoc(stage @ ("unapproved" | "candidate")) = mode {
+        let build = target["build"].as_str().unwrap();
+        unknown_build(&poc, root.path(), &builds_file, build, &origin, stage);
+    }
     let key_file = root.path().join("key");
     let pin_file = root.path().join("pin");
     let roster = root.path().join("members");
@@ -741,7 +783,7 @@ async fn run_fixture(mode: Fault) {
     fs::write(&config, json!({
         "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.path().join("state"),
         "state_key_file":key_file,"members_file":roster,"node":node,"openssl":openssl,
-        "worker_script":worker,"native_reads":true,"native_change_actions":crate::native::CHANGE_ACTIONS,"native_write_tenants":(if public_soc && mode!=Fault::PublicSoc("disabled") {vec!["tenant-a"]}else{vec![]}),
+        "worker_script":worker,"native_reads":true,"native_dormant":!public_soc,"native_builds_file":builds_file,"native_change_actions":crate::native::CHANGE_ACTIONS,"native_write_tenants":(if public_soc && !matches!(mode,Fault::PublicSoc("disabled"|"opened")) {vec!["tenant-a"]}else{vec![]}),
         "network":{"allow_cidrs":["127.0.0.1/32"],"allow_hosts":["127.0.0.1"],"approved_pins":[{"address":format!("127.0.0.1:{port}"),"pin_file":pin_file}]}
     }).to_string()).unwrap();
     let app = crate::assemble(
@@ -1142,6 +1184,23 @@ async fn run_fixture(mode: Fault) {
         }
         return;
     }
+    if mode == Fault::PublicSoc("opened") {
+        // The other person has the same product on their own list, signed in there as the same product user.
+        let theirs = Site {
+            site_id: Uuid::new_v4(),
+            ..site.clone()
+        };
+        let settings = &workers.settings;
+        let owner = "fixture-peer-member";
+        settings.registry.add(owner, vec![theirs.clone()]).unwrap();
+        assert!(persist(&settings.store, &settings.state_key, owner, &theirs, json!({
+            "state":{"cookies":[{"name":"fixture_session","value":"valid","domain":"127.0.0.1","path":"/",
+              "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
+        })).unwrap());
+        let their_id = theirs.site_id.to_string();
+        let sites = [id.as_str(), their_id.as_str()];
+        return Box::pin(opened::run(app, &config, sites, &mut fixture, &mut output)).await;
+    }
     let result = async {
         assert!(
             workers
@@ -1173,6 +1232,7 @@ async fn run_fixture(mode: Fault) {
                 &id,
                 &page,
                 variant,
+                &config,
                 &mut fixture,
                 &mut output,
             ))
@@ -3644,7 +3704,7 @@ async fn run_fixture(mode: Fault) {
                 sha256: stored["sha256"].as_str().unwrap(),
             };
             drop(transport);
-            let refs = [(observed_index, observed_id), (second_index, second_id)];
+            let refs = [(observed_id, observed_index), (second_id, second_index)];
             let both = json!([exact,{"comment_time":1700000000002u64,"comment_user":"fixture-analyst","comment":second_comment}]);
             writeln!(fixture.0.stdin.as_mut().unwrap(), "alert-readback {both}").unwrap();
             line.clear();
@@ -3802,7 +3862,7 @@ async fn run_fixture(mode: Fault) {
                     &page,
                     "tenant-a",
                     &receipt,
-                    &[refs[0], (second_index, "unknown")],
+                    &[refs[0], ("unknown", second_index)],
                     bounds(),
                 )
                 .await;
@@ -4283,8 +4343,9 @@ async fn run_fixture(mode: Fault) {
                 preview["data"]["parameters"]["comment"]
             );
             assert_eq!(after["comments"][1]["user"], "fixture-user");
-            // A completed request cannot be re-entered by the Case batch or by
-            // recovery. Neither may add an effect or replay a mutation.
+            // A completed request cannot be re-entered by the Case batch. Asking for
+            // its outcome says that it was verified. Neither may add an effect or
+            // replay a mutation.
             let used = [(
                 comment_request,
                 "case-tenant-a",
@@ -4300,10 +4361,11 @@ async fn run_fixture(mode: Fault) {
             let recovered = workers
                 .native_soc_comment_batch(&scope, &id, &page, "tenant-a", &used, true, bounds())
                 .await;
-            assert_ne!(
+            assert_eq!(
                 recovered["data"]["items"][0]["status"], "VERIFIED",
                 "{recovered}"
             );
+            assert_eq!(recovered["data"]["recovery_only"], true, "{recovered}");
             assert_eq!(
                 recovered["data"]["items"][0]["replay"], false,
                 "{recovered}"
@@ -6013,6 +6075,97 @@ async fn run_fixture(mode: Fault) {
             assert_eq!(list["status"], "OK", "{list}");
             assert_eq!(list["data"]["observed_count"], 1);
             assert!(list["data"].get("reported_total").is_none());
+            if mode == Fault::SocWedged {
+                // Its page process stands still: the read is answered in time, and a browser that does not end it either is
+                // given up instead of being busy for ever.
+                let profile = {
+                    let live = workers.live.lock().await;
+                    let entry = live.values().next().expect("the signed-in browser");
+                    entry.worker.verified_profile().unwrap()
+                };
+                // A sandboxed page process has no directory of its own: it is known by the session of its browser.
+                let rows = reach_supervisor::browser_process_table(&profile);
+                let sessions: Vec<i64> = rows
+                    .iter()
+                    .filter(|row| row.owned)
+                    .map(|row| row.session)
+                    .collect();
+                let pages: Vec<u32> = rows
+                    .iter()
+                    .filter(|row| sessions.contains(&row.session))
+                    .map(|row| row.pid)
+                    .filter(|pid| {
+                        fs::read_to_string(format!("/proc/{pid}/cmdline"))
+                            .is_ok_and(|line| line.contains("--type=renderer"))
+                    })
+                    .collect();
+                assert!(!pages.is_empty());
+                for pid in &pages {
+                    assert!(Command::new("kill")
+                        .args(["-STOP", &pid.to_string()])
+                        .status()
+                        .unwrap()
+                        .success());
+                }
+                let read = || {
+                    workers.read_native_soc(
+                        &scope,
+                        &id,
+                        &page,
+                        SocRead::Cases,
+                        crate::pages::Bounds {
+                            deadline: Instant::now() + Duration::from_millis(1300),
+                            cancellation: tokio_util::sync::CancellationToken::new(),
+                        },
+                    )
+                };
+                assert_eq!(read().await["status"], "DEADLINE_REACHED");
+                let began = Instant::now();
+                loop {
+                    let next = read().await;
+                    let status = next["status"].as_str().unwrap().to_owned();
+                    if !["BROWSER_BUSY", "DEADLINE_REACHED"].contains(&status.as_str()) {
+                        assert_ne!(status, "OK");
+                        break;
+                    }
+                    assert!(
+                        began.elapsed() < Duration::from_secs(30),
+                        "the browser that does not answer is still held: {status}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                return;
+            }
+            // A read that runs out of time ends alone: nothing was changed, so the signed-in browser and its page stay.
+            let cut = workers
+                .read_native_soc(
+                    &scope,
+                    &id,
+                    &page,
+                    SocRead::Collection {
+                        start: 1000,
+                        end: 2000,
+                        min_score: Some(70.0),
+                    },
+                    crate::pages::Bounds {
+                        deadline: Instant::now() + Duration::from_millis(1150),
+                        cancellation: tokio_util::sync::CancellationToken::new(),
+                    },
+                )
+                .await;
+            assert_eq!(cut["status"], "DEADLINE_REACHED", "{cut}");
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let next = workers
+                    .read_native_soc(&scope, &id, &page, SocRead::Cases, bounds())
+                    .await;
+                if next["status"] == "OK" {
+                    break;
+                }
+                assert_eq!(next["status"], "BROWSER_BUSY", "{next}");
+                assert!(Instant::now() < until, "the page is still busy");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             let analysis = workers
                 .read_native_soc(
                     &scope,
@@ -7046,7 +7199,7 @@ async fn run_fixture(mode: Fault) {
             };
             assert_eq!(
                 read(preview("query-compound", None, None)).await["status"],
-                "NOT_OBSERVED"
+                "DEFINITION_UNSUPPORTED"
             );
             assert_eq!(
                 read(preview("query-compound", None, Some(&wrong))).await["status"],
@@ -7647,11 +7800,11 @@ async fn run_fixture(mode: Fault) {
             );
             assert_eq!(
                 read(AthRead::SavedDefinition("query-unsupported")).await["status"],
-                "NOT_OBSERVED"
+                "DEFINITION_UNSUPPORTED"
             );
             assert_eq!(
                 read(AthRead::WatcherDefinition("watcher-unsupported")).await["status"],
-                "NOT_OBSERVED"
+                "DEFINITION_UNSUPPORTED"
             );
             assert_eq!(
                 workers
@@ -8481,6 +8634,23 @@ async fn public_soc_faults() {
     }
 }
 
+/// One Work's write is opened, used, withdrawn and outlived, beside three others that ask for the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "synthetic loopback DP and Chromium"]
+async fn public_soc_opened_for_one_work() {
+    run_fixture(Fault::PublicSoc("opened")).await;
+}
+
+/// A build nobody approved is refused with its digest. As a candidate it is read and never written, and what it answered
+/// is what lets the operator approve it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "synthetic loopback DP and Chromium"]
+async fn public_soc_build_approval() {
+    for mode in ["unapproved", "candidate"] {
+        run_fixture(Fault::PublicSoc(mode)).await;
+    }
+}
+
 /// The browser, or the whole Work, ends while the product still holds the answer to a sent comment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "synthetic loopback DP and Chromium"]
@@ -8490,12 +8660,95 @@ async fn public_soc_interrupted() {
     }
 }
 
+type Execute<'a> = &'a (dyn Fn(&str, Value) -> futures_util::future::BoxFuture<'a, Value> + Sync);
+
+/// What a product of an unknown build is asked, and what its operator can do about it. Its future is made here, so that what
+/// it holds does not lie on the stack of every other fixture run.
+fn unknown_build_calls<'a>(
+    workers: &'a Workers,
+    scope: &'a reach_lease::work::Scope,
+    site: &'a str,
+    mode: &'a str,
+    config: &'a Path,
+    operations: &'a [(&'a str, Value)],
+    execute: Execute<'a>,
+) -> futures_util::future::BoxFuture<'a, ()> {
+    Box::pin(async move {
+        let build_file = &workers.settings.native_builds;
+        // Every use of the API begins with the tenant, and there the build is refused, with what it is.
+        let first = execute("work.tenant.verify", json!({})).await;
+        if mode == "unapproved" {
+            assert_eq!(first["status"], "UNSUPPORTED_BUILD", "{first}");
+            assert_eq!(
+                first["data"]["build_sha256"].as_str().map(str::len),
+                Some(64),
+                "{first}"
+            );
+        } else {
+            assert_eq!(first["status"], "OK", "{first}");
+        }
+        for (op, p) in operations {
+            let answer = execute(op, p.clone()).await;
+            // This product answers the list of Cases in the form of a build that is only read. How such a build answers for
+            // one Case and one Alert is tested in the browser tree (`build_approval.test.mjs`).
+            if mode == "candidate" && *op == "soc.case.list" {
+                assert_eq!(answer["status"], "OK", "{op} {answer}");
+            } else {
+                // Nothing may be planned or written there, and nothing was sent.
+                assert_ne!(answer["status"], "OK", "{op} {answer}");
+            }
+        }
+        let site_origin = workers
+            .pin_native(scope, site)
+            .await
+            .unwrap()
+            .record
+            .origin
+            .clone();
+        let held = build_file.wire(&site_origin);
+        let approve = |config: &crate::Config, build: &str| {
+            crate::native_builds::command(
+                config,
+                crate::native_builds::Request::Approve {
+                    build,
+                    origin: &site_origin,
+                    allow: vec!["ath.create"],
+                },
+            )
+        };
+        let config = crate::Config::load(config).unwrap();
+        if mode == "unapproved" {
+            assert_eq!(held, json!([]));
+            assert!(approve(&config, &"c".repeat(64)).is_err());
+            return;
+        }
+        let build = held[0]["build_sha256"].as_str().unwrap().to_owned();
+        // One read of the trial was answered, and the others were not: that is no approval yet.
+        assert!(approve(&config, &build).is_err());
+        for op in crate::native_builds::TRIAL {
+            crate::native_builds::note(
+                &workers.settings.store,
+                &build,
+                &site_origin,
+                op,
+                crate::now(),
+            )
+            .unwrap();
+        }
+        approve(&config, &build).unwrap();
+        assert_eq!(build_file.reload().unwrap(), 1);
+        assert_eq!(build_file.wire(&site_origin)[0]["stage"], "approved");
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn public_fixture(
     app: &crate::Application,
     scope: &reach_lease::work::Scope,
     site: &str,
     page: &str,
     mode: &str,
+    config: &Path,
     fixture: &mut Fixture,
     output: &mut BufReader<std::process::ChildStdout>,
 ) {
@@ -8537,7 +8790,7 @@ async fn public_fixture(
     };
     let pair = |r: &Value| json!({"id":r["id"],"sha256":r["sha256"]});
     let reference = json!({"id":"12345678-1234-4123-8123-123456789aba1797468000000-YWVsbGEtc2VyLWZpeHR1cmU=","index":"aella-ser-fixture"});
-    let assessment = json!({"summary":"Synthetic observation","verdict":"unknown_inconclusive","confidence":40,
+    let assessment = json!({"summary":format!("Synthetic observation{}", " with a long account of it".repeat(120)),"verdict":"unknown_inconclusive","confidence":40,
         "key_findings":[{"text":"Observed","evidence":[reference]}],"supporting_evidence":[reference],"mitre_attack":[],
         "investigation_reasoning":"Fixture only","impact_assessment":"Unknown","timeline":[],"related_entities":[],"recommended_actions":[]});
     let analysis = json!({"tenant_id":"tenant-a","target":{"kind":"case","id":"case-tenant-a"},"analysis_timestamp_ms":now(),"model":"fixture","model_version":"1","assessment":assessment,"alerts":[{"alert":reference,"assessment":assessment}],"proposed_tags":["review"]});
@@ -8564,6 +8817,13 @@ async fn public_fixture(
         ),
         ("change.apply", json!({"plan":dummy})),
     ];
+    if matches!(mode, "unapproved" | "candidate") {
+        let execute = |op: &str, p: Value| -> futures_util::future::BoxFuture<'_, Value> {
+            Box::pin(execute(op, p))
+        };
+        return unknown_build_calls(workers, scope, site, mode, config, &operations, &execute)
+            .await;
+    }
     let writes = |op: &str| matches!(op, "soc.case.comment.write" | "ath.create" | "change.apply");
     let registry = &workers.settings.works;
     let peer = registry.open(&scope.member, "other", "peer").unwrap();
@@ -9283,6 +9543,13 @@ async fn public_fixture(
             assert_eq!(answer["data"]["id"], "fixture-ai-comment");
             assert_eq!(answer["data"]["other_comments_unchanged"], true);
             assert_eq!(submit().await["status"], "REQUEST_ID_IN_USE");
+            // Asked again by its plan, the confirmed comment is told as confirmed: never as a request nobody has
+            // seen, which would invite writing it a second time.
+            let mut recover = write.clone();
+            recover["recover_only"] = json!(true);
+            let v = execute("soc.case.comment.write", recover).await;
+            assert_eq!(v["status"], "OK", "{v}");
+            assert!(!v.to_string().contains("NOT_OBSERVED"), "{v}");
         }
         _ => {
             assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");

@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "page": "sign-ins",
+  "title": "Sign-ins",
+  "nav": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "path": "/native-login/member/portal/overview",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "home"
+    },
+    {
+      "id": "applications",
+      "label": "Applications",
+      "path": "/native-login/member/",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "check"
+    },
+    {
+      "id": "clients",
+      "label": "AI clients",
+      "path": "/native-login/member/portal/clients",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "key"
+    },
+    {
+      "id": "sessions",
+      "label": "Sessions",
+      "path": "/native-login/member/portal/sessions",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "activity"
+    },
+    {
+      "id": "files",
+      "label": "Evidence",
+      "path": "/native-login/member/portal/files",
+      "current": false,
+      "group": "WORKSPACE",
+      "icon": "download"
+    },
+    {
+      "id": "sign-ins",
+      "label": "Sign-ins",
+      "path": "/native-login/member/portal/sign-ins",
+      "current": true,
+      "group": "SYSTEM",
+      "icon": "key"
+    },
+    {
+      "id": "administration",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": false,
+      "group": "SYSTEM",
+      "icon": "audit"
+    },
+    {
+      "id": "target",
+      "label": "Target login",
+      "path": "/native-login/member/portal/target",
+      "current": false,
+      "group": "SCREENS",
+      "icon": "info"
+    }
+  ],
+  "principal": {
+    "displayName": "Example member"
+  },
+  "logout": {
+    "method": "post",
+    "action": "/native-login/member/logout",
+    "fields": [],
+    "submit": {
+      "label": "Sign out",
+      "variant": "primary"
+    }
+  },
+  "empty": "No items available.",
+  "cards": [
+    {
+      "title": "Chrome on Windows",
+      "sections": [
+        {
+          "title": "Sign-in",
+          "auth": "This browser",
+          "lines": [
+            "Signed in 2026-12-24T01:02:03.000Z · Last used 2026-12-24T07:02:03.000Z",
+            "Ends 2026-12-25T07:02:03.000Z unless you use it before"
+          ],
+          "forms": [
+            {
+              "note": "Sign out ends the Reach sign-in of this browser only.",
+              "method": "post",
+              "action": "/native-login/member/logout",
+              "fields": [],
+              "submit": {
+                "label": "Sign out",
+                "variant": "primary"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Safari on iPhone",
+      "sections": [
+        {
+          "title": "Sign-in",
+          "lines": [
+            "Signed in 2026-12-23T01:02:03.000Z · Last used 2026-12-24T06:02:03.000Z",
+            "Ends 2026-12-25T06:02:03.000Z unless you use it before"
+          ],
+          "forms": [
+            {
+              "note": "Ends this sign-in only.",
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "0f6f2f0e-0000-4000-8000-000000000001"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "action",
+                  "value": "signin_end"
+                }
+              ],
+              "submit": {
+                "label": "Sign out",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Sign out this browser"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "All your browsers",
+      "sections": [
+        {
+          "title": "Sign-in",
+          "lines": [],
+          "forms": [
+            {
+              "note": "Ends your Reach sign-in on every browser, this one too.",
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "action",
+                  "value": "signin_end_all"
+                }
+              ],
+              "submit": {
+                "label": "Sign out everywhere",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "Sign out every browser"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Everything you have open",
+      "sections": [
+        {
+          "title": "Work and targets",
+          "lines": [],
+          "forms": [
+            {
+              "note": "Ends all your open Work.",
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": ""
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "action",
+                  "value": "workspace_erase"
+                }
+              ],
+              "submit": {
+                "label": "Close everything and forget target sign-ins",
+                "variant": "danger"
+              },
+              "confirm": {
+                "name": "confirm",
+                "label": "End all my Work and delete what is kept"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "title": "What each action ends",
+      "sections": [
+        {
+          "title": "Reference",
+          "lines": [
+            "Sign out · ends the Reach sign-in of one browser.",
+            "End Work · closes the browsers and desktops of that Work."
+          ]
+        }
+      ]
+    }
+  ]
+}

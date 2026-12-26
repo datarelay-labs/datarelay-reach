@@ -2,7 +2,7 @@
 //! source receipts. Public comment dispatch additionally requires a sealed plan.
 use super::*;
 use crate::native::{
-    load_alert_comment_observation, load_alert_comment_observation_page,
+    case_comment_room, load_alert_comment_observation, load_alert_comment_observation_page,
     load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
     load_case_comment_plan, package_from_receipts, AlertCommentObservation, AnalysisSource,
     NativeScheduleTransport, NativeSourceWitness, SocRead, DURABLE_ANALYSIS_REVIEW_LIMIT,
@@ -116,6 +116,7 @@ impl Workers {
                     return Err(match body["status"].as_str() {
                         Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
                         Some("UNSUPPORTED_BUILD") => "UNSUPPORTED_BUILD",
+                        Some("READING_UNFINISHED") => "READING_UNFINISHED",
                         Some("OPERATION_UNAVAILABLE_ON_BUILD") => "OPERATION_UNAVAILABLE_ON_BUILD",
                         Some("FORBIDDEN") => "FORBIDDEN",
                         Some("NOT_OBSERVED") => "REVISION_CHANGED",
@@ -1205,6 +1206,7 @@ impl Workers {
                         Some("FORBIDDEN") => "FORBIDDEN",
                         Some("AUTH_REQUIRED") => "AUTH_REQUIRED",
                         Some("UNSUPPORTED_BUILD") => "UNSUPPORTED_BUILD",
+                        Some("READING_UNFINISHED") => "READING_UNFINISHED",
                         Some("OPERATION_UNAVAILABLE_ON_BUILD") => "OPERATION_UNAVAILABLE_ON_BUILD",
                         Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
                         Some("BROWSER_BUSY") => "BROWSER_BUSY",
@@ -1252,6 +1254,8 @@ impl Workers {
             }
             Ok(())
         };
+        let why = std::cell::RefCell::new(None);
+        let mut room = None;
         let reply = tokio::task::block_in_place(|| {
             let mut store = artifacts.lock().unwrap();
             let mut package = match package_from_receipts(
@@ -1265,19 +1269,28 @@ impl Workers {
                 &allocation_digest(scope, &transport.lease, &transport.record),
                 now(),
                 check,
+                &why,
             ) {
                 Ok(v) => v,
                 Err(code) => return reach_artifact::Reply::refused(code),
             };
+            room = case_comment_room(&package);
             package["work_session"] = json!(scope.work);
             package["work_generation"] = json!(scope.generation);
             store.store_generated_json(&package, check)
         });
         let answer = match reply.data {
-            Some(data) if reply.status == "OK" => {
+            Some(mut data) if reply.status == "OK" => {
+                if let Some(room) = room {
+                    data["case_comment"] = room;
+                }
                 crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
             }
-            _ => crate::tools::status(reply.status),
+            _ => match why.into_inner() {
+                Some(reason) if reply.status == "INVALID_INPUT" => json!({"status":reply.status,
+                    "data":{"effect":"none","reason":reason}}),
+                _ => crate::tools::status(reply.status),
+            },
         };
         self.finish_native_artifact(scope, answer)
     }

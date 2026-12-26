@@ -99,7 +99,7 @@ export type Model = {
   notice?: { tone: Tone; title: string; text: string };
   logout?: Post;
 } & (
-  | { page: "login"; login?: Post }
+  | { page: "login"; login?: Post; secret?: string; back?: { label: string; path: string } }
   | { page: "public"; html: string }
   | { page: "docs"; html: string }
   | { page: "administration"; tasks: Task[] }
@@ -115,7 +115,8 @@ export type Model = {
         }
       | { page: "clients"; address?: string }
       | { page: "applications" }
-      | { page: "target" | "sessions" | "files" }
+      | { page: "team" }
+      | { page: "target" | "sessions" | "files" | "sign-ins" }
     ))
 );
 

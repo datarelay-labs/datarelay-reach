@@ -12,16 +12,23 @@ use crate::ip::Ip;
 use crate::url::{self, Host};
 use crate::verifier::{CertificateFacts, Verifier, VERDICT_REJECT};
 use crate::Unavailable;
+use reach_sync::Mutex;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const MAX_AUTHORITIES: usize = 64;
 const MAX_SOCKETS: usize = 256;
+/// With every socket taken, the relay that has been silent longest gives way to a new connection, but
+/// only once it has been silent this long.
+const GIVES_WAY_AFTER: Duration = Duration::from_secs(30);
+/// A relay one side has finished sending on ends when the other side is silent this long. A peer that
+/// vanished without a word would otherwise hold its two sockets until the browser closes.
+const HALF_CLOSED_SILENCE: Duration = Duration::from_secs(60);
 const MAX_HEADER: usize = 16 * 1024;
 const DIAL_DEADLINE: Duration = Duration::from_secs(10);
 const HEADER_DEADLINE: Duration = Duration::from_secs(10);
@@ -94,6 +101,75 @@ struct Entry {
     denied_at: Option<Instant>,
     /// Serialises one handshake per authority; a second caller reuses its outcome.
     handshake: Arc<Mutex<()>>,
+    used_at: Instant,
+    /// Held by every request that is still being decided. Such an entry is never removed.
+    held: Arc<()>,
+}
+
+/// An admitted authority. Its entry stays in the table for as long as this lives.
+struct Admitted {
+    key: String,
+    _held: Arc<()>,
+}
+
+/// One relay's two directions: when a byte last moved, and how many of them have ended.
+struct Relay {
+    started: Instant,
+    moved_ms: AtomicU64,
+    ended: Mutex<u8>,
+    one_ended: Condvar,
+}
+
+impl Relay {
+    fn new() -> Arc<Relay> {
+        Arc::new(Relay {
+            started: Instant::now(),
+            moved_ms: AtomicU64::new(0),
+            ended: Mutex::new(0),
+            one_ended: Condvar::new(),
+        })
+    }
+
+    fn moved(&self) {
+        let now = self.started.elapsed().as_millis() as u64;
+        self.moved_ms.store(now, Ordering::Relaxed);
+    }
+
+    fn silent(&self) -> Duration {
+        let moved = Duration::from_millis(self.moved_ms.load(Ordering::Relaxed));
+        self.started.elapsed().saturating_sub(moved)
+    }
+
+    /// One direction has ended, and whoever ran it does not wait for the other one here.
+    fn direction_over(&self) {
+        *self.ended.lock().unwrap() += 1;
+        self.one_ended.notify_all();
+    }
+
+    /// One direction has ended. Returns when the other one has too, or `false` when it has been silent
+    /// for `limit`.
+    fn end_direction(&self, limit: Duration) -> bool {
+        let mut ended = self.ended.lock().unwrap();
+        *ended += 1;
+        self.one_ended.notify_all();
+        while *ended < 2 {
+            let Some(left) = limit.checked_sub(self.silent()).filter(|d| !d.is_zero()) else {
+                return false;
+            };
+            ended = self
+                .one_ended
+                .wait_timeout(ended, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+}
+
+struct Socket {
+    stream: TcpStream,
+    /// Set once the socket is one end of a relay.
+    relay: Option<Arc<Relay>>,
 }
 
 struct Shared {
@@ -106,7 +182,7 @@ struct Shared {
     app: Option<String>,
     app_address: Option<IpAddr>,
     entries: Mutex<HashMap<String, Entry>>,
-    sockets: Mutex<HashMap<u64, TcpStream>>,
+    sockets: Mutex<HashMap<u64, Socket>>,
     next: AtomicUsize,
     live: AtomicUsize,
     accepted: AtomicUsize,
@@ -162,6 +238,8 @@ impl Proxy {
                         approved: None,
                         denied_at: None,
                         handshake: Arc::default(),
+                        used_at: Instant::now(),
+                        held: Arc::default(),
                     }),
                     address,
                 )
@@ -179,9 +257,6 @@ impl Proxy {
         }
         let listener =
             TcpListener::bind(("127.0.0.1", 0)).map_err(|e| OpenError::Io(e.to_string()))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| OpenError::Io(e.to_string()))?;
         let address = listener
             .local_addr()
             .map_err(|e| OpenError::Io(e.to_string()))?;
@@ -258,9 +333,12 @@ impl Proxy {
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::SeqCst);
         for (_, socket) in self.shared.sockets.lock().unwrap().drain() {
-            let _ = socket.shutdown(Shutdown::Both);
+            let _ = socket.stream.shutdown(Shutdown::Both);
         }
         if let Some(handle) = self.accept.lock().unwrap().take() {
+            // The accept thread sleeps in the kernel until somebody connects. If this connection is not
+            // taken because others are waiting, one of those wakes it.
+            let _ = TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
             let _ = handle.join();
         }
     }
@@ -273,24 +351,55 @@ impl Drop for Proxy {
 }
 
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
-    while !shared.closed.load(Ordering::SeqCst) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                shared.accepted.fetch_add(1, Ordering::SeqCst);
-                if shared.live.load(Ordering::SeqCst) >= MAX_SOCKETS {
-                    let _ = stream.shutdown(Shutdown::Both);
-                    continue;
-                }
-                let _ = stream.set_nonblocking(false);
-                let shared = Arc::clone(&shared);
-                // The socket is counted before the thread starts, so a burst cannot pass the cap.
-                let Some(tracked) = Tracked::new(&shared, &stream) else {
-                    continue;
-                };
-                thread::spawn(move || serve(stream, shared, tracked));
-            }
-            Err(_) => thread::sleep(Duration::from_millis(5)),
+    loop {
+        let accepted = listener.accept();
+        if shared.closed.load(Ordering::SeqCst) {
+            return;
         }
+        let Ok((stream, _)) = accepted else {
+            // Out of descriptors, or the peer was gone already.
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        shared.accepted.fetch_add(1, Ordering::SeqCst);
+        if shared.live.load(Ordering::SeqCst) >= MAX_SOCKETS && !shared.make_room(GIVES_WAY_AFTER) {
+            diagnostic(&shared, "request_failed", "proxy_full", Instant::now());
+            let _ = stream.shutdown(Shutdown::Both);
+            continue;
+        }
+        let shared = Arc::clone(&shared);
+        // The socket is counted before the thread starts, so a burst cannot pass the cap.
+        let Some(tracked) = Tracked::new(&shared, &stream) else {
+            continue;
+        };
+        thread::spawn(move || serve(stream, shared, tracked));
+    }
+}
+
+impl Shared {
+    /// Ends the relay that has been silent longest, if any has been for `at_least`.
+    fn make_room(&self, at_least: Duration) -> bool {
+        let mut sockets = self.sockets.lock().unwrap();
+        let Some(oldest) = sockets
+            .values()
+            .filter_map(|socket| socket.relay.clone())
+            .filter(|relay| relay.silent() >= at_least)
+            .max_by_key(|relay| relay.silent())
+        else {
+            return false;
+        };
+        for socket in sockets.values_mut() {
+            if socket
+                .relay
+                .as_ref()
+                .is_some_and(|r| Arc::ptr_eq(r, &oldest))
+            {
+                let _ = socket.stream.shutdown(Shutdown::Both);
+                // It is on its way out and gives way only once.
+                socket.relay = None;
+            }
+        }
+        true
     }
 }
 
@@ -309,13 +418,25 @@ impl Tracked {
             if shared.closed.load(Ordering::SeqCst) {
                 return None;
             }
-            sockets.insert(id, clone);
+            sockets.insert(
+                id,
+                Socket {
+                    stream: clone,
+                    relay: None,
+                },
+            );
         }
         shared.live.fetch_add(1, Ordering::SeqCst);
         Some(Tracked {
             shared: Arc::clone(shared),
             id,
         })
+    }
+
+    fn relays(&self, relay: &Arc<Relay>) {
+        if let Some(socket) = self.shared.sockets.lock().unwrap().get_mut(&self.id) {
+            socket.relay = Some(Arc::clone(relay));
+        }
     }
 }
 
@@ -443,7 +564,7 @@ fn diagnostic(shared: &Shared, reason: &'static str, phase: &'static str, start:
     }
 }
 
-fn serve(mut client: TcpStream, shared: Arc<Shared>, _tracked: Tracked) {
+fn serve(mut client: TcpStream, shared: Arc<Shared>, tracked: Tracked) {
     let start = Instant::now();
     let Some(head) = read_head(&mut client) else {
         reply(&mut client, "400 Bad Request", "");
@@ -469,36 +590,39 @@ fn serve(mut client: TcpStream, shared: Arc<Shared>, _tracked: Tracked) {
     if head.method != "CONNECT" {
         // Plain HTTP is relayed only for a public page; a registered site's origin is HTTPS.
         if matches!(shared.context, Context::Public) {
-            relay_http(client, head, &shared);
+            relay_http(client, head, &shared, &tracked);
         } else {
             reply(&mut client, "403 Forbidden", "");
         }
         return;
     }
-    let Some(key) = admit(&shared, &head.target) else {
+    let Some(admitted) = admit(&shared, &head.target) else {
         diagnostic(&shared, "destination_denied", "proxy", start);
         reply(&mut client, "403 Forbidden", "");
         return;
     };
-    let Some(addresses) = resolve(&shared, &key) else {
-        mark_denied(&shared, &key);
+    let key = &admitted.key;
+    let Some(addresses) = resolve(&shared, key) else {
+        mark_denied(&shared, key);
         diagnostic(&shared, "destination_denied", "proxy", start);
         reply(&mut client, "403 Forbidden", "");
         return;
     };
-    if !preflight(&shared, &key, &addresses) {
+    if !preflight(&shared, key, &addresses) {
         diagnostic(&shared, "tls_verification", "upstream", start);
         reply(&mut client, "403 Forbidden", "");
         return;
     }
-    clear_denied(&shared, &key);
-    let port = port_of(&key);
+    clear_denied(&shared, key);
+    let port = port_of(key);
     let Some(upstream) = dial(&addresses, port, &shared) else {
         diagnostic(&shared, "request_failed", "upstream", start);
         reply(&mut client, "502 Bad Gateway", "");
         return;
     };
-    let Some(_upstream_tracked) = Tracked::new(&shared, &upstream) else {
+    // From here on only the connection counts; the table may forget the authority.
+    drop(admitted);
+    let Some(upstream_tracked) = Tracked::new(&shared, &upstream) else {
         return;
     };
     if write!(client, "HTTP/1.1 200 Connection established\r\n\r\n").is_err() {
@@ -511,7 +635,10 @@ fn serve(mut client: TcpStream, shared: Arc<Shared>, _tracked: Tracked) {
         return;
     }
     shared.relayed.fetch_add(head.rest.len(), Ordering::Relaxed);
-    tunnel(client, upstream, upstream_write, shared);
+    let relay = Relay::new();
+    tracked.relays(&relay);
+    upstream_tracked.relays(&relay);
+    tunnel(client, upstream, upstream_write, shared, &relay);
 }
 
 fn port_of(key: &str) -> u16 {
@@ -522,38 +649,49 @@ fn port_of(key: &str) -> u16 {
 }
 
 /// Both directions run until both ends are done; an error ends both at once.
-fn tunnel(client: TcpStream, upstream: TcpStream, upstream_write: TcpStream, shared: Arc<Shared>) {
+fn tunnel(
+    client: TcpStream,
+    upstream: TcpStream,
+    upstream_write: TcpStream,
+    shared: Arc<Shared>,
+    relay: &Arc<Relay>,
+) {
     let Ok(client_write) = client.try_clone() else {
         return;
     };
-    let up_stats = shared.clone();
-    let up = thread::spawn(move || pump(client, upstream_write, &up_stats));
-    pump(upstream, client_write, &shared);
+    let (up_stats, up_relay) = (shared.clone(), Arc::clone(relay));
+    let up = thread::spawn(move || pump(client, upstream_write, &up_stats, &up_relay));
+    pump(upstream, client_write, &shared, relay);
     let _ = up.join();
 }
 
-fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared) {
+fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared, relay: &Relay) {
     let mut buffer = [0u8; 16 * 1024];
     loop {
         match from.read(&mut buffer) {
             Ok(0) => {
                 let _ = to.shutdown(Shutdown::Write);
-                return;
+                break;
             }
             Ok(n) => {
+                relay.moved();
                 shared.relayed.fetch_add(n, Ordering::Relaxed);
                 if to.write_all(&buffer[..n]).is_err() {
                     let _ = from.shutdown(Shutdown::Both);
                     let _ = to.shutdown(Shutdown::Both);
-                    return;
+                    break;
                 }
             }
             Err(_) => {
                 let _ = from.shutdown(Shutdown::Both);
                 let _ = to.shutdown(Shutdown::Both);
-                return;
+                break;
             }
         }
+    }
+    if !relay.end_direction(HALF_CLOSED_SILENCE) {
+        let _ = from.shutdown(Shutdown::Both);
+        let _ = to.shutdown(Shutdown::Both);
     }
 }
 
@@ -574,7 +712,7 @@ fn dial(addresses: &[IpAddr], port: u16, shared: &Shared) -> Option<TcpStream> {
 }
 
 /// The authority of a CONNECT target, admitted into the entry table; `None` refuses it.
-fn admit(shared: &Shared, raw: &str) -> Option<String> {
+fn admit(shared: &Shared, raw: &str) -> Option<Admitted> {
     let (host_text, port_text) = raw.rsplit_once(':')?;
     let bracketed = host_text.starts_with('[') && host_text.ends_with(']');
     let plain = !host_text.is_empty()
@@ -617,49 +755,44 @@ fn admit(shared: &Shared, raw: &str) -> Option<String> {
         }
     }
     let key = format!("{}:{}", trim(parsed.host.hostname()), port);
-    let mut entries = shared.entries.lock().unwrap();
-    match &shared.context {
-        Context::Public => {
-            if entries.contains_key(&key) {
-                return Some(key);
-            }
-            if entries.len() >= MAX_AUTHORITIES {
-                // Only an authority with no work in flight may be evicted.
-                let idle = entries
-                    .iter()
-                    .find(|(_, e)| e.handshake.try_lock().is_ok())
-                    .map(|(k, _)| k.clone())?;
-                entries.remove(&idle);
-            }
-        }
-        Context::Site { .. } => {
-            let app_port = shared.app.as_deref().map_or(443, port_of);
-            if (port != 443 && port != app_port)
-                || raw.to_ascii_lowercase() != format!("{}:{}", parsed.host.hostname(), port)
-            {
-                return None;
-            }
-            if entries.contains_key(&key) {
-                return Some(key);
-            }
-            if entries.len() >= MAX_AUTHORITIES {
-                return None;
-            }
+    if let Context::Site { .. } = &shared.context {
+        let app_port = shared.app.as_deref().map_or(443, port_of);
+        if (port != 443 && port != app_port)
+            || raw.to_ascii_lowercase() != format!("{}:{}", parsed.host.hostname(), port)
+        {
+            return None;
         }
     }
-    entries.insert(
-        key.clone(),
-        Entry {
-            hostname,
-            port,
-            verifier: None,
-            resolved: None,
-            approved: None,
-            denied_at: None,
-            handshake: Arc::default(),
-        },
-    );
-    Some(key)
+    let mut entries = shared.entries.lock().unwrap();
+    if !entries.contains_key(&key) && entries.len() >= MAX_AUTHORITIES {
+        // What an entry holds is found out again when it is needed, so the one unused longest goes. The
+        // registered origin (it holds the pin) and anything still being decided stay; with nothing to
+        // remove the table grows, which the number of sockets bounds.
+        let unused = entries
+            .iter()
+            .filter(|(k, e)| {
+                shared.app.as_deref() != Some(k.as_str()) && Arc::strong_count(&e.held) == 1
+            })
+            .min_by_key(|(_, e)| e.used_at)
+            .map(|(k, _)| k.clone());
+        if let Some(unused) = unused {
+            entries.remove(&unused);
+        }
+    }
+    let entry = entries.entry(key.clone()).or_insert_with(|| Entry {
+        hostname,
+        port,
+        verifier: None,
+        resolved: None,
+        approved: None,
+        denied_at: None,
+        handshake: Arc::default(),
+        used_at: Instant::now(),
+        held: Arc::default(),
+    });
+    entry.used_at = Instant::now();
+    let held = Arc::clone(&entry.held);
+    Some(Admitted { key, _held: held })
 }
 
 fn resolve(shared: &Shared, key: &str) -> Option<Vec<IpAddr>> {
@@ -762,21 +895,46 @@ fn clear_denied(shared: &Shared, key: &str) {
     }
 }
 
-const HOP: [&str; 9] = [
+/// What belongs to one connection and is not passed on. The body is relayed exactly as it was framed, so
+/// `transfer-encoding` and `trailer`, which say how to read it, stay with it.
+const HOP: [&str; 7] = [
     "connection",
     "proxy-connection",
     "proxy-authorization",
     "proxy-authenticate",
     "keep-alive",
     "te",
-    "trailer",
-    "transfer-encoding",
     "upgrade",
 ];
 
+/// The headers of a relayed message: hop headers and whatever `Connection` names are left out. A message
+/// framed in chunks is not also given a length, so nobody can read it two ways.
+fn relayed_headers(headers: &[(String, String)], also: &[&str]) -> String {
+    let framing = |name: &str| matches!(name, "transfer-encoding" | "content-length");
+    let named: Vec<String> = headers
+        .iter()
+        .filter(|(name, _)| name == "connection")
+        .flat_map(|(_, value)| value.split(','))
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !framing(name))
+        .collect();
+    let chunked = headers.iter().any(|(name, _)| name == "transfer-encoding");
+    let mut out = String::new();
+    for (name, value) in headers {
+        if !HOP.contains(&name.as_str())
+            && !also.contains(&name.as_str())
+            && !named.contains(name)
+            && !(chunked && name == "content-length")
+        {
+            out.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    out
+}
+
 /// A plain `http:` request of a public page: relayed to the admitted address with the original
 /// Host, hop headers removed and one request per connection.
-fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>) {
+fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>, client_tracked: &Tracked) {
     let start = Instant::now();
     let Some(parsed) = head
         .target
@@ -794,7 +952,7 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>) {
     };
     let port = parsed.port.unwrap_or(80);
     let raw = format!("{}:{}", parsed.host.hostname(), port);
-    let Some(key) = admit(shared, &raw) else {
+    let Some(admitted) = admit(shared, &raw) else {
         reply(
             &mut client,
             "403 Forbidden",
@@ -802,8 +960,8 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>) {
         );
         return;
     };
-    let Some(addresses) = resolve(shared, &key) else {
-        mark_denied(shared, &key);
+    let Some(addresses) = resolve(shared, &admitted.key) else {
+        mark_denied(shared, &admitted.key);
         diagnostic(shared, "destination_denied", "proxy", start);
         reply(
             &mut client,
@@ -817,7 +975,8 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>) {
         reply(&mut client, "502 Bad Gateway", "");
         return;
     };
-    let Some(_tracked) = Tracked::new(shared, &upstream) else {
+    drop(admitted);
+    let Some(tracked) = Tracked::new(shared, &upstream) else {
         return;
     };
     let path = {
@@ -832,15 +991,7 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>) {
         path,
         parsed.host_port()
     );
-    let mut removed: Vec<String> = HOP.iter().map(|s| (*s).to_owned()).collect();
-    if let Some(connection) = header(&head, "connection") {
-        removed.extend(connection.split(',').map(|v| v.trim().to_ascii_lowercase()));
-    }
-    for (name, value) in &head.headers {
-        if name != "host" && !removed.contains(name) {
-            request.push_str(&format!("{name}: {value}\r\n"));
-        }
-    }
+    request.push_str(&relayed_headers(&head.headers, &["host"]));
     request.push_str("\r\n");
     let Ok(mut upstream_write) = upstream.try_clone() else {
         return;
@@ -856,18 +1007,24 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>) {
     shared
         .relayed
         .fetch_add(request.len() + head.rest.len(), Ordering::Relaxed);
-    let stats = shared.clone();
-    let body = thread::spawn(move || pump(client_read, upstream_write, &stats));
-    relay_response(upstream, &mut client, shared);
+    let relay = Relay::new();
+    client_tracked.relays(&relay);
+    tracked.relays(&relay);
+    let (stats, body_relay) = (shared.clone(), Arc::clone(&relay));
+    let body = thread::spawn(move || pump(client_read, upstream_write, &stats, &body_relay));
+    relay_response(upstream, &mut client, shared, &relay);
+    // The request's own direction ends with the connection below, and must not wait for an answer that is over.
+    relay.direction_over();
     let _ = client.shutdown(Shutdown::Both);
     let _ = body.join();
 }
 
-fn relay_response(mut upstream: TcpStream, client: &mut TcpStream, shared: &Shared) {
+fn relay_response(mut upstream: TcpStream, client: &mut TcpStream, shared: &Shared, relay: &Relay) {
     let Some(head) = read_response_head(&mut upstream) else {
         reply(client, "502 Bad Gateway", "");
         return;
     };
+    relay.moved();
     shared.relayed.fetch_add(head.len(), Ordering::Relaxed);
     let _ = client.write_all(head.as_bytes());
     let mut buffer = [0u8; 16 * 1024];
@@ -875,6 +1032,7 @@ fn relay_response(mut upstream: TcpStream, client: &mut TcpStream, shared: &Shar
         match upstream.read(&mut buffer) {
             Ok(0) | Err(_) => return,
             Ok(n) => {
+                relay.moved();
                 shared.relayed.fetch_add(n, Ordering::Relaxed);
                 if client.write_all(&buffer[..n]).is_err() {
                     return;
@@ -884,42 +1042,41 @@ fn relay_response(mut upstream: TcpStream, client: &mut TcpStream, shared: &Shar
     }
 }
 
+/// The final response head, ready to pass on. An interim one (`103 Early Hints`) is left out: only the head
+/// read here has its headers checked, and the browser waits for the final one in any case.
 fn read_response_head(upstream: &mut TcpStream) -> Option<String> {
-    let mut buffer = Vec::new();
-    let mut chunk = [0u8; 1];
     upstream
         .set_read_timeout(Some(Duration::from_secs(60)))
         .ok()?;
-    while buffer.len() < MAX_HEADER {
-        if upstream.read(&mut chunk).ok()? == 0 {
-            return None;
-        }
-        buffer.push(chunk[0]);
-        if buffer.ends_with(b"\r\n\r\n") {
-            let text = std::str::from_utf8(&buffer[..buffer.len() - 4]).ok()?;
-            let mut lines = text.split("\r\n");
-            let status = lines.next()?;
-            let mut out = format!("{status}\r\n");
-            let mut removed: Vec<String> = HOP.iter().map(|s| (*s).to_owned()).collect();
-            let rest: Vec<(String, String)> = lines
-                .filter_map(|l| l.split_once(':'))
-                .map(|(n, v)| (n.to_ascii_lowercase(), v.trim().to_owned()))
-                .collect();
-            if let Some((_, connection)) = rest.iter().find(|(n, _)| n == "connection") {
-                removed.extend(connection.split(',').map(|v| v.trim().to_ascii_lowercase()));
+    let mut read = 0;
+    loop {
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1];
+        while !buffer.ends_with(b"\r\n\r\n") {
+            read += 1;
+            if read > MAX_HEADER || upstream.read(&mut chunk).ok()? == 0 {
+                return None;
             }
-            removed.push("x-isoc-destination-denied".to_owned());
-            for (name, value) in &rest {
-                if !removed.contains(name) {
-                    out.push_str(&format!("{name}: {value}\r\n"));
-                }
-            }
-            out.push_str("Connection: close\r\n\r\n");
-            upstream.set_read_timeout(None).ok()?;
-            return Some(out);
+            buffer.push(chunk[0]);
         }
+        let text = std::str::from_utf8(&buffer[..buffer.len() - 4]).ok()?;
+        let mut lines = text.split("\r\n");
+        let status = lines.next()?;
+        if status
+            .split(' ')
+            .nth(1)
+            .is_some_and(|code| code.starts_with('1'))
+        {
+            continue;
+        }
+        let headers: Vec<(String, String)> = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(n, v)| (n.to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        let kept = relayed_headers(&headers, &["x-isoc-destination-denied"]);
+        upstream.set_read_timeout(None).ok()?;
+        return Some(format!("{status}\r\n{kept}Connection: close\r\n\r\n"));
     }
-    None
 }
 
 fn random_secret() -> io::Result<String> {

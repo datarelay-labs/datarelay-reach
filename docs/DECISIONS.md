@@ -80,3 +80,141 @@ Taken from source reading and the bounded fixture experiments in DESIGN. They ar
 - Login-page recognition threshold K (A1, A2).
 - Frozen case sets and thresholds in TEST_PLAN.
 - Broader application and SSO selection, commercial deployment and pricing: later.
+
+## Owner decisions 2026-12-24 — work session isolation and tool contract changes
+
+Owner directives of 2026-12-24 (full-audit follow-up). They change two frozen tool contracts (`authenticate`, `logout`) and
+one deployment default; the differential tests are named with each.
+
+- A sign-out or sign-in problem one work session reports is that work session's alone. `authenticate` with `signed_out: true`
+  replaces only the calling work session's browser. Test: `tools::tests::authenticate_accepts_only_signed_out_true_…`.
+- `logout` ends the calling work session's browser for the site, as `site_close` does. Signing the member out of the site in
+  every work session, and forgetting the saved sign-in, is the separate explicit form `logout` with
+  `all_work_sessions: true` (additive argument). The same holds for a desktop. A plain `logout` takes `work_session` like
+  `site_close`, and is refused without one where one is required; the one for all needs none. Tests:
+  `tools::tests::closing_keeps_the_saved_sign_in_and_logout_discards_it`,
+  `runtime::tests::where_a_work_session_is_required_…`, `work_sessions.rs` `viewer_isolation`.
+- `work_binding` is `required` when a deployment says nothing: a call that names no work session is refused with
+  `work_session_required` and no shared work session is opened. `default` is an explicit compatibility setting. Tests:
+  `config` (`work_binding`), the connector flow in `reach-core/src/lib.rs`.
+- A revoked or ended grant ends its MCP sessions at once (calls in flight, open streams) and the work sessions it opened.
+  Test: `reach-gateway/tests/mcp.rs` `a_revoked_connection_loses_its_sessions_at_once_and_only_its_own`.
+- The public context never reaches a private, loopback or link-local address, whatever the operator's `allow_cidrs` names;
+  those ranges are for registered sites only. Tests: `reach-compose` `decisions`, `netproxy-policy.vectors.json`,
+  `poc/browser/public_context.test.mjs` PC1.
+- An ended saved sign-in keeps only the word that says why it ended (no cookie or storage), so a site is still told as
+  expired, with its reason, after a read or an opening found it unusable.
+- A refused `execute_operation` names what is wrong with its arguments (`data.reason`, `data.accepted_parameters`).
+
+## Integration of #128 and #129 with the full-audit repairs — 2026-12-24
+
+The candidate joins work session isolation (#128) and resting browsers (#129) and repairs what the full source audit found. What a
+client or an operator sees differently:
+
+- **Tool list.** A client is shown plain object schemas: no `oneOf`, `allOf`, `not` or `if` at the top level (several clients and
+  model interfaces refuse those). A field only some calls take says which. Arguments are still judged by the whole frozen schema
+  and a refusal names the field. Tool names are unchanged. Merging the overlapping tools (`browser_snapshot`, `browser_preview`,
+  `authenticate`) would break clients that use them and saves little once the schemas are plain, so they stay.
+- **Statuses.** `SITE_UNAVAILABLE`, `ROUTE_UNAVAILABLE`, `BROWSER_UNAVAILABLE`, `CONTROL_UNAVAILABLE`, `NOT_IMPLEMENTED` and a few
+  more say which tool brings back what is missing. A call a desktop has no use for answers `NOT_IMPLEMENTED`.
+- **Actions.** An action refused before anything went to the page carries `effect: "none"`. `fill` takes 10,000 characters. `type`
+  on a desktop takes several lines and 10,000 characters, and a desktop drag passes the way between its two ends.
+- **Analysis.** One set of limits holds from `soc.analysis.admit` to the kept analysis; a refusal names the field
+  (`analysis.assessment.mitre_attack[1]:not_a_technique_id_like_T1059.001`). The answer says whether the Case comment would fit
+  (`case_comment.fits`), while the summary can still be shortened.
+- **Work sessions.** `work_list` lists the open ones; `include_closed` adds the rest.
+- **Portal.** What a person ends is what the action names; see "Who is signed in where" below. Removing, disconnecting and
+  disabling in the team page ask as well. An enrollment code can be tried ten times in fifteen minutes.
+- **Connections.** 40 for the service and 8 for a member when nothing is configured. A connection store that cannot be written
+  keeps everybody connected and is written again as soon as it can be.
+- **Restore.** A restored backup does not bring back connections, members, work sessions or sign-ins that ended after it was made.
+- **Write history.** Nothing is dropped from it: a request identifier that was used must never run again. The journal says
+  `native_history_filling` from half of its capacity on (100,000 writes or 64 MiB).
+
+Known and kept on purpose: the RDP client has no automatic reconnect (it would have to keep the Windows password) and signs in with
+NTLM only; the desktop is always asked for at 100 % scale so that a point in the picture is a point on the desktop; internal names
+(`/var/lib/isoc-mcp-core`, the server name in the handshake) stay until clients are moved together (`PRODUCT_IDENTITY.md`).
+
+### How a call stays short when several browsers work
+
+Measured causes of the slow calls with ten members, and what replaced them:
+
+1. Every call took the state store exclusively several times and wrote it. Reads share it now, activity lives in memory.
+2. A periodic sign-in save and a proxy accept loop woke every browser and one core all the time.
+3. An observation asked the page for every button on its own; the reference already finds the one element that was seen.
+4. Before one click the element's role and name were asked of the whole page three to five times. They are asked once; after that
+   the element is asked whether anything they are computed from has changed.
+5. A Native read sent its half-megabyte function with every call (107 ms against 16 ms). The function is put into a document once.
+
+## Who is signed in where — 2026-12-24 (owner instruction)
+
+The limit of four portal sessions per member (`79d4a93`, 2026-12-14) had no product reason, and its refusal looked like the
+one after wrong codes: HTTP 429 "Too many attempts". A member who used several browsers could not sign in at all. The limit
+is gone and the four things a member has are kept apart.
+
+| Layer | Says | Made by | Kept in | Ends by |
+|---|---|---|---|---|
+| Reach sign-in | who the person at this browser is | the member's code, once per browser | Core state `portal-sign-ins` (digest of the cookie, invitation proof, kind of browser, times) | 24 h without use, 30 days after the code was entered, Sign out, Sign out everywhere, the person from another browser, a changed invitation or removed membership |
+| AI connection | which AI client may call for that member | the person's approval, with the sign-in the browser has | sealed grant file | Revoke, its own expiry, a changed invitation or removed membership |
+| Work | one job of one connection | `work_open` | lease record | End Work, `work_close`, its idle time, the end of its connection |
+| Target sign-in | that a target site or desktop accepted the person | the person in the trusted viewer | sealed saved sign-in (web); nothing for desktops | sign-out at the target, Disconnect, the target's own expiry |
+
+| Action | Reach sign-in | AI connections | Works | Target sign-ins | Evidence |
+|---|---|---|---|---|---|
+| Sign out | this browser | stay | stay | stay | stays |
+| Sign out everywhere | all of the person | stay | stay | stay | stays |
+| End one sign-in (Sign-ins page) | that browser | stay | stay | stay | stays |
+| Revoke a connection | stays | that one | its own | stay | stays |
+| End Work / `work_close` | stays | stay | that one | stay (saved first) | temporary files of that Work go |
+| `logout` in a Work | stays | stay | its browser of that site | that Work's; saved one as before | stays |
+| Disconnect an application | stays | stay | browsers of that site | that site | stays |
+| Close everything and forget target sign-ins | stays | stay | all of the member | all of the member | kept files go |
+| Invitation replaced, membership removed | all of the person | all of the member | all of the member | all of the member | as TEAM_ADMINISTRATION says |
+
+No row touches another member.
+
+- **No new sign-in for a connection or a Work.** A browser that signs in again as the same person keeps the sign-in it has.
+  The consent page comes from another site, so the browser does not send the `SameSite=Strict` cookie with it; it now goes on
+  to Reach's own page by itself, where a person who is signed in continues without a form.
+- **No sign-in is refused for how many there are.** Unused ones end by time; one whose cookie never came back ends after ten
+  minutes. The state file holds at most 100 for one person, the one used longest ago makes room and is told so. That is a
+  bound of the file, not a rule for people: 24 hours of use on 100 browsers is not a person.
+- **A restart signs nobody out.** Sign-ins are written when one is made or ended, and times of use every five minutes and at a
+  stop. A process that starts takes over those that still last and whose member has the same access; a damaged record signs
+  everybody out and stops nothing. A restored backup takes the present record along, so it brings no ended sign-in back.
+  A sign-out that cannot be written holds, is said to be unrecorded and is written as soon as the disk takes it.
+- **Guessing.** Five wrong codes for a name pause signing in with it for 60 s, as before; the right code is not looked at
+  either. Browsers that are signed in, connections and Works go on. The code for joining a team keeps its own limit.
+- **Each refusal says its reason.** Wrong name or code (403); paused, with the seconds and `Retry-After` (429); Reach starting
+  or stopping (503); signed out, and why (401); connection request over, invalid or crowded out; as many connections as a
+  member may have (409, with the page to revoke one). The form is on the page and keeps where the person was going.
+- **Limits are independent.** Connections (`max_grants_per_member`), Works (`work_sessions`), browsers and desktops
+  (`max_workers`, `member_workers`, memory) are counted where they run and never by portal sign-ins.
+- **Requests to connect** are counted per person who is signed in, and together only for everybody who is not. The page that
+  waits for a target sign-in asks once a second and was counted too: 100 s of waiting used up the service's 15 minutes for
+  everybody.
+- **Found on the way:** "Sign out everywhere" had been added to the page model but not to its schema, so the portal showed its
+  plain fallback. The gateway tests now check every page model against the schema.
+
+## Product builds, long Native calls and restarts with people connected — 2026-12-24 (owner instruction)
+
+- **A build is approved by data** (`build_approvals.json` of the release, `native_builds_file` of the deployment) with its
+  address and its abilities as properties. The code knows abilities, not builds or addresses. An unknown build is refused as
+  before, and says which it is. A new build is a candidate first: it can be read and never written to, and it is approved
+  only when it answered every read of the trial in the form that is checked.
+- **Who is signed in, on which build, for which tenant is asked at the start of a call that reads and again at its end.**
+  In between the product itself says so with 401 and 403. What was asked at the start is held in the page by an object that
+  no page script can reach. A write takes nothing from it: everything is asked again right before the request.
+- **Reads that do not depend on each other go together**, up to ten Alerts at a time, on every product. The definitions of
+  the whole organization are read once per look, not once per ATH.
+- **A Case too large for one call is read on by the next one.** The call says `reading_unfinished`; the same call again goes
+  on from there while the Case still has the same Alerts. Nothing partial is given out.
+- **A comment reads the Alerts of its Case once when it is planned and once when it is written.** Right before the request
+  the Case, the Alerts that belong to it, its comments and its owner are compared again. Reading every Alert a third time
+  only widened the time between the last look and the request.
+- **Calls for one site of one Work wait their turn** instead of being refused as busy. Different sites, and different Works,
+  do not wait for each other.
+- **A refusal by the product (400, 409, 422) is told as `UPSTREAM_REFUSED`** with its words, after the object was read again
+  and found unchanged. Without that second reading the outcome stays unknown.
+- **What is there in another form is `DEFINITION_UNSUPPORTED`**, and only what is not there is `NOT_OBSERVED`.
+- **A deploy makes room** instead of waiting for nobody (REACH_OPERATIONS, "A restart, an upgrade").

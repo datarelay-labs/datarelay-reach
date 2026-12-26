@@ -20,12 +20,10 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::future::BoxFuture;
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, sync::Arc};
 use subtle::ConstantTimeEq;
 
 pub const PREFIX: &str = "/native-login/desktop-view";
@@ -137,25 +135,46 @@ impl DesktopViewer {
     pub async fn issue(&self, member: &str, target: Target) -> Result<Issued, &'static str> {
         let fingerprint = self.auth.desktop_access(member).ok_or("CANCELLED")?;
         let token = random().ok_or("VIEWER_UNAVAILABLE")?;
-        let controller = self.backend.take(member, &target).await?;
-        let mut sessions = self.sessions();
-        // The member may have been revoked while control was moving; the desktop goes back to the AI then.
-        if self.auth.desktop_access(member).as_ref() != Some(&fingerprint) {
-            drop(sessions);
-            let _ = self.backend.give_back(member, &target).await;
-            return Err("CANCELLED");
-        }
-        sessions.retain(|_, held| held.member != member || held.target.id != target.id);
-        sessions.insert(
-            digest(&token),
+        // The link is on the books before control moves: a desktop the person holds without any viewer is one they left, and an AI
+        // call that found it so in between would take it back from under the link that is about to be handed out.
+        let key = digest(&token);
+        self.sessions().insert(
+            key,
             Session {
                 member: member.into(),
-                member_fingerprint: fingerprint,
-                target,
+                member_fingerprint: fingerprint.clone(),
+                target: target.clone(),
                 expires: self.auth.clock_ms().saturating_add(IDLE_MS),
                 proof: None,
             },
         );
+        let taken = self.backend.take(member, &target).await;
+        let controller = {
+            let mut sessions = self.sessions();
+            match taken {
+                // The member may have been revoked while control was moving; the desktop goes back to the AI then.
+                Ok(controller)
+                    if self.auth.desktop_access(member).as_ref() == Some(&fingerprint) =>
+                {
+                    sessions.retain(|own, held| {
+                        *own == key || held.member != member || held.target.id != target.id
+                    });
+                    Ok(controller)
+                }
+                taken => {
+                    sessions.remove(&key);
+                    Err(taken.err())
+                }
+            }
+        };
+        let controller = match controller {
+            Ok(controller) => controller,
+            Err(Some(code)) => return Err(code),
+            Err(None) => {
+                let _ = self.backend.give_back(member, &target).await;
+                return Err("CANCELLED");
+            }
+        };
         Ok(Issued {
             url: format!("{}{PREFIX}/{token}", self.auth.origin()),
             expires_in_s: IDLE_MS / 1000,
@@ -280,14 +299,14 @@ fn page(code: u16, csp: &'static str, body: &str) -> Response {
         reply(
             code,
             "text/html; charset=utf-8",
-            format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title>{body}"),
+            format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>{body}"),
         ),
         csp,
     )
 }
 
 fn invalid() -> Response {
-    page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1>")
+    page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1><p>This link has ended: it was not opened in time, control was handed back, or the desktop was closed.</p><p>Ask your AI for a new link.</p>")
 }
 
 fn data(code: u16, value: Value) -> Response {
@@ -357,7 +376,7 @@ async fn open(
         page(
             200,
             PAGE_CSP,
-            &format!("<meta name=\"viewer-proof\" content=\"{proof}\"><h1>{alias}</h1><p id=\"state\">Connecting</p><canvas id=\"screen\" tabindex=\"0\" width=\"640\" height=\"480\"></canvas><p><button id=\"return\" type=\"button\">Return control to the AI</button></p><script src=\"{PREFIX}/app.js\"></script>"),
+            &format!("<meta name=\"viewer-proof\" content=\"{proof}\"><h1 id=\"name\">{alias}</h1><p id=\"state\">Connecting</p><div id=\"stage\"><canvas id=\"screen\" width=\"640\" height=\"480\"></canvas><textarea id=\"capture\" rows=\"1\" aria-label=\"Keyboard input for the desktop\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\"></textarea></div><p>Tap or click the picture, then type. What you type goes straight to the desktop.</p><p><button id=\"key-Enter\" type=\"button\">Enter</button><button id=\"key-Backspace\" type=\"button\">Backspace</button><button id=\"key-Tab\" type=\"button\">Tab</button><button id=\"key-Escape\" type=\"button\">Esc</button></p><p><button id=\"return\" type=\"button\">Return control to the AI</button></p><form id=\"type\"><label for=\"text\">Or write it here and send it</label><input id=\"text\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" enterkeyhint=\"send\"><button id=\"send\">Send text</button></form><script src=\"{PREFIX}/app.js\"></script>"),
         ),
         cookie,
     )

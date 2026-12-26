@@ -32,12 +32,3 @@ export function prepareRestore(state,siteMatcher,origin){
  }
  return {cookies,items};
 }
-
-export function restoreLocalStorage(items){
- try{
-  if(self.origin!==location.origin)return;
-  for(const {origin,name,value} of items){
-   if(self.origin===origin&&localStorage.getItem(name)===null)localStorage.setItem(name,value);
-  }
- }catch{}
-}

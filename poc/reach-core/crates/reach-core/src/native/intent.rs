@@ -1022,6 +1022,9 @@ const COMMENT_FINISH: std::time::Duration = std::time::Duration::from_secs(25);
 /// How long a request that has been sent may still be followed, whatever is left of the call that sent it. The caller of a
 /// call that runs out is answered in time all the same: this only lets Core learn the outcome instead of dropping it.
 const SENT_FINISH: std::time::Duration = std::time::Duration::from_secs(25);
+/// The product answers a manual run when the run is over, and the page waits 65 s for that. Core that stops listening before
+/// the page does never learns an outcome the page was about to tell.
+const RUN_FINISH: std::time::Duration = std::time::Duration::from_secs(75);
 
 /// The trusted Core supplies the current site/lease and its existing state key.
 /// A transport failure after the durable boundary must leave the intent pending.
@@ -1161,8 +1164,15 @@ impl ScheduleExecution<'_> {
         operation: &str,
         input: Value,
     ) -> PageOutcome {
+        let unsent = |other| {
+            if operation == "native_effect" {
+                PageOutcome::NotSent
+            } else {
+                other
+            }
+        };
         if !self.current(transport).await {
-            return PageOutcome::Gone;
+            return unsent(PageOutcome::Gone);
         }
         let remaining = self
             .bounds
@@ -1170,7 +1180,7 @@ impl ScheduleExecution<'_> {
             .saturating_duration_since(Instant::now())
             .as_millis() as u64;
         if remaining <= 1100 {
-            return PageOutcome::Timeout;
+            return unsent(PageOutcome::Timeout);
         }
         let result = transport
             .call(PageCall {
@@ -1181,7 +1191,7 @@ impl ScheduleExecution<'_> {
                 cancellation: self.bounds.cancellation.clone(),
             })
             .await;
-        if self.current(transport).await {
+        if self.current(transport).await || matches!(result, PageOutcome::NotSent) {
             result
         } else {
             PageOutcome::Gone
@@ -1720,6 +1730,9 @@ impl ScheduleExecution<'_> {
         self,
         transport: &dyn NativeScheduleTransport,
     ) -> Value {
+        if let Some(settled) = self.settled() {
+            return settled;
+        }
         let pending = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(pending)) => pending,
             Ok(None) => return tools::status("NOT_OBSERVED"),
@@ -1770,6 +1783,9 @@ impl ScheduleExecution<'_> {
         self,
         transport: &dyn NativeScheduleTransport,
     ) -> Value {
+        if let Some(settled) = self.settled() {
+            return settled;
+        }
         let pending = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(pending)) => pending,
             Ok(None) => return tools::status("NOT_OBSERVED"),
@@ -1858,6 +1874,7 @@ impl ScheduleExecution<'_> {
                 Some(
                     code @ ("AUTH_REQUIRED"
                     | "UNSUPPORTED_BUILD"
+                    | "READING_UNFINISHED"
                     | "OPERATION_UNAVAILABLE_ON_BUILD"
                     | "FORBIDDEN"
                     | "CONFLICT"
@@ -1925,36 +1942,60 @@ impl ScheduleExecution<'_> {
             self.ledger.begin_native_dispatch(self.key, permit),
             Ok(true)
         ) {
+            if self.ledger.turned_away() {
+                // The write was closed before the mark was made, in the same transaction: it is not marked, and with
+                // the reservation given up nothing holds the object.
+                return match self.ledger.cancel_native_before_dispatch(self.key, &intent) {
+                    Ok(Cancellation::Cancelled | Cancellation::AlreadyCancelled) => {
+                        status("WRITE_NOT_ENABLED")
+                    }
+                    _ => status("PENDING"),
+                };
+            }
             return status("OUTCOME_UNKNOWN");
         }
         // From here on the request may be with the product. Neither a caller that left nor the rest of its time decides
         // whether the outcome is learned: what was sent is followed to its end, within a limit of its own.
         self.bounds.cancellation = tokio_util::sync::CancellationToken::new();
-        self.bounds.deadline = self.bounds.deadline.max(Instant::now() + SENT_FINISH);
+        let finish = match &plan {
+            WritePlan::Manual(_) => RUN_FINISH,
+            WritePlan::ObjectChange(p) if p.parameters["action"] == "run" => RUN_FINISH,
+            _ => SENT_FINISH,
+        };
+        self.bounds.deadline = self.bounds.deadline.max(Instant::now() + finish);
         let effect = self.call(transport, "native_effect", plan.effect()).await;
+        // It was turned away on its way to the browser: nothing was sent, and the object is not held by it.
+        if matches!(effect, PageOutcome::NotSent) {
+            return match self.ledger.cancel_native_unsent(self.key, &intent) {
+                Ok(true) => status("CANCELLED"),
+                _ => status("PENDING"),
+            };
+        }
         let Some(effect) = self.exact_body(effect) else {
             return status("PENDING");
         };
         // The page answers with one of these only before it sends anything, and the request gate saw nothing either.
         // That is proof of no effect, so the object is not held by a request that never left.
-        if matches!(kind, WriteKind::ObjectChange | WriteKind::CaseComment)
-            && effect["status"] == "NATIVE_EFFECT_QUIESCED"
+        if effect["status"] == "NATIVE_EFFECT_QUIESCED"
             && effect.as_object().is_some_and(|o| o.len() == 2)
             && effect["data"].as_object().is_some_and(|o| o.len() == 2)
             && effect["data"]["admitted"] == false
+            // A request the gate let go but could not hand on is not known to have stayed.
+            && effect["data"]["evaluator_status"]
+                .as_str()
+                .is_some_and(|word| word != "OUTCOME_UNKNOWN")
+            && matches!(
+                self.ledger.cancel_native_unsent(self.key, &intent),
+                Ok(true)
+            )
         {
-            if let Some(
-                code @ ("REVISION_CHANGED" | "CONFLICT" | "NOT_OBSERVED" | "FORBIDDEN"
-                | "AUTH_REQUIRED" | "UPSTREAM_ERROR"),
-            ) = effect["data"]["evaluator_status"].as_str()
-            {
-                if matches!(
-                    self.ledger.cancel_native_unsent(self.key, &intent),
-                    Ok(true)
-                ) {
-                    return status(code);
-                }
-            }
+            return status(match effect["data"]["evaluator_status"].as_str() {
+                Some(
+                    code @ ("REVISION_CHANGED" | "CONFLICT" | "NOT_OBSERVED" | "FORBIDDEN"
+                    | "AUTH_REQUIRED" | "UPSTREAM_ERROR" | "BROWSER_BUSY" | "INVALID_INPUT"),
+                ) => code,
+                _ => "CANCELLED",
+            });
         }
         if effect["status"] != "NATIVE_EFFECT_QUIESCED"
             || effect.as_object().is_none_or(|o| o.len() != 2)
@@ -1965,8 +2006,7 @@ impl ScheduleExecution<'_> {
         let data = &effect["data"];
         // The product answered this exact request with a refusal, and the page then read the object unchanged. Both
         // together are proof of no effect. A refusal alone is not.
-        if kind == WriteKind::ObjectChange
-            && data["evaluator_status"] == "UPSTREAM_REFUSED"
+        if data["evaluator_status"] == "UPSTREAM_REFUSED"
             && data.as_object().is_some_and(|o| o.len() == 3)
         {
             if let Some(reason) = data["reason"].as_str().filter(|r| r.len() <= 1200) {
@@ -2101,6 +2141,9 @@ impl ScheduleExecution<'_> {
         case: &str,
         sha: &str,
     ) -> Value {
+        if let Some(settled) = self.settled() {
+            return settled;
+        }
         let pending = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(p)) => p,
             Ok(None) => return tools::status("NOT_OBSERVED"),
@@ -2119,6 +2162,29 @@ impl ScheduleExecution<'_> {
         self.recover(transport).await
     }
 
+    /// What the sealed history already says about the request, when it has ended: confirmed (with the object it
+    /// created, when it created one) or cancelled before anything was sent. `None` while it has not ended. Every way of
+    /// asking for an outcome looks here first, so a request that was confirmed after its caller left is told as
+    /// confirmed to whoever asks, by its plan as by its ID, and is never told as one nobody has seen.
+    fn settled(&self) -> Option<Value> {
+        let status = tools::status;
+        Some(match self.ledger.native_receipt(self.key, self.request) {
+            Ok(None) => return None,
+            Ok(Some(reach_state::native_intent::TerminalReceipt::Cancelled)) => status("CANCELLED"),
+            // Confirmed before. This is that record, not a new look at the product.
+            Ok(Some(reach_state::native_intent::TerminalReceipt::Verified)) => {
+                match self.ledger.native_creation_receipt(self.key, self.request) {
+                    Ok(Some(id)) => {
+                        json!({"status":"VERIFIED","data":{"id":id,"confirmed":"earlier"}})
+                    }
+                    Ok(None) => json!({"status":"VERIFIED","data":{"confirmed":"earlier"}}),
+                    Err(_) => status("OUTCOME_UNKNOWN"),
+                }
+            }
+            Err(_) => status("OUTCOME_UNKNOWN"),
+        })
+    }
+
     /// Settle a request by its ID alone. Its plan, its browser and even its Work may be gone: the sealed history still
     /// holds what was sent. The operation and the tenant the caller names have to be the recorded ones. Never a write.
     pub(crate) async fn recover_request(
@@ -2128,22 +2194,8 @@ impl ScheduleExecution<'_> {
         tenant: &str,
     ) -> Value {
         let status = tools::status;
-        match self.ledger.native_receipt(self.key, self.request) {
-            Ok(None) => {}
-            Ok(Some(reach_state::native_intent::TerminalReceipt::Cancelled)) => {
-                return status("CANCELLED")
-            }
-            // Confirmed before. This is that record, not a new look at the product.
-            Ok(Some(reach_state::native_intent::TerminalReceipt::Verified)) => {
-                return match self.ledger.native_creation_receipt(self.key, self.request) {
-                    Ok(Some(id)) => {
-                        json!({"status":"VERIFIED","data":{"id":id,"confirmed":"earlier"}})
-                    }
-                    Ok(None) => json!({"status":"VERIFIED","data":{"confirmed":"earlier"}}),
-                    Err(_) => status("OUTCOME_UNKNOWN"),
-                }
-            }
-            Err(_) => return status("OUTCOME_UNKNOWN"),
+        if let Some(settled) = self.settled() {
+            return settled;
         }
         let pending = match self.ledger.recover_native(self.key, self.request) {
             Ok(Some(pending)) => pending,
@@ -3993,7 +4045,15 @@ fn valid_selected_history(h: &Value, w: &Value) -> bool {
     }
     if h["state"] != "observed"
         || h["scope"] != w["scope"]
-        || !h.as_object().is_some_and(|o| o.len() == 5)
+        || !h
+            .as_object()
+            .is_some_and(|o| o.len() == 5 + usize::from(o.contains_key("omitted")))
+        // Runs that are not told are counted: the older ones, and those in a form nobody reviewed.
+        || h.get("omitted").is_some_and(|omitted| {
+            let count = |name: &str| omitted[name].as_u64().filter(|n| *n <= MAX_SAFE);
+            omitted.as_object().is_none_or(|o| o.len() != 2)
+                || count("older").zip(count("unrecognized")).is_none_or(|(a, b)| a + b == 0)
+        })
         || runs.len() > 33
     {
         return false;
@@ -4661,6 +4721,8 @@ pub(crate) fn validate_inspection(
                 *s,
                 "AUTH_REQUIRED"
                     | "UNSUPPORTED_BUILD"
+                    | "DEFINITION_UNSUPPORTED"
+                    | "READING_UNFINISHED"
                     | "OPERATION_UNAVAILABLE_ON_BUILD"
                     | "FORBIDDEN"
                     | "CONFLICT"
@@ -5496,7 +5558,7 @@ mod tests {
     async fn a_comment_that_could_not_be_read_back_in_time_is_not_sent() {
         struct Transport {
             plan: Value,
-            calls: std::sync::Mutex<Vec<String>>,
+            calls: reach_sync::Mutex<Vec<String>>,
         }
         impl NativeScheduleTransport for Transport {
             fn current(&self) -> BoxFuture<'_, bool> {
@@ -5541,7 +5603,7 @@ mod tests {
             let request = Uuid::new_v4();
             let transport = Transport {
                 plan: plan.clone(),
-                calls: std::sync::Mutex::new(Vec::new()),
+                calls: reach_sync::Mutex::new(Vec::new()),
             };
             let answer = ScheduleExecution {
                 store: &store,
@@ -6548,8 +6610,8 @@ mod tests {
         key: &'a NativeIntentKey,
         lease: &'a Lease,
         request: Uuid,
-        responses: std::sync::Mutex<std::collections::VecDeque<PageOutcome>>,
-        calls: std::sync::Mutex<Vec<String>>,
+        responses: reach_sync::Mutex<std::collections::VecDeque<PageOutcome>>,
+        calls: reach_sync::Mutex<Vec<String>>,
         fences: std::sync::atomic::AtomicUsize,
         stale_at: usize,
     }
@@ -6626,7 +6688,7 @@ mod tests {
             key: &'a NativeIntentKey,
             lease: &'a Lease,
             request: Uuid,
-            steps: std::sync::Mutex<std::collections::VecDeque<(String, Value, PageOutcome)>>,
+            steps: reach_sync::Mutex<std::collections::VecDeque<(String, Value, PageOutcome)>>,
         }
         impl NativeScheduleTransport for Carrier<'_> {
             fn current(&self) -> BoxFuture<'_, bool> {
@@ -6748,7 +6810,7 @@ mod tests {
                     key: &key,
                     lease: &lease,
                     request,
-                    steps: std::sync::Mutex::new(steps.into()),
+                    steps: reach_sync::Mutex::new(steps.into()),
                 };
                 let execute = || ScheduleExecution {
                     store: &store,
@@ -6860,9 +6922,9 @@ mod tests {
                 "replaced-after-marker",
                 vec![done(plan())],
                 6,
-                "PENDING",
+                "CANCELLED",
                 1,
-                Some(Admission::Pending),
+                Some(Admission::Cancelled),
             ),
         ];
         for (name, replies, stale_at, expected, count, expected_admission) in scenarios {
@@ -6882,8 +6944,8 @@ mod tests {
                 key: &key,
                 lease: &lease,
                 request,
-                responses: std::sync::Mutex::new(replies.into()),
-                calls: std::sync::Mutex::new(Vec::new()),
+                responses: reach_sync::Mutex::new(replies.into()),
+                calls: reach_sync::Mutex::new(Vec::new()),
                 fences: std::sync::atomic::AtomicUsize::new(0),
                 stale_at,
             };
@@ -6935,8 +6997,8 @@ mod tests {
                     key: &key,
                     lease: &lease,
                     request,
-                    responses: std::sync::Mutex::new(Default::default()),
-                    calls: std::sync::Mutex::new(vec![]),
+                    responses: reach_sync::Mutex::new(Default::default()),
+                    calls: reach_sync::Mutex::new(vec![]),
                     fences: std::sync::atomic::AtomicUsize::new(0),
                     stale_at: usize::MAX,
                 };
@@ -6973,8 +7035,8 @@ mod tests {
                     key: &key,
                     lease: &lease,
                     request,
-                    responses: std::sync::Mutex::new(Default::default()),
-                    calls: std::sync::Mutex::new(Vec::new()),
+                    responses: reach_sync::Mutex::new(Default::default()),
+                    calls: reach_sync::Mutex::new(Vec::new()),
                     fences: std::sync::atomic::AtomicUsize::new(0),
                     stale_at: usize::MAX,
                 };
@@ -7152,8 +7214,8 @@ mod tests {
             key: &key,
             lease: &replacement,
             request: checkpoint.create,
-            responses: std::sync::Mutex::new(Default::default()),
-            calls: std::sync::Mutex::new(vec![]),
+            responses: reach_sync::Mutex::new(Default::default()),
+            calls: reach_sync::Mutex::new(vec![]),
             fences: std::sync::atomic::AtomicUsize::new(0),
             stale_at: usize::MAX,
         };
@@ -7229,8 +7291,8 @@ mod tests {
             key: &key,
             lease: &replacement,
             request,
-            responses: std::sync::Mutex::new(Default::default()),
-            calls: std::sync::Mutex::new(vec![]),
+            responses: reach_sync::Mutex::new(Default::default()),
+            calls: reach_sync::Mutex::new(vec![]),
             fences: std::sync::atomic::AtomicUsize::new(0),
             stale_at: usize::MAX,
         };
@@ -7310,8 +7372,8 @@ mod tests {
                 key: &key,
                 lease: &lease,
                 request,
-                responses: std::sync::Mutex::new(replies.into()),
-                calls: std::sync::Mutex::new(vec![]),
+                responses: reach_sync::Mutex::new(replies.into()),
+                calls: reach_sync::Mutex::new(vec![]),
                 fences: std::sync::atomic::AtomicUsize::new(0),
                 stale_at: usize::MAX,
             };

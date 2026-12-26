@@ -8,11 +8,12 @@
 //! This module holds both halves: the value rules and `DecisionPolicy` used by the
 //! Core side (`core.rs`), and `ParkedDecisions`, the worker-side table.
 
+use reach_sync::Mutex;
 use serde_json::Value;
 use std::{
     collections::HashMap,
     net::IpAddr,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar},
     time::Duration,
 };
 

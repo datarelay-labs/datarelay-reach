@@ -43,29 +43,56 @@ A release is a git SHA. `deploy.sh SHA` builds it in a separate worktree and ins
 
 ## 4. Install and upgrade
 
-1. The development rules: no client connected on the Core port and no E2E marker; the script refuses otherwise (retry when a transient connection ends). A deploy ends every session; Browser sign-ins come back from the saved sign-in when the upstream application session is still valid, RDP desktops must be signed in again.
+1. The development rules: no E2E marker. Connected clients wait a moment ("A restart, an upgrade, and the people who are connected"). Browser sign-ins come back from the saved sign-in when the upstream application session is still valid, RDP desktops must be signed in again.
    During upgrades the script checks HTTP 200 and valid session counters before preparation and again before switching. Missing or contradictory counts, an open or opening desktop, a human holding a browser or an unsaved sign-in block a normal upgrade. Investigate failed probes. For delegated dev work also confirm no active user task or login, including saved sessions, and never set `ALLOW_SESSION_LOSS`.
 2. `deploy.sh SHA` as root: builds, writes the configuration, runs `check-config`, makes a verified backup of the Core state (the first run adopts the Node gateway's state by copy and never writes to it), switches the service, waits for readiness and a stability window. On failure the scripts verify the previous set against current state before restoring it. For a manual Core rollback use `rollback-core.sh --previous-release`.
 3. Check `systemctl is-active reach-core-dev`, `/health` and the journal line `reach-core <sha> is serving`; after a restart the journal says `evidence_restored kept=N discarded=M`.
 4. Production is a separate approval; no Production deploy script has been run.
 
+### A first installation
+
+On a host that has neither a Core nor the Node gateway, name the configuration the first time:
+
+1. An account for the service (`SERVICE_USER`, `aella` when it is not named) with Rust, and `node`, `npm`, `openssl`, `curl`,
+   `jq`, `git` and `iproute2` on the host. As that account, install the browser once into its cache:
+   `npx playwright install chromium` at the version `poc/browser/package-lock.json` names, and its system libraries as root
+   (`npx playwright install-deps chromium`).
+2. A roster, owned by the account and with mode 0600: a JSON array of `{"id": "...", "code_hash": "..."}`. The code is a
+   random text of 32 characters or more that the person gets from you, and the roster holds its SHA-256 only:
+   `code=$(openssl rand -hex 24); printf %s "$code" | sha256sum`.
+3. A configuration, starting from `poc/reach-core/deploy/core.dev.example.json`: `origin` (the public https address), `listen`
+   (`127.0.0.1` and the port), `members_file`, `redirects`. Paths to the state, its key and the workers are filled in.
+4. `FIRST_CONFIG=/root/core.json deploy.sh SHA` as root. It refuses when it finds anything of an installation, makes the
+   session key, builds, installs the unit, starts it, waits until it is ready and stable, and enables it. When the Core does
+   not come up, everything is taken back (exit 4) and the command can be repeated.
+5. A reverse proxy with the certificate in front of `listen`: `poc/reach-core/deploy/nginx.example.conf`. The Core answers to
+   its own address only, so the proxy has to send `Host: 127.0.0.1:PORT`.
+
+The key (`session-state.key`) opens the saved sign-ins and the write history. Keep a copy of it apart from the backups of the
+state. Writes to a product need the write history once: `provision-native-history.sh --first-use`. A first team administrator
+is named with `reach-core team bootstrap`. The places can be changed with the variables at the top of `deploy-lib.sh`
+(`RELEASE_DIR`, `CONFIG_DIR`, `CORE_STATE`, `BACKUPS`, `CORE_UNIT`, `PORT`, `RESTART_REPORT`, `BROWSERS`). Give the same ones to
+every later deploy and rollback.
+
 ## 5. Configuration and data migration
 
-`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
+`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `max_grants_per_member`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity, and optionally `idle_ms` and `lifetime_ms`: how long a signed-in desktop may go unused and may last, 5 and 60 minutes when absent). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
 
-**OAuth grants (`max_grants`).** A grant is one AI client connection (one ChatGPT, Claude or other connector a member approved);
-it is not a member, a browser or a work session. The Core serves at most `max_grants` of them at once, 1 to 20, and counts
-pending approvals and code exchanges against the same number; the next consent is answered `temporarily_unavailable`
-(`Enrollment capacity reached`). The value is 4 when the key is absent, which is the Gateway's own default and what the Node
-gateway tests used (`maxGrants: 4`); the Node deployment instead took it from its `maxSessions` setting (1 to 20), which the
-Rust Core never exposed. Size it as the members times the connections each runs, not as the members: five members with a
-ChatGPT and a Claude connection each need 10, ten members need 20 (the validated maximum, and the 20 connector connections
-the lease manager reserves). It is the same ceiling for everybody: the Core has no per-member share of it, so one member can
-take all of it and starve the others; a per-member limit with least-recently-used replacement (`maxConnectionsPerMember` in
-the Node gateway, 3 by default) is not in the Core and is an Owner decision. Raising it grants nobody anything: each grant
-is still approved by its member's console and bound to that member. Ten work sessions of one member are one grant; ten
-members are ten or more. Lowering `max_grants` below the number of grants in the state at the next start restores only that many
-(the first in the stored order) and drops the rest: those clients are asked to approve again, so lower it only knowingly.
+**OAuth grants (`max_grants`, `max_grants_per_member`).** A grant is one AI client connection (one ChatGPT, Claude or other
+connector a member approved); it is not a member, a browser or a work session. The Core serves at most `max_grants` of them at
+once (1 to 200, 40 when the key is absent) and counts pending approvals and code exchanges against the same number. One member
+holds at most `max_grants_per_member` (8 when absent), so nobody takes the others' places. At either limit the next connection
+is answered `temporarily_unavailable`, with what to do about it for the member's own limit; an existing connection is never
+ended to make room. Ten work sessions of one member are one grant. Lowering `max_grants` below the number of grants in the
+state restores only that many at the next start and drops the rest: those clients are asked to approve again.
+
+When the grants cannot be written for a moment (a full disk), nobody is signed out: the Core goes on with what it holds, tries
+again every second, and answers a token refresh `503 temporarily_unavailable` meanwhile, which clients repeat.
+
+**Restoring a backup.** `restore` brings back the backup's state except what people ended since: connections, team
+memberships, work sessions, saved sign-ins and the lockout record stay as they are now. When one of them cannot be read any
+more it comes from the backup too, and the journal line `state_restored` says so (`..._carried=false`): end again what was
+ended after that backup was taken.
 
 State directory (mode 0700): `metadata/` (grants, registered sites, saved sign-ins), `artifacts/` (session spools, swept at start), `evidence/<member sha-256>/<id>/{file, record.rcev}` (kept artifacts, sealed), `core.lock`. Evidence needs no migration step: the directory is created empty at the first start of a version that has it.
 
@@ -95,11 +122,119 @@ The Core state key (`state_key_file`, `/etc/reach-core/session-state.key` on dev
 - Suggested alerts: a start with `discarded` above 0 that was not an expected expiry; `FILE_QUOTA` refusals; free disk under twice the evidence cap; Core memory near the unit's high limit; a `desktop_reclaimed clean=false`.
 - The tick (every 250 ms) ends idle and over-age sessions: browsers by `idle_ms` (900000 ms in the dev configuration), desktops by 5 min idle and 60 min lifetime, and a desktop session over its budget (512 MiB worker memory, 64 open files, 80 MiB spool) is ended.
 
+### Portal sign-ins
+
+Members stay signed in across a restart and an upgrade. The journal says at every start how many were taken over
+(`portal_sign_ins_restored`: `kept`, `ended`, `unreadable`). `unreadable: true` means that the record
+(`metadata/portal-sign-ins`) was damaged and everybody signs in once more; nothing else is affected.
+`portal_sign_ins_not_written` means that the state directory takes no writes: sign-ins and sign-outs hold in the running
+process and are written every minute as soon as it does.
+
+To end every sign-in of one member, replace the invitation in the members file and reload (SIGHUP): that also ends the
+member's connections and Works. A member ends single browsers on the Sign-ins page. The first upgrade from a build before
+2026-12-24 asks every member to sign in to the portal once, because those builds kept sign-ins in memory only. AI
+connections, Works and saved target sign-ins are not affected by that.
+
+### Product builds
+
+The Native API of a product is used only on builds somebody checked. A build is named by the SHA-256 of what the product
+answers at `/auth/build_hash`; the address it runs at is a property of the approval, never a condition in the code. The
+approvals of a release come with it (`poc/browser/build_approvals.json`). A deployment adds its own without a release, in
+the file `native_builds_file` of the configuration names (owner-only, mode 0600). An unknown build is refused as
+`UNSUPPORTED_BUILD`, and the answer and the journal (`native_build`: `site`, `build_sha256`, `standing`) say which it is.
+
+When a product was updated:
+
+```sh
+reach-core native-builds /etc/reach-core/core.json list
+# 1. Read only. Nothing can be planned or written on a candidate.
+reach-core native-builds /etc/reach-core/core.json candidate BUILD_SHA256 https://product.example "8.0.1 (lab)"
+systemctl reload reach-core-dev        # native_builds_reloaded; a browser opened from now on knows it
+# 2. In a Work on that product: soc.case.list, soc.case.inventory, soc.case.evidence, soc.alert.detail. Every answer is
+#    checked field by field; `list` shows which of them the build has answered.
+# 3. Name what may be done there: alert.read, ath.create, case.comment, case.tags, alert.status, alert.tag.
+reach-core native-builds /etc/reach-core/core.json approve BUILD_SHA256 https://product.example alert.read case.comment
+systemctl reload reach-core-dev
+```
+
+`approve` refuses a build that has not answered all four reads. A write that was approved is still tried on an approved
+test tenant before anybody relies on it. `withdraw` takes a build out again, one that a release approved too. No command
+lifts the fixed list of requests a build may receive, and no approval can.
+
+### Writes to a product
+
+A write goes on when the configuration opens its tenant: `native_write_tenants` for Case comments and new ATHs, and
+`native_change_actions` beside it for each object change. That is the everyday setting. It holds for everybody who may sign
+in there and asks nobody for anything more. Both are read again with `systemctl reload` (`native_writes_reloaded` in the
+journal); a file that does not load changes nothing. Openings do not need the setting and are not affected by it.
+
+For a test, or for one job on a tenant that stays closed, open one write for one Work instead. The plan the AI made
+(`soc.case.comment.plan`, `ath.create.plan`, `change.plan`) names it in `write_target`, and the AI knows its Work and site:
+
+```sh
+C=/etc/reach-core/core.json        # run it as the user the Core runs as
+reach-core native-writes $C open WORK SITE TENANT case.comment case:CASE_ID 15      # 15 minutes, one request
+reach-core native-writes $C list
+reach-core native-writes $C withdraw ID
+reach-core native-writes $C history 20
+```
+
+- It covers that Work, with the member and the connection it belongs to, and that site, tenant, operation and object. Another
+  Work of the same person, another connection and another person do not get it. It lasts at most 24 hours and ends with the
+  Work. A reconnection of the same AI client and a restart of the Core keep it for the time that is left.
+- It counts from the next request on, and so does `withdraw`: no restart, no signal. It is asked again in the step that marks
+  the request as sent. A request that has not reached that step stays here (`write_closed_before_sending`), and one that has
+  is followed to its end. Closing a write never keeps anybody from asking what became of it (`recover_only`).
+- One request is one use, also when its outcome is unknown. One that provably never left gives its use back.
+- It adds no right. The product's own roles, the build approval, the plan and the readback stay as they are.
+
+`history` prints every request that was let through, the oldest first: request ID, member, connection, Work, site, tenant,
+operation, object, the opening, when it was asked and marked as sent, the outcome (`confirmed`, `refused_by_product`,
+`not_sent`, `unknown`), the reason, the ID the product gave, and how often it was asked about again. A request without
+`sent_ms` was not sent. The rows are the Core's own state: they survive a restart, an upgrade and a restored backup, and up to
+1,024 are kept. The journal says the same as it happens, and also what was refused before it got that far:
+`native_write_refused` (with `reason`), `native_write_sent`, `native_write_settled`, `native_write_checked`. Neither holds what
+was written; a new object is named by a digest of its name.
+
+### A restart, an upgrade, and the people who are connected
+
+`deploy-core.sh` and `rollback-core.sh --previous-release` do not wait for nobody to be there. They
+
+1. read `/run/reach-core/restart.json` and `/health`, and refuse with exit 3 when a restart would end something that
+   nothing brings back. The output names it: the member, the site or desktop, and what it is (a person signing in or holding
+   the browser, a sign-in that could not be saved, a desktop session, because a Windows sign-in is never saved);
+2. ask the Core for room (SIGUSR1). It answers new calls with `TRANSPORT_CLOSING` and `retry_after_ms`, opens no new
+   sign-in, finishes the calls under way and saves the sign-ins that were not saved yet. SIGUSR2 takes it back;
+3. wait up to `DRAIN_WAIT` seconds (150) until no call and no save is left, and ask once more what would be lost. When a
+   call does not end or somebody began to sign in meanwhile, the Core takes calls again and nothing was changed;
+4. stop, replace and start the Core. AI connections, Works and saved sign-ins are taken over; an open page is opened anew.
+
+`ALLOW_SESSION_LOSS=1` accepts the loss that was named. A Core from before 2026-12-24 cannot make room (`/health` has no
+`draining`): it is replaced only while no client is connected, as before.
+
+#### Security updates of the host restart it too
+
+Ubuntu's `unattended-upgrades` restarts every service that uses a library it replaced, the Core included, at a time nobody
+chose. It did so on the dev host on 2026-12-25 06:14 UTC (`libc6`), in the middle of a Work. The stop was orderly, the Core
+listened again within a second, the portal sign-ins and the saved DP sign-in were kept, and the Work's client went on 39
+seconds later without a sign-in. What such a restart does cost is what any restart costs: open pages are opened again, Windows
+sessions end, and a write that was under way is answered `OUTCOME_UNKNOWN` until it is looked up by its `request_id`.
+
+A host that must not do this to people at work leaves the Core out and restarts it at a quiet time:
+
+```sh
+echo '$nrconf{override_rc}{qr(^reach-core)} = 0;' > /etc/needrestart/conf.d/reach-core.conf
+```
+
+`needrestart -b` then still lists it (`NEEDRESTART-SVC`), so the update is not forgotten: an upgrade or the ordinary restart
+steps above bring the new library in. Until then the Core runs with the old one.
+
 ## 9. Incident response and rollback
 
 | Situation | Action |
 |---|---|
-| Upgrade fails readiness or stability | The script restores the previous release itself; read its output and the journal |
+| Upgrade fails readiness or stability | The script restores the previous release itself, with its unit file; read its output and the journal |
+| `refusing: still under way after 150 s` | A call does not end. The Core serves on. The journal names the call; run the deploy again later |
 | Return to the Node gateway | `rollback-core.sh` as root: stops the Core, verifies the legacy state is untouched, backs up what the Core changed, starts the Node gateway, deletes nothing; sign-ins or grants made while the Core served must be made again |
 | Service does not start | `check-config` output; key file mode or path; state directory owner |
 | Evidence missing after a start | Journal `evidence_discarded` reasons; a wrong or replaced key file; a restore from the wrong backup; the 24 h lifetime |

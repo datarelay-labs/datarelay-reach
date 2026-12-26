@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createServer} from "node:http";
+import {AsyncLocalStorage} from "node:async_hooks";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
@@ -10,8 +11,9 @@ import {createEffectGate} from "./effect_gate.mjs";
 // roughly 13 ms each, none of it counted in snapshot_ms. The reads are independent, so they run ahead of the
 // projection with bounded concurrency while the projection itself still consumes them in document order.
 // Small enough that reading it one node at a time ends well inside the budget of an observation: this compares what the two
-// ways read, not how fast the machine is. It still holds more than the 100 items and reads the comparison asks for.
-const rows=Array.from({length:110},(_,index)=>`<tr><td>${index}.</td><td>${index<20?`<a href="#item-${index}" id="a${index}">Story title number ${index}</a>`:`Story title number ${index}`}</td>`+
+// ways read, not how fast the machine is. It still holds more than the 100 items and reads the comparison asks for: links are read
+// one by one, buttons and chips together.
+const rows=Array.from({length:110},(_,index)=>`<tr><td>${index}.</td><td>${index<100?`<a href="#item-${index}" id="a${index}">Story title number ${index}</a>`:`Story title number ${index}`}</td>`+
  `<td><button type="button" class="vote" data-i="${index}" aria-label="Upvote ${index}"></button></td>`+
  `<td><span class="chip" id="c${index}" tabindex="0" style="cursor:pointer">chip ${index}</span></td></tr>`).join("");
 const html=`<!doctype html><meta charset=utf-8><title>rows</title><body><h1>Rows</h1>
@@ -31,15 +33,25 @@ async function withPage(body,options={},source=html){
   await body({page,ui});
  }finally{await browser.close();server.close();}
 }
-// The widest number of locator.evaluate calls in flight at once while body runs.
+// The widest number of reads of one element in flight at once while body runs. An element is read through its locator or
+// through the handle that was resolved for it.
 async function widest(page,body){
- const proto=Object.getPrototypeOf(page.locator("html")),original=proto.evaluate;
+ const handle=await page.locator("html").elementHandle();
+ const protos=[page.locator("html"),handle].map(object=>{
+  let proto=Object.getPrototypeOf(object);
+  while(!Object.hasOwn(proto,"evaluate"))proto=Object.getPrototypeOf(proto);
+  return {proto,original:proto.evaluate};
+ });
+ await handle.dispose();
  let live=0,max=0,total=0;
- proto.evaluate=async function(...args){
+ const inside=new AsyncLocalStorage();
+ for(const {proto,original} of protos)proto.evaluate=function(...args){
+  // A locator reads through a handle of its own: that is one read.
+  if(inside.getStore())return original.apply(this,args);
   live++;total++;max=Math.max(max,live);
-  try{return await original.apply(this,args);}finally{live--;}
+  return inside.run(true,()=>original.apply(this,args)).finally(()=>{live--;});
  };
- try{await body();}finally{proto.evaluate=original;}
+ try{await body();}finally{for(const {proto,original} of protos)proto.evaluate=original;}
  return {max,total};
 }
 const shape=result=>({view:result.data.view,

@@ -7,11 +7,43 @@
   const canvas = document.getElementById('screen');
   const state = document.getElementById('state');
   const back = document.getElementById('return');
+  const text = document.getElementById('text');
+  const capture = document.getElementById('capture');
+  const stage = document.getElementById('stage');
+  const KEYS = ['Enter', 'Backspace', 'Tab', 'Escape'];
+  const controls = [text, document.getElementById('send'), ...KEYS.map((key) => document.getElementById('key-' + key))];
   const context = canvas.getContext('2d');
   canvas.style.maxWidth = '100%';
   canvas.style.outline = 'none';
   canvas.style.cursor = 'crosshair';
   canvas.style.border = '1px solid #888';
+  canvas.style.boxSizing = 'border-box';
+  canvas.style.display = 'block';
+  // The field that takes the keyboard for the picture: there, but not seen. It is as tall as a line of 16 px, below which
+  // a phone zooms into it.
+  stage.style.position = 'relative';
+  for (const [name, value] of Object.entries({ position: 'absolute', left: '0', top: '0', width: '1px', height: '1em', padding: '0', border: '0', opacity: '0', resize: 'none', overflow: 'hidden', fontSize: '16px' })) capture.style[name] = value;
+  // A finger resting on the page must not select it, and two fingers zoom the page; one finger is the desktop's.
+  for (const element of [document.body, canvas]) {
+    element.style.userSelect = 'none';
+    element.style.webkitUserSelect = 'none';
+    element.style.webkitTouchCallout = 'none';
+  }
+  canvas.style.touchAction = 'pinch-zoom';
+  document.body.style.fontFamily = 'system-ui, sans-serif';
+  text.style.userSelect = 'text';
+  text.style.webkitUserSelect = 'text';
+  text.style.boxSizing = 'border-box';
+  text.style.width = '100%';
+  document.getElementById('name').style.fontSize = '18px';
+  document.getElementById('name').style.margin = '4px 0';
+  state.style.margin = '4px 0 8px';
+  // Below 16 px a phone zooms into the field it types in; a finger needs a control of this height.
+  for (const control of [...controls, back]) {
+    control.style.fontSize = '16px';
+    control.style.minHeight = '44px';
+    control.style.margin = '4px 4px 4px 0';
+  }
 
   let revision = 0;
   let owner = 'none';
@@ -76,9 +108,41 @@
   }
   const button = (event) => (event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left');
 
-  canvas.addEventListener('pointermove', (event) => { const p = point(event); sendMove(p.x, p.y); });
+  // A finger is not a mouse: when it touches it may be about to zoom with a second one. So nothing is pressed until it
+  // lifts (a click where it touched) or moves (a drag from there), and a gesture the browser takes over presses nothing.
+  const SLOP = 8;
+  let finger = null;
+  const press = (action, p) => send({ type: 'input_pointer', action, x: p.x, y: p.y, button: 'left' });
+  function drop() {
+    if (finger && finger.down) press('up', finger.last);
+    finger = null;
+  }
+  canvas.addEventListener('pointermove', (event) => {
+    const p = point(event);
+    if (event.pointerType === 'touch') {
+      if (!finger || finger.id !== event.pointerId) return;
+      if (!finger.down) {
+        if (Math.hypot(event.clientX - finger.x, event.clientY - finger.y) < SLOP) return;
+        finger.down = true;
+        press('down', finger.last);
+      }
+      finger.last = p;
+    }
+    sendMove(p.x, p.y);
+  });
+  canvas.addEventListener('pointercancel', (event) => { if (event.pointerType === 'touch') drop(); });
+  // The keyboard stays with the hidden field: a press on the picture must not take it away, and a phone shows its keyboard
+  // only for a field that is given the focus by the tap itself.
+  canvas.addEventListener('mousedown', (event) => event.preventDefault());
+  canvas.addEventListener('click', () => capture.focus({ preventScroll: true }));
   canvas.addEventListener('pointerdown', (event) => {
-    canvas.focus();
+    settle();
+    if (event.pointerType === 'touch') {
+      drop();
+      if (event.isPrimary) finger = { id: event.pointerId, x: event.clientX, y: event.clientY, last: point(event), down: false };
+      return;
+    }
+    capture.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
     const p = point(event);
@@ -86,6 +150,14 @@
   });
   canvas.addEventListener('pointerup', (event) => {
     event.preventDefault();
+    if (event.pointerType === 'touch') {
+      if (!finger || finger.id !== event.pointerId) return;
+      if (finger.down) finger.last = point(event);
+      else press('down', finger.last);
+      press('up', finger.last);
+      finger = null;
+      return;
+    }
     const p = point(event);
     send({ type: 'input_pointer', action: 'up', x: p.x, y: p.y, button: button(event) });
   });
@@ -104,31 +176,79 @@
     'Space', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'AltLeft', 'AltRight', 'ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight', 'ShiftLeft', 'ShiftRight']);
   const known = (code) => NAMED.has(code) || /^Key[A-Z]$/.test(code) || /^Digit[0-9]$/.test(code) || /^F([1-9]|1[0-2])$/.test(code);
 
-  canvas.addEventListener('keydown', (event) => {
+  // What the keyboard writes in the hidden field, as the desktop has it. An input method builds a syllable by changing what
+  // is there (with composition events on a laptop, without them on an iPhone), so the desktop is given the difference: a
+  // Backspace for each character that went and the text that came. The person sees the syllable grow there as it is typed.
+  let written = [];
+  let composing = false;
+  const tap = (key) => send({ type: 'input_key', action: 'press', key, modifiers: [] });
+  capture.addEventListener('compositionstart', () => { composing = true; });
+  capture.addEventListener('compositionend', () => { composing = false; });
+  capture.addEventListener('input', () => {
+    if (!mine()) { settle(); return; }
+    const now = Array.from(capture.value);
+    let same = 0;
+    while (same < now.length && now[same] === written[same]) same += 1;
+    for (let gone = written.length - same; gone > 0; gone -= 1) tap('Backspace');
+    if (now.length > same) type(now.slice(same).join(''));
+    written = now;
+    // A line that was ended, or a long one between two words, is done with.
+    if (!composing && (now.includes('\n') || (now.length > 200 && now.at(-1) === ' '))) settle();
+  });
+  // The caret of the desktop is about to be somewhere else: what was written stays there and is not changed any more.
+  function settle() {
+    // An input method that is still composing would go on with the old syllable at the new place.
+    if (composing) { composing = false; capture.blur(); }
+    written = [];
+    capture.value = '';
+  }
+
+  // Keys that are down on the desktop. One whose release this page will not see is let go.
+  const held = new Set();
+  function release() {
+    for (const key of held) send({ type: 'input_key', action: 'up', key, modifiers: [] });
+    held.clear();
+  }
+  capture.addEventListener('blur', () => { release(); written = []; capture.value = ''; });
+
+  // The name of the key to press on the desktop, or null when the character is the field's to take: a letter goes as its
+  // key only where that key gives this very letter, so an input method, Caps Lock and other layouts keep their meaning.
+  function keyOf(event) {
+    const { code, key } = event;
+    if (key === 'Dead' || key === 'Unidentified') return null;
+    if (!known(code)) return NAMED.has(key) ? key : null;
+    if (event.ctrlKey || event.metaKey || event.altKey || key.length > 1) return code;
+    if (code === 'Space') return key === ' ' ? code : null;
+    if (code.startsWith('Key')) return key === (event.shiftKey ? code[3] : code[3].toLowerCase()) ? code : null;
+    return code.startsWith('Digit') && key === code[5] ? code : null;
+  }
+  capture.addEventListener('keydown', (event) => {
     if (!mine()) return;
+    // Key code 229 is a key an input method took; what it makes of it comes as input.
+    if (event.isComposing || composing || event.key === 'Process' || event.keyCode === 229) return;
     // A paste is sent as the text itself by the paste handler; the chord must not also reach the desktop.
     if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') return;
-    if (known(event.code)) {
-      event.preventDefault();
-      send({ type: 'input_key', action: 'down', key: event.code, modifiers: [] });
-    } else if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      send({ type: 'input_text', text: event.key });
-    }
-  });
-  canvas.addEventListener('keyup', (event) => {
-    if (!mine()) return;
-    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') return;
-    if (known(event.code)) {
-      event.preventDefault();
-      send({ type: 'input_key', action: 'up', key: event.code, modifiers: [] });
-    }
-  });
-  document.addEventListener('paste', (event) => {
-    if (!mine()) return;
+    const key = keyOf(event);
+    if (key === null) return;
+    // The field takes back what it has itself, a letter of a syllable at a time.
+    if (key === 'Backspace' && capture.value && !event.ctrlKey && !event.metaKey && !event.altKey) return;
     event.preventDefault();
-    const text = (event.clipboardData && event.clipboardData.getData('text')) || '';
-    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    if (!/^(Shift|Control|Alt|Meta)/.test(key)) settle();
+    if (known(event.code)) {
+      held.add(key);
+      send({ type: 'input_key', action: 'down', key, modifiers: [] });
+    } else tap(key);
+  });
+  capture.addEventListener('keyup', (event) => {
+    if (!mine() || !held.has(event.code)) return;
+    event.preventDefault();
+    held.delete(event.code);
+    send({ type: 'input_key', action: 'up', key: event.code, modifiers: [] });
+    // A Mac does not tell of a letter that is let go while Command is down.
+    if (/^Meta/.test(event.code)) release();
+  });
+  function type(value) {
+    const lines = value.replace(/\r\n?/g, '\n').split('\n');
     lines.forEach((line, index) => {
       const clean = Array.from(line.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''));
       for (let at = 0; at < clean.length; at += 512) send({ type: 'input_text', text: clean.slice(at, at + 512).join('') });
@@ -136,10 +256,39 @@
         send({ type: 'input_key', action: 'press', key: 'Enter', modifiers: [] });
       }
     });
+  }
+  document.addEventListener('paste', (event) => {
+    if (!mine() || event.target === text) return;
+    event.preventDefault();
+    // The Ctrl of the paste is still down on the desktop, where it would make something else of the text.
+    release();
+    settle();
+    type((event.clipboardData && event.clipboardData.getData('text')) || '');
   });
+
+  // For a keyboard that does not work with the picture: what is written here is typed on the desktop when it is sent.
+  document.getElementById('type').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!mine()) return;
+    type(text.value);
+    text.value = '';
+    text.focus();
+  });
+  for (const key of KEYS) {
+    const control = document.getElementById('key-' + key);
+    // Pressed while typing on the picture, it leaves the keyboard where it is.
+    control.addEventListener('mousedown', (event) => event.preventDefault());
+    control.addEventListener('click', () => {
+      settle();
+      send({ type: 'input_key', action: 'press', key, modifiers: [] });
+    });
+  }
+  const enable = (on) => { for (const control of controls) control.disabled = !on; };
+  enable(false);
 
   back.addEventListener('click', async () => {
     back.disabled = true;
+    enable(false);
     // The answer is shown on the button the person just pressed: the state line sits above a large picture and is out
     // of sight once the page is scrolled or zoomed.
     back.textContent = 'Returning control…';
@@ -172,6 +321,7 @@
           epoch = Number(response.headers.get('x-controller-epoch')) || 0;
           say(owner === 'human' ? 'You have control.' : owner === 'ai' ? 'The AI has control.' : 'Waiting for the desktop.');
           back.disabled = owner !== 'human';
+          enable(mine());
         } else if (response.status === 409) {
           const body = await response.json();
           if (ENDED.has(body.status)) {

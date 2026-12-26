@@ -20,13 +20,21 @@ BACKUPS=${BACKUPS:-/home/aella/backups}
 E2E_MARKER=${E2E_MARKER:-/home/aella/isoc-reports/e2e-active}
 LOCK_FILE=${LOCK_FILE:-/run/lock/reach-core-deploy.lock}
 UNIT_DIR=${UNIT_DIR:-/etc/systemd/system}
-# "-o aella -g aella" in production; the tests run unprivileged and clear it.
-INSTALL_OWNER=${INSTALL_OWNER--o aella -g aella}
+# Who the Core runs as and builds as, and where that account lives.
+SERVICE_USER=${SERVICE_USER:-aella}
+SERVICE_HOME=${SERVICE_HOME:-/home/$SERVICE_USER}
+# "-o USER -g USER" in production; the tests run unprivileged and clear it.
+INSTALL_OWNER=${INSTALL_OWNER--o $SERVICE_USER -g $SERVICE_USER}
 # Seconds the replacement must keep answering, unrestarted, before the switch counts as done.
 READY_TIMEOUT=${READY_TIMEOUT:-40}
 STABLE_SECONDS=${STABLE_SECONDS:-15}
 STOP_TIMEOUT=${STOP_TIMEOUT:-60}
 SWITCH_QUIET_WAIT=${SWITCH_QUIET_WAIT:-90}
+# How long the calls that are under way get to finish once nothing new is taken, and the Core's own report of what a
+# restart would end (see restart.rs; the unit's RuntimeDirectory).
+DRAIN_WAIT=${DRAIN_WAIT:-150}
+RESTART_REPORT=${RESTART_REPORT:-/run/reach-core/restart.json}
+SIGNAL=${SIGNAL:-kill}
 STAMP=${STAMP:-$(date -u +%Y%m%dT%H%M%SZ)}
 
 log() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -274,16 +282,30 @@ take_lock() {
   flock -n 9 || die "another deploy or rollback is running ($LOCK_FILE)" 7
 }
 
-RUN_AS=${RUN_AS-/usr/sbin/runuser -u aella --}
-as_aella() { $RUN_AS env HOME=/home/aella PATH=/home/aella/.cargo/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
+RUN_AS=${RUN_AS-/usr/sbin/runuser -u $SERVICE_USER --}
+as_aella() { $RUN_AS env HOME="$SERVICE_HOME" PATH="$SERVICE_HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" "$@"; }
 install_owned() { install ${INSTALL_OWNER:+$INSTALL_OWNER} "$@"; }
 digest() { sha256sum -- "$1" | cut -d' ' -f1; }
 LIVE=$CONFIG_DIR/core.json
 SET=$RELEASE_DIR/previous.set
-UNIT=$UNIT_DIR/reach-core-dev.service
-BROWSERS=$(sed -n 's/^Environment=PLAYWRIGHT_BROWSERS_PATH=//p' "$HERE/reach-core-dev.service.example")
+UNIT=$UNIT_DIR/$CORE_UNIT
+BROWSERS=${BROWSERS:-$(sed -n 's/^Environment=PLAYWRIGHT_BROWSERS_PATH=//p' "$HERE/reach-core-dev.service.example")}
 NODE=$(jq -er .node "$HERE/core.dev.example.json")
 OPENSSL=$(jq -er .openssl "$HERE/core.dev.example.json")
+
+# The unit for this host: the example with the account and the places this deployment uses.
+install_unit() {
+  local state="ReadWritePaths=$CORE_STATE" runtime
+  [[ $CORE_STATE != /var/lib/* ]] || state="StateDirectory=${CORE_STATE#/var/lib/}"
+  runtime=$(basename "$(dirname "$RESTART_REPORT")")
+  sed -e "s|/home/aella/reach-core-release|$RELEASE_DIR|g" -e "s|/etc/reach-core/|$CONFIG_DIR/|g" \
+    -e "s|^Environment=PLAYWRIGHT_BROWSERS_PATH=.*|Environment=PLAYWRIGHT_BROWSERS_PATH=$BROWSERS|" \
+    -e "s|^User=.*|User=$SERVICE_USER|" -e "s|^Group=.*|Group=$SERVICE_USER|" \
+    -e "s|^StateDirectory=.*|$state|" -e "s|^RuntimeDirectory=.*|RuntimeDirectory=$runtime|" \
+    "$HERE/reach-core-dev.service.example" >"$UNIT.new"
+  chmod 0644 "$UNIT.new"
+  mv -f "$UNIT.new" "$UNIT"
+}
 
 bundle_tool() {
   as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$NODE" --experimental-vm-modules "$HERE/worker-bundle.mjs" "$@"
@@ -365,6 +387,14 @@ save_previous() {
   if [[ -e $saved ]]; then saved=$(mktemp "$saved.XXXXXXXX"); fi
   install_owned -m 0600 "$cfg" "$saved.new"
   mv -f "$saved.new" "$saved"
+  # The unit is a part of the release: it is written with the next one, so it goes back with this one.
+  local unit_copy="" unit_hash=""
+  if [[ -f $UNIT ]]; then
+    unit_copy=$RELEASE_DIR/unit.$rev
+    install_owned -m 0644 "$UNIT" "$unit_copy.new"
+    mv -f "$unit_copy.new" "$unit_copy"
+    unit_hash=$(digest "$unit_copy")
+  fi
   local rdp rdp_hash
   rdp=$(jq -r '.rdp.worker // empty' "$cfg")
   if [[ -z $rdp && -f $RELEASE_DIR/reach-rdp-worker.$rev.sha256 ]]; then rdp=$RELEASE_DIR/reach-rdp-worker.$rev; fi
@@ -372,9 +402,11 @@ save_previous() {
   if [[ -n $rdp ]]; then rdp_hash=$(digest "$rdp"); fi
   jq -n --arg rdp "$rdp" --arg rdp_hash "$rdp_hash" --arg sha "$rev" --arg bin "$bin" --arg hash "$(digest "$bin")" \
     --arg bundle "$RELEASE_DIR/reach-worker.$rev" --arg pin "$pin" --arg cfg "$saved" \
-    --arg cfg_hash "$(digest "$saved")" --arg backup "$BACKUP" --arg history "$HISTORY" '
+    --arg cfg_hash "$(digest "$saved")" --arg backup "$BACKUP" --arg history "$HISTORY" \
+    --arg unit "$unit_copy" --arg unit_hash "$unit_hash" '
     {sha:$sha,core:{path:$bin,sha256:$hash},rdp:{path:$rdp,sha256:$rdp_hash},
      bundle:{path:$bundle,manifest_sha256:$pin},config:{path:$cfg,sha256:$cfg_hash},
+     unit:{path:$unit,sha256:$unit_hash},
      state_backup:$backup,check_native_history:$history}' >"$SET.new"
   mv -f "$SET.new" "$SET"
 }
@@ -402,6 +434,11 @@ previous_ready() {
   jq -e --arg bin "$bin" --arg dir "$RELEASE_DIR/reach-worker.$OLD" --slurpfile c "$saved" '
     .core.path==$bin and .bundle.path==$dir and ($c[0].rdp==null or
     (.rdp.path==$c[0].rdp.worker and .rdp.sha256==$c[0].rdp.worker_sha256))' "$SET" >/dev/null || return 1
+  # A set of before the unit was kept has none, and then the unit stays as it is.
+  OLD_UNIT=$(jq -r '.unit.path // empty' "$SET") || return 1
+  if [[ -n $OLD_UNIT ]]; then
+    [[ $OLD_UNIT == "$RELEASE_DIR/unit.$OLD" && $(digest "$OLD_UNIT") == "$(jq -er .unit.sha256 "$SET")" ]] || return 1
+  fi
   OLD_CFG=$CONFIG_DIR/previous.json
   install_owned -m 0600 "$saved" "$OLD_CFG" || return 1
   [[ $(digest "$OLD_CFG") == "$OLD_HASH" ]] || return 1
@@ -413,6 +450,9 @@ restore_previous() {
   previous_ready || die "previous set invalid or incompatible with CURRENT state; refusing fallback; investigate the recorded set and current state" 6
   mv -f "$OLD_CFG" "$LIVE" || die "config restore failed" 6
   ln -sfn "$RELEASE_DIR/reach-core.$OLD" "$RELEASE_DIR/reach-core" || die "link restore failed" 6
+  if [[ -n $OLD_UNIT ]]; then
+    install -m 0644 "$OLD_UNIT" "$UNIT" && "$SYSTEMCTL" daemon-reload || die "unit restore failed" 6
+  fi
   "$SYSTEMCTL" start "$CORE_UNIT" && wait_ready "$CORE_UNIT" core_ready &&
     stable_for "$CORE_UNIT" core_ready && verify_loaded "$OLD" "$OLD_HASH" "$OLD_PIN" ||
     die "previous release failed loaded verification" 5
@@ -422,6 +462,44 @@ record_current() {
   digest "$LIVE" >"$RELEASE_DIR/config.$1.sha256.new" &&
     mv -f "$RELEASE_DIR/config.$1.sha256.new" "$RELEASE_DIR/config.$1.sha256" &&
     printf '%s\n' "$1" >"$RELEASE_DIR/current-sha.new" && mv -f "$RELEASE_DIR/current-sha.new" "$RELEASE_DIR/current-sha"
+}
+
+# ---- Room for a restart ------------------------------------------------------------------------------------------------
+# A Core that can make room says so in /health. One from before cannot: SIGUSR1 would end it.
+DRAINED=0
+can_drain() {
+  local reply
+  reply=$(probe_body "$BASE/health")
+  [[ ${reply%%$'\n'*} == 200 ]] && jq -e '.draining | type == "boolean"' <<<"${reply#*$'\n'}" >/dev/null 2>&1
+}
+restart_report() { # JQ-FILTER: over the report of the process that is running, and only of that one
+  jq -er --argjson pid "$(unit_show MainPID "$CORE_UNIT")" "select(.pid == \$pid) | $1" "$RESTART_REPORT" 2>/dev/null
+}
+# Who loses what. Sign-ins that are saved come back by themselves and are not listed.
+show_losses() {
+  restart_report '.losses[] | "  \(.member): \(if .what == "desktop" then "desktop session" elif .what == "sign_in_under_way" then "a person is signing in or holds the browser" else "signed in, and the sign-in could not be saved" end) (\(.name))"' >&2 || true
+}
+# The running Core takes nothing new from here on, finishes what it has and saves every sign-in.
+drain_core() {
+  local waited=0 left
+  "$SIGNAL" -USR1 "$(unit_show MainPID "$CORE_UNIT")" || die "the running Core could not be asked to make room" 5
+  DRAINED=1
+  log "the running Core takes no new calls"
+  until [[ $(restart_report 'select(.draining) | .calls + .saving') == 0 ]]; do
+    if ((waited >= DRAIN_WAIT)); then
+      left=$(restart_report '"\(.calls) call(s), \(.saving) save(s)"') || left="no report"
+      die "refusing: still under way after $DRAIN_WAIT s: $left" 3
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  log "nothing is under way any more (waited $waited s)"
+}
+# When nothing was switched, the Core that is still running takes calls again.
+resume_core() {
+  [[ $DRAINED == 1 ]] || return 0
+  DRAINED=0
+  "$SIGNAL" -USR2 "$(unit_show MainPID "$CORE_UNIT")" && log "the running Core takes calls again"
 }
 
 # Check twice. A missing counter or failed probe cannot establish that a restart is safe.
@@ -435,6 +513,8 @@ check_session_risk() {
     | select(.saved <= .signed_in)
     | .with_person + .desktops + (.signed_in - .saved)
   ' <<<"${reply#*$'\n'}" 2>/dev/null) || die "refusing: invalid session counts" 3
-  [[ $at_risk == 0 || ${ALLOW_SESSION_LOSS:-} == 1 ]] ||
-    die "refusing: a restart would end $at_risk sign-in(s)" 3
+  [[ $at_risk == 0 ]] && return 0
+  log "a restart would end $at_risk sign-in(s) or desktop(s) that nothing brings back:" >&2
+  show_losses
+  [[ ${ALLOW_SESSION_LOSS:-} == 1 ]] || die "refusing: a restart would end $at_risk sign-in(s)" 3
 }

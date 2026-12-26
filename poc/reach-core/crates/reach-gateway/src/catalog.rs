@@ -65,14 +65,116 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     Catalog { rest, profiles }
 });
 
+/// The schema as a client is shown it: an object with its fields. Several clients and model interfaces refuse a schema whose top
+/// level holds `oneOf`, `allOf`, `not` or `if`, or turn it into a sentence nobody can read ("exactly one of (limit, links, …)").
+/// What those say is told where it is needed: a field that only some calls take says which. The whole schema stays the one that
+/// arguments are judged by, and a refusal names the field and why (`attach_invalid_field`).
+pub(crate) fn plain(schema: &mut Value) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    let forms = object.remove("oneOf");
+    let clauses = object.remove("allOf");
+    for key in ["not", "if", "then", "else"] {
+        object.remove(key);
+    }
+    let forms = forms.as_ref().and_then(Value::as_array);
+    if let (None, Some(forms)) = (object.get("properties"), forms) {
+        let mut properties = serde_json::Map::new();
+        for form in forms {
+            for (name, rule) in form["properties"].as_object().into_iter().flatten() {
+                properties
+                    .entry(name.clone())
+                    .or_insert_with(|| rule.clone());
+            }
+        }
+        let mut required: Vec<Value> = forms[0]["required"].as_array().cloned().unwrap_or_default();
+        required.retain(|name| {
+            forms.iter().all(|form| {
+                form["required"]
+                    .as_array()
+                    .is_some_and(|names| names.contains(name))
+            })
+        });
+        let ways: Vec<String> = forms
+            .iter()
+            .filter_map(|form| form["required"][0].as_str())
+            .map(|name| format!("`{name}`"))
+            .collect();
+        object.insert("type".into(), json!("object"));
+        object.insert("properties".into(), Value::Object(properties));
+        object.insert("required".into(), json!(required));
+        object.insert("additionalProperties".into(), json!(false));
+        object.insert(
+            "description".into(),
+            json!(format!("Give one of {}", ways.join(" or "))),
+        );
+        return;
+    }
+    let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let mut note = |name: &str, text: String| {
+        if let Some(rule) = properties.get_mut(name).and_then(Value::as_object_mut) {
+            let said = rule.get("description").and_then(Value::as_str);
+            let text = said.map_or_else(|| text.clone(), |said| format!("{said}. {text}"));
+            rule.insert("description".into(), json!(text));
+        }
+    };
+    // Forms told apart by the one value they fix (`view`): a field some of them rule out says which take it.
+    let kinds: Option<Vec<(&str, &Value)>> = forms.and_then(|forms| {
+        forms
+            .iter()
+            .map(|form| Some((form["properties"]["view"]["const"].as_str()?, form)))
+            .collect()
+    });
+    if let Some(kinds) = kinds {
+        let fields: std::collections::BTreeSet<&String> = kinds
+            .iter()
+            .filter_map(|(_, form)| form["properties"].as_object())
+            .flat_map(|fields| fields.iter())
+            .filter(|(_, rule)| **rule == Value::Bool(false))
+            .map(|(name, _)| name)
+            .collect();
+        for field in fields {
+            let taken: Vec<&str> = kinds
+                .iter()
+                .filter(|(_, form)| form["properties"][field.as_str()] != Value::Bool(false))
+                .map(|(kind, _)| *kind)
+                .collect();
+            note(field, format!("Only for view {}", taken.join(", ")));
+        }
+    }
+    for clause in clauses
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(kinds) = clause["if"]["properties"]["kind"]["enum"].as_array() else {
+            continue;
+        };
+        let kinds: Vec<&str> = kinds.iter().filter_map(Value::as_str).collect();
+        let ruled_out = clause["else"]["properties"].as_object();
+        for (name, _) in ruled_out
+            .into_iter()
+            .flatten()
+            .filter(|(_, rule)| **rule == Value::Bool(false))
+        {
+            note(name, format!("Only for kind {}", kinds.join(", ")));
+        }
+    }
+}
+
 /// The argument that names the work session a call belongs to.
 pub const WORK_ARGUMENT: &str = "work_session";
 
 const WORK_TOOLS: [&str; 3] = ["work_open", "work_close", "work_list"];
 
 /// Whether a call to the tool belongs to a work session: its browser, pages, references, artifacts and sign-in state
-/// are the work session's own. The sign-out (`logout`), the registry (`site_add`, `site_update`, `site_remove`), the
-/// remaining member-level tools are the member's or the site's, not one job's.
+/// are the work session's own. A `logout` ends the browser of the one that calls, as `site_close` does; only the one that
+/// says so ends them all (`for_every_work`). The registry (`site_add`, `site_update`, `site_remove`) and the remaining
+/// member-level tools are the member's or the site's, not one job's.
 pub fn work_scoped(name: &str) -> bool {
     name.starts_with("desktop_")
         || name.starts_with("browser_")
@@ -85,10 +187,16 @@ pub fn work_scoped(name: &str) -> bool {
                 | "site_list"
                 | "site_login"
                 | "site_close"
+                | "logout"
                 | "site_request_control"
                 | "native_preview_query"
                 | "execute_operation"
         )
+}
+
+/// A call that is for every work session of the member, and so for none of them.
+pub fn for_every_work(name: &str, arguments: &Value) -> bool {
+    name == "logout" && arguments["all_work_sessions"] == true
 }
 
 /// Whether the name is one of the work session tools.
@@ -96,7 +204,7 @@ pub fn is_work_tool(name: &str) -> bool {
     WORK_TOOLS.contains(&name)
 }
 
-const WORK_DESCRIPTION: &str = "The work session this call belongs to, as work_open returned it. Pass the same value on every call of one job; calls without it use this connection's default work session";
+const WORK_DESCRIPTION: &str = "The work session this call belongs to, as work_open returned it. Pass the same value on every call of one job; a call without it is refused where the deployment asks for one, and shares this connection's default work session elsewhere";
 
 fn work_tools() -> Vec<Value> {
     let own = |title: &str, read_only: bool, destructive: bool| {
@@ -117,8 +225,10 @@ fn work_tools() -> Vec<Value> {
                 "required": ["work_session"], "additionalProperties": false},
             "annotations": own("Close a work session", false, true)}),
         json!({"name": "work_list",
-            "description": "List this connection's work sessions with the sites each one has open and when it was last used",
-            "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+            "description": "List this connection's open work sessions with the sites each one has open and when it was last used",
+            "inputSchema": {"type": "object", "properties": {
+                "include_closed": {"type": "boolean", "description": "Also list the work sessions closed within the last day"}},
+                "required": [], "additionalProperties": false},
             "annotations": own("List work sessions", true, false)}),
     ]
 }
@@ -215,6 +325,8 @@ pub fn error_contract(status: &str, data: &Value) -> Option<&'static Value> {
         "BROWSER_UNAVAILABLE" if data["reason"] == "page_unresponsive" => {
             &special["pageUnresponsive"]
         }
+        "STILL_LOADING" if data["reason"] == "page_busy" => &special["pageBusy"],
+        "OUTCOME_UNVERIFIED" if data["reason"] == "page_busy" => &special["pageBusyAfterAction"],
         "DEADLINE_REACHED" | "OPERATION_TIMEOUT"
             if matches!(data["effect"].as_str(), Some("dispatched" | "unknown")) =>
         {
@@ -485,6 +597,58 @@ mod tests {
         format!("{:x}", Sha256::digest(bytes))
     }
 
+    #[test]
+    fn a_client_is_shown_plain_objects_that_say_which_calls_take_a_field() {
+        for (profile, tools) in &CATALOG.profiles {
+            for tool in tools {
+                let mut shown = tool["inputSchema"].clone();
+                plain(&mut shown);
+                let name = format!("{profile}/{}", tool["name"]);
+                assert_eq!(shown["type"], "object", "{name}");
+                for key in ["oneOf", "anyOf", "allOf", "not", "if", "then", "else"] {
+                    assert!(shown.get(key).is_none(), "{name} {key}");
+                }
+                // Nothing that was a field, or always needed, is lost.
+                if let Some(fields) = tool["inputSchema"]["properties"].as_object() {
+                    assert!(fields
+                        .keys()
+                        .all(|field| shown["properties"][field].is_object()));
+                    assert_eq!(shown["required"], tool["inputSchema"]["required"], "{name}");
+                }
+            }
+        }
+        let shown = |name: &str| {
+            let tool = tools("registered_workspace_with_public_context")
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap();
+            let mut schema = tool["inputSchema"].clone();
+            plain(&mut schema);
+            schema
+        };
+        let login = shown("site_login");
+        assert_eq!(login["description"], "Give one of `site_id` or `origin`");
+        assert_eq!(login["required"], json!([]));
+        for field in ["site_id", "origin", "alias", "force", WORK_ARGUMENT] {
+            assert!(login["properties"][field].is_object(), "{field}");
+        }
+        let act = shown("browser_act_ref");
+        assert_eq!(
+            act["properties"]["text"]["description"],
+            "Only for kind type, fill, choose"
+        );
+        assert_eq!(act["properties"]["text"]["maxLength"], 10_000);
+        assert_eq!(
+            shown("browser_observe")["properties"]["row_cursor"]["description"]
+                .as_str()
+                .unwrap()
+                .split(". ")
+                .last(),
+            Some("Only for view rows")
+        );
+    }
+
     /// The contract as frozen, parsed afresh: the served catalog keeps no copy of the frozen profiles.
     fn frozen_profiles() -> Value {
         let mut all: Value =
@@ -601,6 +765,16 @@ mod tests {
             error_contract("BROWSER_UNAVAILABLE", &json!({})).unwrap()["retry"],
             "after_observe"
         );
+        // A page that is still computing is waited for, and nobody is told to open it again.
+        for (status, class) in [
+            ("STILL_LOADING", "loading"),
+            ("OUTCOME_UNVERIFIED", "effect_unverified"),
+        ] {
+            let busy = error_contract(status, &json!({"reason":"page_busy"})).unwrap();
+            assert_eq!(busy["class"], class);
+            assert_eq!(busy["retry"], "after_wait");
+            assert!(busy["next"].as_str().unwrap().contains("Do not reload"));
+        }
         for status in [
             "NATIVE_EFFECT_QUIESCED",
             "NATIVE_CREATION_RECEIPT",
@@ -763,7 +937,7 @@ mod tests {
             let takes = remove_argument(&mut tool["inputSchema"].clone());
             assert_eq!(takes, work_scoped(name) || name == "work_close", "{name}");
         }
-        for name in ["logout", "site_add", "site_update", "site_remove"] {
+        for name in ["site_add", "site_update", "site_remove"] {
             assert!(!work_scoped(name), "{name}");
         }
         assert!(is_work_tool("work_open") && !is_work_tool("site_close"));

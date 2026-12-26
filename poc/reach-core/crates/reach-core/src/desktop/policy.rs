@@ -505,7 +505,7 @@ const FILE: &str = "ledger";
 
 impl LedgerStore for StateLedger {
     fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        let tx = self.0.begin()?;
+        let tx = self.0.begin_read()?;
         Ok(tx.get(NAMESPACE, FILE)?.map(<[u8]>::to_vec))
     }
 
@@ -519,7 +519,7 @@ impl LedgerStore for StateLedger {
 /// A store that keeps nothing between runs, for tests (and, handed on, for a test's restart).
 #[cfg(test)]
 #[derive(Default)]
-pub(crate) struct MemoryLedger(std::sync::Mutex<Option<Vec<u8>>>);
+pub(crate) struct MemoryLedger(reach_sync::Mutex<Option<Vec<u8>>>);
 
 #[cfg(test)]
 impl LedgerStore for MemoryLedger {

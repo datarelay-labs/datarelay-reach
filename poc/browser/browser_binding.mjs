@@ -18,7 +18,7 @@ import {createRequestPathLabel} from "./request_path_label.mjs";
 import {createFileSpool} from "./file_spool.mjs";
 import {createDownloadResponses} from "./file_transfer.mjs";
 import {allowUniversalRequest} from "./universal_policy.mjs";
-import {prepareRestore,restoreLocalStorage} from "./session_restore.mjs";
+import {prepareRestore} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,externalProxy=null,workerOwned=false,onWorkerPages,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
@@ -60,15 +60,18 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
  // of reloads of the login page, only while no sign-in input is visible.
  const loginRetryMax=Math.min(3,loginRetryDelays.length);
  let loginRetries=0,loginRetryPending=false,loginRetryTimer=null,loginPage=null,loginNote=()=>{};
+ // A reload repeats the request the page came from. When that was a sent form it would send what the person typed again, and
+ // the product would count every repeat as another sign-in attempt: such a page is left as it is, and the person sees it failed.
+ let loginSent=false;
  const loginLoadIssue=()=>loginRetryPending?"retry:"+loginRetries:loginResourceFailed;
  const scheduleLoginRetry=()=>{
-   if(loginRetryPending||loginRetries>=loginRetryMax||!loginPage||lifecycle.signal.aborted||mode!=="HUMAN")return;
+   if(loginSent||loginRetryPending||loginRetries>=loginRetryMax||!loginPage||lifecycle.signal.aborted||mode!=="HUMAN")return;
    const attempt=++loginRetries;
    loginRetryPending=true;
    loginRetryTimer=setTimeout(async()=>{
      let again=true;
      try{
-       if(lifecycle.signal.aborted||mode!=="HUMAN"||!loginPage){again=false;return;}
+       if(loginSent||lifecycle.signal.aborted||mode!=="HUMAN"||!loginPage){again=false;return;}
        const visible=await loginPage.locator("input:visible").count().catch(()=>0);
        if(visible>0){again=false;return;}
        loginResourceFailed=false;
@@ -169,8 +172,13 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    if(restoreState!==undefined){
      const {cookies,items}=prepareRestore(restoreState,siteMatcher,target.origin);
      try{
+       // Put in place once, before the first document. A script that ran in every document would bring back what the
+       // application removed since: a token it dropped at its own sign-out would be there again on the next page.
+       if(items.length){
+         const origins=Map.groupBy(items,item=>item.origin);
+         await context.setStorageState({cookies:[],origins:[...origins].map(([origin,entries])=>({origin,localStorage:entries.map(({name,value})=>({name,value}))}))});
+       }
        if(cookies.length)await context.addCookies(cookies);
-       if(items.length)await context.addInitScript(restoreLocalStorage,items);
      }catch{
        await onRestoreResult?.({outcome:"FAILED",reason:"apply_failed"});
        throw Object.assign(Error("Browser session state could not be applied"),{code:"SESSION_STATE_APPLY_FAILED"});
@@ -179,7 +187,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    }
    note("browser_started");
    const nativeEvents={origin:target.origin,publicContext,mode:()=>mode,labelPath,downloadResponses,
-     onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:markLoginFailure};
+     onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:markLoginFailure,
+     onDocumentRequest:(candidate,method)=>{if(candidate===loginPage)loginSent=method!=="GET";}};
    if(universal)observeNativeBrowser(context,nativeEvents);
    const tabs=generic?createNativePageRegistry(context,target.origin,siteMatcher):null;
    page=context.pages()[0]??await context.newPage();
@@ -260,6 +269,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,registeredNativeAccount,createRegisteredReads,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,restoredUpstreamKeys:restoreState?.upstreamKeys,
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
+     ...(headless&&process.platform==="linux"?{frameRest:{}}:{}),
      spool,downloadResponses,context,tabs,onDiagnostic,effectGate:gate,requestFailures:()=>recentFailures.splice(0),
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){

@@ -15,6 +15,7 @@ use crate::{
     reap::{self, OwnerIdentity, Sweep},
 };
 use reach_scheduler::Grant;
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
@@ -22,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc, Condvar, Mutex, MutexGuard, Weak,
+        mpsc, Arc, Condvar, MutexGuard, Weak,
     },
     thread,
     time::{Duration, SystemTime},
@@ -379,6 +380,15 @@ fn known_error_code(code: u64) -> bool {
     (1..=12).contains(&code)
 }
 
+/// When the clean-up after an ended worker is tried again; the last wait repeats.
+const CLEAN_UP_AGAIN: [Duration; 5] = [
+    Duration::from_millis(250),
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(20),
+    Duration::from_secs(60),
+];
+
 impl Core {
     /// Start the link: spawns the reader, writer and process-monitor threads and sends
     /// the HELLO. Call `await_ready` to wait for the worker's HELLO_ACK.
@@ -705,74 +715,89 @@ impl Core {
         self.stop_wire(Some(code));
     }
 
-    fn exited(self: &Arc<Self>) {
-        self.lose(false);
+    /// Removes what the ended worker left (its browser and profile). Says whether nothing is left, and whether the profile the
+    /// worker had named was among what was removed.
+    fn clean_up(&self) -> (bool, bool) {
         let (profile, profile_ok) = {
             let st = lock(&self.st);
             (st.profile.clone(), st.profile_ok)
         };
-        let mut clean = true;
-        let mut verified_sweep = false;
-        match &self.owner_start {
-            Some(start) => {
-                let identity = OwnerIdentity {
-                    pid: self.process.id().unwrap_or(0),
-                    start: start.clone(),
-                };
-                let reap = |dir: &Path| reap::system_reap(dir);
-                let sweep = Sweep {
-                    root: &self.cfg.profile_root,
-                    owner: Some(&identity),
-                    uid: reap::current_uid(),
-                    now: SystemTime::now(),
-                    reap: &reap,
-                    strict: true,
-                };
-                match reap::sweep_worker_profiles(&sweep) {
-                    Ok(removed) => {
-                        verified_sweep = profile_ok
-                            && profile
-                                .as_ref()
-                                .and_then(|p| p.file_name())
-                                .and_then(|n| n.to_str())
-                                .is_some_and(|name| removed.iter().any(|r| r == name));
-                    }
-                    Err(_) => clean = false,
-                }
-                if let Some(profile) = &profile {
-                    if !std::fs::symlink_metadata(profile)
-                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                    {
-                        clean = false;
-                    }
-                }
+        let Some(start) = &self.owner_start else {
+            return (profile.is_none(), false);
+        };
+        let identity = OwnerIdentity {
+            pid: self.process.id().unwrap_or(0),
+            start: start.clone(),
+        };
+        let reap = |dir: &Path| reap::system_reap(dir);
+        let sweep = Sweep {
+            root: &self.cfg.profile_root,
+            owner: Some(&identity),
+            uid: reap::current_uid(),
+            now: SystemTime::now(),
+            reap: &reap,
+            strict: true,
+        };
+        let (mut clean, mut verified) = (true, false);
+        match reap::sweep_worker_profiles(&sweep) {
+            Ok(removed) => {
+                verified = profile_ok
+                    && profile
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|name| removed.iter().any(|r| r == name));
             }
-            None => {
-                if profile.is_some() {
-                    clean = false;
-                }
+            Err(_) => clean = false,
+        }
+        if let Some(profile) = &profile {
+            if !std::fs::symlink_metadata(profile)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                clean = false;
             }
         }
+        (clean, verified)
+    }
+
+    fn exited(self: &Arc<Self>) {
+        self.lose(false);
+        let (clean, verified_sweep) = self.clean_up();
         // Native recovery is stricter than ordinary scheduler cleanup:
         // only a real reaped child and an explicitly swept verified profile.
         self.native_reap.store(
             clean && verified_sweep && self.process.reaped_child(),
             std::sync::atomic::Ordering::Release,
         );
-        {
-            let mut st = lock(&self.st);
-            st.ended = Some(clean);
-            if clean {
-                // The scheduler slot is released only once the worker is confirmed gone.
-                if let Some(mut grant) = st.grant.take() {
-                    grant.release();
-                }
+        // The scheduler slot is released only once the worker is confirmed gone.
+        let release = || {
+            if let Some(mut grant) = lock(&self.st).grant.take() {
+                grant.release();
             }
-            self.cv.notify_all();
+        };
+        if clean {
+            release();
         }
-        let mut events = lock(&self.events);
-        events.closed = true;
-        self.events_cv.notify_all();
+        lock(&self.st).ended = Some(clean);
+        self.cv.notify_all();
+        {
+            let mut events = lock(&self.events);
+            events.closed = true;
+            self.events_cv.notify_all();
+        }
+        // What could not be removed at once (a browser process that would not end yet) is tried again for as long as it
+        // is there: the slot it holds is somebody's next session.
+        let mut waits = CLEAN_UP_AGAIN.iter().copied();
+        let mut wait = Duration::ZERO;
+        let mut clean = clean || self.owner_start.is_none();
+        while !clean {
+            wait = waits.next().unwrap_or(wait);
+            thread::sleep(wait);
+            clean = self.clean_up().0;
+            if clean {
+                release();
+            }
+        }
     }
 
     fn wait_ended(&self, timeout: Duration) -> Option<bool> {
@@ -1317,6 +1342,24 @@ impl Core {
                 name: name.to_owned(),
                 data: data.clone(),
             }),
+            // Which product build a site runs, by the digest of its hash, and how it stands. Nothing else is taken along.
+            "native_build" => {
+                let build = data["build_sha256"].as_str().filter(|value| {
+                    value.len() == 64
+                        && value
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                });
+                let standing = ["unapproved", "candidate", "approved"]
+                    .into_iter()
+                    .find(|word| data["standing"] == *word);
+                if let (Some(build), Some(standing)) = (build, standing) {
+                    self.push_event(Event {
+                        name: name.to_owned(),
+                        data: json!({"build_sha256": build, "standing": standing}),
+                    });
+                }
+            }
             // Advisory only. Only a fixed vocabulary leaves the worker: a few short lowercase words (what was refused, why,
             // at which stage) and counters. Nothing else it sends is forwarded.
             "diagnostic" => self.push_event(Event {

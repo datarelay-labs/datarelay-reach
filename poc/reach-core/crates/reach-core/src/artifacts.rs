@@ -15,9 +15,10 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reach_artifact::{text::is_file_id, ReadOptions, ReadOutcome, FILE_CHUNK};
 use reach_gateway::mcp::{resource_failure, BindingReply};
+use reach_sync::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Mutex};
+use std::collections::HashMap;
 
 const CHUNK_MIN: u64 = 1024;
 /// A picture a model can look at: larger ones are fetched as bytes and looked at elsewhere.
@@ -658,7 +659,13 @@ async fn open_site(
     member: &str,
     site_id: Option<&str>,
 ) -> Result<Option<String>, Value> {
-    let lives = plane.lives(member).await;
+    // Only this work session's own browsers hold artifacts.
+    let lives: Vec<_> = plane
+        .lives(member)
+        .await
+        .into_iter()
+        .filter(|live| !live.elsewhere)
+        .collect();
     let wanted = match site_id {
         None => lives.first().map(|live| live.site.clone()),
         Some(site_id) => {
@@ -680,8 +687,9 @@ async fn named_site(
         None => Ok(plane
             .lives(member)
             .await
-            .first()
-            .map(|live| live.site.clone())),
+            .into_iter()
+            .find(|live| !live.elsewhere)
+            .map(|live| live.site)),
         Some(site_id) => {
             let sites = plane.sites(member).map_err(status)?;
             Ok(Some(select(&sites, Some(site_id))?.site_id.to_string()))

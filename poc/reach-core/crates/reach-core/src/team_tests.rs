@@ -27,6 +27,43 @@ fn bootstrap(store: &StateStore, m: &str, t: &str, add: bool) -> Result<(), Refu
         .map(|_| ())
 }
 #[test]
+fn an_enrollment_code_can_be_tried_only_so_often_and_one_invitation_does_not_block_another() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = StateStore::open(tmp.path().join("metadata")).unwrap();
+    let auth = {
+        bootstrap(&store, "admin", "a", false).unwrap();
+        auth(&store)
+    };
+    let invite = |member: &str| {
+        auth.apply_membership_change("admin", "a", member, Action::Invite)
+            .unwrap()
+            .secret
+            .unwrap()
+    };
+    let (first, second) = (invite("one"), invite("two"));
+    // Nobody was invited under these names: turned away, whatever the code.
+    assert_eq!(
+        auth.redeem("a", "nobody", &first).err(),
+        Some(Refusal::Forbidden)
+    );
+    assert_eq!(
+        auth.redeem("b", "one", &first).err(),
+        Some(Refusal::Forbidden)
+    );
+    let mut refused = Vec::new();
+    for _ in 0..12 {
+        refused.push(auth.redeem("a", "one", "not-the-code").err().unwrap());
+    }
+    assert!(refused[..10].iter().all(|why| *why != Refusal::Limited));
+    assert_eq!(refused[10..], [Refusal::Limited, Refusal::Limited]);
+    assert_eq!(
+        auth.redeem("a", "one", &first).err(),
+        Some(Refusal::Limited)
+    );
+    assert!(auth.redeem("a", "two", &second).is_ok());
+}
+
+#[test]
 fn team_bootstrap_matrix_enrollment_and_backup() {
     let tmp = tempfile::tempdir().unwrap();
     let store = StateStore::open(tmp.path().join("metadata")).unwrap();

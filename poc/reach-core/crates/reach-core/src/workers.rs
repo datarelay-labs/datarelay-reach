@@ -3,6 +3,7 @@ use crate::{
     now,
     tools::{ArtifactAnswer, ArtifactOp, PageCall, PageOutcome},
 };
+use reach_sync::Mutex;
 #[cfg(test)]
 mod native_fixture;
 mod native_worker;
@@ -10,6 +11,7 @@ use native_worker::PinnedNative;
 mod public;
 mod public_soc;
 mod soc_analysis;
+mod view;
 use crate::evidence::{digest, Durable, EvidenceVault};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
@@ -38,7 +40,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -98,8 +100,10 @@ pub(crate) struct Settings {
     pub idle: Duration,
     pub headless: bool,
     pub native_reads: bool,
-    pub native_write_tenants: Vec<String>,
-    pub native_change_actions: Vec<String>,
+    #[cfg(test)]
+    pub(crate) native_dormant: bool,
+    pub(crate) native_builds: Arc<crate::native_builds::NativeBuilds>,
+    pub(crate) native_writes: Arc<crate::native_writes::NativeWrites>,
     /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
     pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
@@ -145,7 +149,7 @@ impl Drop for Operation {
 
 /// A lock by key that is forgotten when nobody holds or waits for it, so the map never grows with the work sessions.
 struct Gate<'a, K: Eq + std::hash::Hash + Clone> {
-    map: &'a std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+    map: &'a reach_sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
     key: K,
     mutex: Arc<tokio::sync::Mutex<()>>,
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
@@ -153,7 +157,7 @@ struct Gate<'a, K: Eq + std::hash::Hash + Clone> {
 
 impl<'a, K: Eq + std::hash::Hash + Clone> Gate<'a, K> {
     async fn enter(
-        map: &'a std::sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
+        map: &'a reach_sync::Mutex<HashMap<K, Arc<tokio::sync::Mutex<()>>>>,
         key: K,
     ) -> Self {
         let mutex = map.lock().unwrap().entry(key.clone()).or_default().clone();
@@ -180,7 +184,7 @@ impl<K: Eq + std::hash::Hash + Clone> Drop for Gate<'_, K> {
 
 /// The seats browsers that are being opened already hold, by member.
 #[derive(Clone, Default)]
-struct Reserved(Arc<std::sync::Mutex<HashMap<String, HashSet<LiveKey>>>>);
+struct Reserved(Arc<reach_sync::Mutex<HashMap<String, HashSet<LiveKey>>>>);
 
 /// A seat held for a browser that is starting; given back when it is dropped, whether the browser came up or not.
 struct Reservation {
@@ -298,6 +302,8 @@ fn admit(
 pub(crate) struct Workers {
     pub settings: Settings,
     pub stopping: Arc<AtomicBool>,
+    /// Whether the Core is making room for a restart, and the calls it still has.
+    pub(crate) restart: Arc<crate::restart::Restart>,
     /// The open registered sites, one browser each, by (member, work session, site).
     ///
     /// The work session is part of the key: two jobs of the same member on the same site have two browsers, two cookie
@@ -311,32 +317,34 @@ pub(crate) struct Workers {
     /// One opening at a time for one site of one work session, so that two calls of the same job for the same site cannot
     /// both start a browser. Nothing else waits for it: not another site of the work session, not another work session, and
     /// routing never does.
-    opening: std::sync::Mutex<GateMap<LiveKey>>,
+    opening: reach_sync::Mutex<GateMap<LiveKey>>,
+    /// The same for the public context of one work session, opened and closed one at a time.
+    opening_public: reach_sync::Mutex<GateMap<(String, String)>>,
     /// One sign-in at a time for one site of one member, held only by openings that have no saved sign-in to restore: the
     /// person signs in to the site once, whichever work session asked, and the work sessions that follow find that
     /// sign-in waiting. Openings that restore a saved sign-in never take it.
-    signing_in: std::sync::Mutex<GateMap<(String, String)>>,
+    signing_in: reach_sync::Mutex<GateMap<(String, String)>>,
     /// The seats of the member's browsers that are being opened: capacity is decided and taken in one step under the map's
     /// lock, so two openings never take the same seat and a browser that is starting counts as one.
     reserved: Reserved,
     /// Sites closed to make room for another, with whether their sign-in was saved first; kept until the site is
     /// opened or closed again in that work session.
-    evicted: std::sync::Mutex<HashMap<LiveKey, bool>>,
+    evicted: reach_sync::Mutex<HashMap<LiveKey, bool>>,
     /// Why a site the work session had open ended on its own (idle, expired, the worker's own reason), kept until the
     /// site is opened or closed again.
-    ended: std::sync::Mutex<HashMap<LiveKey, String>>,
+    ended: reach_sync::Mutex<HashMap<LiveKey, String>>,
     /// What the work session's latest opening closed to make room, until a reply has reported it once.
-    made_room: std::sync::Mutex<MadeRoom>,
+    made_room: reach_sync::Mutex<MadeRoom>,
     /// The work session a person's console request about (member, site) is for: the one that asked for the sign-in or
     /// for the hand-over. The site's stable link has no work session in it, so this is how it finds its browser.
-    attention: std::sync::Mutex<HashMap<(String, String), String>>,
+    attention: reach_sync::Mutex<HashMap<(String, String), String>>,
     /// When the registry last looked for idle work sessions.
-    last_work_check: std::sync::Mutex<Instant>,
+    last_work_check: reach_sync::Mutex<Instant>,
     /// The members' public Web contexts (see [`public`]).
     public: tokio::sync::Mutex<HashMap<(String, String), public::PublicLive>>,
     /// Byte counters every artifact store of the Core shares (browser sessions and desktops alike), so that the
     /// server-wide and the per-member limits count what the member holds in both.
-    artifact_usage: std::sync::Mutex<Arc<SharedUsage>>,
+    artifact_usage: reach_sync::Mutex<Arc<SharedUsage>>,
     /// What members asked to keep, apart from any session (see [`crate::evidence`]).
     evidence: Arc<EvidenceVault>,
 }
@@ -353,7 +361,7 @@ struct Live {
     worker: Arc<WorkerHandle>,
     control: Arc<Control>,
     /// Shared so that a transfer holds the session's own store, not the map of all sessions.
-    artifacts: Arc<std::sync::Mutex<ArtifactStore<ArtifactSession>>>,
+    artifacts: Arc<reach_sync::Mutex<ArtifactStore<ArtifactSession>>>,
     spool: PathBuf,
     viewer_url: String,
     // Independent of both the Work id and the viewer address. Rotated on each takeover.
@@ -377,6 +385,9 @@ pub(crate) struct LiveState {
     /// What the last restore of a saved sign-in came to when it did not bring the session back: the one-word
     /// reason and whether the saved sign-in was kept.
     pub(crate) restore_failure: Option<(String, bool)>,
+    /// The browser is another work session's, waiting for the person's sign-in to the site: this work session has no
+    /// browser for the site, and opens its own from the saved sign-in once the person is done.
+    pub(crate) elsewhere: bool,
 }
 
 /// What asking the person to take over a signed-in browser came to.
@@ -434,12 +445,17 @@ struct Control {
     return_attempt: Mutex<Option<HeaderMap>>,
     /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
     save_lock: Mutex<()>,
+    /// Held from before the browser counts as signed in until the sign-in the person handed back is saved. Whoever sees
+    /// the browser signed in and wants its saved sign-in finds this held, and waits for the save.
+    hand_back: Mutex<()>,
     last_save: Mutex<Instant>,
     saving: AtomicBool,
     opened_at: Instant,
     /// Page operations running in the browser now. A browser with one is never closed to make room for another.
     running: AtomicUsize,
     native_tenant: Mutex<Option<native_worker::NativeTenantBinding>>,
+    /// The build the site runs, when it is not approved or only a candidate: its digest, and whether it is a candidate.
+    native_build: Mutex<Option<(String, bool)>>,
     native_scope_gate: tokio::sync::Mutex<()>,
     native_epoch: AtomicU64,
     #[cfg(test)]
@@ -462,11 +478,13 @@ impl Control {
             save_note: Mutex::new(""),
             return_attempt: Mutex::new(None),
             save_lock: Mutex::new(()),
+            hand_back: Mutex::new(()),
             last_save: Mutex::new(Instant::now()),
             saving: AtomicBool::new(false),
             opened_at: Instant::now(),
             running: AtomicUsize::new(0),
             native_tenant: Mutex::new(None),
+            native_build: Mutex::new(None),
             native_scope_gate: tokio::sync::Mutex::new(()),
             native_epoch: AtomicU64::new(0),
             #[cfg(test)]
@@ -550,6 +568,9 @@ impl Control {
     }
 }
 
+/// How long a hand-back that the browser confirmed may take to be noted by the Core's own watcher of that browser.
+const HAND_BACK_NOTED: Duration = Duration::from_secs(5);
+
 // The gateway has already admitted this viewer UUID and its member. Keep the
 // credential proof only while the authenticated HTTP return request is in flight.
 struct ReturnAttempt<'a> {
@@ -619,6 +640,17 @@ impl ViewerDriver for Driver {
                 self.control.touch();
                 let answer = self.socket.call(call).await;
                 attempt.completed = true;
+                // The browser says the control went over a moment before the Core has noted it. The person is told when both
+                // have: an AI that goes on at once would otherwise still be asked for the sign-in that was just made.
+                if answer == json!(204) || answer == json!(200) {
+                    let noted = Instant::now() + HAND_BACK_NOTED;
+                    while !self.control.ready.load(Ordering::Acquire)
+                        && !self.control.closed.load(Ordering::Acquire)
+                        && Instant::now() < noted
+                    {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
                 return answer;
             }
             if matches!(call, DriverCall::Input(..) | DriverCall::SwitchTab(_)) {
@@ -691,6 +723,19 @@ fn request(
     request_with(worker, operation, args, deadline_ms, None)
 }
 
+/// The largest input that travels in the request frame itself, with room for the frame's own words (the frame holds 4,096 bytes).
+const INLINE_INPUT: usize = 3_800;
+/// The page operations that may change something. Every other one only reads.
+const ACTING: [&str; 7] = [
+    "navigate",
+    "act_ref",
+    "act_point",
+    "batch",
+    "scroll",
+    "dialog",
+    "file_put",
+];
+
 fn request_with(
     worker: &WorkerHandle,
     operation: &str,
@@ -741,8 +786,10 @@ fn decide_hand_back(
 impl Workers {
     pub fn new(settings: Settings, stopping: Arc<AtomicBool>) -> Arc<Self> {
         let usage = Arc::<SharedUsage>::default();
+        // What members keep has a bound of its own (`VAULT_BYTES`, and one per member). It takes nothing from the room that
+        // everybody's uploads, downloads and pictures share while they work.
         let evidence = EvidenceVault::new(
-            usage.clone(),
+            Default::default(),
             Some(Durable::new(
                 settings.evidence_root.clone(),
                 &settings.state_key,
@@ -753,17 +800,19 @@ impl Workers {
         Arc::new(Self {
             settings,
             stopping,
+            restart: Default::default(),
             live: Default::default(),
             opening: Default::default(),
+            opening_public: Default::default(),
             signing_in: Default::default(),
             reserved: Default::default(),
             evicted: Default::default(),
             ended: Default::default(),
             made_room: Default::default(),
             attention: Default::default(),
-            last_work_check: std::sync::Mutex::new(Instant::now()),
+            last_work_check: reach_sync::Mutex::new(Instant::now()),
             public: Default::default(),
-            artifact_usage: std::sync::Mutex::new(usage.clone()),
+            artifact_usage: reach_sync::Mutex::new(usage.clone()),
             evidence,
         })
     }
@@ -882,6 +931,34 @@ impl Workers {
             })
     }
 
+    /// Whether there is a saved sign-in to open the site from. One that the person has handed back in another work session a
+    /// moment ago is about to be saved: that is waited for, a sign-in of this work session's own would ask the person twice.
+    async fn sign_in_to_restore(&self, member: &str, work: &str, site: &str) -> bool {
+        let usable = || matches!(self.saved_standing(member, site), Saved::Usable);
+        if usable() {
+            return true;
+        }
+        let signed_in: Vec<Arc<Control>> = {
+            let live = self.live.lock().await;
+            live.iter()
+                .filter(|((owner, other, id), entry)| {
+                    owner == member
+                        && id == site
+                        && other != work
+                        && entry.control.ready.load(Ordering::Acquire)
+                })
+                .map(|(_, entry)| entry.control.clone())
+                .collect()
+        };
+        for control in signed_in {
+            if control.hand_back.try_lock().is_ok() {
+                continue;
+            }
+            let _ = tokio::task::spawn_blocking(move || drop(control.hand_back.lock())).await;
+        }
+        usable()
+    }
+
     pub(crate) async fn fresh_login(&self, member: &str, work: &str, id: &str) -> SiteActivation {
         let current = || self.connection_current(member) && self.work_open(member, work);
         self.open_while(member, work, id, true, &current).await
@@ -923,6 +1000,10 @@ impl Workers {
                 self.attend(member, work, id);
                 return SiteActivation::Login(viewer);
             }
+            // Nobody begins a sign-in that ends with the restart a moment later.
+            if self.restart.draining() {
+                return SiteActivation::SiteBusy;
+            }
         }
         // Another work session of the member is already waiting for this site's sign-in: it is the one the person signs
         // in on, once. Nothing starts here; this work session opens from the saved sign-in when the person is done.
@@ -952,7 +1033,7 @@ impl Workers {
         // Without a saved sign-in the person has to sign in to the site, and does so once, whichever work session asked:
         // these openings go one after another, so that the next finds this one's sign-in waiting. With a saved sign-in
         // every work session restores its own browser and none waits for another.
-        let _sign_in = if !fresh && matches!(self.saved_standing(member, id), Saved::Usable) {
+        let _sign_in = if !fresh && self.sign_in_to_restore(member, work, id).await {
             None
         } else {
             let gate = Gate::enter(&self.signing_in, (member.to_owned(), id.to_owned())).await;
@@ -1128,6 +1209,36 @@ impl Workers {
         }
     }
 
+    /// Whose sign-in a restart would end for good, and how many are being saved right now.
+    pub(crate) async fn restart_losses(&self) -> (usize, Vec<crate::restart::Loss>) {
+        let live = self.live.lock().await;
+        let mut pending = 0;
+        let mut losses = Vec::new();
+        for ((member, _, _), entry) in live.iter() {
+            let control = &entry.control;
+            let what = match control.phase() {
+                Phase::Authenticating | Phase::HandedOver => "sign_in_under_way",
+                Phase::LoginWait
+                    if control.last_activity.lock().unwrap().elapsed() < LOGIN_WAIT_GRACE =>
+                {
+                    "sign_in_under_way"
+                }
+                Phase::SavePending => {
+                    pending += 1;
+                    continue;
+                }
+                Phase::SaveIncomplete => "sign_in_not_saved",
+                Phase::LoginWait | Phase::Saved | Phase::Ended => continue,
+            };
+            losses.push(crate::restart::Loss {
+                member: member.clone(),
+                what,
+                name: entry.site.alias.clone(),
+            });
+        }
+        (pending, losses)
+    }
+
     /// The browsers open now, as counts only.
     pub(crate) async fn session_counts(&self) -> SessionCounts {
         let live = self.live.lock().await;
@@ -1153,7 +1264,7 @@ impl Workers {
             .is_some_and(|sites| {
                 sites.iter().any(|stored| {
                     stored.site_id.to_string() == site
-                        && self.settings.store.begin().is_ok_and(|tx| {
+                        && self.settings.store.begin_read().is_ok_and(|tx| {
                             tx.get("session-state", &state_path(member, stored))
                                 .is_ok_and(|bytes| bytes.is_some())
                         })
@@ -1217,6 +1328,7 @@ impl Workers {
             &settings.store,
             &settings.state_key,
             &lease.member,
+            work,
             &site,
             settings.session_max_age_ms,
         )
@@ -1228,6 +1340,9 @@ impl Workers {
         } else {
             None
         };
+        let native_builds = settings.native_builds.wire(&site.origin);
+        #[cfg(test)]
+        let native_dormant = settings.native_dormant;
         let offered = saved.is_some();
         // The browser reaches the network only through this proxy: it decides every address, pins the site's
         // certificate and relays every byte. It exists before the worker and ends with it.
@@ -1275,6 +1390,11 @@ impl Workers {
             });
             if let Some(account) = native_account {
                 args["registeredNativeAccount"] = json!(account);
+                args["nativeBuilds"] = native_builds;
+                #[cfg(test)]
+                if native_dormant {
+                    args["nativeDormant"] = json!(true);
+                }
             }
             if let Some(saved) = saved {
                 let allocated = request(&worker, "allocate", json!({}), 10_000);
@@ -1313,7 +1433,14 @@ impl Workers {
             if matches!(verdict, Restore::Rejected(_)) {
                 // The application said, in a way that cannot be mistaken, that it does not accept this sign-in:
                 // it is of no further use, and the next sign-in saves a new one.
-                kept = !discard_saved(&settings.store, &lease.member, &site).is_ok();
+                kept = !end_saved(
+                    &settings.store,
+                    &settings.state_key,
+                    &lease.member,
+                    &site,
+                    "rejected_by_site",
+                )
+                .is_ok();
             }
             crate::observe::event(
                 "session_restore",
@@ -1374,7 +1501,7 @@ impl Workers {
         let spool = settings.artifact_root.join(&lease.id);
         private_dir(&spool).map_err(|_| SiteActivation::OutcomeUnknown)?;
         let usage = self.artifact_usage();
-        let artifacts = Arc::new(std::sync::Mutex::new(
+        let artifacts = Arc::new(reach_sync::Mutex::new(
             ArtifactStore::new(
                 ArtifactSession(control.clone()),
                 StoreConfig {
@@ -1387,7 +1514,13 @@ impl Workers {
             )
             .with_owner(lease.member.clone()),
         ));
-        self.events(worker.clone(), control.clone(), lease.clone(), site.clone());
+        self.events(
+            worker.clone(),
+            control.clone(),
+            lease.clone(),
+            work.to_owned(),
+            site.clone(),
+        );
         Ok(Live {
             forced_login: false,
             work: work.to_owned(),
@@ -1403,7 +1536,14 @@ impl Workers {
         })
     }
 
-    fn events(&self, worker: Arc<WorkerHandle>, control: Arc<Control>, lease: Lease, site: Site) {
+    fn events(
+        &self,
+        worker: Arc<WorkerHandle>,
+        control: Arc<Control>,
+        lease: Lease,
+        work: String,
+        site: Site,
+    ) {
         let auth = self.settings.auth.clone();
         let registry = self.settings.registry.clone();
         let leases = self.settings.leases.clone();
@@ -1419,6 +1559,21 @@ impl Workers {
                     "binding_ended" => {
                         *control.end_reason.lock().unwrap() = reason_token(&event.data["reason"]);
                         control.closed.store(true, Ordering::Release);
+                    }
+                    // What the operator needs to know to approve the build of a site.
+                    "native_build" => {
+                        let build = event.data["build_sha256"].as_str().unwrap_or_default();
+                        let standing = event.data["standing"].as_str().unwrap_or_default();
+                        *control.native_build.lock().unwrap() =
+                            Some((build.to_owned(), standing == "candidate"));
+                        crate::observe::event(
+                            "native_build",
+                            &[
+                                ("site", &site.site_id),
+                                ("build_sha256", &build),
+                                ("standing", &standing),
+                            ],
+                        );
                     }
                     // A browser refusal explained by its fixed vocabulary (kind, cause, stage, counters).
                     "diagnostic" => {
@@ -1484,6 +1639,7 @@ impl Workers {
                         );
                         match outcome {
                             HandBack::Approved => {
+                                let _handing_back = control.hand_back.lock().unwrap();
                                 control.returned_to_ai();
                                 // The sign-in is saved as soon as it is handed back, so a crash before the first
                                 // periodic save does not lose it.
@@ -1501,8 +1657,11 @@ impl Workers {
                                     &key,
                                     &registry,
                                     &worker,
-                                    &lease,
-                                    &site,
+                                    Opened {
+                                        lease: &lease,
+                                        work: &work,
+                                        site: &site,
+                                    },
                                     control.opened_at,
                                 );
                                 note_save(&control, &lease, &site, "hand_back", &saved, true);
@@ -1664,11 +1823,32 @@ impl Workers {
                 .to_owned()
         });
         let page = call.page.clone();
-        let args = json!({"pageId": call.page, "input": call.input});
         let deadline_ms = call.deadline_ms;
         let outcome = tokio::task::spawn_blocking(move || {
             let _running = (operation_guard, in_flight);
+            let args = json!({"pageId": call.page, "input": call.input});
+            // A long text (a query, a rule, a comment) does not fit a control frame. It is handed over as a file in the worker's
+            // own directory, as a large answer comes back.
+            let staged = (call.input.is_object()
+                && serde_json::to_vec(&args).is_ok_and(|bytes| bytes.len() > INLINE_INPUT))
+            .then(|| worker.stage_state(&call.input).ok())
+            .flatten();
+            let args = match &staged {
+                Some(handle) => json!({"pageId": args["pageId"], "inputSpool": handle}),
+                None => args,
+            };
             let reply = request_with(&worker, &operation, args, deadline_ms, Some(cancel));
+            if let (Some(handle), Some(reach_supervisor::Dispatched::No)) =
+                (&staged, reply.dispatched)
+            {
+                worker.forget_staged(handle);
+            }
+            if operation == "native_effect"
+                && reply.dispatched == Some(reach_supervisor::Dispatched::No)
+                && reply.status != "OK"
+            {
+                return PageOutcome::NotSent;
+            }
             match reply.status.as_str() {
                 "OK" => match worker.read_result(&reply) {
                     Ok(result) if result["body"].is_object() => PageOutcome::Done {
@@ -1688,6 +1868,21 @@ impl Workers {
                 "DEADLINE_EXCEEDED" => PageOutcome::Timeout,
                 "CANCELLED" => PageOutcome::Cancelled,
                 "BUSY" => PageOutcome::Busy,
+                // The operation threw in a worker that lives on: the browser is there, and what a read or an action did is
+                // told apart. A native operation has its own way to settle what happened.
+                "FAILED"
+                    if reply.dispatched == Some(reach_supervisor::Dispatched::Unknown)
+                        && worker.ended().is_none()
+                        && !operation.starts_with("native_") =>
+                {
+                    PageOutcome::Bare(if ACTING.contains(&operation.as_str()) {
+                        json!({"status":"OUTCOME_UNVERIFIED",
+                            "data":{"effect":"unknown","reason":"operation_failed"}})
+                    } else {
+                        json!({"status":"OBSERVATION_FAILED",
+                            "data":{"effect":"none","reason":"operation_failed"}})
+                    })
+                }
                 _ => PageOutcome::Gone,
             }
         })
@@ -1749,6 +1944,7 @@ impl Workers {
                         restored: entry.control.restored.load(Ordering::Acquire),
                         refused: entry.control.refused.load(Ordering::Acquire),
                         restore_failure: entry.control.restore_failure.lock().unwrap().clone(),
+                        elsewhere: false,
                     },
                 )
             })
@@ -1776,6 +1972,7 @@ impl Workers {
                         restored: false,
                         refused: false,
                         restore_failure: None,
+                        elsewhere: true,
                     },
                 )
             })
@@ -1910,6 +2107,16 @@ impl Workers {
         deleted
     }
 
+    /// Reads the operator's product builds again. Browsers that open from now on take them.
+    pub(crate) fn reload_native_builds(&self) -> io::Result<usize> {
+        self.settings.native_builds.reload()
+    }
+
+    /// Reads again which tenants and changes the configuration opens. The next request is asked by it.
+    pub(crate) fn reload_native_writes(&self) -> io::Result<(usize, usize)> {
+        self.settings.native_writes.reload()
+    }
+
     /// The one stable link that opens a site's own sign-in screen for the member (never a viewer address).
     pub(crate) fn login_link(&self, id: &str) -> String {
         format!(
@@ -1926,7 +2133,13 @@ impl Workers {
         let expired: Vec<_> = live
             .iter_mut()
             .filter_map(|(member, entry)| {
-                entry.artifacts.lock().unwrap().tick();
+                // A store that a transfer holds at the moment is busy for up to a minute; its next turn is a moment away, and
+                // the map all calls route through is not kept waiting for it.
+                match entry.artifacts.try_lock() {
+                    Ok(mut store) => store.tick(),
+                    Err(std::sync::TryLockError::Poisoned(broken)) => broken.into_inner().tick(),
+                    Err(std::sync::TryLockError::WouldBlock) => (),
+                }
                 let reason = if entry.control.closed.load(Ordering::Acquire) {
                     Some(
                         entry
@@ -1980,7 +2193,9 @@ impl Workers {
         for entry in live.values() {
             if entry.control.ready.load(Ordering::Acquire)
                 && !entry.control.closed.load(Ordering::Acquire)
-                && entry.control.last_save.lock().unwrap().elapsed() >= periodic
+                && (entry.control.last_save.lock().unwrap().elapsed() >= periodic
+                    // A restart is coming: what has never been saved does not wait for its minute.
+                    || self.restart.draining() && matches!(entry.control.phase(), Phase::SavePending))
             {
                 self.save_in_background(entry);
             }
@@ -2002,7 +2217,7 @@ impl Workers {
         let key = self.settings.state_key.clone();
         let registry = self.settings.registry.clone();
         let (worker, control) = (entry.worker.clone(), entry.control.clone());
-        let (lease, site) = (entry.lease.clone(), entry.site.clone());
+        let (lease, work, site) = (entry.lease.clone(), entry.work.clone(), entry.site.clone());
         tokio::task::spawn_blocking(move || {
             {
                 let _saving = control.save_lock.lock().unwrap();
@@ -2013,8 +2228,11 @@ impl Workers {
                         &key,
                         &registry,
                         &worker,
-                        &lease,
-                        &site,
+                        Opened {
+                            lease: &lease,
+                            work: &work,
+                            site: &site,
+                        },
                         control.opened_at,
                     );
                     note_save(&control, &lease, &site, "periodic", &saved, false);
@@ -2046,8 +2264,11 @@ impl Workers {
                     &key,
                     &registry,
                     &entry.worker,
-                    &entry.lease,
-                    &entry.site,
+                    Opened {
+                        lease: &entry.lease,
+                        work: &entry.work,
+                        site: &entry.site,
+                    },
                     entry.control.opened_at,
                 );
                 note_save(
@@ -2253,8 +2474,8 @@ impl Workers {
         let usage = self.artifact_usage();
         let captures = usage.capture_bytes();
         let rdp = usage.rdp_capture_bytes();
-        let files = usage.held_bytes();
-        let pinned = usage.pinned_bytes();
+        let files = usage.held_bytes() + self.evidence.usage().held_bytes();
+        let pinned = usage.pinned_bytes() + self.evidence.usage().pinned_bytes();
         let (reclaimed_items, reclaimed_bytes) = usage.reclaimed();
         let sessions: Vec<Value> = {
             let live = self.live.lock().await;
@@ -2280,7 +2501,11 @@ impl Workers {
         for (member, bytes) in usage.captures_by_owner() {
             members.entry(digest(&member)).or_default().0 += bytes;
         }
-        for (member, bytes) in usage.files_by_owner() {
+        for (member, bytes) in usage
+            .files_by_owner()
+            .into_iter()
+            .chain(self.evidence.usage().files_by_owner())
+        {
             members.entry(digest(&member)).or_default().1 += bytes;
         }
         let members: Vec<Value> = members
@@ -2315,7 +2540,7 @@ impl Workers {
             drop(gate.lock().await);
         }
         drop(self.live.lock().await);
-        drop(self.public.lock().await);
+        self.settle_public_openings(|_| true).await;
     }
 
     pub async fn close_all(&self) -> bool {
@@ -2771,9 +2996,23 @@ fn restore_verdict(report: &Value) -> Restore {
     }
 }
 
-fn discard_saved(store: &StateStore, member: &str, site: &Site) -> io::Result<()> {
+/// Ends a saved sign-in that is of no further use: what it held goes, and the word that says why stays, so that the
+/// site is told as a sign-in that ended rather than as one that never was.
+fn end_saved(
+    store: &StateStore,
+    key: &[u8; 32],
+    member: &str,
+    site: &Site,
+    reason: &'static str,
+) -> io::Result<()> {
+    let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
     let mut tx = store.begin()?;
-    tx.delete("session-state", &state_path(member, site))?;
+    let ended = json!({"savedAt": now(), "state": {}, "ended": reason});
+    tx.put(
+        "session-state",
+        &state_path(member, site),
+        legacy::seal_envelope(key, &aad, &ended)?,
+    )?;
     tx.commit()
 }
 
@@ -2842,7 +3081,7 @@ fn saved_standing(
     site: &Site,
     max_age_ms: u64,
 ) -> io::Result<Saved> {
-    let tx = store.begin()?;
+    let tx = store.begin_read()?;
     let Some(bytes) = tx.get("session-state", &state_path(member, site))? else {
         return Ok(Saved::Absent);
     };
@@ -2870,6 +3109,17 @@ fn judge(record: &Value, now_ms: u64, max_age_ms: u64) -> Option<Value> {
 /// (nothing left once expired cookies are dropped) or `unreadable` (no usable record). The word goes in the journal,
 /// so a sign-in that ended upstream is told from one that was lost.
 fn judge_reason(record: &Value, now_ms: u64, max_age_ms: u64) -> Result<Value, &'static str> {
+    // What is left of a sign-in that ended: only the word that says why.
+    if let Some(ended) = record.get("ended") {
+        return Err(match ended.as_str() {
+            Some("upstream_expired") => "upstream_expired",
+            Some("too_old") => "too_old",
+            Some("native_expired") => "native_expired",
+            Some("empty") => "empty",
+            Some("rejected_by_site") => "rejected_by_site",
+            _ => "unreadable",
+        });
+    }
     let now = now_ms as f64;
     let saved_at = record["savedAt"]
         .as_f64()
@@ -2940,14 +3190,16 @@ fn restore(
     site: &Site,
     max_age_ms: u64,
 ) -> io::Result<Option<Value>> {
-    restore_checked(store, key, member, site, max_age_ms).map(|(state, _)| state)
+    restore_checked(store, key, member, "ws_test", site, max_age_ms).map(|(state, _)| state)
 }
 
 /// `restore`, and when a saved sign-in was there but could not be used, the word that says why (`judge_reason`).
+/// The state is the site's newest saved sign-in with what this work session had chosen on the site (see `view`).
 fn restore_checked(
     store: &StateStore,
     key: &[u8; 32],
     member: &str,
+    work: &str,
     site: &Site,
     max_age_ms: u64,
 ) -> io::Result<(Option<Value>, Option<&'static str>)> {
@@ -2959,14 +3211,33 @@ fn restore_checked(
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
     let record = legacy::open_envelope(key, &aad, bytes)?;
     match judge_reason(&record, now(), max_age_ms) {
-        Ok(state) => Ok((Some(state), None)),
+        Ok(mut state) => {
+            view::put_back(record.get("works"), work, &mut state);
+            Ok((Some(state), None))
+        }
         Err(reason) => {
-            // Expired or empty: it can never be used again, so it goes (the next sign-in saves a new one).
-            tx.delete("session-state", &path)?;
-            tx.commit()?;
+            // Expired or empty: it can never be used again, so what it held (cookies, storage) goes. What stays is that
+            // the member had signed in and why that ended, so the site is still told as expired, with its reason, to
+            // whoever asks next; the next sign-in saves over it.
+            if record.get("ended").is_none() {
+                let ended = json!({"savedAt": record["savedAt"], "state": {}, "ended": reason});
+                tx.put(
+                    "session-state",
+                    &path,
+                    legacy::seal_envelope(key, &aad, &ended)?,
+                )?;
+                tx.commit()?;
+            }
             Ok((None, Some(reason)))
         }
     }
+}
+
+/// Whose browser of which site a save is for.
+struct Opened<'a> {
+    lease: &'a Lease,
+    work: &'a str,
+    site: &'a Site,
 }
 
 /// Captures the open session's state from its worker and saves it, sealed to the member and site. `false` when there
@@ -2976,10 +3247,10 @@ fn save_state(
     key: &[u8; 32],
     registry: &Registry,
     worker: &WorkerHandle,
-    lease: &Lease,
-    site: &Site,
+    of: Opened<'_>,
     opened_at: Instant,
 ) -> io::Result<Save> {
+    let Opened { lease, work, site } = of;
     let captured = Instant::now();
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
     if !snapshot.is_ok() {
@@ -3007,7 +3278,7 @@ fn save_state(
             if !registered.contains(site) {
                 return Ok(Save::Skipped("site_not_registered"));
             }
-            persist_state(store, key, &lease.member, site, result)
+            persist_state(store, key, &lease.member, work, site, result)
                 .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
         },
     )
@@ -3045,8 +3316,8 @@ struct SaveOrder {
 }
 
 /// When the snapshot behind each saved sign-in was taken (this run only; a restart has no browser of an earlier run).
-static SAVED_CAPTURE: std::sync::LazyLock<std::sync::Mutex<HashMap<(String, String), SaveOrder>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static SAVED_CAPTURE: std::sync::LazyLock<reach_sync::Mutex<HashMap<(String, String), SaveOrder>>> =
+    std::sync::LazyLock::new(|| reach_sync::Mutex::new(HashMap::new()));
 
 /// The reason words a failed save may carry into the journal; anything else is reported as `fallback`.
 const SAVE_WORDS: [&str; 7] = [
@@ -3075,7 +3346,7 @@ enum Save {
     /// The sign-in was saved without its localStorage, which the page did not hand over in time; the localStorage of the last
     /// good save was kept in its place.
     WrittenPartial,
-    /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `session_end_passed`
+    /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `signed_out` (it shows the site's sign-in page), `session_end_passed`
     /// (the session's own end or the application's has passed or is not a time), `site_not_registered` or `stale`
     /// (another browser of the site saved a snapshot taken after this one).
     Skipped(&'static str),
@@ -3167,7 +3438,7 @@ pub(crate) fn persist(
     result: Value,
 ) -> io::Result<bool> {
     Ok(matches!(
-        persist_state(store, key, member, site, result)?,
+        persist_state(store, key, member, "ws_test", site, result)?,
         Save::Written | Save::WrittenPartial
     ))
 }
@@ -3176,6 +3447,7 @@ fn persist_state(
     store: &StateStore,
     key: &[u8; 32],
     member: &str,
+    work: &str,
     site: &Site,
     mut result: Value,
 ) -> io::Result<Save> {
@@ -3189,6 +3461,7 @@ fn persist_state(
                 "state_timeout" => "state_timeout",
                 "state_error" => "state_error",
                 "superseded" => "superseded",
+                "signed_out" => "signed_out",
                 _ => "no_state",
             },
         ));
@@ -3201,13 +3474,20 @@ fn persist_state(
     let mut tx = store.begin()?;
     let path = state_path(member, site);
     let partial = result["partial"].as_str() == Some("origins_unreadable");
+    let earlier = match tx.get("session-state", &path)? {
+        Some(bytes) => legacy::open_envelope(key, &aad, bytes).ok(),
+        None => None,
+    };
+    let mut works = earlier
+        .as_ref()
+        .and_then(|record| record.get("works"))
+        .cloned();
+    if !partial {
+        works = Some(view::remember(works.as_ref(), work, &state, now()));
+    }
     if partial {
         // The pages did not hand over their localStorage. The cookies are fresh; the localStorage is what the last good save held,
         // which is more of the sign-in than none. Without an earlier save there is nothing to complete, and the cookies stand alone.
-        let earlier = match tx.get("session-state", &path)? {
-            Some(bytes) => legacy::open_envelope(key, &aad, bytes).ok(),
-            None => None,
-        };
         if let Some(origins) = earlier
             .as_ref()
             .and_then(|record| record["state"]["origins"].as_array())
@@ -3215,7 +3495,11 @@ fn persist_state(
             state["origins"] = Value::Array(origins.clone());
         }
     }
-    let ciphertext = legacy::seal_envelope(key, &aad, &json!({"savedAt":now(), "state":state}))?;
+    let mut record = json!({"savedAt":now(), "state":state});
+    if let Some(works) = works {
+        record["works"] = works;
+    }
+    let ciphertext = legacy::seal_envelope(key, &aad, &record)?;
     tx.put("session-state", &path, ciphertext)?;
     tx.commit()?;
     Ok(if partial {
@@ -3624,7 +3908,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_opening_waits_only_for_the_same_site_of_the_same_work_session() {
-        let gates = std::sync::Mutex::new(HashMap::new());
+        let gates = reach_sync::Mutex::new(HashMap::new());
         let key = |work: &str, site: &str| ("alice".to_owned(), work.to_owned(), site.to_owned());
         let held = Gate::enter(&gates, key("w1", "s1")).await;
         let wait = Duration::from_millis(150);
@@ -3805,7 +4089,7 @@ mod tests {
             "sessionExpiresAt":now() + 30_000
         });
         assert_eq!(
-            persist_state(&store, &key, "alice", &site, first).unwrap(),
+            persist_state(&store, &key, "alice", "ws_test", &site, first).unwrap(),
             Save::Written
         );
         // Fresh cookies, no origins: the page did not answer. The earlier origins stand and the save says it was partial.
@@ -3815,7 +4099,7 @@ mod tests {
             "sessionExpiresAt":now() + 30_000
         });
         assert_eq!(
-            persist_state(&store, &key, "alice", &site, second).unwrap(),
+            persist_state(&store, &key, "alice", "ws_test", &site, second).unwrap(),
             Save::WrittenPartial
         );
         let restored = restore(&store, &key, "alice", &site, 86_400_000)
@@ -3829,6 +4113,7 @@ mod tests {
                 &store,
                 &key,
                 "alice",
+                "ws_test",
                 &site,
                 json!({"state":null,"reason":reason}),
             )
@@ -3836,6 +4121,12 @@ mod tests {
         };
         assert_eq!(nothing("state_timeout"), Save::Skipped("state_timeout"));
         assert_eq!(nothing("anything else"), Save::Skipped("no_state"));
+        // A browser that shows the site's sign-in page has no sign-in to hand over, and the one that was saved is not replaced.
+        assert_eq!(nothing("signed_out"), Save::Skipped("signed_out"));
+        let kept = restore(&store, &key, "alice", &site, 86_400_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept["cookies"][0]["value"], "two");
         // A failed save names its cause when it is one of the known ones.
         assert_eq!(
             known_word(&io::Error::other("snapshot_timeout"), "snapshot_failed"),
@@ -3844,6 +4135,53 @@ mod tests {
         assert_eq!(
             known_word(&io::Error::other("something odd"), "snapshot_failed"),
             "snapshot_failed"
+        );
+    }
+
+    /// PoC APAC, 2026-12-25: a work session that had chosen one tenant was closed for being idle, two others saved after it,
+    /// and it came back in their tenant.
+    #[test]
+    fn a_work_session_that_comes_back_opens_with_its_own_choices_on_the_newest_sign_in() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let key = [93; 32];
+        let save = |work: &str, cookie: &str, tenant: &str| {
+            let state = json!({
+                "state":{"cookies":[{"value":cookie}],"origins":[{"origin":"https://site.example",
+                    "localStorage":[{"name":"viewedEntity","value":tenant}]}]},
+                "sessionExpiresAt":now() + 30_000
+            });
+            persist_state(&store, &key, "alice", work, &site, state).unwrap()
+        };
+        assert_eq!(save("ws_a", "first", "Rick Test"), Save::Written);
+        assert_eq!(save("ws_b", "renewed", "Sales"), Save::Written);
+        for (work, tenant) in [("ws_a", "Rick Test"), ("ws_b", "Sales"), ("ws_c", "Sales")] {
+            let (state, _) =
+                restore_checked(&store, &key, "alice", work, &site, 86_400_000).unwrap();
+            let state = state.unwrap();
+            assert_eq!(state["cookies"][0]["value"], "renewed", "{work}");
+            assert_eq!(
+                state["origins"][0]["localStorage"],
+                json!([{"name":"viewedEntity","value":tenant}]),
+                "{work}"
+            );
+        }
+        // A sign-in that ended takes the choices with it.
+        end_saved(&store, &key, "alice", &site, "rejected_by_site").unwrap();
+        assert_eq!(save("ws_b", "again", "Sales"), Save::Written);
+        let (state, _) = restore_checked(&store, &key, "alice", "ws_a", &site, 86_400_000).unwrap();
+        assert_eq!(
+            state.unwrap()["origins"][0]["localStorage"][0]["value"],
+            "Sales"
         );
     }
 
@@ -4165,13 +4503,91 @@ mod tests {
         });
         assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
         // A zero age limit makes the record too old the moment it is read.
-        let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
+        let (state, why) = restore_checked(&store, &key, "alice", "ws_test", &site, 0).unwrap();
         assert!(state.is_none());
         assert_eq!(why, Some("too_old"));
-        // It is gone, and a second look says nothing was there rather than saying why again.
-        let (state, why) = restore_checked(&store, &key, "alice", &site, 0).unwrap();
+        // What it held is gone, but not that it ended and why: a second look, and whoever asks for the site's status,
+        // is told the same word instead of a site nobody ever signed in to.
+        let (state, why) = restore_checked(&store, &key, "alice", "ws_test", &site, 0).unwrap();
         assert!(state.is_none());
-        assert_eq!(why, None);
+        assert_eq!(why, Some("too_old"));
+        assert_eq!(
+            saved_standing(&store, &key, "alice", &site, 60_000).unwrap(),
+            Saved::Ended("too_old")
+        );
+        let aad =
+            legacy::saved_sign_in_aad("alice", &site.site_id.to_string(), &site.origin).unwrap();
+        let tx = store.begin().unwrap();
+        let left = tx
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .unwrap();
+        let left = legacy::open_envelope(&key, &aad, left).unwrap();
+        assert_eq!(left["state"], json!({}), "no cookie or storage is kept");
+        assert!(!left.to_string().contains("synthetic-test-marker"));
+        drop(tx);
+        // Reading it again changes nothing in the store, and the next sign-in saves over it as over nothing.
+        let before = store
+            .begin()
+            .unwrap()
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        restore_checked(&store, &key, "alice", "ws_test", &site, 60_000).unwrap();
+        let after = store
+            .begin()
+            .unwrap()
+            .get("session-state", &state_path("alice", &site))
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        assert_eq!(before, after);
+        let snapshot = json!({
+            "state":{"cookies":[live_cookie()],"origins":[]},
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert!(persist(&store, &key, "alice", &site, snapshot).unwrap());
+        assert_eq!(
+            saved_standing(&store, &key, "alice", &site, 60_000).unwrap(),
+            Saved::Usable
+        );
+    }
+
+    #[test]
+    fn what_is_left_of_an_ended_sign_in_reads_the_same_before_and_after_this_version() {
+        let now_ms = now();
+        // A record saved by any earlier version has no `ended`: it is judged by its dates and cookies as before.
+        let earlier =
+            json!({"savedAt": now_ms, "state": {"cookies": [live_cookie()], "origins": []}});
+        assert!(judge_reason(&earlier, now_ms, 60_000).is_ok());
+        let aged = json!({"savedAt": 0, "state": {"cookies": [live_cookie()], "origins": []}});
+        assert_eq!(judge_reason(&aged, now_ms, 60_000), Err("too_old"));
+        // What this version leaves of an ended sign-in says its word, whatever the dates are.
+        for word in [
+            "upstream_expired",
+            "too_old",
+            "native_expired",
+            "empty",
+            "rejected_by_site",
+        ] {
+            let left = json!({"savedAt": now_ms, "state": {}, "ended": word});
+            assert_eq!(judge_reason(&left, now_ms, 60_000), Err(word));
+            assert_eq!(judge_reason(&left, u64::MAX, 0), Err(word));
+            // An earlier version does not know the word and reads the same record as a sign-in with nothing in it:
+            // unusable there too, never a sign-in to restore.
+            let mut unknown_to_earlier = left.clone();
+            unknown_to_earlier.as_object_mut().unwrap().remove("ended");
+            assert_eq!(
+                judge_reason(&unknown_to_earlier, now_ms, 60_000),
+                Err("empty")
+            );
+        }
+        // A word this version does not know, or something that is not a word, is unreadable and never usable.
+        for odd in [json!("later_reason"), json!(7), Value::Null, json!({})] {
+            let left = json!({"savedAt": now_ms, "state": {}, "ended": odd});
+            assert_eq!(judge_reason(&left, now_ms, 60_000), Err("unreadable"));
+        }
     }
 
     #[test]
@@ -4246,7 +4662,7 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_saved_sign_in_is_removed_when_it_is_found_and_a_current_one_stays() {
+    fn an_expired_saved_sign_in_keeps_only_why_it_ended_and_a_current_one_stays() {
         let root = tempfile::tempdir().unwrap();
         let store = StateStore::open(root.path().join("metadata")).unwrap();
         let site = fixture_site();
@@ -4266,13 +4682,14 @@ mod tests {
             .is_some());
         std::thread::sleep(Duration::from_millis(30));
         assert!(restore(&store, &key, "alice", &site, 20).unwrap().is_none());
-        assert!(store
-            .begin()
-            .unwrap()
-            .get("session-state", &state_path("alice", &site))
+        // Only the word that says why it ended is left of it.
+        assert_eq!(
+            saved_standing(&store, &key, "alice", &site, 60_000).unwrap(),
+            Saved::Ended("too_old")
+        );
+        assert!(restore(&store, &key, "alice", &site, 60_000)
             .unwrap()
             .is_none());
-        assert!(restore(&store, &key, "alice", &site, 20).unwrap().is_none());
     }
 
     #[test]

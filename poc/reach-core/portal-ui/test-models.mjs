@@ -95,7 +95,7 @@ for (const name of files) {
   }
   pages.add(model.page);
 }
-assert.equal(pages.size, 10);
+assert.equal(pages.size, 12);
 for (const page of ["clients","files"]) {
   const rows = files.map(name => JSON.parse(readFileSync(dir+"/"+name,"utf8")))
     .filter(m => m.page === page).flatMap(m => m.cards.flatMap(c => c.sections));

@@ -7,10 +7,13 @@ mod desktop;
 mod evidence;
 mod migrate;
 mod native;
+mod native_builds;
+mod native_writes;
 mod observe;
 mod owner_projection;
 mod pages;
 mod publicweb;
+mod restart;
 mod runtime;
 #[cfg(test)]
 mod team_tests;
@@ -68,7 +71,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -267,6 +270,7 @@ fn assemble_with(
     let policy = config.policy(&roster)?;
     let build_policy =
         || reach_netproxy::DpPolicy::new(&policy).map_err(|_| invalid("invalid network policy"));
+    let native_writes = Arc::new(native_writes::NativeWrites::new(&config));
     let prober = Arc::new(OpenSslProber::new(config.openssl).map_err(invalid)?);
     let key = secret_bytes(&config.state_key_file, 32)?;
     let mut state_key = Zeroizing::new([0; 32]);
@@ -290,7 +294,18 @@ fn assemble_with(
         private_dir(&metadata_dir)?;
     }
     let store = instance.open_metadata(!initialized)?;
-    auth.attach(store.clone())?;
+    let native_builds = Arc::new(native_builds::NativeBuilds::load(
+        config.native_builds_file.clone(),
+    )?);
+    let sign_ins = auth.attach(store.clone())?;
+    observe::event(
+        "portal_sign_ins_restored",
+        &[
+            ("kept", &sign_ins.kept),
+            ("ended", &sign_ins.ended),
+            ("unreadable", &sign_ins.unreadable),
+        ],
+    );
     // Initialized Native serving must authenticate existing history before
     // artifact sweeping, lease recovery, worker allocation or readiness.
     {
@@ -331,6 +346,7 @@ fn assemble_with(
                 &state_key,
                 Arc::new(desktop::StateLedger(store.clone())),
             );
+            manager.limit_sessions(runtime.idle_ms, runtime.lifetime_ms);
             Some(desktop::Desktop::new(auth.clone(), targets, manager))
         }
         (None, None) => None,
@@ -340,13 +356,8 @@ fn assemble_with(
     // holds as many as its members may hold work sessions, and a connection (one work session) at most four leases:
     // three sites and a public context.
     let leases = Arc::new(
-        LeaseManager::new(
-            store.clone(),
-            (20 + roster.members.len() * config.work_sessions.unwrap_or(12)).min(512),
-            4,
-            None,
-        )
-        .map_err(|_| invalid("lease state unavailable"))?,
+        LeaseManager::new(store.clone(), 512, 4, None)
+            .map_err(|_| invalid("lease state unavailable"))?,
     );
     end_leases(&leases)?;
     let works = Arc::new(
@@ -398,6 +409,16 @@ fn assemble_with(
     let owners = auth.active_owners();
     migrate::retire_registrations(&store)?;
     let _ = workers::sweep_saved_sign_ins(&store, &registry, &owners);
+    // The end of a membership and the end of its work sessions are written one after the other.
+    if let Ok(count @ 1..) = works.close_unowned(&owners) {
+        observe::event("unowned_work_sessions_closed", &[("count", &count)]);
+    }
+    if let Ok(percent @ 50..) = store
+        .begin_read()
+        .and_then(|txn| reach_state::native_intent::history_percent(&txn))
+    {
+        observe::event("native_history_filling", &[("percent", &percent)]);
+    }
     let workers = Workers::new(
         Settings {
             // The proxy of every worker asks the same address policy a worker's parked decisions ask.
@@ -420,8 +441,10 @@ fn assemble_with(
             idle: Duration::from_millis(config.idle_ms),
             headless: !config.headed,
             native_reads: config.native_reads,
-            native_write_tenants: config.native_write_tenants.clone(),
-            native_change_actions: config.native_change_actions.clone(),
+            #[cfg(test)]
+            native_dormant: config.native_dormant,
+            native_builds: native_builds.clone(),
+            native_writes,
             session_max_age_ms: config.session_state.max_age_ms,
             session_periodic_ms: config.session_state.periodic_ms,
             // A site needs a browser of its own, so no more sites than the member may hold browsers.
@@ -435,6 +458,7 @@ fn assemble_with(
         .with_works(works.clone())
         .with_binding(config.work_binding)
         .with_audit(config.work_audit)
+        .with_restart(workers.restart.clone())
         .with_plane(Arc::new(tools::CorePlane {
             registry: registry.clone(),
             workers: workers.clone(),
@@ -465,6 +489,7 @@ fn assemble_with(
         runtime.clone(),
     )
     .map_err(invalid)?;
+    runtime.bind_sessions(mcp.connection_revoker());
     let desktop = desktop_service.as_ref().map_or_else(
         || DesktopLogin::new(auth.clone(), Arc::new(Unavailable)),
         |service| service.login.clone(),
@@ -494,10 +519,10 @@ fn assemble_with(
         Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some()).map_err(invalid)?,
         CallbackPolicy::new(&config.redirects).map_err(invalid)?,
     );
-    // The service-wide ceiling on enrollment capacity; unset keeps the Gateway's default.
-    if let Some(limit) = config.max_grants {
-        enrollment_config.max_grants = limit;
-    }
+    enrollment_config.max_grants = config.max_grants.unwrap_or(config::DEFAULT_GRANTS);
+    enrollment_config.max_grants_per_member = config
+        .max_grants_per_member
+        .unwrap_or(config::DEFAULT_GRANTS_PER_MEMBER);
     let mut enrollment = Enrollment::new(enrollment_config, runtime.clone(), Some(grants))?
         .with_browser_consent(console.clone())
         .map_err(invalid)?;
@@ -538,9 +563,14 @@ fn assemble_with(
                 } else {
                     serde_json::Value::Null
                 };
+                // How much the one lock of the state directory is used: every transaction of every member takes it.
+                let lock = reach_state::lock_stats::snapshot();
                 Json(
-                    json!({"status":"ok","sessions":sessions,"capacity":capacity,
-                    "artifacts":workers.artifact_report().await}),
+                    json!({"status":"ok","draining":workers.restart.draining(),"sessions":sessions,"capacity":capacity,
+                    "artifacts":workers.artifact_report().await,
+                    "state_lock":{"exclusive":lock.exclusive,"shared":lock.shared,
+                        "wait_us":lock.wait_us,"wait_max_us":lock.wait_max_us,
+                        "hold_us":lock.hold_us,"hold_max_us":lock.hold_max_us}}),
                 )
             }
         }),
@@ -663,19 +693,59 @@ pub async fn run(
         let workers = workers.clone();
         let desktops = desktop_manager.clone();
         let login_sweep = desktop.clone();
+        let auth = auth.clone();
         let stop = server_stop.clone();
         tokio::spawn(async move {
+            // The first round is at once: what a killed Core left is gone before it is in anybody's way. A worker of
+            // that Core may only be ending itself, so it is looked for again.
+            let mut orphans = tokio::time::interval(Duration::from_secs(60));
+            orphans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut sweeping: Option<tokio::task::JoinHandle<usize>> = None;
+            let mut keeping: Option<tokio::task::JoinHandle<()>> = None;
+            let mut report = restart::Report::from_environment();
+            let mut reported: Option<(Instant, bool)> = None;
             let mut tick = tokio::time::interval(Duration::from_millis(250));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
+                    _ = orphans.tick() => {
+                        if sweeping.as_ref().is_none_or(|sweep| sweep.is_finished()) {
+                            sweeping = Some(tokio::task::spawn_blocking(|| {
+                                sweep_orphaned_browsers(std::path::Path::new("/dev/shm"))
+                            }));
+                        }
+                    }
                     _ = tick.tick() => {
-                        workers.tick().await;
-                        if let Some(desktops) = &desktops {
-                            desktops.tick().await;
-                            login_sweep.sweep();
+                        if auth.upkeep_due() && keeping.as_ref().is_none_or(|last| last.is_finished()) {
+                            let auth = auth.clone();
+                            keeping = Some(tokio::task::spawn_blocking(move || {
+                                if auth.upkeep().is_err() {
+                                    observe::event("portal_sign_ins_not_written", &[]);
+                                }
+                            }));
+                        }
+                        // This loop ends what nobody uses any more, for everybody. One round that goes wrong is not
+                        // the last one.
+                        let round = std::panic::AssertUnwindSafe(async {
+                            workers.tick().await;
+                            if let Some(desktops) = &desktops {
+                                desktops.tick().await;
+                                login_sweep.sweep();
+                            }
+                        });
+                        if futures_util::FutureExt::catch_unwind(round).await.is_err() {
+                            observe::event("maintenance_failed", &[]);
+                        }
+                        let draining = workers.restart.draining();
+                        if draining || reported.is_none_or(|(at, was)| was || at.elapsed() > Duration::from_secs(5)) {
+                            let (pending, mut losses) = workers.restart_losses().await;
+                            for (member, name) in desktops.iter().flat_map(|manager| manager.live_targets()) {
+                                losses.push(restart::Loss { member, what: "desktop", name });
+                            }
+                            report.write(&workers.restart, pending, losses);
+                            reported = Some((Instant::now(), draining));
                         }
                     }
                 }
@@ -692,13 +762,30 @@ pub async fn run(
         let workers = workers.clone();
         let logins = desktop.clone();
         let stop = server_stop.clone();
-        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut hangup = signal(SignalKind::hangup())?;
+        // A deploy asks for room before it restarts the Core, and gives it back when it does not restart it after all.
+        let mut leave = signal(SignalKind::user_defined1())?;
+        let mut stay = signal(SignalKind::user_defined2())?;
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
+                    _ = leave.recv() => { workers.restart.drain(true); continue; }
+                    _ = stay.recv() => { workers.restart.drain(false); continue; }
                     _ = hangup.recv() => (),
+                }
+                match workers.reload_native_builds() {
+                    Ok(builds) => observe::event("native_builds_reloaded", &[("count", &builds)]),
+                    Err(_) => observe::event("native_builds_reload_failed", &[]),
+                }
+                match workers.reload_native_writes() {
+                    Ok((tenants, changes)) => observe::event(
+                        "native_writes_reloaded",
+                        &[("tenants", &tenants), ("changes", &changes)],
+                    ),
+                    Err(_) => observe::event("native_writes_reload_failed", &[]),
                 }
                 match reload_roster(&members_file, &auth, &desktop_roster) {
                     Ok(done) => {
@@ -773,6 +860,24 @@ pub async fn run(
     };
     result?;
     result_server.map_err(|_| io::Error::other("gateway stopped unexpectedly"))?
+}
+
+/// Removes the browsers and browser profiles of workers that are gone. A Core that was killed could not do it itself, and
+/// what it left keeps memory and processors busy. A worker of another service on this machine is alive and is left alone.
+fn sweep_orphaned_browsers(root: &std::path::Path) -> usize {
+    let removed = reach_supervisor::sweep_worker_profiles(&reach_supervisor::Sweep {
+        root,
+        owner: None,
+        uid: reach_supervisor::current_uid(),
+        now: SystemTime::now(),
+        reap: &reach_supervisor::system_reap,
+        strict: false,
+    })
+    .map_or(0, |removed| removed.len());
+    if removed > 0 {
+        observe::event("orphaned_browsers_removed", &[("count", &removed)]);
+    }
+    removed
 }
 
 /// Removes what a Core that did not end cleanly left in the artifact root (a link is removed, never followed).
@@ -858,6 +963,9 @@ async fn shutdown_in_order<
     let state = flush();
     leases.and(workers).and(state)
 }
+
+pub use native_builds::{command as native_builds_command, Request as NativeBuildsRequest};
+pub use native_writes::{command as native_writes_command, Request as NativeWritesRequest};
 
 pub fn team_command(config: &Config, bootstrap: Option<(&str, &str, bool)>) -> io::Result<()> {
     use member::team::Directory;
@@ -1370,6 +1478,7 @@ mod tests {
                     ("surface", "red"),
                     ("site", "alice"),
                     ("id", id),
+                    ("confirm", "yes"),
                 ]),
             )
         };
@@ -1382,7 +1491,7 @@ mod tests {
                 .await
                 .cookie("__Host-isoc_member=");
             assert_eq!(admin_page(&admin).await.status, StatusCode::OK);
-            assert!(!admin_page(&other).await.text().contains("red ·"));
+            assert!(!admin_page(&other).await.text().contains("Invite to red"));
             assert_eq!(
                 send(
                     "GET",
@@ -1411,8 +1520,78 @@ mod tests {
                 .status,
                 StatusCode::FORBIDDEN
             );
+            // The pages' models, for `npm run test:models` to hold against the schema the portal is built for.
+            let kept = |name: &str, r: &Reply| {
+                let text = r.text();
+                let model = text
+                    .split_once(r#"id="reach-model">"#)
+                    .and_then(|(_, rest)| rest.split_once("</script>"))
+                    .expect("a page of the portal")
+                    .0;
+                assert!(serde_json::from_str::<Value>(model).is_ok(), "{name}");
+                if let Some(dir) = std::env::var_os("REACH_PORTAL_MODEL_DUMP") {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let file = std::path::Path::new(&dir).join(format!("{name}-team.json"));
+                    std::fs::write(file, model).unwrap();
+                }
+            };
+            // What cannot be done is said on the page itself, and nothing is changed by it.
+            let as_admin = |op: &str, member: &str| {
+                send(
+                    "POST",
+                    "/native-login/member/portal".into(),
+                    form_headers(&admin),
+                    form(&[
+                        ("action", op),
+                        ("surface", "red"),
+                        ("site", member),
+                        ("confirm", "yes"),
+                    ]),
+                )
+            };
+            for (op, member, why) in [
+                (
+                    "team_demote",
+                    "admin",
+                    "The last active Team Admin must remain.",
+                ),
+                (
+                    "team_remove",
+                    "admin",
+                    "The last active Team Admin must remain.",
+                ),
+                (
+                    "team_invite",
+                    "guest one!",
+                    "A member ID has up to 64 letters",
+                ),
+                ("team_invite", "admin", "This member ID is taken"),
+                ("team_cancel", "nobody", "This is not there any more."),
+            ] {
+                let refused = as_admin(op, member).await;
+                kept(&format!("refused-{op}"), &refused);
+                assert_eq!(refused.status, StatusCode::CONFLICT, "{op} {member}");
+                let text = refused.text();
+                assert!(text.contains(why), "{op} {member}: {text}");
+                assert!(text.contains("Nothing was changed") && text.contains("Invite to red"));
+            }
             let invited = manage(&admin, "team_invite", "").await;
             assert_eq!(invited.status, StatusCode::OK);
+            // The page with the code says for whom, for which team and where, and leads back.
+            kept("invited", &invited);
+            let text = invited.text();
+            for part in [
+                "Enrollment code for alice",
+                "with the team name red and the address",
+                &format!("{ORIGIN}/native-login/member/join"),
+                "/native-login/member/portal/team",
+                "id=\"reach-root\"",
+            ] {
+                assert!(text.contains(part), "{part}: {text}");
+            }
+            let taken = manage(&admin, "team_invite", "").await;
+            assert_eq!(taken.status, StatusCode::CONFLICT);
+            assert!(taken.text().contains("This member ID is taken"));
             let secret = |r: &Reply| {
                 r.text()
                     .split_once("<code>")
@@ -1434,10 +1613,44 @@ mod tests {
             };
             let joined = redeem().await;
             assert_eq!(joined.status, StatusCode::OK);
-            assert_eq!(redeem().await.status, StatusCode::FORBIDDEN);
+            // A used code, and a team or a person that is not there, get one and the same page to try again on.
+            kept("joined", &joined);
+            let again = redeem().await;
+            kept("join-refused", &again);
+            assert_eq!(again.status, StatusCode::FORBIDDEN);
+            assert!(
+                again.text().contains("This did not work")
+                    && again.text().contains("name=\"team\"")
+            );
+            let unknown = send(
+                "POST",
+                "/native-login/member/join".into(),
+                form_headers(""),
+                form(&[
+                    ("team", "nowhere"),
+                    ("member", "nobody"),
+                    ("code", &enrollment),
+                ]),
+            )
+            .await;
+            assert_eq!(unknown.status, StatusCode::FORBIDDEN);
+            assert!(unknown.text().contains("This did not work"));
             let s = secret(&joined);
-            let page = admin_page(&admin).await.text();
+            let page = admin_page(&admin).await;
+            kept("page", &page);
+            let page = page.text();
             assert!(!page.contains(&s) && !page.contains(&enrollment));
+            // The history is in words and in times a person reads.
+            for line in [
+                "admin invited alice",
+                "alice joined with the enrollment code",
+                "Refused: admin made admin a Member",
+                "The last Team Admin has to stay",
+                " UTC",
+            ] {
+                assert!(page.contains(line), "{line}: {page}");
+            }
+            assert!(!page.contains("refused:"));
             s
         } else {
             INVITATION.to_owned()
@@ -1620,13 +1833,52 @@ mod tests {
         );
         // The member's own site tools are served by the Core; a member with no sites sees none.
         let mut call_id = 10;
-        let mut tool = |name: &'static str, arguments: Value| {
+        let mut bare = |name: &'static str, arguments: Value| {
             call_id += 1;
             let body = json!({"jsonrpc":"2.0","id":call_id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
             (mcp(Some(&access), Some(&session), body), name)
         };
+        let told = |reply: &Reply| -> Value {
+            serde_json::from_str(
+                reply.json()["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        // This deployment says nothing about work sessions, so a call that names none is refused before anything is
+        // touched, and no shared work session is opened for it on the way.
+        let refused = bare("site_list", json!({})).0.await;
+        let refused = told(&refused);
+        assert_eq!(refused["status"], "INVALID_INPUT", "{refused}");
+        assert_eq!(
+            refused["data"]["reason"], "work_session_required",
+            "{refused}"
+        );
+        assert_eq!(refused["data"]["effect"], "none", "{refused}");
+        let listed = told(&bare("work_list", json!({})).0.await);
+        assert_eq!(listed["data"]["work_sessions"], json!([]), "{listed}");
+        // The job opens its own work session and names it on every call that belongs to it.
+        let opened = told(&bare("work_open", json!({"label":"connector"})).0.await);
+        let job = opened["data"]["work_session"].as_str().unwrap().to_owned();
+        let mut tool = |name: &'static str, mut arguments: Value| {
+            if reach_gateway::catalog::work_scoped(name) {
+                arguments["work_session"] = json!(job);
+            }
+            bare(name, arguments)
+        };
+        // What one ordinary tool call takes of the state directory's lock (read with `--nocapture`, alone).
+        let lock_before = reach_state::lock_stats::snapshot();
         let (reply, _) = tool("site_list", json!({}));
         let reply = reply.await;
+        let lock_after = reach_state::lock_stats::snapshot();
+        eprintln!(
+            "STATE_LOCK one site_list call: exclusive={} shared={} hold_us={} wait_us={}",
+            lock_after.exclusive - lock_before.exclusive,
+            lock_after.shared - lock_before.shared,
+            lock_after.hold_us - lock_before.hold_us,
+            lock_after.wait_us - lock_before.wait_us
+        );
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.text());
         let result = &reply.json()["result"];
         assert_eq!(result["isError"], false, "{result}");

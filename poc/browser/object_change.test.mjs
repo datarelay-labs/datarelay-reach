@@ -38,6 +38,7 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
   // `lag` reads still answer from before a write, as a search index does.
   alert:{tenantid:tenant,event_status:"New",event_tags:[{tag:"keep"},{tag:"old"}],comments:[{comment:"an analyst's note"}],event_score:61},stale:null,lag:0,refused:false,
   kase:{_id:caseId,cust_id:tenant,name:"Case 1",tags:["old","keep"],score:10,size:2}};
+ w.types.custom_other={...w.types.custom_old,name:"custom_other"};
  const wire=(url,options)=>{
   const path=url.split("?")[0],scoped=url.endsWith("?cust_id="+tenant);
   if(url==="/api/asset_events"||path.startsWith("/api/getRecord/")){
@@ -165,7 +166,7 @@ test("one exact request and a matching readback: "+label,async t=>{
  assert.deepEqual(w.sent[0].body,plan.data.body);
  assert.ok(!Object.keys(w.sent[0].headers).some(k=>k.toLowerCase()==="x-isoc-native-effect"));
  // The consumed plan can never send again.
- assert.deepEqual(await w.effect(parameters,plan),{status:"CONFLICT"});
+ assert.deepEqual(await w.effect(parameters,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"CONFLICT"}});
  assert.equal(w.sent.length,1);
  vectors.set(label,{parameters,data:plan.data});
 });
@@ -207,6 +208,10 @@ test("refusals come before any request",async t=>{
  for(const [action,more] of [["enable",{}],["delete",{}],["run",{}],["edit",{set:{minimum_hits:9}}]])await refuse(ath(action,{id:sharedId,...more}),"FORBIDDEN");
  await refuse(ath("clone",{name:"Shared playbook"}),"CONFLICT");
  await refuse(ath("edit",{set:{query_id:"missing"}}),"NOT_OBSERVED");
+ // The type an ATH raises has to exist, for this tenant.
+ const raises=type=>ath("edit",{set:{alert:{type,fidelity:20,severity:30}}});
+ await refuse(raises("custom_missing"),"NOT_OBSERVED");
+ await refuse(raises("custom_other"),"FORBIDDEN",w=>{w.types.custom_other={...w.types.custom_other,cust_id:"another-tenant"};});
  await refuse(ath("enable",{id:"f".repeat(24)}),"NOT_OBSERVED");
  await refuse(query("delete"),"IN_USE");
  await refuse(query("edit",{set:{name:"Q query-2"}}),"CONFLICT");
@@ -348,7 +353,7 @@ test("a new Alert type goes out as the product's own form sends it and is named 
 
 test("PoC APAC would read the Alert through the route its own page uses, once its approval lists the change",async t=>{
  const w=await world(t,{build:"72c8920",origin:apac});
- const {approved_builds:builds}=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
+ const {approvedBuilds:builds}=await import("./read_catalog.mjs");
  const binding=createHash("sha256").update(JSON.stringify([user.user_id,user.name,user.user_role,user.org_id,null])).digest("hex");
  const look=(change,listed)=>objectChangePage({origin:apac,expected:owner,binding,change,effect:null,needs:{name:null,query_id:null,run:false},lookup:{id:change.id,assigned:false},
   approvedBuilds:[{...builds[0],origins:builds[0].origins??[]},{...builds[1],scoped_object_change:listed}]});

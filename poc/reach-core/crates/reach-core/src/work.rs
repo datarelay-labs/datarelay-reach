@@ -232,9 +232,11 @@ pub(crate) async fn tool(
             json!({"status": "OK", "data": {"work_session": id, "state": "closed", "already_closed": closed}})
         }
         "work_list" => {
-            if !arguments.is_empty() {
-                return refused("INVALID_INPUT", "arguments");
-            }
+            let with_closed = match (arguments.len(), arguments.get("include_closed")) {
+                (0, None) => false,
+                (1, Some(Value::Bool(asked))) => *asked,
+                _ => return refused("INVALID_INPUT", "arguments"),
+            };
             let records = match works.list(member, connection) {
                 Ok(records) => records,
                 Err(error) => return refusal(&error),
@@ -242,6 +244,9 @@ pub(crate) async fn tool(
             let mut listed = Vec::new();
             for record in records {
                 let open = record.state == work::State::Open;
+                if !open && !with_closed {
+                    continue;
+                }
                 let mut item = record_json(&record);
                 item["state"] = json!(if open { "open" } else { "closed" });
                 item["default"] = json!(record.kind == work::Kind::Default);
@@ -255,6 +260,8 @@ pub(crate) async fn tool(
                             .lives(member)
                             .await
                             .into_iter()
+                            // Another work session's pending sign-in is not a site this one has open.
+                            .filter(|live| !live.elsewhere)
                             .map(|live| json!({"site_id": live.site, "ready": live.ready}))
                             .collect(),
                         None => Vec::new(),

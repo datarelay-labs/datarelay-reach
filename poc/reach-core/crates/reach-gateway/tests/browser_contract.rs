@@ -189,7 +189,15 @@ impl Exchange {
         let mut expected_cookies = expected["cookies"].as_array().unwrap().clone();
         expected_cookies.dedup();
         assert_eq!(json!(cookies), json!(expected_cookies), "{key}");
+        // The Core says itself what a person can do about a connection that is not made, and leads one who is signed in
+        // straight on. The Node reference had one line of text for all of it. The status and every other header stay.
+        let refused = expected["body"] == "Connection approval unavailable.";
+        let own_words = refused || key == "sign_in_required";
         for (header, value) in expected["headers"].as_object().unwrap() {
+            if refused && header == "content-type" {
+                assert_eq!(self.headers[header], "text/html; charset=utf-8", "{key}");
+                continue;
+            }
             assert_eq!(
                 self.headers.get(header).and_then(|v| v.to_str().ok()),
                 value.as_str(),
@@ -219,6 +227,15 @@ impl Exchange {
                 && !body.contains(&invitation("bobby")),
             "{key}"
         );
+        if own_words {
+            let said = if refused {
+                "Start connecting again from your AI client."
+            } else {
+                "<a href=\"/native-login/member/?resume=<opaque>\">the team sign-in page</a>"
+            };
+            assert!(body.contains(said), "{key}: {body}");
+            return;
+        }
         assert_eq!(body, expected["body"], "{key}");
     }
 }
@@ -625,6 +642,25 @@ async fn node_consent_exchanges_bind_resume_member_and_native_approval() {
     .await
     .unwrap();
     assert_eq!(native.calls.lock().unwrap().as_slice(), &[client]);
+
+    // The page that waits for the person asks every second. That is no new request to connect, and what somebody who is
+    // not signed in asks for does not use up what a member may.
+    let waiting = format!("{alice}; {flight}");
+    for _ in 0..200 {
+        let reply = get(&app, "/authorize?continue=1", &waiting).await;
+        assert_eq!(reply.status, 200);
+    }
+    let mut strangers = 0;
+    while get(&app, &path, "").await.status != 429 {
+        strangers += 1;
+        assert!(strangers <= 100);
+    }
+    let reply = get(&app, &path, "").await;
+    assert!(reply.headers.contains_key("retry-after"));
+    assert!(reply.body.contains("Too many requests to connect"));
+    for person in [&alice, &bob] {
+        assert_eq!(get(&app, &path, person).await.status, 200);
+    }
 }
 
 async fn submit(app: &Router, cookie: &str, token: &str, decision: &str, origin: &str) -> Exchange {

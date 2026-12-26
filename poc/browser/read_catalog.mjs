@@ -1,6 +1,6 @@
 // Fixed read-only PoC catalog; no arbitrary URL, method, headers, or body.
 import {readFileSync} from "node:fs";
-import {validateBuilds} from "./build_policy.mjs";
+import {approvedBuildsFor,buildApprovals,shippedBuilds} from "./build_policy.mjs";
 import {settings} from "./target_settings.mjs";
 
 const raw=JSON.parse(readFileSync(new URL("./operation_catalog.json",import.meta.url),"utf8"));
@@ -12,9 +12,11 @@ if(raw.status!=="poc-only"||! /^[a-f0-9]{64}$/.test(raw.build_sha256)||
    raw.operations.some(x=>!Object.hasOwn(fixed,x.id)||x.path!==fixed[x.id]||x.method!=="GET"||
       x.effect!=="read"||x.native_auth_required!==(x.id==="user.current")))
   throw new Error("Invalid PoC catalog");
-const catalogBuilds=validateBuilds(raw);
-export const approvedBuilds=catalogBuilds;
-export const buildDigest=approvedBuilds[0].build_sha256;
+/** What a release ships. What holds at one address in this process is `approvedBuildsFor`. */
+export const approvedBuilds=buildApprovals(shippedBuilds);
+/** The build whose stored query shapes were reviewed for this catalog. */
+export const buildDigest=raw.build_sha256;
+if(!approvedBuilds.some(entry=>entry.build_sha256===buildDigest))throw new Error("Invalid PoC catalog");
 
 export function operation(id, input={}) {
   if(!Object.hasOwn(fixed,id)||!input||Object.getPrototypeOf(input)!==Object.prototype||
@@ -24,10 +26,14 @@ export function operation(id, input={}) {
 
 // Keep native browser session inside the dedicated human-controlled process.
 // No response data or secret-bearing headers are returned from the browser.
-export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcpUpdate=null,allowPrivateIpAdd=false,authorizePrivateIpAdd=null,allowDnsTrackingAdd=false,authorizeDnsTrackingAdd=null,allowCustomGeoCreate=false,authorizeCustomGeoCreate=null,allowCustomGeoUpdate=false,authorizeCustomGeoUpdate=null,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,authorizeLogSourceCreate=null,allowLogSourceParserUpdate=false,authorizeLogSourceParserUpdate=null,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,authorizeSavedQueryCreate=null,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,authorizeDashboardRename=null,allowTextChartCreate=false,authorizeTextChartCreate=null,allowViewFilterClone=false,authorizeViewFilterClone=null,allowViewFilterRename=false,authorizeViewFilterRename=null,allowAthCreate=false,authorizeAthCreate=null,allowAthSchedule=false,authorizeAthSchedule=null,allowAthInspection=false,allowCreationInspection=false,strictAthInventory=false,strictSocInventory=false,allowAthManualRun=false,allowSensorAssignment=false,authorizeSensorAssignment=null,allowSensorProfileCreate=false,authorizeSensorProfileCreate=null,allowSensorProfileClone=false,authorizeSensorProfileClone=null,allowWatchlistCreate=false,authorizeWatchlistCreate=null,allowWatchlistRename=false,authorizeWatchlistRename=null,allowWatchlistValuesUpdate=false,authorizeWatchlistValuesUpdate=null,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,authorizeSensorIdsNetworks=null,allowLogFilterCreate=false,authorizeLogFilterCreate=null,allowLogFilterRename=false,authorizeLogFilterRename=null,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,authorizeAutoTriageRename=null,allowDetectionProfileCreate=false,authorizeDetectionProfileCreate=null,allowDetectionPreferenceUpdate=false,authorizeDetectionPreferenceUpdate=null,allowDetectionProfileRename=false,authorizeDetectionProfileRename=null,allowBuiltinParserActivate=false,authorizeBuiltinParserActivate=null,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,authorizeTrafficApplicationCreate=null,authorizeTrafficApplicationUpdate=null,authorizeTrafficGroupCreate=null,authorizeTrafficGroupUpdate=null,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,authorizeAdIntervalUpdate=null,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,authorizeCaseCommentUpdate=null,allowCaseCreate=false,authorizeCaseCreate=null,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,authorizeCounterChartCreate=null,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,authorizeAssetTagsUpdate=null,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
+export function createReadProof(carrier,target,{allowDhcpUpdate=false,authorizeDhcpUpdate=null,allowPrivateIpAdd=false,authorizePrivateIpAdd=null,allowDnsTrackingAdd=false,authorizeDnsTrackingAdd=null,allowCustomGeoCreate=false,authorizeCustomGeoCreate=null,allowCustomGeoUpdate=false,authorizeCustomGeoUpdate=null,allowNotificationFlagUpdate=false,allowNotificationRecipientsUpdate=false,allowReceiverCreate=false,allowLogSourceCreate=false,authorizeLogSourceCreate=null,allowLogSourceParserUpdate=false,authorizeLogSourceParserUpdate=null,allowLogSourceAddressesAdd=false,allowSavedQueryRename=false,authorizeSavedQueryRename=null,allowSavedQueryCreate=false,authorizeSavedQueryCreate=null,allowDashboardCreate=false,authorizeDashboardCreate=null,allowDashboardMove=false,allowDashboardRename=false,authorizeDashboardRename=null,allowTextChartCreate=false,authorizeTextChartCreate=null,allowViewFilterClone=false,authorizeViewFilterClone=null,allowViewFilterRename=false,authorizeViewFilterRename=null,allowAthCreate=false,authorizeAthCreate=null,allowAthSchedule=false,authorizeAthSchedule=null,allowAthInspection=false,allowCreationInspection=false,strictAthInventory=false,strictSocInventory=false,allowAthManualRun=false,allowSensorAssignment=false,authorizeSensorAssignment=null,allowSensorProfileCreate=false,authorizeSensorProfileCreate=null,allowSensorProfileClone=false,authorizeSensorProfileClone=null,allowWatchlistCreate=false,authorizeWatchlistCreate=null,allowWatchlistRename=false,authorizeWatchlistRename=null,allowWatchlistValuesUpdate=false,authorizeWatchlistValuesUpdate=null,allowConnectorActivate=false,approvedReportDestinations=[],allowSensorIdsNetworks=false,authorizeSensorIdsNetworks=null,allowLogFilterCreate=false,authorizeLogFilterCreate=null,allowLogFilterRename=false,authorizeLogFilterRename=null,allowClusterHealthRuleCreate=false,allowAutoTriageRename=false,authorizeAutoTriageRename=null,allowDetectionProfileCreate=false,authorizeDetectionProfileCreate=null,allowDetectionPreferenceUpdate=false,authorizeDetectionPreferenceUpdate=null,allowDetectionProfileRename=false,authorizeDetectionProfileRename=null,allowBuiltinParserActivate=false,authorizeBuiltinParserActivate=null,approvedParserDrafts=[],allowApprovedParserActivate=false,allowTrafficApplicationCreate=false,authorizeTrafficApplicationCreate=null,authorizeTrafficApplicationUpdate=null,authorizeTrafficGroupCreate=null,authorizeTrafficGroupUpdate=null,allowTrafficApplicationUpdate=false,allowTrafficGroupCreate=false,allowTrafficGroupUpdate=false,allowEmailRecipientCreate=false,allowAdConnectorTest=false,allowAdIntervalUpdate=false,authorizeAdIntervalUpdate=null,allowCaseRename=false,authorizeCaseRename=null,allowCaseStatusUpdate=false,authorizeCaseStatus=null,allowCaseCommentCreate=false,authorizeCaseCommentCreate=null,allowCaseCommentUpdate=false,authorizeCaseCommentUpdate=null,allowCaseCreate=false,authorizeCaseCreate=null,allowConnectorFiltersUpdate=false,allowReceiverEndpointUpdate=false,allowSensorBufferUpdate=false,allowSensorNetworkTuning=false,allowSensorTrafficFilter=false,approvedPacketReceivers=[],allowSensorLogForwarderUpdate=false,allowSensorLogFiltersUpdate=false,allowDetectionTenantAssignment=false,allowAlertSuppressionUpdate=false,allowCounterChartCreate=false,authorizeCounterChartCreate=null,allowLogSourceMetadataUpdate=false,allowAssetTagsUpdate=false,authorizeAssetTagsUpdate=null,allowTipFeedEnable=false,allowOrganizationAiSettings=false,allowSystemTimezoneUpdate=false,allowSystemRuleDescriptionUpdate=false,allowRecipientTimezoneUpdate=false}={}) {
+  // Only who asked for one of the writes by its option (the acceptance tools, never a deployed worker) sends one unmarked.
+  const writes=Object.entries(arguments[2]??{}).some(([option,on])=>on===true&&option.startsWith("allow")&&
+    !["allowAthInspection","allowCreationInspection"].includes(option));
+  const page=writes?{url:()=>carrier.url(),evaluate:(read,given)=>carrier.evaluate(read,{...given,unmarkedWrites:true})}:carrier;
   const origin=settings(target).origin;
   // A canonicalized alias must not acquire an exact-origin approval.
-  const approvedBuilds=target===origin?catalogBuilds:Object.freeze([catalogBuilds[0]]);
+  const approvedBuilds=approvedBuildsFor(origin,target===origin);
   const reportDestinations=approvedReportDestinations.map(({cust_id,email})=>({cust_id,email}));
   const receiverBindings=["id","ip","port","engine_id","vxlan1_id"];
   if(!Array.isArray(approvedPacketReceivers)||approvedPacketReceivers.some(receiver=>!receiver||
@@ -581,7 +587,7 @@ export function createReadProof(page,target,{allowDhcpUpdate=false,authorizeDhcp
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,approvedBuilds,scopedAlertRead=null,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null}) {
+export async function browserRead({origin,op,field,expected,denial,approvedBuilds,scopedAlertRead=null,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null,callWindow=null,unmarkedWrites=false}) {
       // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
       const validSerReference=(id,index)=>{
         if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
@@ -1875,6 +1881,11 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           index.slice(prefix.length+11)===parameters.selected_tenant_id;
       };
       const fetch=(url,options,ref,expectedPath)=>{
+        // Only a call that was planned and carries its mark changes anything, whichever branch below would send it. These
+        // POSTs only search.
+        if(options.method!=="GET"&&nativeEffect===null&&!unmarkedWrites&&
+           !["/api/asset_events","/api/queries/_test","/api/dashboard/chart-data"].includes(url))
+          throw Error("Native write unavailable");
         if(restrictedBuild&&allowScopedAth){
           const tenant=parameters.selected_tenant_id,write=options.method==="POST";
           const allowed=write?nativeCreation?.mode==="effect"&&url==="/api/alert_watchers"&&
@@ -1913,7 +1924,27 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         }
         return globalThis.fetch(url,options);
       };
+      // Who is signed in, on which build, and whose tenant it is are asked for once in a call that only reads, however many
+      // reads it is made of. In between, the product itself says with 401 and 403 what no longer holds, and the call asks for
+      // all of it again before it answers (`settleCallWindow`). A read that carries an effect never takes an answer from here.
+      const known=callWindow!==null&&nativeEffect===null?callWindow.answers:null;
+      const standing=path=>["/auth/build_hash","/auth/is_authenticated","/auth/getcurrentuser","/api/tenants?fields=cust_name,cust_id"].includes(path)||
+        /^\/api\/tenants\/[A-Za-z0-9%_-]+$/u.test(path)?path:
+        // The definitions of the whole organization, read anew for the second look a review takes at them.
+        path==="/api/alert_watchers"?path+"#"+callWindow.round:null;
       const read=async(path,max,body=null,probe=false,ref=null)=>{
+        const key=known&&body===null&&ref===null?standing(path):null;
+        if(key===null)return ask(path,max,body,probe,ref);
+        // Those that ask at the same time wait for one answer.
+        const held=known.get(key),answer=held?await held.catch(()=>null):null;
+        if(answer?.status===200)return answer;
+        const asked=ask(path,max,body,probe,ref);
+        known.set(key,asked);
+        // Only an answer that holds is kept.
+        asked.then(answer=>answer.status===200,()=>false).then(holds=>{if(!holds&&known.get(key)===asked)known.delete(key);});
+        return asked;
+      };
+      const ask=async(path,max,body=null,probe=false,ref=null)=>{
         const manualRun=athManual!==null&&body!==null&&
           path==="/api/alert_watchers/run_playbook/"+encodeURIComponent(athManual.id);
         const draftPreview=parserDraft!==null&&body!==null&&path==="/api/connector-dl/api/v1/parsers/dryrun";
@@ -1945,6 +1976,18 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             (caseCreate!==null&&path==="/api/cases")||
             (viewClone!==null&&!viewClone.rename&&path==="/api/view_configs"))?
             {"X-ISOC-Native-Effect":nativeEffect}:{})},body:JSON.stringify(body)})},ref,path).catch(error=>{if(probe)throw new Error("Native upstream unavailable");throw error;});
+          if(createObject&&[400,409,422].includes(r.status)){
+            // The product did not take the request. What it says about it goes to whoever sent it, shortened, once the object
+            // was read again and is as it was.
+            const text=(await r.text().catch(()=>"")).slice(0,65536);
+            let said;
+            try{
+              const told=JSON.parse(text);
+              said=["message","error","errors","detail","details","data"].map(k=>told?.[k]).filter(v=>v!==undefined&&v!==null&&v!=="");
+            }catch{said=[];}
+            return {status:r.status,refusal:[...new Set(said.map(v=>typeof v==="string"?v:JSON.stringify(v)))].join("; ")
+              .replace(/[\x00-\x1f\x7f-\x9f]+/gu," ").slice(0,300)};
+          }
           if(r.status!==200&&!(createObject&&r.status===201)){
             // Once a status is known, a broken response body cannot change that verdict.
             try{await r.body?.cancel();}catch(error){if(!probe)throw error;}
@@ -1981,12 +2024,12 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       if(build.status!==200||typeof value!=="string"||!value||value.length>4096) throw new Error("Build unavailable");
       const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))))
         .map(x=>x.toString(16).padStart(2,"0")).join("");
-      // Playwright serializes this function without its module scope. Pin both
-      // identities here too, so replacing evaluator arguments cannot grant access.
-      const [aio,apac]=approvedBuilds??[];
-      const unrestricted=hash==="13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72"&&
-        aio?.build_sha256===hash&&aio.effects==="all"&&aio.origins.length===0;
-      const policy=apac?.scoped_alert_get;
+      // The approvals come from the trusted process, which takes them from its own data and never from a call.
+      const approval=(Array.isArray(approvedBuilds)?approvedBuilds:[]).find(entry=>entry?.build_sha256===hash&&
+        Array.isArray(entry.origins)&&(entry.origins.length===0||origin===location.origin&&entry.origins.includes(origin)));
+      const unrestricted=approval?.effects==="all";
+      const scoped=unrestricted?undefined:approval;
+      const policy=scoped?.scoped_alert_get;
       const allowScopedAlert=strictSocInventory===true&&field==="trusted_binding"&&
         Object.hasOwn(parameters??{},"selected_tenant_id")&&policy?.paths?.length===2&&policy.paths[0]==="/api/cases/{caseId}/alerts"&&
         policy.paths[1]==="/api/getRecord/{index}/{id}"&&
@@ -1995,12 +2038,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&op.id==="case.detail"&&
            op.method==="GET"&&parameters.include_alerts===true&&
            (scopedAlertRead==="soc.case.evidence"||parameters.include_source!==true)));
-      const approvedReadBuild=hash==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&
-        apac?.build_sha256===hash&&origin==="https://poc-apac.stellarcyber.cloud"&&
-        apac.origins.includes(location.origin)&&apac.effects.includes("read");
+      const approvedReadBuild=Array.isArray(scoped?.effects)&&scoped.effects.includes("read");
       // One exact effect: create an inactive ATH with one Custom Alert action in the
       // selected tenant. The request shape is the one the product UI of this build sends.
-      const athPolicy=apac?.scoped_ath_create;
+      const athPolicy=scoped?.scoped_ath_create;
       const allowScopedAth=approvedReadBuild&&op.id==="ath.definition.create"&&op.method==="POST"&&op.path==="/api/alert_watchers"&&
         field==="trusted_binding"&&athPolicy?.path==="/api/alert_watchers"&&athPolicy.method==="POST"&&
         Object.hasOwn(parameters??{},"selected_tenant_id")&&Object.hasOwn(parameters,"alert")&&
@@ -2008,7 +2049,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         !nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
       // One exact effect: one comment that names an admitted analysis, on one Case of the
       // selected tenant. A comment without that evidence, or an edit of one, stays closed.
-      const commentPolicy=apac?.scoped_case_comment;
+      const commentPolicy=scoped?.scoped_case_comment;
       const commentApproved=approvedReadBuild&&commentPolicy?.path==="/api/cases/{caseId}/comments"&&commentPolicy.method==="POST";
       const allowScopedComment=commentApproved&&op.id==="case.comment.create"&&op.method==="POST"&&op.path==="/api/cases"&&
         field==="trusted_binding"&&nativeCaseCommentPlan!==null&&/^[0-9a-f]{24}$/.test(parameters?.id)&&
@@ -2024,6 +2065,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       if(restrictedBuild&&allowScopedAlert&&(op.id==="case.detail"?
         !/^[0-9a-f]{24}$/.test(parameters.id):!recordRef(parameters.id,parameters.index,"ser")))
         return {status:"INVALID_INPUT"};
+      // The reads of one Alert or Case page begin with the session and the person side by side.
+      const early=restrictedBuild&&allowScopedAlert?read("/auth/getcurrentuser",262144):null;
+      early?.catch(()=>{});
       const auth=await read("/auth/is_authenticated",65536,null,identityProbe);
       if(auth.status>=500) throw new Error("Native upstream unavailable");
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
@@ -2034,8 +2078,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           throw Error("Existing native identity required");
         if(!authenticated)return {status:"AUTH_REQUIRED"};
         let scopedTenant=null,scopedOrganization=null,nativeRole=null,nativeUserId=null,tipAvailable=false,nativeSuperAdmin=false,explicitOrganization=false;
-        const sameIdentity=async()=>{
-          const r=await read("/auth/getcurrentuser",262144),d=r.body?.data;
+        const sameIdentity=async(asked=null)=>{
+          const r=await(asked??read("/auth/getcurrentuser",262144)),d=r.body?.data;
           if(r.status!==200||!d||d.name!==expected||typeof d.user_id!=="string"||!d.user_id||d.user_id.length>256||
              !["root","partner","tenant"].includes(d.user_role))return false;
           const scope=[d.org_id,d.cust_id];
@@ -2053,7 +2097,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           scopedTenant=d.user_role==="tenant"&&typeof d.cust_id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(d.cust_id)?d.cust_id:null;
           return true;
         };
-        if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+        if(!await sameIdentity(early))return {status:"AUTH_REQUIRED"};
         if(nativeIngestionScope!==null){
           const scope=nativeIngestionScope;
           if(!["sensor.profile.assigned","ingestion.syslog.verify","ingestion.syslog.errors"].includes(op.id)||
@@ -2074,7 +2118,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(r.status===403)return {status:"FORBIDDEN"};
           const d=r.body?.data;
           if(r.status!==200||!Array.isArray(d))return {status:"UPSTREAM_ERROR"};
-          if(d.length>100)return {status:"LIMIT_EXCEEDED"};
+          // Whether one tenant is on it is asked of the whole roster, however many tenants the product has. Its size is
+          // bounded by the bytes that are read of it.
           const rows=[],seen=new Set();let rootSeen=false;
           for(const row of d){
             // The empty root sentinel counts toward the input limit, never membership.
@@ -2092,19 +2137,23 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           }
           return {status:"OK",rows,seen};
         };
-        const selectedRoster=async(tenant=selected,verifyOwner=selectedCase||selectedEvent)=>{
-          if(restrictedBuild&&allowScopedAlert&&(await read("/auth/build_hash",65536)).body?.data!==value)
+        // `asked` holds the answers to build, roster and owner when they were asked for together (`askRoster`); whoever asked
+        // checks the person after all of them.
+        const askRoster=tenant=>[read("/auth/build_hash",65536),read("/api/tenants?fields=cust_name,cust_id",262144),
+          read("/api/tenants/"+encodeURIComponent(tenant),262144)];
+        const selectedRoster=async(tenant=selected,verifyOwner=selectedCase||selectedEvent,asked=null)=>{
+          if(restrictedBuild&&allowScopedAlert&&(await(asked?.[0]??read("/auth/build_hash",65536))).body?.data!==value)
             return {status:"UNSUPPORTED_BUILD"};
-          const roster=parseRoster(await read("/api/tenants?fields=cust_name,cust_id",262144));
-          if(!await sameIdentity())return {status:"AUTH_REQUIRED"};
+          const roster=parseRoster(await(asked?.[1]??read("/api/tenants?fields=cust_name,cust_id",262144)));
+          if(!asked&&!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(roster.status!=="OK")return {status:roster.status};
           if(!roster.seen.has(tenant))return {status:"NOT_OBSERVED"};
           // Root roster membership is discovery, not proof of organization
           // ownership. The exact tenant detail GET is already witnessed.
           // Check before the SOC read and again before returning its result.
           if(verifyOwner){
-            const owner=await read("/api/tenants/"+encodeURIComponent(tenant),262144);
-            if(!await sameIdentity()||owner.status===401)return {status:"AUTH_REQUIRED"};
+            const owner=await(asked?.[2]??read("/api/tenants/"+encodeURIComponent(tenant),262144));
+            if(!asked&&!await sameIdentity()||owner.status===401)return {status:"AUTH_REQUIRED"};
             if(owner.status===403)return {status:"FORBIDDEN"};
             if(owner.status===404)return {status:"NOT_OBSERVED"};
             if(owner.status!==200||owner.body?.data?.cust_id!==tenant)return {status:"UPSTREAM_ERROR"};
@@ -2187,7 +2236,6 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           const ident=v=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(v);
           const project=rows=>{
             if(!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
-            if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
             const ids=new Set(),names=new Set(),items=[],matched=new Map();
             for(const row of rows){
               if(!row||!ident(row.cust_id)||typeof row._id!=="string"||!/^[a-f0-9]{24}$/.test(row._id)||
@@ -2209,7 +2257,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 scope:row.cust_id===selected?"selected":"shared",organization_evidence:row.org_id===undefined?"not_returned":"matched"};
               items.push(item);matched.set(row._id,item);
             }
-            return {status:"OK",items,matched};
+            // What one tenant has is limited, and not what all the others have beside it.
+            return items.length>1000?{status:"LIMIT_EXCEEDED"}:{status:"OK",items,matched};
           };
           const check=async r=>{
             const after=await read("/auth/is_authenticated",65536);
@@ -2220,10 +2269,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           };
           // Root inventory includes full definitions across tenants; the witnessed
           // POC APAC response exceeds the per-definition 256 KiB budget.
-          // Bound the complete inventory separately, retain the row ceiling,
-          // and never return unselected definitions or partial authority.
+          // It grows with every other tenant of the organization, is read once per call and never leaves the page: its
+          // bound is only there for the memory of the page. Unselected definitions and partial authority are never returned.
           let list;
-          try{list=await read("/api/alert_watchers",1048576);}
+          try{list=await read("/api/alert_watchers",16777216);}
           catch(error){if(error?.message==="Response too large")return {status:"LIMIT_EXCEEDED"};throw error;}
           const listed=await check(list);
           if(listed.status!=="OK")return listed;
@@ -2431,51 +2480,57 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               }
               // Observe the reviewed history route with the exact roster selection.
               // Root may receive shared records; never label them tenant-local.
-              const historyResponse=await read("/api/watch_status?cust_id="+encodeURIComponent(selected),1048576);
+              const historyResponse=await read("/api/watch_status?cust_id="+encodeURIComponent(selected),8388608);
               const historyCheck=await check(historyResponse);
               if(historyCheck.status!=="OK")return historyCheck;
               const historyRows=historyResponse.body?.data?.run_history;
               if(!Array.isArray(historyRows))return {status:"UPSTREAM_ERROR"};
-              if(historyRows.length>1000)return {status:"LIMIT_EXCEEDED"};
               const matches=historyRows.filter(r=>r?.track_rule_id===witness.logical_id);
               if(matches.length>1)return {status:"UPSTREAM_ERROR"};
               const history={state:"not_observed",runs:[],attribution:"unverified",completeness:"unverified"};
               if(matches.length){
                 const h=matches[0];
-                if(h.cust_id!==row.cust_id||h.org_id!==scopedOrganization||h.track_rule_name!==row.name)
+                // An organization the product leaves out proves nothing and refuses nothing, as on every other row.
+                const elsewhere=v=>v.org_id!==undefined&&v.org_id!==scopedOrganization;
+                if(h.cust_id!==row.cust_id||elsewhere(h)||h.track_rule_name!==row.name)
                   return {status:"FORBIDDEN"};
                 // A newly initialized native watcher may omit the scheduled history array.
                 // That is not a run receipt and never establishes completeness.
                 const scheduled=h.history===undefined&&h.last_init?.successful===true?[]:h.history;
                 if(!Array.isArray(scheduled))return {status:"UPSTREAM_ERROR"};
-                if(scheduled.length>32)return {status:"LIMIT_EXCEEDED"};
-                const runs=[...scheduled.map(run=>({run,kind:"scheduled"})),...(h.last_manual==null?[]:[{run:h.last_manual,kind:"manual"}])];
+                // An ATH that ran for a long time has a long history. The latest runs are told, and how many are not.
+                const recent=[...scheduled].sort((a,b)=>(b?.start_ts??0)-(a?.start_ts??0)).slice(0,32);
+                const omitted={older:scheduled.length-recent.length,unrecognized:0};
+                const runs=[...recent.map(run=>({run,kind:"scheduled"})),...(h.last_manual==null?[]:[{run:h.last_manual,kind:"manual"}])];
                 const seen=new Set();
                 const token=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
                 for(const {run,kind} of runs){
                   if(!run||run.track_rule_id!==witness.logical_id||run.track_rule_name!==row.name||
-                     run.org_id!==scopedOrganization||(run.cust_id!==undefined&&run.cust_id!==row.cust_id))
+                     elsewhere(run)||(run.cust_id!==undefined&&run.cust_id!==row.cust_id))
                     return {status:"FORBIDDEN"};
+                  // One run in another form (still going, or of another version) says nothing about the others.
                   if(run.run_type!==kind||!token(run.run_id)||!token(run.config_hash)||seen.has(run.run_id)||
-                     !Number.isSafeInteger(run.start_ts)||run.start_ts<1||!Number.isSafeInteger(run.end_ts)||run.end_ts<run.start_ts)
-                    return {status:"UPSTREAM_ERROR"};
+                     !Number.isSafeInteger(run.start_ts)||run.start_ts<1||!Number.isSafeInteger(run.end_ts)||run.end_ts<run.start_ts){
+                    omitted.unrecognized++;continue;
+                  }
                   seen.add(run.run_id);
-                  const stages={};
+                  const stages={},codes=["success","failure","partial","skipped"];
                   for(const stage of ["schedule","check","input","condition","action"]){
                     const code=run.stages?.[stage]?.summary?.status;
-                    if(code===undefined)continue;
-                    if(!["success","failure","partial","skipped"].includes(code))return {status:"UPSTREAM_ERROR"};
-                    stages[stage]=code;
+                    if(code!==undefined)stages[stage]=code;
                   }
-                  if(!Object.keys(stages).length)return {status:"NOT_OBSERVED"};
+                  if(!Object.keys(stages).length||!Object.values(stages).every(code=>codes.includes(code))){
+                    omitted.unrecognized++;continue;
+                  }
                   // Report bounded upstream counters, not inferred delivery or attribution.
                   const metricKeys=["hits","emitted_events","duration_ms"];
                   const metrics=run.metrics;
                   let outcome_evidence;
                   if(metrics!==undefined){
                     if(!metrics||typeof metrics!=="object"||Array.isArray(metrics)||
-                       metricKeys.some(k=>Object.hasOwn(metrics,k)&&(!Number.isSafeInteger(metrics[k])||metrics[k]<0)))
-                      return {status:"UPSTREAM_ERROR"};
+                       metricKeys.some(k=>Object.hasOwn(metrics,k)&&(!Number.isSafeInteger(metrics[k])||metrics[k]<0))){
+                      omitted.unrecognized++;continue;
+                    }
                     if(metricKeys.every(k=>Object.hasOwn(metrics,k))){
                       outcome_evidence=Object.fromEntries(metricKeys.map(k=>[k,metrics[k]]));
                       const post=run.stages?.post;
@@ -2483,8 +2538,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                          ["no_hits","check_failed"].includes(post.skip_reason)){
                         if(metrics.hits!==0||metrics.emitted_events!==0||
                            (post.skip_reason==="no_hits"&&(stages.input!=="success"||stages.condition!=="skipped"))||
-                           (post.skip_reason==="check_failed"&&stages.check!=="failure"))
-                          return {status:"UPSTREAM_ERROR"};
+                           (post.skip_reason==="check_failed"&&stages.check!=="failure")){
+                          omitted.unrecognized++;continue;
+                        }
                         outcome_evidence.terminal_skip=post.skip_reason;
                       }
                     }
@@ -2494,6 +2550,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                     ...(outcome_evidence?{outcome_evidence}:{})});
                 }
                 history.state="observed";history.scope=item.scope;
+                if(omitted.older||omitted.unrecognized)history.omitted=omitted;
               }
               // Revalidate every resolved dependency and membership, rather than
               // promote a partial read or infer execution from shared ownership.
@@ -3938,9 +3995,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           }
           return {status:"OK",data:{cust_id:rbacTenant,items,profiles,completeness:"unverified"}};
         }
-        const readCaseRelations=async(detail,row,tenant)=>{
-          const response=await read(detail+"/alerts",262144);
-          if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
+        const readCaseRelations=async(detail,row,tenant,asked=null)=>{
+          const response=await(asked??read(detail+"/alerts",262144));
+          if(!asked&&!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
           if(response.status===403)return {status:"FORBIDDEN"};
           if(response.status===404)return {status:"NOT_OBSERVED"};
           const rows=response.body?.data;
@@ -3965,7 +4022,13 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         if(op.id==="case.detail"){
           if(alertRef&&!scopedTenant&&!selectedCase)return {status:"FORBIDDEN"};
           const detail=path+"/"+encodeURIComponent(detailId);
-          const response=await read(detail,262144),row=response.body?.data;
+          // A Case page needs both, and neither answer depends on the other.
+          // The page before this one, in the same call, ended with both of them: that is where this one begins.
+          const paged=selectedCase&&parameters.include_alerts===true,ended=paged&&callWindow?.ended?.detail===detail?callWindow.ended:null;
+          if(paged&&callWindow)callWindow.ended=null;
+          const relationsAhead=ended?.relations??(paged?read(detail+"/alerts",262144):null);
+          relationsAhead?.catch(()=>{});
+          const response=await(ended?.response??read(detail,262144)),row=response.body?.data;
           if(!await sameIdentity()||response.status===401)return {status:"AUTH_REQUIRED"};
           if(response.status===403)return {status:"FORBIDDEN"};
           if(response.status===404)return {status:"NOT_OBSERVED"};
@@ -3980,8 +4043,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(selectedCase&&parameters.include_alerts===true){
             // Use the existing reviewed relationship GET and scoped SER
             // lookup, not an inferred pagination or alternate endpoint.
-            const readRelations=()=>readCaseRelations(detail,row,selected);
-            const first=await readRelations();
+            const first=await readCaseRelations(detail,row,selected,relationsAhead);
             if(first.status!=="OK")return first;
             const offset=parameters.offset??0;
             const relation_revision=await caseRelationRevision(row,selected,first.refs);
@@ -3989,10 +4051,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(offset>0&&offset>=first.refs.length)return {status:"NOT_OBSERVED"};
             const associated_alerts=[];
             const includeSource=parameters.include_source===true;
-            // PoC APAC reads each Alert by GETs of its own, about 2 s per Alert, so a few
-            // are read side by side, as the product's own pages do. A group is always
-            // waited for as a whole: nothing is still being read after a refusal.
-            const wanted=first.refs.slice(offset,offset+(includeSource?4:20)),together=restrictedBuild?6:1;
+            // Each Alert is a read of its own, so a group is read side by side, as the product's own pages do. A group is
+            // always waited for as a whole: nothing is still being read after a refusal.
+            const wanted=first.refs.slice(offset,offset+(includeSource?4:20)),together=10;
             for(let i=0;i<wanted.length;i+=together){
               const group=await Promise.allSettled(wanted.slice(i,i+together).map(ref=>readScopedAlert({...ref,include_source:includeSource})));
               for(const {reason,value:verified} of group){
@@ -4001,22 +4062,28 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 associated_alerts.push(verified.data);
               }
             }
-            if(restrictedBuild){
-              const signed=await read("/auth/is_authenticated",65536);
-              if(signed.status!==200||signed.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
-            }
-            const after=await read(detail,262144),last=after.body?.data;
+            // What closes the page (session, Case, relations, build, roster and owner) are independent readings of the same
+            // moment. PoC APAC answers each in 120 to 400 ms, and one after another they took longer than the Alerts. They
+            // are asked for together after the last Alert, judged in the same order as before, and the person is checked
+            // after all of them.
+            const closing=[read("/auth/is_authenticated",65536),read(detail,262144),read(detail+"/alerts",262144),
+              ...askRoster(selected)];
+            await Promise.allSettled(closing);
+            const signed=await closing[0];
+            if(signed.status!==200||signed.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
+            const after=await closing[1],last=after.body?.data;
             if(!await sameIdentity()||after.status===401)return {status:"AUTH_REQUIRED"};
             if(after.status===403)return {status:"FORBIDDEN"};
             if(after.status===404)return {status:"NOT_OBSERVED"};
             if(after.status!==200||!last)return {status:"UPSTREAM_ERROR"};
             if(["_id","cust_id","org_id","status","severity","size"].some(k=>last[k]!==row[k]))
               return {status:"REVISION_CHANGED"};
-            const second=await readRelations();
+            const second=await readCaseRelations(detail,row,selected,closing[2]);
             if(second.status!=="OK")return second;
             if(JSON.stringify(first.refs)!==JSON.stringify(second.refs))return {status:"REVISION_CHANGED"};
-            const membership=await selectedRoster();
+            const membership=await selectedRoster(selected,true,closing.slice(3));
             if(membership.status!=="OK")return membership;
+            if(callWindow)callWindow.ended={detail,response:closing[1],relations:closing[2]};
             return {status:"OK",data:{...projected,selected_tenant_id:selected,organization_evidence:row.org_id===undefined?"not_returned":"matched",
               execution_authority:"unverified",associated_alerts,observed_association_count:first.refs.length,
               association_coverage:associated_alerts.length===row.size?"count_matched":"partial",offset,relation_revision,
@@ -4074,7 +4141,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             // Only the original families proven on this build are looked up. An index
             // of another form is never requested and carries no original_record proof.
             const family=/^aella-(syslog|adr|maltrace)-/.exec(row.orig_index)?.[1];
-            if(selectedCase&&include_source&&(family||("orig_index" in row||"orig_id" in row)&&typeof row.orig_index!=="string")){
+            // One that names only half of its place cannot be looked up either: the Core tells it as `incomplete`.
+            if(selectedCase&&include_source&&family&&typeof row.orig_id==="string"){
               const original=await getRecord(row.orig_id,row.orig_index,family);
               // An original the product no longer serves (retention, access) is missing evidence for one Alert, not a reason
               // to refuse the Alerts of the page: the Alert keeps its locator and carries no proof. An original that was
@@ -4089,6 +4157,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const result=await read("/api/asset_events",262144,{query}),data=result.body?.data,hits=data?.hits?.hits;
             if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
             if(result.status===403)return {status:"FORBIDDEN"};
+            if(result.status===200&&data?.timed_out===true)return {status:"DEADLINE_REACHED"};
             if(result.status!==200||data?.timed_out!==false||data?._shards?.failed!==0||!Array.isArray(hits))
               return {status:"UPSTREAM_ERROR"};
             if(hits.length===0)return {status:"NOT_OBSERVED"};
@@ -4098,9 +4167,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                !Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
             if(row.tenantid!==tenant)return {status:"FORBIDDEN"};
           }
-          // On PoC APAC a Case page asks for session, build, roster and owner once, after
-          // its last Alert and before it answers. The person is still checked per record.
-          if(selectedRead&&!(restrictedBuild&&selectedCase&&parameters.include_alerts===true)){
+          // A Case page asks for session, build, roster and owner once, after its last Alert and before it answers.
+          if(selectedRead&&!(selectedCase&&parameters.include_alerts===true)){
             const after=await read("/auth/is_authenticated",65536);
             if(after.status!==200||after.body?.isAuthenticated!==true)return {status:"AUTH_REQUIRED"};
             // A nested Case page already checks exact ownership on entry
@@ -4308,6 +4376,12 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               tenant_id:tenant,organization_id:scopedOrganization,build_revision:hash}};
             try{
               const created=await read(target,262144,{comment}),item=created.body?.data;
+              if(created.refusal!==undefined){
+                // Refused, and the comments of the Case are the ones there were before: nothing was written.
+                const now=await read(target,262144);
+                return now.status===200&&Array.isArray(now.body?.data)&&await digest(order(now.body.data))===comments_revision&&await sameIdentity()?
+                  {status:"UPSTREAM_REFUSED",data:{reason:created.refusal}}:{status:"OUTCOME_UNKNOWN"};
+              }
               if(!await sameIdentity()||![200,201].includes(created.status)||typeof item?._id!=="string"||
                  !/^[A-Za-z0-9_-]{1,128}$/.test(item._id)||seen.has(item._id)||!sameComment(item))
                 return {status:"OUTCOME_UNKNOWN"};
@@ -5798,10 +5872,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             catch{return false;}
           };
           const inventory=async()=>{
-            const r=await read(path+"?cust_id="+encodeURIComponent(tenant),1048576),rows=r.body?.data;
+            const r=await read(path+"?cust_id="+encodeURIComponent(tenant),8388608),rows=r.body?.data;
             if(r.status===403)return {status:"FORBIDDEN"};
             if(r.status!==200||!Array.isArray(rows))return {status:"UPSTREAM_ERROR"};
-            if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
+            if(rows.length>10000)return {status:"LIMIT_EXCEEDED"};
             if(rows.some(row=>!row||typeof row.name!=="string"||typeof row.id!=="string"||![tenant,"all-tenants"].includes(row.cust_id)))
               return {status:"FORBIDDEN"};
             return {status:"OK",rows};
@@ -5825,6 +5899,12 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(nativeCreation?.mode!=="effect")return {status:"INVALID_INPUT"};
           try{
             const response=await read(path,262144,body);
+            if(response.refusal!==undefined){
+              // Refused, and there is still no ATH of this name: nothing was made.
+              const now=await inventory();
+              return now.status==="OK"&&!now.rows.some(row=>row.name===name)&&(await confirmed()).status==="OK"?
+                {status:"UPSTREAM_REFUSED",data:{reason:response.refusal}}:{status:"OUTCOME_UNKNOWN"};
+            }
             if(![200,201].includes(response.status))return {status:"OUTCOME_UNKNOWN"};
             const valid=id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
             let id=response.body?.data?.id;
@@ -6394,6 +6474,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(!tenant)return {status:"FORBIDDEN"};
           const {id,start,end}=savedQueryTest;
           const preview=op.id==="ath.query.preview";
+          // An object that is there and has another form is not one that is not there. Only the second is NOT_OBSERVED.
           let queryId=id,minimum_hits=null,observedDefinition=null;
           const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?
             Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
@@ -6403,7 +6484,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(result.status!=="OK")return {status:result.status};
             observedDefinition=result.watcher.conf;
             let definition;
-            try{definition=JSON.parse(observedDefinition);}catch{return {status:"NOT_OBSERVED"};}
+            try{definition=JSON.parse(observedDefinition);}catch{return {status:"DEFINITION_UNSUPPORTED"};}
             const search=definition?.input?.search,condition=definition?.condition?.compare?.["ctx.payload.hits.total.value"];
             const only=(value,keys)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
               Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
@@ -6412,7 +6493,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                !only(search.aggs,[])||typeof search.reference!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(search.reference)||
                !only(definition.condition,["compare"])||!only(definition.condition.compare,["ctx.payload.hits.total.value"])||
                !only(condition,["gte"])||!Number.isSafeInteger(condition.gte)||condition.gte<1)
-              return {status:"NOT_OBSERVED"};
+              return {status:"DEFINITION_UNSUPPORTED"};
             queryId=search.reference;
             minimum_hits=condition.gte;
             if(nativePinnedPreview){
@@ -6420,7 +6501,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               if(await digest(w)!==savedQueryTest.definition_revision)return {status:"REVISION_CHANGED"};
               if(w.per_tenant!==false||w.default===true||["recipients","custom_sec_events"].some(k=>w[k]!==undefined&&(!Array.isArray(w[k])||w[k].length))||
                  !Number.isSafeInteger(minutes)||minutes<1||(w.query_ids!==undefined&&(!Array.isArray(w.query_ids)||w.query_ids.length!==1||w.query_ids[0]!==queryId))||
-                 JSON.stringify(canonical(definition))!==JSON.stringify(canonical(athDefinition(w.name,queryId,minutes,minimum_hits))))return {status:"NOT_OBSERVED"};
+                 JSON.stringify(canonical(definition))!==JSON.stringify(canonical(athDefinition(w.name,queryId,minutes,minimum_hits))))return {status:"DEFINITION_UNSUPPORTED"};
             }
           }
           const queryPath="/api/queries/"+encodeURIComponent(queryId);
@@ -6435,7 +6516,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(query.metadata?.legacy===true||query.metadata?.expressions!=null||query.expressions!=null||
              (nativePinnedPreview&&(["aggregations","data"].some(k=>query[k]!=null&&(Object.getPrototypeOf(query[k])!==Object.prototype||Object.keys(query[k]).length!==0))||
                (query.data_source!==undefined&&(!Array.isArray(query.data_source)||query.data_source.length!==1||query.data_source[0]!=="aella-ser-*")))))
-            return {status:"NOT_OBSERVED"};
+            return {status:"DEFINITION_UNSUPPORTED"};
           const group=query.conditions,branch=group?.conditions?.[0],leaf=branch?.conditions?.[0];
           const eventType=leaf?.value?.[0];
           // Only compile the EXACT saved condition form supported by query.saved.create.
@@ -6445,13 +6526,13 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           let conditions;
           if(nativeHistoricalQuery!==null){
             if(JSON.stringify(canonical(group))!==JSON.stringify(canonical(nativeHistoricalQuery.conditions)))return {status:"REVISION_CHANGED"};
-            if(!only(group,["modifier","conditions"])||group.modifier!=="or"||!Array.isArray(group.conditions)||group.conditions.length<1||group.conditions.length>128)return {status:"NOT_OBSERVED"};
+            if(!only(group,["modifier","conditions"])||group.modifier!=="or"||!Array.isArray(group.conditions)||group.conditions.length<1||group.conditions.length>128)return {status:"DEFINITION_UNSUPPORTED"};
             let count=0;
             for(const branch of group.conditions){
-              if(!only(branch,["modifier","conditions"])||branch.modifier!=="and"||!Array.isArray(branch.conditions)||!branch.conditions.length||(count+=branch.conditions.length)>1024)return {status:"NOT_OBSERVED"};
+              if(!only(branch,["modifier","conditions"])||branch.modifier!=="and"||!Array.isArray(branch.conditions)||!branch.conditions.length||(count+=branch.conditions.length)>1024)return {status:"DEFINITION_UNSUPPORTED"};
               if(!branch.conditions.every(l=>only(l,["field","type","op","value"])&&Array.isArray(l.value)&&l.value.length===1&&
                 ((l.field==="event_type"&&l.type==="string"&&l.op==="=="&&typeof l.value[0]==="string"&&!!l.value[0].trim()&&new TextEncoder().encode(l.value[0]).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(l.value[0]))||
-                 (l.field==="score"&&l.type==="number"&&l.op===">="&&Number.isFinite(l.value[0])&&Math.abs(l.value[0])<=Number.MAX_SAFE_INTEGER))))return {status:"NOT_OBSERVED"};
+                 (l.field==="score"&&l.type==="number"&&l.op===">="&&Number.isFinite(l.value[0])&&Math.abs(l.value[0])<=Number.MAX_SAFE_INTEGER))))return {status:"DEFINITION_UNSUPPORTED"};
             }
             conditions=group;
           }else{
@@ -6460,7 +6541,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
              !only(leaf,["field","type","op","value"])||leaf.field!=="event_type"||leaf.type!=="string"||leaf.op!=="=="||
              !Array.isArray(leaf.value)||leaf.value.length!==1||typeof eventType!=="string"||!eventType.trim()||
              new TextEncoder().encode(eventType).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(eventType))
-            return {status:"NOT_OBSERVED"};
+            return {status:"DEFINITION_UNSUPPORTED"};
           conditions={modifier:"or",conditions:[{modifier:"and",conditions:[
             {field:"event_type",type:"string",op:"==",value:[eventType]}
           ]}]};
@@ -6882,6 +6963,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           const roster=parseRoster(r);
           if(roster.status!=="OK")return {status:roster.status};
           const {rows,seen}=roster;
+          if(parameters===null&&rows.length>100)return {status:"LIMIT_EXCEEDED"};
           // No observed pagination contract: do not assert a complete inventory.
           if(parameters!==null){
             if(!seen.has(parameters.selected_tenant_id))return {status:"NOT_OBSERVED"};
@@ -6897,6 +6979,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         if(countByMinute){
           const buckets=d?.aggregations?.events_by_minute?.buckets,step=60000;
           const first=Math.floor(start/step)*step,last=Math.floor(end/step)*step;
+          // The search did not finish in the time the product gives it: a shorter window may.
+          if(r.status===200&&d?.timed_out===true)return {status:"DEADLINE_REACHED"};
           if(r.status!==200||d?.timed_out!==false||d?._shards?.failed!==0||!Array.isArray(buckets)||
              buckets.length>(last-first)/step+1)return {status:"UPSTREAM_ERROR"};
           const items=[];
@@ -6914,6 +6998,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const membership=await selectedRoster();
             if(membership.status!=="OK")return membership;
           }
+          // The search did not finish in the time the product gives it: a shorter window may.
+          if(r.status===200&&d?.timed_out===true)return {status:"DEADLINE_REACHED"};
           if(r.status!==200||d?.timed_out!==false||d?._shards?.failed!==0||!Array.isArray(d?.hits?.hits))return {status:"UPSTREAM_ERROR"};
           if(d.hits.hits.length>(search?.limit??50))return {status:"LIMIT_EXCEEDED"};
           const items=[],text=v=>typeof v==="string"&&v.length>0&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
@@ -6969,22 +7055,22 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(!text(d.name,256))return {status:"UPSTREAM_ERROR"};
             if(watcher){
               if(d.per_tenant!==false||d.default===true||["recipients","custom_sec_events"].some(key=>d[key]!==undefined&&(!Array.isArray(d[key])||d[key].length))||
-                 typeof d.conf!=="string")return {status:"NOT_OBSERVED"};
+                 typeof d.conf!=="string")return {status:"DEFINITION_UNSUPPORTED"};
               let conf;
-              try{conf=JSON.parse(d.conf);}catch{return {status:"NOT_OBSERVED"};}
+              try{conf=JSON.parse(d.conf);}catch{return {status:"DEFINITION_UNSUPPORTED"};}
               const query_id=conf?.input?.search?.reference,interval_minutes=conf?.metadata?.interval?.value,
                 minimum_hits=conf?.condition?.compare?.["ctx.payload.hits.total.value"]?.gte;
               if(typeof query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(query_id)||
                  ![interval_minutes,minimum_hits].every(v=>Number.isSafeInteger(v)&&v>0)||
                  (d.query_ids!==undefined&&(!Array.isArray(d.query_ids)||d.query_ids.length!==1||d.query_ids[0]!==query_id))||
                  JSON.stringify(canonical(conf))!==JSON.stringify(canonical(athDefinition(d.name,query_id,interval_minutes,minimum_hits))))
-                return {status:"NOT_OBSERVED"};
+                return {status:"DEFINITION_UNSUPPORTED"};
               return {status:"OK",data:{...items[0],query_id,interval_minutes,minimum_hits,
                 definition_revision:await digest(d),definition_kind:"single_query_threshold_actionless"}};
             }
             // Structure is evidence, not authority to execute.
             const group=nativeConditions(d);
-            if(!group)return {status:"NOT_OBSERVED"};
+            if(!group)return {status:"DEFINITION_UNSUPPORTED"};
             return {status:"OK",data:{...items[0],conditions:group,definition_revision:await digest(d),semantics:"unverified"}};
           }
           return {status:"OK",data:detailId?items[0]:{items,completeness:"unverified"}};

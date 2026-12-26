@@ -287,10 +287,10 @@ fn invalid_grants() -> io::Error {
 impl GrantSnapshot {
     fn validate(&self) -> io::Result<()> {
         let valid = self.saved_at <= JS_SAFE
-            && self.clients.len() <= 64
-            && self.grants.len() <= 32
-            && self.refresh.len() <= 256
-            && self.spent.len() <= 8192
+            && self.clients.len() <= 512
+            && self.grants.len() <= 256
+            && self.refresh.len() <= 1024
+            && self.spent.len() <= 32_768
             && self.clients.iter().all(|client| {
                 let metadata = &client.metadata;
                 valid_id(&metadata.client_id)
@@ -354,7 +354,19 @@ impl GrantStore {
     }
 
     pub fn load(&self) -> io::Result<Option<GrantSnapshot>> {
-        self.read(&self.store.begin()?)
+        self.read(&*self.store.begin_read()?)
+    }
+
+    /// For a backup that is being restored: the connections stay as they are `now`, so one that was ended after the backup
+    /// was taken does not come back and a refresh token used since is not good again. When there are none here, or they
+    /// cannot be read (which is what a backup is for), the backup's are used: `false`.
+    pub fn carry(&self, now: &Txn, restored: &mut Txn) -> io::Result<bool> {
+        if !matches!(self.read(now), Ok(Some(_))) {
+            return Ok(false);
+        }
+        restored.copy_namespace(now, &self.namespace)?;
+        restored.copy_namespace(now, &self.display_root())?;
+        Ok(true)
     }
 
     /// Creates the sealing key on a first start. An existing key is never replaced, and grants without their key
@@ -443,7 +455,7 @@ impl GrantStore {
 mod provider;
 pub use provider::{
     Approval, Enrollment, EnrollmentConfig, EnrollmentRuntime, GrantAuthorizer, GrantEnd,
-    PortalGrant,
+    PortalGrant, MAX_GRANTS,
 };
 
 impl GrantStore {

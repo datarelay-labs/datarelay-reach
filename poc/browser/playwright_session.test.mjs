@@ -106,7 +106,8 @@ test("cancelling a verified human login never logs out a replacement native acco
 
 test("login and session expiration close the private browser and reject late hand-back",async()=>{
  let release;
- const login=fixture({loginTtlMs:10,sessionTtlMs:1000,revokeHuman:()=>new Promise(resolve=>{release=resolve;})});
+ const ends=[],onClosed=reason=>ends.push(reason);
+ const login=fixture({loginTtlMs:10,sessionTtlMs:1000,onClosed,revokeHuman:()=>new Promise(resolve=>{release=resolve;})});
  const returned=login.binding.returnControl();
  const loginCleanup=once(login.state.notifications,"cleanup");
  const keepAlive=setTimeout(()=>{},1000);
@@ -115,12 +116,13 @@ test("login and session expiration close the private browser and reject late han
    release(true);
    assert.equal(await returned,false);
    assert.deepEqual(login.state.evaluations,[]);
-   const session=fixture({loginTtlMs:1000,sessionTtlMs:10});
+   const session=fixture({loginTtlMs:1000,sessionTtlMs:10,onClosed});
    const sessionCleanup=once(session.state.notifications,"cleanup");
    assert.equal(await session.binding.returnControl(),true);
    await sessionCleanup;
    assert.deepEqual(await session.binding.proof.status(),{authenticated:false,binding_invalid:true});
    assert.ok(session.state.evaluations.includes("logout"));
+   assert.deepEqual(ends,["login_wait_expired","session_limit"],"the member reads what ended it, not an error");
  }finally{clearTimeout(keepAlive);}
 });
 
@@ -430,7 +432,7 @@ test("UB13 hand-back verifies the selected app tab and a surviving tab keeps the
  assert.deepEqual(await selected.ui.observe({view:"compact"}),{status:"AUTH_REQUIRED"});
  assert.deepEqual(await selected.ui.act_ref({kind:"click",revision:"a".repeat(36),ref:"b".repeat(36)}),{status:"AUTH_REQUIRED"});
  assert.deepEqual(await selected.ui.capture({kind:"viewport"}),{status:"AUTH_REQUIRED"});
- assert.deepEqual(await selected.ui.navigate({surface:"page",url:external}),{status:"INVALID_INPUT"});
+ assert.deepEqual(await selected.ui.navigate({surface:"page",url:external}),{status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
  assert.equal(chosen.url(),external);
  assert.equal((await selected.ui.navigate({surface:"page",path:"/app"})).status,"OK");
  assert.equal(binding.navigationRecoverable(chosen),false);
@@ -818,13 +820,51 @@ test("registered browser follows changed login cookies and sends no idle upstrea
    {...cookie("unrelated","other",(start+hour)/1000),domain:"foreign.invalid"}];
  assert.equal(await binding.returnControl(),true);
  state.evaluations.length=0;
- t.mock.timers.tick(6*hour-60000);
+ const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ // One of the cookies the sign-in set runs out after six hours and the other after seven: the sign-in lasts as long as any does.
+ t.mock.timers.tick(6*hour);await settle();
  assert.deepEqual(ends,[]);
- t.mock.timers.tick(60000);
- await new Promise(resolve=>setImmediate(resolve));
+ t.mock.timers.tick(hour-60000);await settle();
+ assert.deepEqual(ends,[]);
+ t.mock.timers.tick(60000);await settle();
  await binding.dispose();
  assert.deepEqual(ends,["UPSTREAM_EXPIRED"]);
  assert.deepEqual(state.evaluations,[]);
+});
+
+test("a short-lived cookie beside the sign-in never ends it, and an unreadable jar is looked at again",async t=>{
+ const hour=3600000,start=Date.now();
+ t.mock.timers.enable({apis:["Date","setTimeout"],now:start});
+ const cookie=(name,expires)=>({name,value:name,expires,domain:"fixture.invalid",path:"/"});
+ const settle=()=>new Promise(resolve=>setImmediate(resolve));
+ let cookies=[],broken=false;
+ const ends=[],context={cookies:async()=>{if(broken)throw Error("fixture");return cookies;},storageState:async()=>({cookies,origins:[]})};
+ const {binding}=fixture({registeredSite:true,sessionTtlMs:null,context,onClosed:reason=>ends.push(reason)});
+ await binding.captureLoginBaseline();
+ cookies=[cookie("sso-state",(start+240000)/1000),cookie("renewed",(start+2*hour)/1000)];
+ assert.equal(await binding.returnControl(),true);
+ // Four minutes after the sign-in its one-time state is gone.
+ cookies=[cookie("renewed",(start+2*hour)/1000)];
+ t.mock.timers.tick(300000);await settle();
+ assert.deepEqual(ends,[]);
+ assert.equal((await binding.captureState()).upstreamExpiresAt,start+2*hour);
+ broken=true;
+ t.mock.timers.tick(2*hour);await settle();
+ assert.deepEqual(ends,[],"an unreadable jar is no expiry");
+ broken=false;
+ t.mock.timers.tick(30000);await settle();
+ assert.deepEqual(ends,["UPSTREAM_EXPIRED"]);
+ await binding.dispose();
+ // A sign-in that is a cookie without an end is not ended by a cookie that has one.
+ cookies=[];
+ const other=[],second=fixture({registeredSite:true,sessionTtlMs:null,context,onClosed:reason=>other.push(reason)}).binding;
+ await second.captureLoginBaseline();
+ cookies=[cookie("session",-1),cookie("marker",Date.now()/1000+60)];
+ assert.equal(await second.returnControl(),true);
+ assert.equal((await second.captureState()).upstreamExpiresAt,null);
+ t.mock.timers.tick(24*hour);await settle();
+ assert.deepEqual(other,[]);
+ await second.dispose();
 });
 
 for(const ending of ["expires","is removed"])test(`registered browser follows a sliding login cookie until it ${ending}`,async t=>{

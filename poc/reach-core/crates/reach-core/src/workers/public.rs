@@ -52,17 +52,24 @@ impl Workers {
         if !self.connection_current(member) || !self.work_open(member, work) {
             return Err("AUTH_REQUIRED");
         }
-        let mut public = self.public.lock().await;
+        let key = (member.to_owned(), work.to_owned());
+        // One opening or closing at a time for this work session. A browser takes seconds to start, and every page call of
+        // every member asks the map, so the map is never held meanwhile.
+        let _opening = Gate::enter(&self.opening_public, key.clone()).await;
         if !self.connection_current(member) || !self.work_open(member, work) {
             return Err("AUTH_REQUIRED");
         }
-        let key = (member.to_owned(), work.to_owned());
-        if let Some(entry) = public.get(&key) {
-            if entry.open() {
-                entry.control.touch();
-                return Ok(entry.context.clone());
+        let ended = {
+            let mut public = self.public.lock().await;
+            match public.get(&key) {
+                Some(entry) if entry.open() => {
+                    entry.control.touch();
+                    return Ok(entry.context.clone());
+                }
+                _ => public.remove(&key),
             }
-            let ended = public.remove(&key).unwrap();
+        };
+        if let Some(ended) = ended {
             if !self.close_public_entry(ended).await {
                 return Err("OUTCOME_UNKNOWN");
             }
@@ -73,13 +80,18 @@ impl Workers {
         };
         match self.launch_public(member, session.clone()).await {
             Ok(entry) => {
-                if !self.connection_current(member) || !self.work_open(member, work) {
-                    self.close_public_entry(entry).await;
-                    return Err("AUTH_REQUIRED");
-                }
                 let context = entry.context.clone();
-                public.insert(key, entry);
-                Ok(context)
+                {
+                    // Asked again with the map in hand: whoever ends the member or stops the Core empties the map after it
+                    // has said so, and finds what was put in before.
+                    let mut public = self.public.lock().await;
+                    if self.connection_current(member) && self.work_open(member, work) {
+                        public.insert(key, entry);
+                        return Ok(context);
+                    }
+                }
+                self.close_public_entry(entry).await;
+                Err("AUTH_REQUIRED")
             }
             Err(code) => {
                 let _ = leases.close_session(&session);
@@ -181,8 +193,10 @@ impl Workers {
 
     /// Ends the work session's public context. `true` when nothing of it remains.
     pub(crate) async fn close_public(&self, member: &str, work: &str) -> bool {
-        let mut public = self.public.lock().await;
-        match public.remove(&(member.to_owned(), work.to_owned())) {
+        let key = (member.to_owned(), work.to_owned());
+        let _closing = Gate::enter(&self.opening_public, key.clone()).await;
+        let entry = self.public.lock().await.remove(&key);
+        match entry {
             Some(entry) => self.close_public_entry(entry).await,
             None => true,
         }
@@ -190,19 +204,40 @@ impl Workers {
 
     /// Ends every public context of the member, whichever work session had it.
     pub(crate) async fn close_public_of(&self, member: &str) -> bool {
-        let mut public = self.public.lock().await;
-        let keys: Vec<_> = public
-            .keys()
-            .filter(|(owner, _)| owner == member)
-            .cloned()
+        self.settle_public_openings(|(owner, _)| owner == member)
+            .await;
+        let entries: Vec<_> = {
+            let mut public = self.public.lock().await;
+            let keys: Vec<_> = public
+                .keys()
+                .filter(|(owner, _)| owner == member)
+                .cloned()
+                .collect();
+            keys.iter().filter_map(|key| public.remove(key)).collect()
+        };
+        self.close_public_entries(entries).await
+    }
+
+    /// Waits for the openings and closings that are under way now: what they leave is in the map, or gone.
+    pub(super) async fn settle_public_openings(&self, wanted: impl Fn(&(String, String)) -> bool) {
+        let gates: Vec<_> = self
+            .opening_public
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(key, _)| wanted(key))
+            .map(|(_, gate)| gate.clone())
             .collect();
-        let mut clean = true;
-        for key in keys {
-            if let Some(entry) = public.remove(&key) {
-                clean = self.close_public_entry(entry).await && clean;
-            }
+        for gate in gates {
+            drop(gate.lock().await);
         }
-        clean
+    }
+
+    async fn close_public_entries(&self, entries: Vec<PublicLive>) -> bool {
+        futures_util::future::join_all(entries.into_iter().map(|e| self.close_public_entry(e)))
+            .await
+            .into_iter()
+            .all(|clean| clean)
     }
 
     async fn close_public_entry(&self, entry: PublicLive) -> bool {
@@ -224,28 +259,25 @@ impl Workers {
 
     /// Lets go of every public context whose browser ended or has been idle for `idle`.
     pub(super) async fn tick_public(&self) {
-        let Ok(mut public) = self.public.try_lock() else {
-            return;
+        let ended: Vec<_> = {
+            let mut public = self.public.lock().await;
+            let keys: Vec<_> = public
+                .iter()
+                .filter(|(_, entry)| entry.idle(self.settings.idle))
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.iter().filter_map(|key| public.remove(key)).collect()
         };
-        let expired: Vec<_> = public
-            .iter()
-            .filter(|(_, entry)| entry.idle(self.settings.idle))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in expired {
-            if let Some(entry) = public.remove(&key) {
-                let _ = self.close_public_entry(entry).await;
-            }
-        }
+        let _ = self.close_public_entries(ended).await;
     }
 
     pub(super) async fn close_all_public(&self) -> bool {
-        let mut public = self.public.lock().await;
-        let entries: Vec<_> = public.drain().map(|(_, entry)| entry).collect();
-        let results =
-            futures_util::future::join_all(entries.into_iter().map(|e| self.close_public_entry(e)))
-                .await;
-        results.into_iter().all(|clean| clean)
+        self.settle_public_openings(|_| true).await;
+        let entries: Vec<_> = {
+            let mut public = self.public.lock().await;
+            public.drain().map(|(_, entry)| entry).collect()
+        };
+        self.close_public_entries(entries).await
     }
 
     pub(super) async fn route_public(

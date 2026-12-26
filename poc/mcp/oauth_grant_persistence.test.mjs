@@ -381,21 +381,26 @@ test("the store survives a half-written key, removes stale temporary files and k
 });
 
 test("a write that is slow, and so given up on by its caller, can never land after a newer write",{timeout:15000},async()=>{
- const w=await world({saveTimeoutMs:80});let a,b;
+ // The slow write is held until the test lets it go. The time a caller waits is long enough for a write that is not held, on
+ // a disk others use as well.
+ const w=await world({saveTimeoutMs:1500});let a,b,release;
  try{
   const inner=await createGrantStore({directory:w.state.directory,clock:()=>Date.now()+w.state.offset});
-  let calls=0;
-  const slow={...inner,save:async snapshot=>{calls++;if(calls===2)await new Promise(resolve=>setTimeout(resolve,400));return inner.save(snapshot);}};
+  const held=new Promise(resolve=>{release=resolve;}),writes=[];
+  const slow={...inner,save:snapshot=>{const nth=writes.length+1,write=(async()=>{if(nth===2)await held;return inner.save(snapshot);})();writes.push(write);return write;}};
   a=await w.boot({store:slow});
   const client=w.register(a);
   const first=await w.login(a,client);
   const second=await w.rotate(a,client,first.refresh_token);
   assert.ok(second.refresh_token,"the caller was answered after its timeout, before the slow write ended");
-  await a.e.revokeConnection(a.owner());
-  await new Promise(resolve=>setTimeout(resolve,700));
+  const revoked=a.e.revokeConnection(a.owner());
+  release();
+  await revoked;
+  // Every write that was begun has ended, the newer one among them.
+  for(let seen=0;seen<writes.length||seen<3;){seen=writes.length;await Promise.allSettled(writes);await new Promise(resolve=>setTimeout(resolve,10));}
   b=await w.boot();
   assert.equal(b.restored.grants,0,"the revoked grant was not brought back by the late write");
- }finally{await w.finish(...[a,b].filter(Boolean));}
+ }finally{release?.();await w.finish(...[a,b].filter(Boolean));}
 });
 
 test("a grant whose first tokens could not be handed out because it was invalidated meanwhile is ended, not left holding a slot",{timeout:15000},async()=>{

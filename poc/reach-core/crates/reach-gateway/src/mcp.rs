@@ -9,13 +9,14 @@ use axum::{
 };
 use futures_util::{future::BoxFuture, stream, StreamExt};
 use reach_lease::{Error, LeaseManager, Work};
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     str::FromStr,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };
@@ -143,6 +144,13 @@ struct Session {
     events: tokio::sync::broadcast::Sender<Bytes>,
 }
 
+const TOOLS_CHANGED: Bytes = Bytes::from_static(
+    b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+);
+
+/// Calls of one JSON-RPC batch that run at the same time.
+const BATCH_AT_ONCE: usize = 8;
+
 impl Mcp {
     pub fn new(
         config: Config,
@@ -211,9 +219,23 @@ impl Mcp {
     }
 
     pub fn tools_changed(&self, identity: &Identity, session: &str) -> bool {
-        self.sessions.lock().unwrap().get(session).filter(|session| session.owner == *identity)
-            .is_some_and(|session| session.events.send(Bytes::from_static(
-                b"event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n")).is_ok())
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(session)
+            .filter(|session| session.owner == *identity)
+            .is_some_and(|session| session.events.send(TOOLS_CHANGED).is_ok())
+    }
+
+    /// Tells every open stream of the member that the tools it may call are different now. Returns how many heard it.
+    pub fn tools_changed_for(&self, member: &str) -> usize {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|session| session.owner.member == member)
+            .filter(|session| session.events.send(TOOLS_CHANGED).is_ok())
+            .count()
     }
 
     pub fn audit(&self) -> Vec<AuditEvent> {
@@ -233,6 +255,23 @@ impl Mcp {
             }
         });
         result
+    }
+
+    /// Ends every MCP session of one connection, whose grant was revoked or has ended: a call in flight is cancelled,
+    /// an open stream ends, and the session is gone for whatever comes next. Returns how many were ended. Sessions of
+    /// the member's other connections are not touched.
+    pub fn revoke_connection(&self, connection: &str) -> usize {
+        end_connection(&self.sessions, connection)
+    }
+
+    /// `revoke_connection` for a holder that must not keep the endpoint alive (the runtime the endpoint itself holds).
+    pub fn connection_revoker(&self) -> impl Fn(&str) -> usize + Send + Sync + 'static {
+        let sessions = Arc::downgrade(&self.sessions);
+        move |connection| {
+            sessions
+                .upgrade()
+                .map_or(0, |sessions| end_connection(&sessions, connection))
+        }
     }
 
     pub fn expire(&self, unix_epoch_ms: u64) -> Result<usize, Error> {
@@ -479,15 +518,20 @@ impl Mcp {
                 })
                 .collect::<Vec<_>>()
         };
-        let responses = futures_util::future::join_all(messages.into_iter().map(|message| {
-            let token =
-                rpc_id(&message["id"]).and_then(|id| tokens.iter().find(|entry| entry.0.id == id));
-            self.message(pending, capabilities.as_ref(), message, token)
-        }))
-        .await
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>();
+        // One request is not a way around the limits of many: its calls run a few at a time.
+        let responses: Vec<Value> =
+            futures_util::StreamExt::collect::<Vec<_>>(futures_util::StreamExt::buffered(
+                futures_util::stream::iter(messages.into_iter().map(|message| {
+                    let token = rpc_id(&message["id"])
+                        .and_then(|id| tokens.iter().find(|entry| entry.0.id == id));
+                    self.message(pending, capabilities.as_ref(), message, token)
+                })),
+                BATCH_AT_ONCE,
+            ))
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
         if responses.is_empty() {
             return empty(202);
         }
@@ -528,11 +572,17 @@ impl Mcp {
         let value = match method {
             "ping" => json!({}),
             "tools/list" => {
-                let mut tools = listed.to_vec();
-                tools.retain(|t| {
-                    self.runtime
-                        .tool_enabled(&pending.session.owner, t["name"].as_str().unwrap_or(""))
-                });
+                let mut tools: Vec<Value> = listed
+                    .iter()
+                    .filter(|t| {
+                        self.runtime
+                            .tool_enabled(&pending.session.owner, t["name"].as_str().unwrap_or(""))
+                    })
+                    .cloned()
+                    .collect();
+                for tool in &mut tools {
+                    catalog::plain(&mut tool["inputSchema"]);
+                }
                 if self.config.resource_metadata.is_some() {
                     let schemes = json!([{"type":"oauth2","scopes":["mcp:tools"]}]);
                     for tool in &mut tools {
@@ -833,6 +883,21 @@ fn resources_enabled(capabilities: Option<&BindingCapabilities>) -> bool {
             .get("resources")
             .is_some()
     })
+}
+
+fn end_connection(sessions: &Mutex<HashMap<String, Arc<Session>>>, connection: &str) -> usize {
+    let mut sessions = sessions.lock().unwrap();
+    let before = sessions.len();
+    sessions.retain(|_, session| {
+        if session.owner.connection == connection {
+            session.revoked.store(true, Ordering::Release);
+            session.lifetime.cancel();
+            false
+        } else {
+            true
+        }
+    });
+    before - sessions.len()
 }
 
 fn remove(sessions: &mut HashMap<String, Arc<Session>>, id: &str) {

@@ -11,10 +11,60 @@ export function isDocumentReplacementError(error){
 export const credentialFields=credentialSelector;
 
 export const isolationUnavailable=()=>({status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
-// The page's main document did not answer a read at all (a renderer that is busy or wedged). Nothing was proven or refused about
-// its credentials: the page is not answering, which is a different fact from "isolation could not be shown" and needs different
-// guidance (wait; if it persists the browser must be reopened), so it is reported as such.
+// The page's main document could not be asked at all: its renderer is gone. Nothing was proven or refused about its credentials,
+// which is a different fact from "isolation could not be shown", so it is reported as such.
 export const pageUnresponsive=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}});
+// The page is there and its own code keeps the main thread: it was asked and has not answered yet. A large console can compute for
+// minutes when it opens a view. That is not a lost browser: it goes on by itself, and opening or reloading the page starts the same
+// work again, so the answer says that it is busy and for how long.
+//
+// One question is left with the page. It is answered the moment the page is free again, however long that takes, so nothing has to
+// be asked again and again to know it.
+const unanswered=new WeakMap();
+// A long computation lets go of the page for a moment between two parts of it. What it was asked then is not the end of the wait:
+// a question that follows an answer this closely counts from where the wait began.
+const RESUMED_MS=2000;
+const lastBusy=new WeakMap();
+function leaveQuestion(page,since){
+ const open=unanswered.get(page);
+ if(open)return open;
+ const last=lastBusy.get(page);
+ const resumed=last&&since-last.until<RESUMED_MS&&(mainChanges.get(page)??-Infinity)<=last.since;
+ const entry={since:resumed?last.since:since};
+ const main=page.mainFrame?.()??page;
+ entry.answered=Promise.resolve().then(()=>main.evaluate(()=>true)).then(()=>{},()=>{}).then(()=>{
+  lastBusy.set(page,{since:entry.since,until:performance.now()});
+  if(unanswered.get(page)===entry)unanswered.delete(page);
+ });
+ unanswered.set(page,entry);
+ return entry;
+}
+const busySince=since=>({status:"STILL_LOADING",data:{reason:"page_busy",busy_ms:Math.max(0,Math.round(performance.now()-since))}});
+// What was read of the page, or null when it did not answer in time: it became busy after it was looked at.
+export async function askedOf(page,read,ms){
+ const since=performance.now();
+ let timer;
+ read.catch(()=>{});
+ try{
+   const result=await Promise.race([read.then(value=>({value})),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms);})]);
+   if(result)return result.value;
+   leaveQuestion(page,since);
+   return null;
+ }finally{clearTimeout(timer);}
+}
+// How the page is described while it still owes an answer, or null.
+export function pageBusy(page){
+ const open=unanswered.get(page);
+ return open?busySince(open.since):null;
+}
+// Waits for the page to be free for at most `ms`; true when it is.
+export async function pageFree(page,ms){
+ const open=unanswered.get(page);
+ if(!open)return true;
+ let timer;
+ try{return await Promise.race([open.answered.then(()=>true),new Promise(resolve=>{timer=setTimeout(()=>resolve(false),Math.max(0,ms));})]);}
+ finally{clearTimeout(timer);}
+}
 
 // Which check ended a refused scan. The refusal itself is unchanged; the reporter receives one content-free event
 // (a cause word, the stage the scan was in and a few counts) so a refusal can be explained from the journal.
@@ -37,8 +87,8 @@ async function mainDocumentState(page){
    const main=page.mainFrame?.()??page;
    if(typeof main.evaluate!=="function")return "unknown";
    const state=await Promise.race([main.evaluate(()=>document.readyState),
-     new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("unresponsive")),250);})]);
-   return READY_STATES.includes(state)?state:"unknown";
+     new Promise(resolve=>{timer=setTimeout(()=>resolve("busy"),250);})]);
+   return state==="busy"||READY_STATES.includes(state)?state:"unknown";
  }catch{return "unresponsive";}finally{clearTimeout(timer);}
 }
 // The scan ended because the page could not be read in time. When the main frame is waiting for the response of its next
@@ -61,6 +111,9 @@ function mainDocumentAge(page){
 }
 function deny(page,trace,cause,main){
  noteNavigation(page,trace);
+ // The journal keeps one word for a main document that gave no answer; the caller is told whether it is busy or gone.
+ const busy=main==="busy";
+ if(busy)main="unresponsive";
  const unresponsive=cause==="scan_deadline"&&main==="unresponsive"&&trace.navigations.size===0&&mainDocumentAge(page)>=FRAME_SCAN_MS;
  const loading=loadingCauses.has(cause)&&trace.navigations.size===1;
  if(loading)cause="navigation_pending";
@@ -74,10 +127,15 @@ function deny(page,trace,cause,main){
        ms:Math.max(0,Math.round(performance.now()-trace.started))});}catch{/* a diagnostic never changes the answer */}
    }
  }
- return {denial:loading?documentLoading():unresponsive?pageUnresponsive():isolationUnavailable()};
+ return {denial:loading?documentLoading():unresponsive?busy?busySince(leaveQuestion(page,trace.started).since):pageUnresponsive():isolationUnavailable()};
 }
 
-function outsideControls(fields,selector){
+// Counts the controls that belong to no credential, up to `enough`: more of them say nothing new, and a document can have a
+// hundred thousand.
+function outsideControls(fields,[selector,enough]){
+ // Only a document with a credential field can be a sign-in page. Walking every other one as well held a page of 300,000 nodes
+ // for seconds on every read, and the page was then reported as not answering.
+ if(!fields.length)return 0;
  const credentials=new Set(fields);
  const forms=new Set(fields.map(field=>field.form).filter(Boolean));
  const controls='a[href], area[href], button, input:not([type=hidden]), select, textarea, summary, '+
@@ -91,17 +149,67 @@ function outsideControls(fields,selector){
    }
    return false;
  }
+ let seen=0;
  function find(root){
-   let count=0;
    for(const node of root.querySelectorAll("*")){
+     if(seen>=enough)break;
      if(node.matches(controls)&&!excluded(node)&&
         (node.checkVisibility?.({visibilityProperty:true})??
-         (node.getClientRects().length>0&&getComputedStyle(node).visibility==="visible")))count++;
-     if(node.shadowRoot)count+=find(node.shadowRoot);
+         (node.getClientRects().length>0&&getComputedStyle(node).visibility==="visible")))seen++;
+     if(node.shadowRoot)find(node.shadowRoot);
    }
-   return count;
  }
- return find(document);
+ find(document);
+ return seen;
+}
+const ENOUGH_CONTROLS=64;
+
+// A sign-in often asks who the person is first and for the password on the next step. That first step has no credential field, so
+// it is known by what it is made of: the page's one text field is the one that names the person, there is a button to go on, and
+// next to nothing else to do. An application page with such a field has its navigation around it. Only a registered site is asked:
+// there a sign-in page means that the site no longer accepts the session, whereas a public page may ask anyone for an address.
+const identifierNames=["username","user_name","user","userid","user_id","login","loginid","login_id","loginname","identifier",
+  "email","e-mail","email_address","emailaddress"];
+export const identifierFields=['input[type="email"]','input[autocomplete~="username" i]','input[autocomplete~="email" i]',
+  ...identifierNames.flatMap(name=>[`input[name="${name}" i]`,`input[id="${name}" i]`])].join(", ");
+const OUTSIDE_IDENTIFIER=3;
+function identifierStep([identifiers,limit]){
+  const shown=node=>node.getClientRects().length>0&&(node.checkVisibility?.({visibilityProperty:true})??true);
+  const entry='input:not([type=hidden],[type=checkbox],[type=radio],[type=button],[type=submit],[type=reset],[type=image],[type=range],'+
+    '[type=color],[type=file]), textarea, [contenteditable]:not([contenteditable=false])';
+  let field=null;
+  for(const node of document.querySelectorAll(entry)){
+    if(!shown(node))continue;
+    if(field||!node.matches(identifiers)||node.disabled||node.readOnly)return false;
+    field=node;
+  }
+  if(!field)return false;
+  const controls='a[href], area[href], button, input[type=button], input[type=submit], input[type=image], input[type=checkbox], '+
+    'input[type=radio], input[type=range], input[type=file], select, summary, [role=button], [role=link], [role=tab], [role=menuitem], '+
+    '[role=combobox], [role=checkbox], [role=switch], [role=option], [role=treeitem]';
+  let outside=0,goOn=false;
+  for(const node of document.querySelectorAll(controls)){
+    if(!shown(node))continue;
+    goOn||=node.matches("button, input[type=button], input[type=submit], input[type=image], [role=button]");
+    if((!field.form||node.form!==field.form&&!field.form.contains(node))&&++outside>limit)return false;
+  }
+  return goOn&&"identifier_step";
+}
+// Whether the page has shown anything yet: text, or a control. A page that is still empty says nothing about the sign-in.
+const drawn=()=>{
+  const body=document.body;
+  if(!body)return false;
+  if(body.innerText?.trim())return true;
+  for(const node of body.querySelectorAll("a[href], button, input:not([type=hidden]), select, textarea, canvas, iframe"))
+    if(node.getClientRects().length>0&&(node.checkVisibility?.({visibilityProperty:true})??true))return true;
+  return false;
+};
+export async function pageBlank(page,ms=1500){
+  let timer;
+  // A page that does not answer is busy, and a busy page is not an empty one.
+  try{return await Promise.race([page.evaluate(drawn),new Promise(resolve=>{timer=setTimeout(resolve,ms,true);})])===false;}
+  catch{return true;}
+  finally{clearTimeout(timer);}
 }
 
 const frameVersions=new WeakMap();
@@ -296,7 +404,7 @@ export async function protectedBrowserView(page,options={}){
 }
 
 async function scanProtectedView(page,options,deadline,trace){
- const {overview=false,loginDominanceK=0,mainStatus,onLoginDominance}=options;
+ const {overview=false,loginDominanceK=0,mainStatus,onLoginDominance,identifierFirst=false}=options;
  try{
    const main=page.mainFrame?.()??page;
    trace.stage="scan";
@@ -325,7 +433,7 @@ async function scanProtectedView(page,options,deadline,trace){
        noteNavigation(page,trace);
        try{
          outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
-           await top.locator.evaluateAll(outsideControls,credentialFields):0;
+           await top.locator.evaluateAll(outsideControls,[credentialFields,ENOUGH_CONTROLS]):0;
        }catch(error){
          // The document was replaced while it was read (its context is gone before the navigation event arrives):
          // scan the new one. Any other failure refuses.
@@ -343,6 +451,9 @@ async function scanProtectedView(page,options,deadline,trace){
      if(!proven||performance.now()>=deadline)return deny(page,trace,"tree_unproven");
      onLoginDominance?.({credential_fields:top.count,outside_controls:outside});
      loginPage=status===401||top.count>0&&outside<=loginDominanceK;
+     // A document that is replaced while it is asked answers nothing; the next look sees the new one.
+     if(!loginPage&&identifierFirst&&!top.count)
+       loginPage=await Promise.resolve().then(()=>page.evaluate(identifierStep,[identifierFields,OUTSIDE_IDENTIFIER])).catch(()=>false)==="identifier_step";
    }
    const result={entries,count,loginPage,omitted};
    return loginPage&&!overview?{...result,denial:{status:"FORBIDDEN"}}:result;

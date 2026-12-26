@@ -1,37 +1,18 @@
 import { WorkFacts } from "../ui/workFacts";
 import { workIdentity, type Identity } from "../ui/work";
 import { DesktopFacts } from "../ui/desktop";
-import { useRef, useState } from "react";
-import { Button, Card } from "@datarelay-labs/foundation";
+import { Card } from "@datarelay-labs/foundation";
 import type { Block, Model } from "../model";
 import { ActionMenu, Grid, ItemList, KeyValueList, ListRow, PageSection, StatusPill } from "../ui";
+import { CopyField } from "../ui/copy";
 import { Form } from "../ui/forms";
 
 function Address({ address }: { address: string }) {
-  const code = useRef<HTMLElement>(null);
-  const [feedback, set] = useState("");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(address);
-      set("Copied");
-    } catch {
-      const range = document.createRange();
-      range.selectNodeContents(code.current!);
-      const s = getSelection();
-      s?.removeAllRanges();
-      s?.addRange(range);
-      set("Press Ctrl+C");
-    }
-  }
   return (
     <Card>
       <div className="reach-stack">
         <h2>Your Reach address</h2>
-        <div className="reach-line">
-          <code className="reach-field reach-grow" ref={code} id="mcp-address">{address}</code>
-          <Button id="copy-mcp" onClick={copy}>Copy</Button>
-        </div>
-        <span id="copy-status" role="status">{feedback}</span>
+        <CopyField value={address} id="mcp-address" button="copy-mcp" />
       </div>
     </Card>
   );
@@ -104,7 +85,7 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   );
   return (
     <>
-      {b.title !== "Work" && b.title !== "Authentication" && <div>{b.title}</div>}
+      {!["Work", "Authentication", "Sign-in"].includes(b.title) && <div>{b.title}</div>}
       {b.lines.map((line,i) => <div key={i}>{line}</div>)}
       {b.links?.map(link => <a key={link.path} href={link.path}>{link.label}</a>)}
     </>
@@ -149,7 +130,7 @@ function ActivityRow({page, title, block, identity, desktops}: {
 
 const headings = {
   clients: "Your connections", sessions: "Active Work",
-  files: "Available files", target: "Registered applications",
+  files: "Available files", target: "Registered applications", "sign-ins": "Your sign-ins",
 };
 type ActivityModel = Extract<Model, { cards: unknown }> & {page: keyof typeof headings};
 
@@ -203,6 +184,9 @@ export function Activity({model: m, pending}: {model: ActivityModel; pending: HT
         </div>}
         {m.page === "sessions" && <div className="reach-meta">
           Sessions lists Work that is open now. Applications shows saved sign-ins separately from open browsers.
+        </div>}
+        {m.page === "sign-ins" && <div className="reach-meta">
+          Connecting an AI client or opening Work uses the sign-in you have and does not add one.
         </div>}
         {m.page === "files" && <div className="reach-meta">
           Coverage and freshness are unverified. Keeping a capture does not prevent expiry or sign-out cleanup.

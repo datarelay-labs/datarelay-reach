@@ -114,7 +114,7 @@ test("point drag releases the button after a failed move and batch dispatches wi
  const result=await ui.batch({steps:[{op:"act_point",args},{op:"act_point",args:point}]});
  assert.equal(result.status,"OK");
  assert.equal(result.data.stop_reason,"OUTCOME_UNVERIFIED");
- assert.deepEqual(calls,[["move",20,30],["down"],["move",30,40],["up"]]);
+ assert.deepEqual(calls,[["move",20,30],["down"],["move",30,40],["move",20,30],["up"]]);
  state.failMove=false;
  calls.length=0;
  const fresh=await observe();
@@ -178,6 +178,7 @@ test("semantic observation and inspection expose ordinary values and exclude ver
    tagName:"INPUT",get value(){return value;},isConnected:true,
    getAttribute:name=>name==="aria-label"?"Filter":null,
    closest:selector=>autocomplete&&selector.includes('[autocomplete="one-time-code"]')?control:null,
+   matches:()=>false,labels:[],getRootNode:()=>({}),
  };
  const element={evaluate:async(fn,options)=>fn(control,options),ownerFrame:async()=>mainFrame,dispose:async()=>{}};
  const refLocator={count:async()=>1,isVisible:async()=>true,elementHandle:async()=>element,evaluate:element.evaluate};
@@ -245,14 +246,21 @@ test("capture and preview return the browser rendering unmodified and store only
 
 test("capture rejects a document switch during the screenshot even on the same surface",async()=>{
  const origin="https://fixture.invalid";
- let url=origin+"/cases/case-detail/case-1";
+ let url=origin+"/cases/case-detail/case-1",next=origin+"/cases/case-detail/case-2";
  const main={childFrames:()=>[]};
  const page=Object.assign(new EventEmitter(),{url:()=>url,locator:()=>({count:async()=>0}),viewportSize:()=>({width:640,height:480}),
    mainFrame:()=>main,frames:()=>[main],
-   screenshot:async()=>{url=origin+"/cases/case-detail/case-2";page.emit("framenavigated",main);return Buffer.from("fixture");}});
+   screenshot:async()=>{url=next;page.emit("framenavigated",main);return Buffer.from("fixture");}});
  const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
    captureAllowed:()=>true,artifacts:{store:()=>assert.fail("a changed document cannot be stored")}
  });
+ // The page went on to another view of the same product: nobody forbade the picture, it can be taken once the page is there.
+ const moved={status:"STILL_LOADING",data:{reason:"document_changed"}};
+ assert.deepEqual(await browser.capture({kind:"viewport"}),moved);
+ url=origin+"/cases/case-detail/case-1";
+ assert.deepEqual(await browser.preview({}),moved);
+ // Where the page may not be shown, that is still what is said.
+ url=origin+"/cases/case-detail/case-1";next="https://other.invalid/cases";
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
 
@@ -383,9 +391,10 @@ test("universal navigation accepts pinned absolute URLs and rejects foreign or a
   {effectGate:createEffectGate()});
  const target={surface:"page",url:origin+"/preferences?mode=compact"};
  assert.deepEqual(await browser.navigate(target),{status:"OK",data:{surface:"page"}});
+ assert.deepEqual(await browser.navigate({...target,url:"https://another.invalid/preferences"}),
+  {status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
  for(const invalid of [
   {...target,path:"/preferences"},
-  {...target,url:"https://another.invalid/preferences"},
   {...target,url:"https://user@fixture.invalid/preferences"},
   {...target,url:"//fixture.invalid/preferences"}
  ])assert.deepEqual(await browser.navigate(invalid),{status:"INVALID_INPUT"});
@@ -500,7 +509,7 @@ test("generic actions report route, document and no-op facts and verify selectio
  const element={
   ownerFrame:async()=>frame,dispose:async()=>{},isEnabled:async()=>true,
   click:async()=>dispatch(),selectOption:async()=>["second"],
-  evaluate:async(fn,value)=>value==="tab"?selected:fn({isConnected:true,selectedOptions:[{label:"First"}]},value)
+  evaluate:async(fn,value)=>value==="tab"?selected:fn({localName:"select",isConnected:true,selectedOptions:[{label:"First"}]},value)
  };
  Object.assign(page,{url:()=>current,mainFrame:()=>frame,
   evaluate:async code=>{
@@ -616,7 +625,7 @@ test("adaptive observe validates view-specific inputs before dispatch",async()=>
 test("universal snapshot measures budget and skips AX above the configurable DOM threshold",async()=>{
  let nodes=501,snapshots=0,budget,timeout=true;
  const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0,evaluate:async()=>[]}),evaluate:async()=>nodes,
-   evaluateHandle:async()=>({getProperties:async()=>new Map([[],{ended:null}].map((value,index)=>
+   evaluateHandle:async()=>({getProperties:async()=>new Map([[],{ended:null,omitted:{shadow:0,large:0}}].map((value,index)=>
      [String(index),{jsonValue:async()=>value,asElement:()=>null,dispose:async()=>{}}])),dispose:async()=>{}}),
    async ariaSnapshotJSON(options){
      snapshots++;
@@ -819,6 +828,7 @@ test("adaptive row pages expose only extracted cells and reject foreign or expir
  const now=Date.now(),stale={status:"STALE_REFERENCE",data:{reason:"observation_changed"}};
  const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0}),
    async evaluate(_extract,[,{index,start,count}]){
+     if(index===null)return {status:"OK",tables:2,sizes:[{rows:2,cells:2},{rows:2,cells:2}]};
      const rows=[{row_index:0,cells:["ordinary"]},{row_index:1,cells:["second"]}].slice(start,start+count);
      return {status:"OK",table_index:index,tables:2,rows,rendered_rows:2,total_rows:2,virtualized:false};
    }};
@@ -859,16 +869,18 @@ function resolutionFixture(){
      const control=refs.find(entry=>selector==="aria-ref="+entry.ref);
      if(!control)return {count:async()=>0};
      const element=handles.get(control)??handles.set(control,{
-       evaluate:async(fn,args)=>fn({
-         localName:control.tag,href:control.href,isConnected:true,
+       // A handle passed to its own page is the node itself.
+       evaluate:async(fn,args)=>typeof args?.evaluate==="function"?args===handles.get(control):fn({
+         localName:control.tag,href:control.href,isConnected:true,textContent:control.name,
          matches:()=>control.credential===true,closest:()=>null,getAttribute:()=>null,
          hasAttribute:()=>false,getRootNode:()=>({})
        },args),
-       ownerFrame:async()=>this,boundingBox:async()=>box,isEnabled:async()=>true,
+       ownerFrame:async()=>this,boundingBox:async()=>box,isEnabled:async()=>true,isVisible:async()=>true,
        waitForElementState:async()=>{},dispose:async()=>{}
      }).get(control);
      return {
        count:async()=>control.matches??1,isVisible:async()=>true,elementHandle:async()=>element,
+       elementHandles:async()=>Array(control.matches??1).fill(element),
        evaluate:async(fn,arg)=>typeof arg?.selector==="string"?element.evaluate(fn,arg):fn(element,arg),
        locator:()=>({count:async()=>1,getByRole:(role,{name,exact})=>({role,name,exact})}),
        and:({role,name,exact})=>({count:async()=>Number(exact&&role===control.role&&name===control.name)})
@@ -932,6 +944,21 @@ test("fast resolve rejects a changed role, name, href, tag, credential, or non-u
    assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).status,"OK");
    assert.equal(snapshots(),1);
  }
+});
+
+test("a resolved element is asked for its own facts again, and for the page's only when one of them changed",async()=>{
+ const {page,controls,main}=resolutionFixture(),locate=main.locator.bind(main);
+ let roleQueries=0;
+ page.locator=selector=>{
+   const locator=locate(selector);
+   return locator.and?{...locator,and:query=>{roleQueries++;return locator.and(query);}}:locator;
+ };
+ const ui=adaptiveUi(page,{resolveMode:"fast"});
+ const {data:{revision,items}}=await ui.observe({view:"interactive"});
+ assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).status,"OK");
+ assert.equal(roleQueries,1,"one role query serves all the checks of one call");
+ controls[0].name="Other";
+ assert.equal((await ui.inspect_ref({revision,ref:items[0].ref})).data.reason,"element_changed");
 });
 
 test("registered login detection uses only main navigation status or top credential dominance",async()=>{
@@ -1571,7 +1598,7 @@ test("compact projection keeps non-geometric text next to a pointer control",asy
    {role:"generic",cursor:"pointer",ref:"e1",box}
  ];
  const locate=page.locator;
- page.locator=selector=>({...locate(selector),evaluate:async fn=>fn.name==="readProjection"?{text:"Expand"}:null});
+ page.locator=selector=>({...locate(selector),evaluate:async(_fn,arg)=>arg.detail?{detail:{text:"Expand"},identity:null}:null});
  const result=await ui.observe({view:"compact"});
  assert.equal(result.status,"OK",JSON.stringify(result));
  assert.ok(result.data.items.some(item=>item.name==="Navigation"));

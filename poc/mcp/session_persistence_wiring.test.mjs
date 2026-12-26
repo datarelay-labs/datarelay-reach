@@ -120,7 +120,7 @@ test("a failed restore keeps the refusing step in the trace and still drops only
  await workspace.close();
 });
 
-test("hand-back, periodic cookie change, native idle, eviction and shutdown save once per trigger",async t=>{
+test("hand-back, periodic cookie change, native idle, eviction and shutdown save once per trigger",{timeout:60000},async t=>{
  const f=await setup(t,{periodicMs:20});
  const workspace=f.build({capacity:1});
  const handle=fake();
@@ -132,7 +132,8 @@ test("hand-back, periodic cookie change, native idle, eviction and shutdown save
  await delay(60);
  assert.deepEqual(f.saves,[f.first.site_id]);
  handle.rotate("rotated");
- for(let attempt=0;f.saves.length<2&&attempt<50;attempt++)await delay(10);
+ // Until the save is there, however long this disk takes to write it: the test's own limit is the only clock.
+ while(f.saves.length<2)await delay(10);
  assert.deepEqual(f.saves,[f.first.site_id,f.first.site_id]);
  await delay(60);
  assert.equal(f.saves.length,2);
@@ -605,7 +606,7 @@ test("a binding without a usage reading still saves and reports its shape",async
 
 // An application can refresh what it keeps in local storage without touching its cookies. The periodic save compared only the
 // cookies, so that change was never written, and a session restored after an unclean stop fell back to the older stored data.
-test("a periodic save notices a change that is only in local storage",async t=>{
+test("a periodic save notices a change that is only in local storage",{timeout:60000},async t=>{
  const f=await setup(t,{periodicMs:20});
  const workspace=f.build({capacity:1});
  const handle=fake();
@@ -618,7 +619,7 @@ test("a periodic save notices a change that is only in local storage",async t=>{
  const announced=()=>f.diagnostics.filter(event=>String(event.outcome).startsWith("SAVED_")).length;
  assert.equal(announced(),1,"the hand-back save is the only announced one so far");
  handle.rotateStorage(secret);
- for(let attempt=0;f.saves.length<2&&attempt<60;attempt++)await delay(10);
+ while(f.saves.length<2)await delay(10);
  assert.deepEqual(f.saves,[f.first.site_id,f.first.site_id],"the local storage change is written by the periodic save");
  assert.equal(announced(),1,"the second save announced nothing, so the periodic trigger wrote it");
  const saved=await f.store.load(key(f.first));

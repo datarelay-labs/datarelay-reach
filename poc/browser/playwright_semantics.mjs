@@ -1,6 +1,8 @@
 import {createHash,randomUUID} from "node:crypto";
 import {readTextDocument} from "./text_document.mjs";
-import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
+import {chooseTable,extractContent,extractOverview,extractRows} from "./page_extract.mjs";
+import {callEnded} from "./call_signal.mjs";
+import {isSecretField,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
@@ -15,6 +17,11 @@ const interactive=new Set(["button","link","tab","menuitem","menuitemcheckbox","
 // Only compact observations expose capture-only references for rendered content.
 const captureRoles=new Set(["table","grid","img","figure","region","group","tabpanel"]);
 const formFields=new Set(["textbox","searchbox","combobox","spinbutton","slider"]);
+// What stands below a field in the accessibility tree is its own text and the options of a native select, told as its value. A
+// field may also own a list, a tree or a panel (`aria-owns`) that stands anywhere in the page: those are controls of their own.
+const ownedPopups=new Set(["listbox","tree","grid","treegrid","menu","dialog"]);
+const below=node=>formFields.has(node.role)&&Array.isArray(node.children)?
+ node.children.filter(child=>child!==null&&typeof child==="object"&&ownedPopups.has(child.role)):node.children;
 const flags=["disabled","checked","expanded","selected","pressed","invalid"];
 const internalRef=/^(?:f[0-9]+)?e[0-9]+$/u;
 export const observationLimits=Object.freeze({nodes:160,visited:480,text:180,bytes:16384,depth:12,ttlMs:300000,timeout:2000});
@@ -29,6 +36,8 @@ const bytes=value=>Buffer.byteLength(JSON.stringify(value));
 const plain=value=>value&&Object.getPrototypeOf(value)===Object.prototype;
 const clean=value=>typeof value==="string"?Array.from(value.slice(0,caps.text*2).replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim())
  .slice(0,caps.text).join(""):"";
+// A name longer than an item may carry is cut, and says so: it is no longer the name another tool would find the control by.
+const cutName=value=>typeof value==="string"&&Array.from(value.replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim()).length>caps.text?{name_truncated:true}:{};
 const digest=value=>createHash("sha256").update(value).digest("hex");
 const linkDigest=value=>typeof value==="string"&&value.length<=2048?digest(value):null;
 
@@ -40,12 +49,19 @@ export const normalizeTargetName=(value,icons=[])=>{
  }
  return name.replace(/\s+/gu," ").trim();
 };
+// A name as an observation shows it when it is cut stands for every name that begins so; the result is still only used when it is
+// the only one.
+const isCut=name=>Array.from(name).length>=caps.text;
+const sameName=(actual,asked)=>{
+ const left=normalizeTargetName(actual),right=normalizeTargetName(asked);
+ return left===right||isCut(asked)&&left.startsWith(right);
+};
 const namePattern=name=>{
  const glyph="\\p{Co}*";
  const word=value=>Array.from(value).map(escapePattern).join(glyph);
  return new RegExp("^(?:\\s|\\p{Co})*"+
    normalizeTargetName(name).split(" ").map(word).join("(?:\\s|\\p{Co})+")+
-   "(?:\\s|\\p{Co})*$","u");
+   (isCut(name)?"":"(?:\\s|\\p{Co})*$"),"u");
 };
 // Icon fonts expose ligature source text when the markup does not hide it from ARIA.
 function iconLigatures(root){
@@ -63,13 +79,15 @@ function iconLigatures(root){
 }
 const namedRole=(base,role,name)=>base.getByRole(role,{name:namePattern(name)});
 
-function readControl(element,{selector,limit,candidate,options=false}){
+function readControlInPage(element,{selector,limit,candidate,options=false}){
  if(element.closest(selector))return null;
  const rendered=element.tagName==="SELECT"?
    Array.from(element.selectedOptions).slice(0,limit).map(option=>option.label.slice(0,limit)).join(", "):
    typeof element.value==="string"?element.value:
    element.getAttribute("aria-valuetext")??element.getAttribute("aria-valuenow")??element.innerText;
- const value=typeof rendered==="string"?rendered.slice(0,limit):null;
+ // A value a person keeps to themselves stays in the page; the answer says that it was withheld.
+ const secret=isSecretField(element);
+ const value=!secret&&typeof rendered==="string"?rendered.slice(0,limit):null;
  const isSelect=element.tagName==="SELECT";
  const combobox=isSelect||element.getAttribute("role")==="combobox";
  const optionData={};
@@ -132,18 +150,22 @@ function readControl(element,{selector,limit,candidate,options=false}){
    const adjacent=adjacentNode&&adjacentNode.nodeType===Node.TEXT_NODE?normalize(adjacentNode.nodeValue):"";
    return {explicit,fallback:(explicit[0]||adjacent||sibling||"").slice(0,120)};
  }
- const {explicit,fallback}=candidate||combobox?labelsForControl():{explicit:[],fallback:""};
+ const {explicit,fallback}=labelsForControl();
  const expected=candidate?.replace(/\s+/gu," ").trim();
  const current=typeof element.value==="string"?element.value.trim():element.isContentEditable?element.innerText.trim():"";
  return {name:!!expected&&(!current||!expected.includes(current))&&explicit.includes(expected),
-   value,...(combobox?{fallback:fallback||(isSelect?"Unlabelled select":"Unlabelled combobox")}:{}),...optionData};
+   value,...(secret&&rendered?{secret:true}:{}),
+   ...(combobox?{fallback:fallback||(isSelect?"Unlabelled select":"Unlabelled combobox")}:fallback?{hint:fallback}:{}),...optionData};
 }
+const readControl=withHelpers(readControlInPage,isSecretField);
 function addControlDetails(data,detail,selected){
  if(detail?.value!=null)data.value=clean(detail.value);
+ if(detail?.secret)data.value_withheld=true;
  if(detail?.options)data.options=detail.options;
  if(detail?.options_truncated)data.options_truncated=true;
  if(selected.fallback||!selected.name&&detail?.fallback)data.label_hint=selected.fallback||detail.fallback;
 }
+const fieldValue=field=>field?.value!=null?{value:clean(field.value)}:field?.secret?{value_withheld:true}:{};
 const controlValueOptions={selector:credentialFields,limit:caps.text*2};
 const boxKeys=["x","y","width","height"];
 const geometry=box=>plain(box)&&boxKeys.every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0?
@@ -188,6 +210,9 @@ function readProjection(element,{selector,hint,generic,mixed,limit,depth}){
 }
 
 function credentialGeometry(elements,limit){
+ // Remembered for as long as the document lives, so that a password its page shows as text later is still one (isSecretField).
+ const seen=globalThis[Symbol.for("reach.secret-fields")]??=new WeakSet();
+ for(const element of elements)seen.add(element);
  return elements.slice(0,limit).map(element=>{
    const {x,y,width,height}=element.getBoundingClientRect();
    return {x:Math.round(x),y:Math.round(y),width:Math.round(width),height:Math.round(height)};
@@ -288,12 +313,16 @@ const viewportHint="use browser_scroll and observe interactive again; use browse
 const viewportCandidates='a[href], area[href], button, input:not([type=hidden]), select, textarea, summary, '+
  '[role], [tabindex], [onclick], [contenteditable]:not([contenteditable=false])';
 
+// What such an answer never lists: an element whose own role is one of these is no control, whatever else it carries. A grid has
+// hundreds of them on the screen, and looked up one by one they used up the time and the number of targets of an answer.
+const structuralRoles=[...roles].filter(role=>!interactive.has(role)&&role!=="text");
+
 // Playwright serializes this function into the document. Only model cases where both
 // the accessible name and the snapshot's text/role shape can be determined locally.
-async function denseViewportProjection(root,args){
+async function denseViewportInPage(root,args){
  // Page.evaluateHandle supplies just the argument object. A locator can also
  // supply its document root as the first argument.
- const {selector,credentials,scanLimit,targetLimit,budgetMs,totalMs,prior,mixed,valueLimit,detailLimit,detailDepth}=args??root;
+ const {selector,structural=[],credentials,scanLimit,targetLimit,budgetMs,totalMs,prior,mixed,valueLimit,detailLimit,detailDepth}=args??root;
  const documentRoot=args?root:document.documentElement;
  const started=performance.now();
  const walker=document.createTreeWalker(document.body??documentRoot,NodeFilter.SHOW_ELEMENT);
@@ -320,7 +349,7 @@ async function denseViewportProjection(root,args){
    const parent=node.parentElement;
    return !parent||getComputedStyle(parent).cursor!=="pointer";
  }
- const candidates=[],disclosed=[];
+ const candidates=[],disclosed=[],omitted={shadow:0,large:0};
  const expandedPanels=new Set([...document.querySelectorAll('[aria-expanded="true"][aria-controls]')]
    .flatMap(node=>node.getAttribute("aria-controls").trim().split(/\s+/u)));
  // The scan holds the page's thread for one slice at a time. A page that needs more than one is scanned further after the
@@ -336,6 +365,7 @@ async function denseViewportProjection(root,args){
    const node=walker.nextNode();
    if(!node)break;
    if(!node.matches(selector)&&!pointerTarget(node))continue;
+   if(structural.includes(node.getAttribute("role")?.trim().split(/\s+/u)[0].toLowerCase()))continue;
    if(node.closest(credentials))continue;
    const box=node.getBoundingClientRect();
    const expanded=node.closest("details[open], [aria-expanded=true]");
@@ -353,7 +383,7 @@ async function denseViewportProjection(root,args){
    let size=0,shadow=Boolean(node.shadowRoot);
    for(let child;!shadow&&size<128&&(child=descendants.nextNode());size++)
      shadow=Boolean(child.shadowRoot);
-   if(shadow||size===128)continue;
+   if(shadow||size===128){omitted[shadow?"shadow":"large"]++;continue;}
    let ancestor=node,nesting=0;
    for(;ancestor?.parentElement&&nesting<48;ancestor=ancestor.parentElement)nesting++;
    if(ancestor===documentRoot)(revealed?disclosed:candidates).push({node,revealed});
@@ -364,8 +394,12 @@ async function denseViewportProjection(root,args){
    const box=node.getBoundingClientRect();
    if(box.width<=0||box.height<=0||!revealed&&(box.left>=innerWidth||box.top>=innerHeight||box.right<=0||box.bottom<=0))return [];
    const path=[];
-   for(let ancestor=node;ancestor.parentElement;ancestor=ancestor.parentElement)path.push(":nth-child("+index(ancestor)+")");
-   return [{node,box,selector:":root > "+path.reverse().join(" > ")}];
+   for(let ancestor=node;ancestor.parentElement;ancestor=ancestor.parentElement)path.push(index(ancestor));
+   path.reverse();
+   // The same place twice: as a selector the element can be checked against, and as a path the browser itself walks down. Playwright
+   // looks a CSS path up from its end, among every element that is a child of the same number, which took five times as long in a grid.
+   return [{node,box,selector:":root > "+path.map(at=>":nth-child("+at+")").join(" > "),
+     place:"xpath=/*"+path.map(at=>"/*["+at+"]").join("")}];
  });
  const normalize=text=>text.replace(/[\u200b\u00ad]/gu,"").trim().replace(/\s+/gu," ");
  const referenceAttributes=["aria-labelledby","aria-describedby","aria-owns"];
@@ -540,7 +574,9 @@ async function denseViewportProjection(root,args){
      // readControl checks each individual label and its exact spacing.
      if(!explicitName&&labels.length!==1||explicitName&&ariaLabel.replace(/\s+/gu," ").trim()!==expected)
        return {fallback:"label_normalization"};
-     field={name:(!current||!expected.includes(current))&&explicitLabels.includes(expected),value:value.slice(0,valueLimit)};
+     const secret=isSecretField(element);
+     field={name:(!current||!expected.includes(current))&&explicitLabels.includes(expected),
+       value:secret?null:value.slice(0,valueLimit),...(secret&&ordinaryValue?{secret:true}:{})};
    }
    const identity={tag,...(role==="link"?{href:element.href,documentId:performance.timeOrigin}:{})};
    if(role==="link")node.url=element.getAttribute("href");
@@ -549,14 +585,15 @@ async function denseViewportProjection(root,args){
  const previous=new Map(prior.map(({element,key})=>[element,key]));
  const rows=[],elements=[];
  const guardDependencies=mixed||document.querySelector(credentials)!==null;
- for(const {node,box,selector} of placed.slice(0,targetLimit)){
+ for(const {node,box,selector,place} of placed.slice(0,targetLimit)){
    // The AX path decides what a control that depends on a credential subtree may show; the page read never does.
    const projected=guardDependencies&&credentialDependency(node)?{fallback:"credential_dependency"}:project(node,box);
-   rows.push({selector,needs_ax:!projected.node,prior:previous.get(node),...projected});
+   rows.push({selector,place,needs_ax:!projected.node,prior:previous.get(node),...projected});
    elements.push(node);
  }
- return [rows,...elements,{ended}];
+ return [rows,...elements,{ended,omitted}];
 }
+const denseViewportProjection=withHelpers(denseViewportInPage,isSecretField);
 async function readDenseViewport(page,args,timeout){
  let timer,expired=false;
  const read=async()=>{
@@ -566,11 +603,11 @@ async function readDenseViewport(page,args,timeout){
      properties=await array.getProperties();
      const rows=await properties.get("0").jsonValue();
      if(expired)return null;
-     const {ended}=await properties.get(String(rows.length+1)).jsonValue();
+     const {ended,omitted}=await properties.get(String(rows.length+1)).jsonValue();
      if(expired)return null;
      const viewport=rows.map((row,index)=>({...row,handle:properties.get(String(index+1)).asElement()}));
      transferred=true;
-     return {rows:viewport,ended};
+     return {rows:viewport,ended,omitted};
    }finally{
      void Promise.allSettled([
        array.dispose(),
@@ -627,6 +664,21 @@ function fastElementIdentity(element,{selector,generic,link=false}){
    }:{})};
 }
 
+// Everything an accessible name and role are computed from, for the element itself: while none of it changed, neither did they. It is
+// one small read of the element, so a check that repeats just before the input can ask it instead of the role query of the page.
+const nameSources=withHelpers(function readNameSources(element,identity){
+ const own=fastElementIdentity(element,identity);
+ if(!own)return null;
+ const root=element.getRootNode(),text=node=>node?(node.innerText??node.textContent??"").slice(0,4000):null;
+ const named=["aria-labelledby","aria-describedby"].flatMap(name=>(element.getAttribute(name)??"").split(/\s+/u).filter(Boolean))
+   .slice(0,16).map(id=>text(root.getElementById?.(id)));
+ return JSON.stringify([own,["role","aria-label","title","alt","placeholder","type","aria-roledescription"].map(name=>element.getAttribute(name)),
+   /^(?:button|submit|reset)$/u.test(element.type??"")&&element.localName==="input"?element.value:null,
+   ["input","select","textarea"].includes(element.localName)?null:text(element),
+   [...element.labels??[]].slice(0,16).map(text),[...element.querySelectorAll?.("img[alt],svg title,[aria-label]")??[]].slice(0,32)
+     .map(node=>node.getAttribute("alt")??node.getAttribute("aria-label")??node.textContent.slice(0,200)),named]);
+},fastElementIdentity);
+
 const sameMutation=(left,right)=>left&&right&&left.origin===right.origin&&left.count===right.count;
 // What changed between two samples of the document's mutation counters: counts by kind and by attribute class (fixed
 // vocabulary, no page text), so a continuation refused for a changed page can be diagnosed from evidence.
@@ -639,6 +691,13 @@ function mutationDelta(from,to){
 const detailArgs=(unnamed,generic,mixed)=>({selector:credentialFields,hint:unnamed&&!generic,generic,mixed,limit:caps.visited,depth:caps.depth});
 const fieldArgs=candidate=>({...controlValueOptions,candidate});
 const identityArgs=(generic,link=false)=>({selector:credentialFields,generic,link});
+// A button or a field needs no reading for this: its reference finds the very element the snapshot saw or nothing, so its tag cannot
+// have changed, and whether it may be used is asked when it is. A table of a few hundred buttons cost a request each otherwise, and
+// those were most of what an observation took once several browsers were busy.
+const laterIdentity=Object.freeze({tag:null});
+const readGeneric=withHelpers(function readGenericInPage(element,{detail,identity}){
+ return {detail:readProjection(element,detail),identity:fastElementIdentity(element,identity)};
+},readProjection,fastElementIdentity);
 
 // The projection reads every candidate node through its own selector resolution, one at a time; on a page with a few
 // hundred controls those independent reads, not the accessibility snapshot, are most of the observe time. The reads
@@ -861,6 +920,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    };
    const counts={credential_fields:isolation.count};
    const shown={...context.observed,view};
+   const readableFrames=()=>isolation.entries.filter(({path})=>path.length)
+     .map(entry=>({frame:entry.frame,path:entry.path,current:()=>proofCurrent(entry)}));
    if(view==="interactive"||view==="compact"){
      const state=active;
      if(!live(state,scope)||state.view!==view||state.cursor!==cursor)return stale();
@@ -900,7 +961,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    }
    if(view==="rows"){
      const previous=rowPage;
-     const index=table??(row_cursor===undefined?0:previous?.table);
+     let index=table??(row_cursor===undefined?0:previous?.table);
      // A refused continuation says why, in fixed words and counters, so that it can be told from a page that really changed.
      const refuse=(cause,now)=>{
        const event={kind:"cursor_stale",cause,mutations:now?mutationDelta(previous?.mark,now):null};
@@ -913,7 +974,10 @@ export function createSemanticObserver(page,fileTransfer=false,
      }
      const mark=await mutationProbe?.();
      if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return refuse("observation_changed",mark);
-     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit});
+     // Nobody asked for a table: the one that holds the data is meant. table_index says which it was, other_tables what else there is.
+     const chosen=table===undefined&&row_cursor===undefined?await chooseTable(page,{frames:readableFrames()}):null;
+     if(chosen)index=chosen.table;
+     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames:readableFrames()});
      const afterMark=await mutationProbe?.();
      const denial=await finish();
      if(denial)return denial;
@@ -923,7 +987,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const {status,cursor:_position,next_cursor:next,...data}=result;
      const token=next===null?null:randomUUID();
      rowPage={...context,cursor:token,next,table:index,mark};
-     return {status,data:{...shown,...data,row_cursor:token,truncated:!data.complete,
+     return {status,data:{...shown,...data,...(chosen?.others.length?{other_tables:chosen.others}:{}),row_cursor:token,truncated:!data.complete,
        counts:{...counts,tables:data.tables,rows:data.total_rows}}};
    }
    const region=view==="region";
@@ -947,7 +1011,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    let result;
    try{
      // The initial region view retains its existing link projection.
-     result=await extractContent(target,{offset,revision:continuing?previous.digest:null,scoped:!!source,links:region||links});
+     result=await extractContent(target,{offset,revision:continuing?previous.digest:null,scoped:!!source,links:region||links,
+       frames:source?[]:readableFrames(),unread:source?0:isolation.omitted??0});
    }catch(error){
      if(!source)throw error;
      result=stale();
@@ -1044,41 +1109,53 @@ export function createSemanticObserver(page,fileTransfer=false,
      const one=countCandidates===1?locator:locator.nth(index);
      const handle=await one.elementHandle({timeout:caps.timeout}).catch(()=>null);
      let retained=false;
+     // A candidate the page did not answer for in time is not one that does not match: the lookup stays undecided.
+     const unread=()=>{partial=true;return undefined;};
      try{
-       if(!handle)continue;
+       if(!handle){
+         if(await search(one)!==0)partial=true;
+         continue;
+       }
        // Null for a credential field, anything inside one, and anything hidden: those are never offered.
        const identity=await bounded(handle.evaluate(fastElementIdentity,{selector:credentialFields,generic:false,link:role==="link"}))
-         .catch(()=>null);
+         .catch(unread);
        if(!identity)continue;
-       const box=geometry(await handle.boundingBox({timeout:caps.timeout}).catch(()=>null));
+       const readSources=()=>bounded(handle.evaluate(nameSources,{selector:credentialFields,generic:false,link:role==="link"})).catch(()=>null);
+       const [box,before]=await Promise.all([bounded(handle.boundingBox({timeout:caps.timeout})).then(geometry,unread),readSources()]);
        // The credential rectangles are in the frame's own viewport, so the control is compared in that same space.
-       const own=boxes.length?await bounded(handle.evaluate(ownRect)).catch(()=>null):null;
+       const own=boxes.length?await bounded(handle.evaluate(ownRect)).catch(unread):null;
        if(!box||boxes.length&&(!own||boxes.some(credential=>sameBox(own,credential))))continue;
-       const detail=boxes.length?await bounded(handle.evaluate(readProjection,detailArgs(false,false,true))).catch(()=>null):null;
+       const detail=boxes.length?await bounded(handle.evaluate(readProjection,detailArgs(false,false,true))).catch(unread):null;
        if(detail?.credential||boxes.length&&!detail)continue;
        // The caller supplies the name, and it was matched exactly: a name that comes from a credential field would
        // confirm a guess at its value, so such a control is never offered.
        if(boxes.length&&!detail?.safeName)continue;
        const tree=await bounded(one.ariaSnapshotJSON({mode:"ai",depth:1,timeout:caps.timeout}));
-       const node=tree.find(node=>node.role===role);
+       let node=tree.find(node=>node.role===role);
        if(!node)continue;
+       // This view leaves the name out when it is the text of what the control contains, and that is beyond the depth asked for
+       // (a button of an icon and a label). The plain view always has it.
+       if(!node.name)node=(await bounded(one.ariaSnapshotJSON({mode:"default",depth:1,timeout:caps.timeout}))).find(plain=>plain.role===role)??node;
        const rawName=node.name??"";
        if(!await bounded(one.evaluate((node,expected)=>node===expected,handle,{timeout:caps.timeout})))continue;
        const field=formFields.has(role)||role==="listbox"&&identity.tag==="select"?
          await bounded(handle.evaluate(readControl,fieldArgs(rawName))).catch(()=>null):null;
        const icons=pattern.test(rawName)?[]:await bounded(handle.evaluate(iconLigatures));
        const fallback=!rawName&&field?.fallback;
-       if(normalizeTargetName(fallback||rawName,icons)!==normalizeTargetName(name))continue;
+       if(!sameName(normalizeTargetName(fallback||rawName,icons),name))continue;
        total++;
        if(items.length>=candidateLimit)continue;
        const shownName=!formFields.has(role)||field?.name?clean(rawName):"";
-       const enabled=await bounded(handle.isEnabled()).catch(()=>true);
+       const [enabled,after]=await Promise.all([bounded(handle.isEnabled()).catch(()=>true),readSources()]);
        const ref=randomUUID();
        items.push({role,depth:0,...frameField(entry.path),...(shownName?{name:shownName}:{}),box,
-         ...(field?.value!=null?{value:clean(field.value)}:{}),...(fallback?{label_hint:fallback}:{}),...(enabled?{}:{disabled:true}),ref});
+         ...fieldValue(field),...cutName(rawName),...(fallback?{label_hint:fallback}:{}),...(enabled?{}:{disabled:true}),ref});
        refs.set(ref,{ref:"t"+index,frame:entry.frame,path:entry.path,version:entry.version,role,nameDigest:digest(name),
          link:role==="link"?linkDigest(identity.href):null,clickable:false,name:shownName,identity:{tag:identity.tag},
-         pinned:handle,locator:one,expectedName:rawName,fallback,documentId:identity.documentId});
+         pinned:handle,locator:one,expectedName:rawName,fallback,documentId:identity.documentId,
+         // The role and the name were just read of this very element: a call that acts on it at once need not ask the page for
+         // them again, only whether what they are computed from is still the same.
+         ...(before!==null&&before===after?{sources:before}:{})});
        retained=true;
      }finally{if(handle&&!retained)void handle.dispose().catch(()=>{});}
    }
@@ -1202,8 +1279,26 @@ export function createSemanticObserver(page,fileTransfer=false,
    };
    const byFrame=new Map(entries.map(entry=>[entry.frame,entry]));
    const itemEntries=new Map();
+   // What is read inside a frame is measured from that frame's own corner. A caller takes a box for a place on the screen it sees
+   // (and may click there), so what is given out is moved to where the frame is.
+   const placeOf=async({frame,path})=>{
+     if(!path.length)return {x:0,y:0};
+     let timer,owner;
+     try{
+       return await Promise.race([(async()=>{
+         owner=await frame.frameElement();
+         const [box,inset]=await Promise.all([owner.boundingBox(),owner.evaluate(node=>{
+           const style=getComputedStyle(node);
+           return {x:node.clientLeft+parseFloat(style.paddingLeft),y:node.clientTop+parseFloat(style.paddingTop)};
+         })]);
+         return box&&{x:Math.round(box.x+inset.x),y:Math.round(box.y+inset.y)};
+       })(),new Promise(resolve=>{timer=setTimeout(resolve,caps.timeout,null);})]);
+     }catch{return null;}finally{clearTimeout(timer);void owner?.dispose().catch(()=>{});}
+   };
+   const onScreen=(box,{origin})=>box&&origin?{...box,x:box.x+origin.x,y:box.y+origin.y}:null;
    try{
      await Promise.all(entries.map(async entry=>{
+       entry.origin=await placeOf(entry);
        entry.boxes=entry.count?await entry.locator.evaluateAll(credentialGeometry,caps.nodes):[];
      }));
    }catch{return isolationUnavailable();}
@@ -1211,7 +1306,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const {path,boxes,count:fieldCount}=entry;
      if(fieldCount>boxes.length)truncated=true;
      for(const box of boxes){
-       const bounds=geometry(box);
+       const bounds=onScreen(geometry(box),entry);
        if(bounds){
          const item={role:"textbox",credential:true,box:bounds,...frameField(path)};
          if(!append(item))break;
@@ -1220,6 +1315,8 @@ export function createSemanticObserver(page,fileTransfer=false,
      }
    }
    let exhausted=false,ahead=null;
+   // What this answer leaves out without its being off the screen: the caller learns that there is more, and of what kind.
+   const notListed={frames:0,in_components:0,large:0,unreadable:0};
    const frameRefs=new Map();
    const directRead=async(locator,fn,arg)=>{
      try{return await locator.evaluate?.(fn,arg,{timeout:projectionTimeout()});}catch{return null;}
@@ -1279,8 +1376,16 @@ export function createSemanticObserver(page,fileTransfer=false,
        const {generic,actionable,form,rawName,eligible}=nodePlan(node,validRef);
        if(validRef&&(generic||roles.has(role))&&(view!=="interactive"||actionable)){
          const locator=refLocator(ref,frame),unnamed=actionable&&!rawName;
-         if(generic||unnamed||boxes.length)
+         if(generic){
+           let both;
+           const read=()=>both??=directRead(locator,readGeneric,{detail:detailArgs(unnamed,true,boxes.length>0),identity:identityArgs(true)});
+           jobs.push({node,kind:"detail",run:async()=>(await read())?.detail??null});
+           if(eligible&&configuredMode!=="snapshot")jobs.push({node,kind:"identity",run:async()=>(await read())?.identity??null});
+         }else if(unnamed||boxes.length)
            jobs.push({node,kind:"detail",run:()=>directRead(locator,readProjection,detailArgs(unnamed,generic,boxes.length>0))});
+         // A list box is a native one or not, and that decides how its choice is made.
+         if(eligible&&role==="listbox"&&configuredMode!=="snapshot")
+           jobs.push({node,kind:"identity",run:()=>directRead(locator,fastElementIdentity,identityArgs(false))});
          if(form)jobs.push({node,kind:"field",run:()=>directRead(locator,readControl,fieldArgs(rawName))});
          // A link is read through the handle its reference keeps. Resolved one after another these were most of the time a
          // page of links took.
@@ -1289,10 +1394,8 @@ export function createSemanticObserver(page,fileTransfer=false,
              const handle=await locator.elementHandle({timeout:projectionTimeout()}).catch(()=>null);
              return handle&&{handle,identity:await handleRead(handle,fastElementIdentity,identityArgs(false,true))};
            }});
-         if(eligible&&role!=="link"&&configuredMode!=="snapshot")
-           jobs.push({node,kind:"identity",run:()=>directRead(locator,fastElementIdentity,identityArgs(generic))});
        }
-       if(!form)collectReads(node.children,entry,jobs,budget);
+       collectReads(below(node),entry,jobs,budget);
      }
      return jobs;
    };
@@ -1375,18 +1478,23 @@ export function createSemanticObserver(page,fileTransfer=false,
            const detail=locator&&(generic||unnamed||boxes.length)?
              await read(readProjection,detailArgs(unnamed,generic,boxes.length>0),"detail"):null;
            if(budgetCut){cut();return;}
-           if(detail?.credential||locator&&boxes.length&&!detail)continue;
+           if(detail?.credential)continue;
+           // What it is could not be read in time. It is left out, because it might show a credential, and the answer says that
+           // something is missing.
+           if(locator&&boxes.length&&!detail){notListed.unreadable++;truncated=true;continue;}
            const field=locator&&form?await read(readControl,fieldArgs(rawName),"field"):null;
            if(budgetCut){cut();return;}
            const safeRaw=!boxes.length||detail?.safeName;
            const name=!generic&&safeRaw&&(!form||field?.name)?clean(rawName):"";
            const text=form?"":clean(generic?detail?.text:safeRaw||!node.box?node.text:"");
+           const shownBox=onScreen(box,entry);
            const item={role,depth,...frameField(path),...(name?{name}:{}),...(text?{text}:{}),
-             ...(actionable&&box?{box}:{}),...(generic?{clickable:true}:{}),
-             ...(actionable&&box&&outsideViewport(box)?{offscreen:true}:{}),
-             ...(unnamed&&(field?.fallback||detail?.label)?{label_hint:clean(field?.fallback||detail.label).slice(0,120)}:{}),
+             ...(actionable&&shownBox?{box:shownBox}:{}),...(generic?{clickable:true}:{}),
+             ...(actionable&&shownBox&&outsideViewport(shownBox)?{offscreen:true}:{}),
+             ...(unnamed&&(field?.fallback||field?.hint||detail?.label)?{label_hint:clean(field?.fallback||field?.hint||detail.label).slice(0,120)}:{}),
+             ...(name?cutName(rawName):{}),
              ...(role==="link"&&!name&&!text&&pathHint(node.url)?{path_hint:pathHint(node.url)}:{}),
-             ...(field?.value!=null?{value:clean(field.value)}:{})};
+             ...fieldValue(field)};
            for(const flag of flags)if(typeof node[flag]==="boolean"||(["checked","pressed"].includes(flag)&&node[flag]==="mixed"))
              item[flag]=node[flag];
            let selected=null;
@@ -1395,8 +1503,9 @@ export function createSemanticObserver(page,fileTransfer=false,
              const snapshotLink=role==="link"?linkDigest(node.url):null;
              const nameDigest=digest(rawName);
              if(!actionable)item.capture_only=true;
+             const byReference=!batch&&!viewportLocator&&!generic&&!["link","listbox"].includes(role);
              const identity=(dense||configuredMode!=="snapshot"||role==="link")?
-               await read(fastElementIdentity,identityArgs(generic,role==="link"),"identity"):null;
+               byReference?laterIdentity:await read(fastElementIdentity,identityArgs(generic,role==="link"),"identity"):null;
              const link=role==="link"?linkDigest(identity?.href):null;
              item.ref=prior?.frame===frame&&prior.role===role&&prior.nameDigest===nameDigest&&prior.link===link?
                prior.opaque:randomUUID();
@@ -1417,57 +1526,71 @@ export function createSemanticObserver(page,fileTransfer=false,
            }
            if(generic){
              if(detail?.truncated)truncated=true;
-             if(selected)generics.push({item,selected});
+             if(selected&&item.box)generics.push({item,selected});
            }else if(!append(item,selected)){exhausted=true;return;}
            else itemEntries.set(item,entry);
            }finally{if(!batch&&handle&&!retained)void handle.dispose().catch(()=>{});}
          }
-         if(!form&&!viewportLocator)await project(node.children,entry,depth+1);
+         if(!viewportLocator)await project(below(node),entry,depth+1);
        }
        if(exhausted)return;
      }
    }
    const top=entries.find(entry=>!entry.path.length);
    if(dense){
-     const prior=[...priorRefs].flatMap(([key,selected])=>selected.pinned?
-       [{key,element:selected.pinned}]:[]);
-     const viewport=await readDenseViewport(page,{
-       selector:viewportCandidates,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
-       budgetMs:Math.min(250,remaining()),totalMs:Math.floor(remaining()/2),mixed:!!top.count,valueLimit:controlValueOptions.limit,
-       detailLimit:caps.visited,detailDepth:caps.depth,prior
-     },remaining());
-     if(!viewport){
-       snapshotMs=Math.ceil(performance.now()-started);
-       return fallback("snapshot_budget");
-     }
-     if(viewport.ended)reason=viewport.ended==="time"?"snapshot_budget":"projection_node_limit";
-     try{
-       for(const row of viewport.rows){
-         if(remaining()===1){reason="snapshot_budget";break;}
-         const locator=page.locator(row.selector);
-         if(row.needs_ax){
-           // Playwright resolves aria-ref against only the most recent snapshot.
-           // Recheck the light-DOM credential boundary in the snapshot selector
-           // itself, since the candidate path can be retargeted after the batch.
-           const credential=`:is(${credentialFields})`;
-           const snapshotLocator=page.locator(row.selector+`:not(${credential}, ${credential} *, :has(${credential}))`);
-           const nodes=await snapshotLocator.ariaSnapshotJSON({mode:"ai",boxes:true,depth:1,timeout:projectionTimeout()})
-             .catch(()=>[]);
-           await project(nodes,top,0,locator,row.selector);
-         }else{
-           const prior=priorRefs.get(row.prior);
-           const ref=prior?.ref?.startsWith("dense:")?prior.ref:"dense:"+randomUUID();
-           await project([{...row.node,ref}],top,0,locator,row.selector,row);
-         }
-         if(exhausted)break;
+     // The page first, then the frames in view with what is left of the budget.
+     const {width,height}=page.viewportSize?.()??{width:Infinity,height:Infinity};
+     const inView=entries.filter(({path,origin})=>path.length&&origin&&origin.x<width&&origin.y<height);
+     for(const entry of [top,...inView]){
+       const own=!entry.path.length;
+       if(!own&&(exhausted||remaining()<250||!proofCurrent(entry))){notListed.frames++;truncated=true;continue;}
+       const prior=[...priorRefs].flatMap(([key,selected])=>selected.pinned&&selected.frame===entry.frame?
+         [{key,element:selected.pinned}]:[]);
+       const source=own?page:entry.frame;
+       const viewport=await readDenseViewport(source,{
+         selector:viewportCandidates,structural:structuralRoles,credentials:credentialFields,scanLimit:20000,targetLimit:caps.nodes,
+         budgetMs:Math.min(250,remaining()),totalMs:Math.floor(remaining()/2),mixed:!!entry.count,valueLimit:controlValueOptions.limit,
+         detailLimit:caps.visited,detailDepth:caps.depth,prior
+       },remaining()).catch(error=>{if(own)throw error;return null;});
+       if(!viewport){
+         if(!own){notListed.frames++;truncated=true;continue;}
+         snapshotMs=Math.ceil(performance.now()-started);
+         return fallback("snapshot_budget");
        }
-     }catch(error){
-       release({refs});
-       for(const {selected} of generics)void selected.pinned?.dispose().catch(()=>{});
-       throw error;
-     }finally{
-       for(const row of viewport.rows)
-         if(!row.retained)void row.handle.dispose().catch(()=>{});
+       notListed.in_components+=viewport.omitted.shadow;
+       notListed.large+=viewport.omitted.large;
+       if(viewport.ended)reason=viewport.ended==="time"?"snapshot_budget":"projection_node_limit";
+       try{
+         for(const row of viewport.rows){
+           if(remaining()===1){reason="snapshot_budget";break;}
+           const locator=source.locator(row.place);
+           if(row.needs_ax){
+             // Playwright resolves aria-ref against only the most recent snapshot.
+             // Recheck the light-DOM credential boundary in the snapshot selector
+             // itself, since the candidate path can be retargeted after the batch.
+             // The path finds the element first and the boundary is then asked of that element alone: in one selector it was
+             // asked of every element of the document that is a child of the same number, seconds for each control of a grid.
+             // A credential field is an input, which holds no element, so there is no "inside one" to ask about.
+             const credential=`:is(${credentialFields})`;
+             const snapshotLocator=locator.locator(`:scope:not(${credential}, :has(${credential}))`);
+             const nodes=await snapshotLocator.ariaSnapshotJSON({mode:"ai",boxes:true,depth:1,timeout:projectionTimeout()})
+               .catch(()=>[]);
+             await project(nodes,entry,0,locator,row.selector);
+           }else{
+             const prior=priorRefs.get(row.prior);
+             const ref=prior?.ref?.startsWith("dense:")?prior.ref:"dense:"+randomUUID();
+             await project([{...row.node,ref}],entry,0,locator,row.selector,row);
+           }
+           if(exhausted)break;
+         }
+       }catch(error){
+         release({refs});
+         for(const {selected} of generics)void selected.pinned?.dispose().catch(()=>{});
+         throw error;
+       }finally{
+         for(const row of viewport.rows)
+           if(!row.retained)void row.handle.dispose().catch(()=>{});
+       }
      }
      snapshotMs=Math.ceil(performance.now()-started);
      recordBrowserDiagnostic(page,{snapshot_ms:snapshotMs});
@@ -1561,6 +1684,9 @@ export function createSemanticObserver(page,fileTransfer=false,
      items.length=retained;
    }
    if(!current())return discard({status:"SURFACE_NOT_OBSERVED"});
+   notListed.frames+=isolation.omitted??0;
+   const left=Object.entries(notListed).filter(([,count])=>count>0);
+   if(left.length){counts.not_listed=Object.fromEntries(left);truncated=true;}
    const dependencies=new Set(itemEntries.values());
    const state={revision,observed,documentEpoch,refs,view,items,frameRefs,snapshotMs,domNodes:counts?.dom_nodes,
      depthLimit,visitLimit,dependencies,pointFrames,binding:sameBinding?binding:null,expires:Date.now()+caps.ttlMs};
@@ -1623,19 +1749,36 @@ export function createSemanticObserver(page,fileTransfer=false,
    const locator=selected.locator??refLocator(selected.ref,selected.frame);
    if(!selected.identity||selected.expectedName===undefined)return null;
    // Not exactly one visible match: the observed element is no longer there (replaced, removed or hidden).
-   if(await locator.count()!==1||!await locator.isVisible())return {gone:true};
-   const element=await locator.elementHandle({timeout:caps.timeout}).catch(()=>null);
-   if(!element)return null;
+   // The control a lookup found has to be the only one of its name still: a second one makes the target ambiguous again.
+   const found=selected.pinned&&selected.sources?Array(await locator.count()).fill(selected.pinned):await locator.elementHandles().catch(()=>null);
+   if(!found)return null;
+   const letGo=handle=>handle===selected.pinned?undefined:handle.dispose().catch(()=>{});
+   const element=found[0];
+   if(found.length!==1||!await element.isVisible()){
+     await Promise.all(found.map(letGo));
+     return {gone:true};
+   }
    const frame=await element.ownerFrame().catch(()=>null);
+   const sourcesOf=()=>element.evaluate(nameSources,{selector:credentialFields,generic:selected.clickable,link:selected.role==="link"});
+   // The whole check runs once, for the element this call found. A repeat of it (before the input, and after what may have moved the
+   // page) asks whether this same element is still shown and still has all that its role and name were computed from.
+   let proven=element===selected.pinned&&!(selected.role==="link"&&selected.link===null)?selected.sources:undefined;
    const sameElement=async()=>{
-     if(!valid()||await locator.count()!==1||!await locator.isVisible())return false;
-     const matches=await locator.evaluate((node,{pinned,target})=>node===target&&(!pinned||node===pinned),
-       {pinned:selected.pinned??selected.downloadPin,target:element},{timeout:caps.timeout});
-     if(!matches)return false;
+     if(!valid())return false;
+     const [shown,sources]=await Promise.all([element.isVisible(),sourcesOf()]);
+     if(!shown||sources===null)return false;
+     if(proven===sources)return true;
+     if(!await provenElement())return false;
+     proven=sources;
+     return true;
+   };
+   const provenElement=async()=>{
+     const pinned=selected.pinned??selected.downloadPin;
+     if(pinned&&!await element.evaluate((node,pin)=>node===pin,pinned))return false;
      const identity=await element.evaluate(fastElementIdentity,{
        selector:credentialFields,generic:selected.clickable,link:selected.role==="link"
      });
-     if(!identity||identity.tag!==selected.identity.tag||
+     if(!identity||selected.identity.tag!==null&&identity.tag!==selected.identity.tag||
         selected.role==="link"&&(selected.link===null||linkDigest(identity.href)!==selected.link))return false;
      if(selected.clickable){
        if(identity.cursor!=="pointer"||identity.landmarkContext!==selected.identity.landmarkContext||
@@ -1651,16 +1794,17 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(await locator.and(root.getByRole(selected.role,{name:selected.expectedName,exact:true})).count()!==1)return false;
      return !selected.fallback||(await element.evaluate(readControl,controlValueOptions))?.fallback===selected.fallback;
    };
-   const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
+   const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
      await sameElement().catch(()=>false)&&valid();
    try{
+     // `verified` was read just now, so the first look asks only about the element.
      if(frame===selected.frame&&verified.entries.some(entry=>entry.frame===frame)&&
-        await stillCurrent())return {element,frame,locator,stillCurrent};
+        await sameElement().catch(()=>false)&&valid())return {element,frame,locator,stillCurrent,letGo};
    }catch(error){
-     await element.dispose();
+     await letGo(element);
      throw error;
    }
-   await element.dispose();
+   await letGo(element);
    return null;
  }
 
@@ -1724,7 +1868,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(!valid()||!selected)return staleNow();
    if(selected.handle){
      const element=selected.handle;
-     const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
+     const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
        await element.evaluate((node,selector)=>node.isConnected&&node.matches('input[type="file"]')&&
          !node.closest(selector),credentialFields).catch(()=>false)&&valid();
      if(!await stillCurrent())return staleNow();
@@ -1736,10 +1880,10 @@ export function createSemanticObserver(page,fileTransfer=false,
      const target=await resolveFast(selected,isolation,valid);
      if(target?.gone)return gone();
      if(!target)return staleNow();
-     const {element,stillCurrent}=target;
+     const {element,stillCurrent,letGo}=target;
      try{
-       const box=geometry(await element.boundingBox({timeout:caps.timeout}));
-       if(!box||!await stillCurrent()||await checkReuse()===false)return staleNow();
+       const [box,current]=await Promise.all([element.boundingBox({timeout:caps.timeout}).then(geometry),stillCurrent()]);
+       if(!box||!current||await checkReuse()===false)return staleNow();
        const {role,name,clickable,path}=selected;
        const data={...before,ref,role,...frameField(path),...(clickable?{clickable:true}:{}),
          ...(!formFields.has(role)&&name?{name}:{}),box,enabled:await element.isEnabled(),
@@ -1752,7 +1896,7 @@ export function createSemanticObserver(page,fileTransfer=false,
          addControlDetails(data,detail,selected);
        }
        return {status:"OK",data};
-     }finally{await element.dispose();}
+     }finally{await letGo(element);}
    };
    if(await selectMode(current,selected)==="fast")return byElement();
    // A locator-level AI snapshot replaces Playwright's current reference
@@ -1783,7 +1927,7 @@ export function createSemanticObserver(page,fileTransfer=false,
          continue;
        }
        if(node.role!=="document"&&node.ref===selected.ref&&refKey(node.ref,path)===refKey(selected.ref,selected.path))return node;
-       const child=formFields.has(node.role)?null:find(node.children,path);
+       const child=find(below(node),path);
        if(child)return child;
      }
      return null;
@@ -1796,7 +1940,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(await locator.count()!==1||!await locator.isVisible())return gone();
    const element=await locator.elementHandle({timeout:caps.timeout});
    try{
-     const stillCurrent=async()=>valid()&&!(await protectedView()).denial&&
+     const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
        await element.evaluate((node,selector)=>node.isConnected&&!node.closest?.(selector),credentialFields)&&valid();
      const frame=await element?.ownerFrame();
      const expectedFrame=frame===selected.frame&&verified.entries.some(entry=>

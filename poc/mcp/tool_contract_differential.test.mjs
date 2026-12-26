@@ -503,10 +503,10 @@ test("tools/list advertises the measured contracts across six workspace states",
     [...baseNames, ...artifactNames, ...siteNames]
   ].map((names, index) => index < 4 ? names : [...names].sort()).slice(0, 4).concat([[...baseNames, ...artifactNames, ...siteNames].sort(), [...baseNames, ...artifactNames, ...siteNames].sort()]));
   const resultExpectationDigests = {
-    browser_act_ref: "33000c3164",
+    browser_act_ref: "304c873c81",
     browser_act_point: "3cc46dabc6",
-    browser_navigate: "e42376b93e",
-    browser_batch: "6c991b7a5d"
+    browser_navigate: "e98c1bfb44",
+    browser_batch: "c4c119c0fb"
   };
   for (const {toolDigests} of Object.values(states)) {
     assert.deepEqual(Object.fromEntries(toolDigests
@@ -606,7 +606,7 @@ test("C33 fill accepts line feeds and tabs through both schema and runtime", asy
     ["act_ref", "batch"].includes(tool.operation))) {
     const validate = ajv.getValidator(inputSchema);
     for (const [text, allowed] of [["first\nsecond\tend", true], ["\n", true],
-      ["a".repeat(254) + "\n\t", true], ["a".repeat(255) + "\n\t", false],
+      ["a".repeat(9998) + "\n\t", true], ["a".repeat(9999) + "\n\t", false],
       ["line\r\n", false], ["\u0000\n", false], ["\u0085", false]]) {
       const args = {kind: "fill", text};
       const cases = operation === "act_ref" ? [{...ref, ...args}] :

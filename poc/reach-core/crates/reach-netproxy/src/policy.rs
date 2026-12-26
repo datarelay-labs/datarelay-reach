@@ -255,6 +255,11 @@ impl DpPolicy {
         true
     }
 
+    /// Whether the address is in a range that is not the public internet's (private, loopback, link-local and the like).
+    fn non_public(&self, raw: &str) -> bool {
+        Ip::parse(raw).is_some_and(|ip| any_contains(&self.non_public, &ip.normalized()))
+    }
+
     fn host_allowed(&self, hostname: &str) -> bool {
         match &self.hosts {
             None => true,
@@ -284,7 +289,7 @@ impl DpPolicy {
                 groups[7] >> 8,
                 groups[7] & 255
             );
-            return self.permitted(&embedded);
+            return self.permitted(&embedded) && !self.non_public(&embedded);
         }
         true
     }
@@ -311,6 +316,11 @@ impl DpPolicy {
         };
         let allowed = addresses.iter().all(|address| {
             if !self.permitted(address) {
+                return false;
+            }
+            // What the operator allows of the private ranges is for the applications members register. The public
+            // context opens any address a page names, so no page may use it to reach a private one.
+            if public_context && self.non_public(address) {
                 return false;
             }
             if !public_context || !Ip::parse(address).is_some_and(|ip| ip.is_v6()) {

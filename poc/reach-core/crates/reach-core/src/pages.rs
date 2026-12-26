@@ -467,7 +467,7 @@ pub(crate) async fn page_tool(
         Timeout => scoped(json!({"status": "OPERATION_TIMEOUT", "data": {"effect": effect}})),
         Cancelled => scoped(json!({"status": "CANCELLED", "data": {"effect": effect}})),
         Busy => scoped(json!({"status": "BROWSER_BUSY"})),
-        Gone => scoped(json!({"status": "BROWSER_UNAVAILABLE"})),
+        Gone | NotSent => scoped(json!({"status": "BROWSER_UNAVAILABLE"})),
         Done { body, .. } => {
             if body["status"] == "AUTH_REQUIRED" {
                 return Some(requires_login(plane, member, &id).await);
@@ -622,7 +622,7 @@ async fn public_call(
         Timeout => scoped(json!({"status": "OPERATION_TIMEOUT", "data": {"effect": effect}})),
         Cancelled => scoped(json!({"status": "CANCELLED", "data": {"effect": effect}})),
         Busy => scoped(json!({"status": "BROWSER_BUSY"})),
-        Gone => scoped(json!({"status": "BROWSER_UNAVAILABLE"})),
+        Gone | NotSent => scoped(json!({"status": "BROWSER_UNAVAILABLE"})),
         Done { body, .. } => {
             // An answer from a context that has meanwhile ended is not an answer.
             if plane.public_context(member).await.as_deref() != Some(context.as_str()) {

@@ -3,6 +3,8 @@
 ## O-23 planned deployment integration
 Foundation frontend will be served with Reach and its authoritative Core/Gateway; no per-user gateway or extra IAM/DB. Preserve current deployment, TLS, session-state and operator procedures until accepted. [Portal contract](../docs/PORTAL_AUTHENTICATION_CONTRACT.md). No deployment authorized.
 
+**What serves is Reach Core**: it is built, deployed and rolled back with [`poc/reach-core/deploy`](../poc/reach-core/deploy/README.md) and operated as [REACH_OPERATIONS](../docs/REACH_OPERATIONS.md) says. The rest of this page is about the Node gateway it replaced, which is kept only as the first installation's way back.
+
 Current selected runtime: direct Playwright/Chromium and existing Rust core. Central hosted first; ten-user target is a measured product goal, not a default config guarantee. No production/release authorization.
 
 ## Prepare development runtime

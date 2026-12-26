@@ -1,9 +1,10 @@
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
-import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe} from "./playwright_protected_view.mjs";
+import {callEnded,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
+import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe,askedOf,pageBusy,pageFree,pageUnresponsive} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
-import {refPressKeys,refPressModifiers,refTypeMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
+import {refPressKeys,refPressModifiers,refTypeMaxLength,refFillMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
 import {textDocumentLimits,textDocumentMediaType} from "./text_document.mjs";
 import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher,publicWebUrl} from "./same_site.mjs";
@@ -13,7 +14,7 @@ import {parseDialogInput} from "./dialog_control.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
-const fillText=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value);
+const fillText=value=>typeof value==="string"&&value.length<=refFillMaxLength&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value);
 const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed in-scope page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
@@ -79,6 +80,8 @@ const refusedBeforeDispatch=new Set(["BROWSER_BUSY","INVALID_INPUT","TARGET_NOT_
 function dispatchMarker(op,result){
   if(!dispatchingOps.has(op))return {};
   if(result.data?.outcome_facts?.dispatched===true||result.status==="OK")return {dispatched:true};
+  // The action itself says that nothing left for the page (it counts what the call sent), whatever it was refused for.
+  if(result.data?.effect==="none")return {dispatched:false};
   // A reported false from a step that ended unverified can follow a partial dispatch (a drag that pressed and failed).
   return {dispatched:refusedBeforeDispatch.has(result.status)?false:"unknown"};
 }
@@ -100,6 +103,26 @@ function recoveryHint(op,reason,dispatched,requestFailures){
   if(dispatched===true)return "The failed step was dispatched but its outcome is not confirmed. Observe the page before deciding; do not repeat the step blindly.";
   return "The failed step may or may not have taken effect. Observe the page before deciding; do not repeat the step blindly.";
 }
+// Playwright waits until a control can take the pointer, and writes down each step. While the step that presses is not among
+// them, nothing reached the page, and the last thing it waited for is the reason.
+function neverPressed(error){
+  const log=String(error?.message??"");
+  if(!log.includes("Call log:")||/ performing /u.test(log))return null;
+  const seen=[...log.matchAll(/intercepts pointer events|outside of the viewport|element is not (?:visible|stable|enabled)/gu)].at(-1)?.[0];
+  return seen===undefined?null:seen.endsWith("stable")?"not_stable":seen.endsWith("enabled")?"disabled":"covered_or_off_screen";
+}
+// Playwright scrolls a control it cannot press from one edge of the view to the other, also in a page that nobody can scroll by
+// hand. When it is given up the page goes back to where it was: nothing was done, and nothing is to look otherwise.
+// A record only: an action goes on without it.
+const scrolledAround=async element=>{try{return await element.evaluateHandle(node=>{
+  const held=[];
+  for(let at=node;at;at=at.parentElement??at.getRootNode().host??null)
+    if(at.scrollHeight>at.clientHeight||at.scrollWidth>at.clientWidth)held.push({at,left:at.scrollLeft,top:at.scrollTop});
+  return held;
+});}catch{return null;}};
+const scrollBack=held=>held.evaluate(list=>{
+  for(const {at,left,top} of list)if(at.scrollLeft!==left||at.scrollTop!==top)at.scrollTo({left,top,behavior:"instant"});
+}).catch(()=>{});
 const complexRefActions=new Set(["dblclick","contextclick","drag","slide"]);
 const actionFields={drag:["target_ref"],slide:["value"],type:["text"],fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
@@ -139,6 +162,8 @@ const validUniversalObserve=input=>{
   if(input.view==="target")return supplied.length===1;
   return input.view!=="region"||supplied.length===2;
 };
+// The longest single wait a caller can ask of `ready`; a page that computes for minutes is waited for with a few calls, not dozens.
+const readyWaitMs=20000;
 const readinessLevels=["document","rendering","app_data","task_semantic"];
 const readyOptional=["quiet_ms","level","semantic_witness"];
 const validWitnesses=(witnesses,max)=>Array.isArray(witnesses)&&witnesses.length>=1&&witnesses.length<=max&&
@@ -148,7 +173,7 @@ const validWitnesses=(witnesses,max)=>Array.isArray(witnesses)&&witnesses.length
 const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",...readyOptional.filter(key=>Object.hasOwn(input??{},key))])&&isTarget(input.target)&&
   (!Object.hasOwn(input,"level")||readinessLevels.includes(input.level))&&
   (!Object.hasOwn(input,"semantic_witness")||text(input.semantic_witness)&&!!input.semantic_witness.trim())&&
-  Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=timeout&&
+  Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=readyWaitMs&&
   (!Object.hasOwn(input,"quiet_ms")||Number.isInteger(input.quiet_ms)&&input.quiet_ms>=0&&input.quiet_ms<=2000)&&
   validWitnesses(input.witnesses,3);
 const invalid=()=>Promise.resolve({status:"INVALID_INPUT"});
@@ -172,6 +197,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});
+  const notForRole=()=>({status:"INVALID_INPUT",data:{reason:"action_not_for_role"}});
   if(!effectGate)throw Error("Generic browser effect gate required");
   const genericPath=input=>pageTarget(input)&&typeof input.path==="string"?input.path:null;
   function absoluteTarget(input){
@@ -196,7 +222,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {expect,...args}=input;
     return validate(args);
   };
-  const validNavigate=withExpectation(navigationTarget);
+  // An address always means the page. The listed schema has always called `surface` optional, so a call without it is complete.
+  const addressed=input=>input&&Object.getPrototypeOf(input)===Object.prototype&&!Object.hasOwn(input,"surface")&&
+    (Object.hasOwn(input,"path")||Object.hasOwn(input,"url"))?{surface:"page",...input}:input;
+  const validNavigate=withExpectation(input=>navigationTarget(addressed(input)));
+  // Which part of a refused address was wrong, where that can be told.
+  const refusedNavigation=input=>{
+    const url=!publicContext&&typeof input?.url==="string"&&!Object.hasOwn(input,"path")&&URL.canParse(input.url)?new URL(input.url):null;
+    if(url&&/^https?:$/u.test(url.protocol)&&!url.username&&!url.password&&!siteMatcher.contains(url))
+      return Promise.resolve({status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
+    return invalid();
+  };
   const validPoint=withExpectation(validPointAction);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (!Object.hasOwn(input,"control")&&opaque(input.revision)&&opaque(input.ref)));
@@ -273,10 +309,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   let expectNewPage=false;
   // Set when an operation that acts on the page (an effect lease) has started in the current call; reads never set it.
   let effectStarted=false;
+  // This call had to wait for a page that was computing.
+  let heldUp=false;
   if(tracker)page.once?.("close",tracker.dispose);
   const protectedView=()=>protectedBrowserView(page);
   async function nativeSignIn(waitMs){
-    const {loginPage,denial}=await protectedBrowserView(page,{loginDominanceK,mainStatus,waitMs,
+    const {loginPage,denial}=await protectedBrowserView(page,{loginDominanceK,mainStatus,waitMs,identifierFirst:registeredSite&&!publicContext,
       overview:true,onLoginDominance:counts=>recordBrowserDiagnostic(page,{login_dominance:counts})});
     return denial??(loginPage?publicContext?{status:"AUTH_REQUIRED",reason:"site_registration_required"}:{status:"AUTH_REQUIRED",native_sign_in:true}:null);
   }
@@ -342,7 +380,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
-    busy=Promise.withResolvers();busySince=performance.now();busyKind=readOnly?"read":"action";expectNewPage=false;effectStarted=false;
+    busy=Promise.withResolvers();busySince=performance.now();busyKind=readOnly?"read":"action";expectNewPage=false;effectStarted=false;heldUp=false;
+    const scanUntil=busySince+(scanWaitMs??0);
     let stopWatchingPopups,result,prior;
     const freshPages=()=>openedPages().filter(entry=>!prior.has(entry.id));
     const includeOpened=async(fresh)=>{
@@ -373,6 +412,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const waiting=dialogs.current();
         if(waiting)return {status:"DIALOG_PENDING",data:{dialog:waiting}};
         await dialogs.quiesce();
+        if(!readOnly&&dialogs.settled?.()===false)return browserBusy();
       }
       if(publicContext){
         const current=publicWebUrl(page.url());
@@ -386,11 +426,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(!ready&&!(allowNavigationRecovery&&generation===clientGeneration&&navigationRecoverable()))return {status:"AUTH_REQUIRED"};
       if((registeredSite&&ready&&!overview)||(publicContext&&!allowNavigationRecovery&&!overview&&scope())){
-        const denial=await nativeSignIn(scanWaitMs);
+        const denial=await (scanWaitMs===undefined?nativeSignIn():whenFree(nativeSignIn,scanUntil));
         if(page.isClosed?.())return await onClosed();
         if(denial)return denial;
       }
-      if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+      if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const mark=trackFiles?transfer?.mark():undefined;
       prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
@@ -440,7 +480,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         await includeOpened(fresh);
       }
       if(page.isClosed?.())return await onClosed();
-      if(registeredSite&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope()){
+      // Nothing was read of a page that is still computing, so there is nothing to check, and checking could only wait for it again.
+      const nothingRead=result.status==="STILL_LOADING"&&result.data?.reason==="page_busy";
+      if(!nothingRead&&(registeredSite&&!overview||publicContext&&(allowNavigationRecovery||!overview)&&scope())){
         const denial=await nativeSignIn(scanWaitMs);
         if(page.isClosed?.())return await onClosed();
         // The action already reached the page; only the check that keeps a sign-in form out of what is read could not
@@ -449,13 +491,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const publicFacts=publicContext&&allowNavigationRecovery&&result.data?.http_status!==undefined;
         // A page whose main thread does not answer after the action was delivered is the same fact: the input reached the page,
         // nothing could be read back. It is told as such, never as a browser failure that reads as if nothing happened.
-        const stalled=denial?.status==="BROWSER_UNAVAILABLE"&&denial.data?.reason==="page_unresponsive";
+        const stalled=["page_busy","page_unresponsive"].includes(denial?.data?.reason);
         if((denial?.data?.credential_isolation||stalled)&&effectStarted&&result.status==="OK"&&!publicFacts){
           // Only what the call produced outside the page is kept: files it delivered and pages it opened.
           const {downloads,downloads_pending,download_failures,page_ids,opened_pages}=result.data??{};
           // A document that is still being waited for, and a page that does not answer, are told apart from a check that could not finish.
-          return {status:"OUTCOME_UNVERIFIED",data:{reason:stalled?"page_unresponsive":denial.data.reason==="document_loading"?"document_loading":"credential_isolation_unavailable",
-            ...(stalled?{}:{credential_isolation:"unavailable"}),
+          return {status:"OUTCOME_UNVERIFIED",data:{reason:stalled?denial.data.reason:denial.data.reason==="document_loading"?"document_loading":"credential_isolation_unavailable",
+            ...(stalled?{...(denial.data.busy_ms===undefined?{}:{busy_ms:denial.data.busy_ms})}:{credential_isolation:"unavailable"}),
             effect:"dispatched",outcome_facts:{...(stalled?stalledFacts(result.data?.outcome_facts):{}),dispatched:true},...(downloads?{downloads}:{}),...(downloads_pending?{downloads_pending}:{}),...(download_failures?{download_failures}:{}),
             ...(page_ids?{page_ids,opened_pages}:{})}};
         }
@@ -544,7 +586,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         try{
           if((await verify()).authenticated===true&&generation===clientGeneration&&
              (!reservation||performance.now()<reservation.expires))
-            await page.goto(previous.href,{waitUntil:"domcontentloaded",timeout:budget(8000,reservation)});
+            await page.goto(previous.href,whileCallLives({waitUntil:"domcontentloaded",timeout:budget(8000,reservation)}));
         }catch{}
       }
     }
@@ -581,7 +623,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return result.status==="OK"?{...result,data:{...result.data,outcome_facts:{...result.data?.outcome_facts,...unobservedExpectation(expect)}}}:result;
     }
     const mark=await beginOutcome(expect);
-    if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+    if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const result=await perform();
     if(result.status!=="OK")return result;
     const facts=await settleOutcome(mark,reservation);
@@ -649,11 +691,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       for(const modifier of input.modifiers){
         if(!await hasKeyboardFocus(element)||performance.now()>=deadline)throw Error("Keyboard target unavailable");
         held.push(modifier);
-        await page.keyboard.down(modifier);
+        ensureCallLives();await page.keyboard.down(modifier);
       }
       if(!await stillCurrent()||!await hasKeyboardFocus(element)||performance.now()>=deadline)
         throw Error("Keyboard target unavailable");
-      await page.keyboard.press(input.key==="Space"?" ":input.key);
+      ensureCallLives();await page.keyboard.press(input.key==="Space"?" ":input.key);
     }finally{
       let releaseError;
       for(const modifier of held.reverse()){
@@ -662,8 +704,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(releaseError)throw releaseError;
     }
   }
-  async function typeAtCaret(input,element,stillCurrent,actionTimeout,replaceSelection){
-    const deadline=performance.now()+actionTimeout();
+  async function typeAtCaret(input,element,stillCurrent,replaceSelection,expires=Infinity){
     await element.focus();
     if(!await stillCurrent())return null;
     const before=await element.evaluate((node,{selector,replaceSelection})=>{
@@ -685,9 +726,37 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return false;
     },{selector:credentialFields,replaceSelection});
     if(before===null)return null;
-    for(const character of input.text){
-      if(!await hasKeyboardFocus(element)||performance.now()>=deadline)throw Error("Keyboard target unavailable");
-      await page.keyboard.type(character,{delay:0});
+    // Every character is a key press of its own, and a page can move the focus with any of them (a code field that jumps to the
+    // next box) or turn the field into a protected one. Asking before each one took longer than the typing, and a text of the
+    // length that is allowed did not fit into the time of one action. So the page itself holds back every key that is not for
+    // this field any more, and it is asked after a few of them. A second frame could take the focus out of its reach: there, and
+    // wherever the guard cannot be set, it is asked before every single key.
+    const guarded=(page.frames?.().length??0)===1&&await element.evaluate((node,selector)=>{
+      const view=node.ownerDocument?.defaultView;
+      if(!view?.addEventListener)return false;
+      const state={left:false},kinds=["keydown","keypress","beforeinput"];
+      const hold=event=>{
+        if(!event.isTrusted||!state.left&&node.getRootNode().activeElement===node&&!node.closest(selector))return;
+        state.left=true;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      for(const kind of kinds)view.addEventListener(kind,hold,true);
+      state.end=()=>{for(const kind of kinds)view.removeEventListener(kind,hold,true);delete view.__isocTyping;return state.left;};
+      view.__isocTyping?.end();
+      view.__isocTyping=state;
+      return true;
+    },credentialFields).catch(()=>false)===true;
+    const size=guarded?16:1,characters=Array.from(input.text);
+    try{
+      for(let at=0;at<characters.length;at+=size){
+        // A text takes as long as it has keys, so what is bounded is the call and not the text: `ensureCallLives` ends it.
+        if(!await hasKeyboardFocus(element)||performance.now()>=expires)throw Error("Keyboard target unavailable");
+        ensureCallLives();await page.keyboard.type(characters.slice(at,at+size).join(""),{delay:0});
+      }
+    }finally{
+      if(guarded&&await element.evaluate(node=>node.ownerDocument.defaultView.__isocTyping?.end()??false).catch(()=>false)===true)
+        throw Error("Keyboard target unavailable");
     }
     return {expected:before===false?null:before+input.text};
   }
@@ -710,14 +779,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const mark=await beginOutcome(expect);
       if(!await stillCurrent())return null;
       startOutcomeDispatch(mark);
-      await element.click({button:"right",timeout:actionTimeout()});
+      await element.click(whileCallLives({button:"right",timeout:actionTimeout()}));
       const facts=await settleOutcome(mark,reservation,{deadline});
       facts.dispatched=true;
       facts.menu_or_dialog_appeared=await menuAppeared(frame,menus,before,facts.document_changed);
       return facts;
     }finally{await disposeHandles(before);}
   }
-  async function actPoint(input,reservation=null){
+  async function performPoint(input,reservation=null){
     if(!validPoint(input))return invalid();
     const {x,y,kind,to}=input;
     return run(()=>semantics.resolvePoint(input,scope,async({hits,inspect,stalePoint})=>{
@@ -731,15 +800,24 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(generation!==clientGeneration)return stalePoint();
         if(result.status)return result;
         if(kind!=="hover"&&result.enabled===false)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
-        return performance.now()>=deadline?{status:"DEADLINE_REACHED"}:null;
+        return performance.now()>=deadline||callEnded()?{status:"DEADLINE_REACHED"}:null;
       };
       const move=point=>page.mouse.move(point.x,point.y);
       const unverified=()=>({status:"OUTCOME_UNVERIFIED"});
+      let interrupted=false;
       const press=async(options,whilePressed)=>{
+        ensureCallLives();
+        let complete=false;
         try{
           await page.mouse.down(options);
           await whilePressed?.();
-        }finally{await page.mouse.up(options);}
+          complete=true;
+        }finally{
+          // A drag that stops on its way goes back to where it began before the button is released: whatever lies under it now
+          // must not take the drop.
+          if(!complete&&whilePressed){interrupted=true;await move(input).catch(()=>{});}
+          await page.mouse.up(options);
+        }
       };
       return leased(async()=>{
         selectAllTarget=null;
@@ -791,7 +869,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(!after)return unverified();
           return {status:"OK",data:{...shown,...after,outcome:"DISPATCHED",
             ...(facts.document_changed?{document_changed:true}:{}),...expectedDetail(facts),outcome_facts:facts}};
-        }catch{return unverified();}
+        }catch{return interrupted?{status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{dispatched:"unknown",drag_interrupted:true}}}:unverified();}
         finally{await disposeHandles(before);}
       },shown,reservation);
     }),reservation);
@@ -816,21 +894,59 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   async function slideTo(value,initial,element,stillCurrent,actionTimeout){
     const result={dispatched:false,tolerance:0,eventsConfirmed:true};
     if(initial.native){
-      await element.focus({timeout:actionTimeout()});
-      if(!await stillCurrent()||!await hasKeyboardFocus(element))return {...result,eventsConfirmed:false};
-      const watch=await element.evaluateHandle(node=>{
-        const events={input:false,change:false};
-        const record=event=>{events[event.type]=true;};
+      const watch=await element.evaluateHandle((node,wanted)=>{
+        const events={input:false,change:false,reached:false,told:NaN};
+        const record=event=>{events[event.type]=true;events.told=node.valueAsNumber;events.reached=events.told===wanted;};
         for(const type of ["input","change"])node.addEventListener(type,record,true);
-        return {stop(){
+        // `reached` is what the slider held when it told the page. A page that then puts another value back has decided so, and
+        // is not asked a second time.
+        return {reached:()=>events.input&&events.change&&events.reached,
+          overruled:()=>events.change&&node.valueAsNumber!==events.told,stop(){
           for(const type of ["input","change"])node.removeEventListener(type,record,true);
           return events.input&&events.change;
         }};
-      });
+      },value);
       try{
-        if(!await stillCurrent()||!await hasKeyboardFocus(element))return {...result,eventsConfirmed:false};
-        await element.fill(String(value),{timeout:actionTimeout()});
-        result.dispatched=true;
+        // The mouse goes first, to the place of the value: a panel may stay open only while it is used with the mouse, and closes
+        // when the focus arrives any other way. The exact value is then set on the slider that has the focus.
+        // A press that lands beside the value is corrected by how far off it was.
+        const place=missed=>element.evaluate((node,[wanted,missed])=>{
+          node.scrollIntoView({block:"nearest",inline:"nearest"});
+          const box=node.getBoundingClientRect(),min=Number(node.min||0),max=Number(node.max||100);
+          const inset=Math.min(8,box.width/2),track=box.width-2*inset,part=max>min?(wanted-min)/(max-min):0;
+          const rtl=getComputedStyle(node).direction==="rtl",y=box.height/2;
+          let x=inset+track*(rtl?1-part:part);
+          if(missed){
+            const off=(wanted-node.valueAsNumber)/(max-min)*track;
+            x=Math.min(box.width-1,Math.max(1,missed.x+(rtl?-off:off)));
+            if(!Number.isFinite(x)||Math.abs(x-missed.x)<.25)return null;
+          }
+          return node.getRootNode().elementFromPoint(box.x+x,box.y+y)===node?{x,y}:null;
+        },[value,missed]);
+        const reached=()=>watch.evaluate(state=>state.reached());
+        let position=await place(null),done=false;
+        if(!position){
+          if(!await stillCurrent())return result;
+          await element.focus({timeout:actionTimeout()});
+        }
+        for(let press=0;position&&!done&&press<4;press++){
+          if(!await stillCurrent())return result;
+          result.dispatched=true;
+          await element.click(whileCallLives({position,timeout:actionTimeout()}));
+          // The slider told the page the value that was asked for. Where the page then puts the focus is its own business: a panel
+          // that takes it back after every change is no reason to doubt the value.
+          done=await reached();
+          if(!done){
+            if(await watch.evaluate(state=>state.overruled()))return result;
+            position=await place(position);
+          }
+        }
+        if(!done){
+          // The rest needs the slider to have the focus. A page that has moved it elsewhere is not overruled.
+          if(!await stillCurrent()||!await hasKeyboardFocus(element))return result;
+          await element.fill(String(value),{timeout:actionTimeout()});
+          result.dispatched=true;
+        }
       }finally{
         result.eventsConfirmed=await watch.evaluate(state=>state.stop()).catch(()=>false);
         await disposeHandles([watch]);
@@ -845,7 +961,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(!await stillCurrent()||!await hasKeyboardFocus(element)||performance.now()>=deadline)break;
       const increasing=value>current;
       const key=value===initial.min?"Home":value===initial.max?"End":increasing?"ArrowRight":"ArrowLeft";
-      await page.keyboard.press(key);
+      ensureCallLives();await page.keyboard.press(key);
       result.dispatched=true;
       const actual=await readSlider(element);
       if(!actual||actual.native||actual.min!==initial.min||actual.max!==initial.max)break;
@@ -868,7 +984,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if([source,target].some(entry=>!entry.locator||entry.data.role==="file"||!entry.data.enabled))
       return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
     return leased(async()=>{
-      let watch,dispatched=false,mark;
+      let watch,dispatched=false,held=false,mark;
       let requested=false;
       const onRequest=()=>{requested=true;};
       const pointerDeadline=performance.now()+actionTimeout();
@@ -928,17 +1044,29 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!await current())return staleReference();
         if(expired())return {status:"DEADLINE_REACHED"};
         startOutcomeDispatch(mark);
+        let reached=false;
         try{
+          ensureCallLives();
+          held=true;
           await page.mouse.down();
           for(let i=1;i<=8;i++){
-            if(expired())throw Error("Drag deadline reached");
+            if(expired()||callEnded())throw Error("Drag deadline reached");
             await page.mouse.move(from.x+(to.x-from.x)*i/8,from.y+(to.y-from.y)*i/8);
           }
           // Let the target render its dragenter/pointerenter state before delivering dragover and mouseup.
           if(!expired())await page.evaluate(nextFrame);
-          if(expired())throw Error("Drag deadline reached");
+          if(expired()||callEnded())throw Error("Drag deadline reached");
           await page.mouse.move(to.x,to.y);
-        }finally{await page.mouse.up();}
+          reached=true;
+        }finally{
+          // A drag that stops on its way must not let go wherever it happens to be: whatever lies there would take the drop. A
+          // native drag is called off, any other one goes back to where it began, and only then is the button released.
+          if(!reached){
+            if((await watch.evaluate(state=>state.read()).catch(()=>null))?.started)await page.keyboard.press("Escape").catch(()=>{});
+            await page.mouse.move(from.x,from.y).catch(()=>{});
+          }
+          await page.mouse.up();
+        }
         dispatched=true;
         const allowExpected=signals=>signals.activity&&(signals.activity.count>mark.count||page.url()!==mark.url||
           mark.origin!==null&&signals.activity.origin!==mark.origin);
@@ -971,7 +1099,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return changed()?{status:"OK",data:{...shown,outcome:"DISPATCHED",...expectedDetail(facts),outcome_facts}}:
           {status:"OUTCOME_UNVERIFIED",data:{outcome_facts}};
       }catch{
-        return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{dispatched}}};
+        // The button was down: the page saw a drag begin, whether or not it did anything with it.
+        return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{dispatched:dispatched||(held?"unknown":false),...(held&&!dispatched?{drag_interrupted:true}:{})}}};
       }finally{
         page.off("request",onRequest);
         if(watch){
@@ -986,17 +1115,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const replaceSelection=selectAllTarget?.revision===input.revision&&selectAllTarget.ref===input.ref;
     selectAllTarget=null;
     const applicable=["hover","scroll"].includes(kind)||(
-      ["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||data.clickable===true:
+      ["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||fillable.has(role)||data.clickable===true:
       kind==="slide"?role==="slider":kind==="fill"?fillable.has(role):
       kind==="type"?["textbox","searchbox","combobox"].includes(role):kind==="check"?togglable.has(role):
       kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
-    if(!applicable)return unsupportedAction();
+    if(!applicable)return notForRole();
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
+    // Only a select has options that can be chosen by their label; what a page draws as one is opened and its option is clicked.
+    if(kind==="choose"&&await element.evaluate(node=>node.localName!=="select"))
+      return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_a_select",effect:"none"}};
     if(!await stillCurrent())return staleReference();
-    if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+    if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const shown={surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref};
     return leased(async()=>{
-      let dispatched=false,dispatchAttempted=false,mark,link=null;
+      let dispatched=false,dispatchAttempted=false,mark,link=null,scrolled=null;
       const deadline=performance.now()+actionTimeout();
       const remaining=()=>Math.max(1,Math.min(actionTimeout(),Math.ceil(deadline-performance.now())));
       let detail={};
@@ -1030,26 +1162,27 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if((link||complexRefActions.has(kind))&&!await stillCurrent())return staleReference();
         mark=kind==="contextclick"?null:await beginOutcome(input.expect);
         if(input.expect&&mark&&!await stillCurrent())return staleReference();
-        if(performance.now()>=deadline)return {status:"DEADLINE_REACHED"};
+        if(["click","select","dblclick","contextclick","hover"].includes(kind))scrolled=await scrolledAround(element);
+        if(performance.now()>=deadline||callEnded())return {status:"DEADLINE_REACHED"};
         startOutcomeDispatch(mark);
         dispatchAttempted=true;
-        if(kind==="click"||kind==="select")await element.click({timeout:remaining(),...(link?{noWaitAfter:true}:{})});
-        else if(kind==="dblclick")await element.dblclick({timeout:actionTimeout()});
+        if(kind==="click"||kind==="select")await element.click(whileCallLives({timeout:remaining(),...(link?{noWaitAfter:true}:{})}));
+        else if(kind==="dblclick")await element.dblclick(whileCallLives({timeout:actionTimeout()}));
         else if(kind==="contextclick"){
           contextFacts=await contextClick(frame,element,stillCurrent,actionTimeout,reservation,input.expect,deadline);
           if(!contextFacts)return staleReference();
         }
         else if(kind==="slide")slide=await slideTo(input.value,slider,element,stillCurrent,actionTimeout);
-        else if(kind==="hover")await element.hover({timeout:actionTimeout()});
-        else if(kind==="scroll")await element.scrollIntoViewIfNeeded({timeout:actionTimeout()});
-        else if(kind==="fill")await element.fill(input.text,{timeout:actionTimeout()});
+        else if(kind==="hover")await element.hover(whileCallLives({timeout:actionTimeout()}));
+        else if(kind==="scroll")await element.scrollIntoViewIfNeeded(whileCallLives({timeout:actionTimeout()}));
+        else if(kind==="fill")await element.fill(input.text,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="type"){
-          typed=await typeAtCaret(input,element,stillCurrent,actionTimeout,replaceSelection);
+          typed=await typeAtCaret(input,element,stillCurrent,replaceSelection,reservation?.expires);
           if(!typed)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
-        }else if(kind==="check")await element.setChecked(input.checked,{timeout:actionTimeout()});
-        else if(kind==="choose")chosen=await element.selectOption({label:input.text},{timeout:actionTimeout()});
+        }else if(kind==="check")await element.setChecked(input.checked,whileCallLives({timeout:actionTimeout()}));
+        else if(kind==="choose")chosen=await element.selectOption({label:input.text},whileCallLives({timeout:actionTimeout()}));
         else if(kind==="press"&&input.modifiers?.length)await pressChord(input,element,stillCurrent,actionTimeout);
-        else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,{timeout:actionTimeout()});
+        else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,whileCallLives({timeout:actionTimeout()}));
         dispatched=true;
         tracker?.dispatched(mark);
         let facts;
@@ -1060,7 +1193,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           facts=redactOutcome(settled.facts);
           detail={outcome_detail:settled.outcome,phase_ms:settled.phase_ms};
         }else{
-          facts=contextFacts??await settleOutcome(mark,reservation,{deadline});
+          facts=contextFacts??await settleOutcome(mark,reservation,{deadline:kind==="type"?performance.now()+actionTimeout():deadline});
           detail={outcome_detail:"dispatched"};
         }
         if(facts.page_closed||detail.outcome_detail==="outcome_unverified")return unverified(facts,detail);
@@ -1187,16 +1320,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return {status:"OK",data:{...shown,...(changed?shownAfter:{}),
           outcome,...detail,...expectedDetail(facts),
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
-      }catch{
+      }catch(error){
+        const reason=["click","select","dblclick","contextclick","hover"].includes(kind)&&!dispatched&&dispatchAttempted?neverPressed(error):null;
+        if(reason){
+          if(scrolled)await askedOf(page,scrollBack(scrolled),1000);
+          return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason,effect:"none"}};
+        }
         if(link&&dispatchAttempted&&mark&&scope()&&page.url()!==mark.url&&sameAddress(page.url(),link)){
           return {status:"OK",data:{...shown,...scope(),outcome:"DISPATCHED",outcome_detail:"destination_reached",
             phase_ms:{dispatch:null,url_change:Date.now()-mark.startedAt,ready:null},outcome_facts:{dispatched:true,...unobservedExpectation(input.expect)}}};
         }
         return unverified(["type","slide"].includes(kind)?{value_confirmed:"unknown"}:{});
-      }
+      }finally{void scrolled?.dispose?.().catch(()=>{});}
     },shown,reservation);
   }
-  async function actRef(input,reservation=null,binding=null){
+  // An action that was refused before anything went to the page says so: the caller may correct it and try again without first
+  // finding out whether the first try did something.
+  async function saysNothingSent(perform){
+    const before=callSends(),result=await perform();
+    if(before===undefined||result.status==="OK"||callSends()!==before||result.data?.effect!==undefined||
+       ![undefined,false].includes(result.data?.outcome_facts?.dispatched)||result.status==="AUTH_REQUIRED")return result;
+    return {...result,data:{...result.data,effect:"none"}};
+  }
+  const actRef=(...args)=>saysNothingSent(()=>performRef(...args));
+  const actPoint=(...args)=>saysNothingSent(()=>performPoint(...args));
+  async function performRef(input,reservation=null,binding=null){
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(async()=>{
@@ -1215,7 +1363,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     return semantics.resolve(input,scope,async({data,element,locator,frame,stillCurrent,documentCurrent,matchesLink,checkLink})=>{
       if(input.kind==="download"){
-        if(!downloadBrowserOriginal||!["img","figure","link"].includes(data.role)||!data.enabled||
+        // `download` fetches what an image or a link points to. What a menu or a button makes the page send is had by clicking it.
+        if(downloadBrowserOriginal&&!["img","figure","link"].includes(data.role))
+          return {status:"FILE_TRANSFER_UNAVAILABLE",data:{reason:"not_an_image_or_file_link",effect:"none",
+            hint:"Use click on this control. A file the page then sends is kept and reported with the result."}};
+        if(!downloadBrowserOriginal||!data.enabled||
            !await element.isEnabled())return {status:"FILE_TRANSFER_UNAVAILABLE"};
         const readSource=()=>element.evaluate((node,role)=>{
           if(role==="link")return node instanceof HTMLAnchorElement&&node.getAttribute("href")?
@@ -1238,7 +1390,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(latest?.url!==source.url)return staleReference("download_source_changed");
           return checkReference();
         };
-        if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+        if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+        noteSend();
         return settleExpected(input.expect,reservation,()=>downloadBrowserOriginal(checked,frame,checkSource,data.surface,actionTimeout(),
           registeredSite||publicContext?nativeSignIn:async()=>null));
       }
@@ -1248,10 +1401,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return semantics.resolve({revision:input.revision,ref:input.target_ref},scope,target=>
           navigationResult(()=>dragRef(source,target,actionTimeout,reservation,input.expect),reservation));
       }
-      if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return unsupportedAction();
+      if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return notForRole();
       if(input.kind==="upload"){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
+        noteSend();
         return leased(()=>settleExpected(input.expect,reservation,()=>
           transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null)),data,reservation);
       }
@@ -1279,7 +1433,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(destination.href===current.href.split("#")[0]+link.href){
             if(!matchesLink(link.resolved))return staleReference("link_changed");
             if(!await stillCurrent())return staleReference();
-            if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+            if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
             return navigationResult(async()=>{
               const result=await leased(async()=>{
                 try{
@@ -1288,7 +1442,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
                   if(input.expect&&reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
                   startOutcomeDispatch(mark);
                   const timeoutMs=actionTimeout(),deadline=performance.now()+timeoutMs;
-                  const response=await page.goto(destination.href,{waitUntil:"commit",timeout:timeoutMs});
+                  const response=await page.goto(destination.href,whileCallLives({waitUntil:"commit",timeout:timeoutMs}));
                   const facts=await settleOutcome(mark,reservation,{deadline});
                   if(response!==null)return {status:"OUTCOME_UNVERIFIED"};
                   return {status:"OK",data:{...expectedDetail(facts),outcome_facts:facts}};
@@ -1312,7 +1466,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(!siteMatcher.contains(destination)||(!publicContext&&destination.hash))return unsupportedAction();
           if(!matchesLink(link.resolved))return staleReference("link_changed");
           if(!await stillCurrent())return staleReference();
-          if(reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
+          if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
           const linkTarget={surface:"page",url:destination.href};
           return navigationResult(()=>leased(async()=>{
             const result=await followTarget(linkTarget,destination.href,reservation,!publicContext,input.expect);
@@ -1338,8 +1492,21 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {target,...rest}=input;
     return actRef({...rest,revision:boundPlaceholder,ref:boundPlaceholder},reservation,{target,...observations});
   }
+  // Runs a check of the page. One that is still computing is waited for until the given moment, and is not checked before: the
+  // check could only run into it.
+  async function whenFree(check,until){
+    const left=()=>Math.max(0,until-performance.now());
+    for(let first=true;;first=false){
+      const owed=pageBusy(page);
+      if(owed)heldUp=true;
+      if(owed&&!await pageFree(page,left()))return pageBusy(page)??owed;
+      const denial=await check(left());
+      if(denial?.data?.reason!=="page_busy"||!first&&left()===0)return denial;
+    }
+  }
   function ready(input,reservation=null){
     if(!validReady(input,isTarget))return invalid();
+    const asked=performance.now();
     return run(()=>measurePhase("ready_wait",async()=>{
       if(!targetIsCurrent(input.target,true))return {status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}};
       baselineMainDocument(page);
@@ -1363,36 +1530,52 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
 
       try{
         const mark=await tracker?.begin();
-        const initial=await protectedBrowserView(page,{waitMs:budget(input.wait_ms,reservation)});
-        if(initial.denial)return initial.denial;
+        // A page whose own code holds its main thread is waited for here, for as long as the caller asked and no longer: this is
+        // the call to wait with. A page that is already known to be busy is not scanned first, the scan could only run into it.
+        const patience=heldUp?asked+input.wait_ms:performance.now()+budget(input.wait_ms,reservation);
+        const denial=await whenFree(async waitMs=>(await protectedBrowserView(page,{waitMs})).denial,patience);
+        if(denial)return denial;
         const requested=input.level??(input.semantic_witness?"task_semantic":"app_data");
         const protectedText=credentialFields+",input,textarea,[contenteditable],[role=textbox],[data-secret]";
-        const semantic=input.semantic_witness?page.getByText(input.semantic_witness,{exact:true}).filter({visible:true})
-          .and(page.locator(`:not(:is(${protectedText}), :is(${protectedText}) *, :has(${protectedText}))`)):null;
+        // The text is found first and only what was found is asked whether it lies in or around a protected field. Asked of the
+        // whole document in the same selector, a nested grid took longer than the wait.
+        const semantic=input.semantic_witness?page.getByText(input.semantic_witness,{exact:true}).filter({visible:true}):null;
+        const semanticShown=()=>semantic.evaluateAll((nodes,selector)=>{
+          const holds=root=>!!root.querySelector(selector)||[...root.querySelectorAll("*")].some(node=>node.shadowRoot&&holds(node.shadowRoot));
+          const inside=node=>{for(let at=node;at;at=at.parentElement??at.getRootNode().host)if(at.matches(selector))return true;return false;};
+          return nodes.filter(node=>!inside(node)&&!holds(node)&&!(node.shadowRoot&&holds(node.shadowRoot))).length;
+        },protectedText);
         const measure=witnessMeasure(input.witnesses);
         const busyRegions=()=>page.locator('[aria-busy="true"]:visible').evaluateAll((nodes,selector)=>
           nodes.filter(node=>!node.closest?.(selector)).slice(0,8).map(node=>({
             role:(node.getAttribute("role")||node.localName==="section"&&node.hasAttribute("aria-label")&&"region"||node.localName).slice(0,40),
             name:(node.getAttribute("aria-label")??"").replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim().slice(0,120)
           })),credentialFields);
-        const started=performance.now(),until=started+budget(input.wait_ms,reservation);
+        // The time the page was busy counts; a page that has just become free still gets a moment to show what was asked for.
+        const started=performance.now(),until=heldUp?Math.max(patience,started+Math.min(1000,budget(input.wait_ms,reservation))):
+          started+budget(input.wait_ms,reservation);
         const changed={status:"SURFACE_NOT_OBSERVED",data:{reason:"document_changed"}};
-        let results,regions,witnessesReady,reached,rendering,appData,pending,hitCeiling=false,ceilingActivity;
+        let results,regions,witnessesReady,reached,rendering,appData,pending,hitCeiling=false,ceilingActivity,seen=null;
         trackCause=trackSettleCause();
         for(;;){
           if(page.isClosed?.())return pageClosed();
           const sampledNavigation=navigation;
           try{
             const budgetLeft=Math.max(0,until-performance.now());
-            const signals=await tracker?.readiness({since:-Infinity,frames:budgetLeft>0&&requested!=="document",
+            let signals=await tracker?.readiness({since:-Infinity,frames:budgetLeft>0&&requested!=="document",
               maxMs:budgetLeft>0?budgetLeft:undefined});
+            // A sample that the end of the wait cut short says nothing about the document. The one before it still does.
+            if(signals?.activity)seen={signals,navigation};
+            else if(seen?.navigation===navigation&&performance.now()>=until)signals={...seen.signals,navigation:signals.navigation};
             if(page.isClosed?.())return pageClosed();
             if(leftTarget)return changed;
             const surface=signals?.surface;
             const documentReady=!tracker||!signals.navigation&&
               (signals.activity?.domLoaded??signals.activity?.loading===false);
-            [results,regions]=await Promise.all([measure(),busyRegions()]);
-            witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semantic.count()===1);
+            const sampled=await askedOf(page,Promise.all([measure(),busyRegions()]),Math.max(250,until-performance.now()));
+            if(sampled===null)return pageBusy(page)??pageUnresponsive();
+            [results,regions]=sampled;
+            witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semanticShown()===1);
             // A hand-back or other untracked page has no dispatch evidence. Keep observing it
             // for the original quiet period, including mutation bursts with gaps between frames.
             const quietMs=tracker?(surface?.framesAvailable===false?Math.max(400,input.quiet_ms??0):
@@ -1517,13 +1700,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const navigation=()=>{navigated=true;};
       const frameEvents=["framenavigated","frameattached","framedetached"];
       const stillCurrent=async()=>!navigated&&captureAllowed(surface)===true&&JSON.stringify(scope())===JSON.stringify(shown);
+      // A page that went on to another view while it was looked at is not a page that may not be shown. Only one that left
+      // what is allowed is refused; the other can be captured once it has settled.
+      const changed=()=>{
+        const now=scope()?.surface;
+        return now&&captureAllowed(surface)===true&&captureAllowed(now)===true?
+          {status:"STILL_LOADING",data:{reason:"document_changed"}}:{status:"FORBIDDEN"};
+      };
       for(const event of frameEvents)page.on?.(event,navigation);
       try{
-        if(!await stillCurrent())return {status:"FORBIDDEN"};
+        if(!await stillCurrent())return changed();
         const source=await pageSource();
         const output=await measurePhase("capture_encode",()=>render({locator:undefined,dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent}));
-        return await stillCurrent()?{...output,shown,source}:{status:"FORBIDDEN"};
+        return await stillCurrent()?{...output,shown,source}:changed();
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation,false,false,false,true);
   }
@@ -1633,10 +1823,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   function navigate(parameters,reservation=null){
     const path=validNavigate(parameters);
-    if(!path)return invalid();
-    const {expect,...target}=parameters;
+    if(!path)return refusedNavigation(parameters);
+    const {expect,...target}=addressed(parameters);
     return run(()=>navigationResult(()=>leased(()=>followTarget(target,path,reservation,false,expect),
-      {surface:parameters.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||reservation===null);
+      {surface:target.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||reservation===null);
   }
   async function followTarget(parameters,path,reservation,exactAddress=false,expect){
     const fileMark=transfer?.mark();
@@ -1652,8 +1842,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const deadline=(start??performance.now())+budget(15000,reservation);
       if(expect&&(performance.now()>=deadline||reservation&&performance.now()>=reservation.expires))return {status:"DEADLINE_REACHED"};
       startOutcomeDispatch(mark);
-      const response=await page.goto(destination.href,{waitUntil:"domcontentloaded",
-        timeout:expect?Math.max(1,Math.min(budget(15000,reservation),Math.ceil(deadline-performance.now()))):budget(15000,reservation)});
+      const response=await page.goto(destination.href,whileCallLives({waitUntil:"domcontentloaded",
+        timeout:expect?Math.max(1,Math.min(budget(15000,reservation),Math.ceil(deadline-performance.now()))):budget(15000,reservation)}));
       tracker?.dispatched(mark);
       const failureFacts=publicContext&&response?{data:publicResponseFacts(response.status())}:{};
       if(publicContext){
@@ -1784,7 +1974,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return run(async()=>{
         const surface=location();
         if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
-        await page.mouse.wheel(0,pixels);
+        ensureCallLives();await page.mouse.wheel(0,pixels);
         return location()===surface?{status:"OK",data:{surface}}:{status:"SURFACE_NOT_OBSERVED"};
       },null,false,false,false,true);
     }

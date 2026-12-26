@@ -21,12 +21,12 @@ export async function assertDenseParity(t,page,ui){
  let forceAX=false,rows;
  page.evaluateHandle=async function(fn,args){
    const array=await evaluateHandle.call(this,fn,args);
-   if(fn.name!=="denseViewportProjection")return array;
+   if(fn.name!=="denseViewportInPage")return array;
    rows=await array.evaluate(([rows])=>rows);
    if(!forceAX)return array;
    try{
      return await array.evaluateHandle(([rows,...elements])=>[
-       rows.map(row=>({selector:row.selector,needs_ax:true})),...elements
+       rows.map(row=>({selector:row.selector,place:row.place,needs_ax:true})),...elements
      ]);
    }finally{await array.dispose();}
  };

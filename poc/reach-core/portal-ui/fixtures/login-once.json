@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "page": "login",
+  "title": "Enrollment code for dana",
+  "nav": [],
+  "notice": {
+    "tone": "info",
+    "title": "Copy this code now. It is not shown again.",
+    "text": "Send it to dana yourself, with the team name research and the address https://example.invalid/native-login/member/join. It works once, for 24 hours."
+  },
+  "secret": "fixture-code-0123456789-0123456789-0123456789",
+  "back": {
+    "label": "Team administration",
+    "path": "/native-login/member/portal/team"
+  }
+}

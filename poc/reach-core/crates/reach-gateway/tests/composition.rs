@@ -68,7 +68,14 @@ impl Exchange {
                 "{key}"
             );
         }
-        assert_eq!(self.text, row["body"].as_str().unwrap());
+        // The width of a phone is said by this gateway only; the pages are otherwise those of the reference.
+        let body = row["body"].as_str().unwrap();
+        let text = if body.contains(desktop::VIEWPORT) {
+            self.text.clone()
+        } else {
+            self.text.replacen(desktop::VIEWPORT, "", 1)
+        };
+        assert_eq!(text, body);
         assert_eq!(
             self.headers.get_all("set-cookie").iter().count(),
             row["cookies"].as_array().unwrap().len()
@@ -413,6 +420,8 @@ impl Backend for Desktop {
             assert!(
                 credentials.fields() == (b"human".as_slice(), PASSWORD.as_bytes(), b"".as_slice())
             );
+            // A desktop takes a moment to answer, and people press the button again.
+            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
             self.0.fetch_add(1, Ordering::Relaxed);
             Outcome::new("ACTIVE")
         })
@@ -493,13 +502,13 @@ async fn desktop_node_exchanges_and_one_use_console_bound_credentials() {
         call(&app, path, Some(&alice), Some(&body), &post),
         call(&app, path, Some(&alice), Some(&body), &post)
     );
-    let (submitted, replayed) = if left.code == 200 {
-        (left, right)
-    } else {
-        (right, left)
-    };
-    submitted.compare(&row["submitted"]);
-    replayed.compare(&row["replayed"]);
+    // Sent twice, tried once, and answered twice: the browser shows the answer of the last request it made.
+    assert_eq!((right.code, &right.text), (left.code, &left.text));
+    left.compare(&row["submitted"]);
+    // Another browser of the same person has no part in it.
+    call(&app, path, Some(&other_alice), Some(&body), &post)
+        .await
+        .compare(&row["replayed"]);
     assert_eq!(backend.0.load(Ordering::Relaxed), 1);
 }
 
@@ -620,12 +629,25 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
     // The first link is spent; the new form belongs to the same person and posts to a new one-use link.
     let (second_path, second_csrf) = form_of(&failed.text);
     assert_ne!(second_path, first_path);
-    assert_eq!(
-        call(&app, &first_path, Some(&alice), Some(&body), &post)
-            .await
-            .code,
-        400
-    );
+    // Sent again or reloaded, the spent link tells the answer it got and tries nothing.
+    for body in [Some(body.as_str()), None] {
+        let again = call(
+            &app,
+            &first_path,
+            Some(&alice),
+            body,
+            &post[..if body.is_some() { 2 } else { 0 }],
+        )
+        .await;
+        assert_eq!(again.code, 200);
+        assert!(again.text.contains("already sent"), "{}", again.text);
+        assert_eq!(
+            form_of(&again.text),
+            (second_path.clone(), second_csrf.clone())
+        );
+    }
+    assert_eq!(backend.begun.load(Ordering::Relaxed), 1);
+    let first_body = body;
     let body = format!("csrf={second_csrf}&username=human&password={PASSWORD}");
     let spent = call(&app, &second_path, Some(&alice), Some(&body), &post).await;
     for expected in [
@@ -640,10 +662,120 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
         !spent.text.contains("<form"),
         "no form once the budget is spent"
     );
+    // The next form took its place, so the first link has nothing more to say.
+    assert_eq!(
+        call(&app, &first_path, Some(&alice), Some(&first_body), &post)
+            .await
+            .code,
+        400
+    );
     // Neither the link nor the re-entry form holds a connection: the desktop is reached only when the person submits
-    // (two submissions, two connections), and a form is given on a check that starts nothing (the link and the re-entry).
+    // (two submissions, two connections), and a form is given on a check that starts nothing (the link, its opening and
+    // the re-entry).
     assert_eq!(backend.begun.load(Ordering::Relaxed), 2);
-    assert_eq!(backend.checked.load(Ordering::Relaxed), 2);
+    assert_eq!(backend.checked.load(Ordering::Relaxed), 3);
+}
+
+/// A desktop that answers only when it is let go.
+struct Held {
+    go: tokio::sync::Semaphore,
+    asked: tokio::sync::Semaphore,
+    tried: AtomicUsize,
+    settled: AtomicUsize,
+}
+impl Backend for Held {
+    fn begin<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
+        Box::pin(async { Outcome::new("AUTH_REQUIRED") })
+    }
+    fn check<'a>(&'a self, _: &'a str, _: &'a desktop::Target) -> BoxFuture<'a, Outcome> {
+        Box::pin(async { Outcome::new("AUTH_REQUIRED") })
+    }
+    fn submit<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+        _: Credentials,
+    ) -> BoxFuture<'a, Outcome> {
+        Box::pin(async move {
+            self.tried.fetch_add(1, Ordering::Relaxed);
+            self.asked.add_permits(1);
+            self.go.acquire().await.unwrap().forget();
+            self.settled.fetch_add(1, Ordering::Relaxed);
+            Outcome {
+                status: "AUTH_FAILED",
+                retry_in_s: None,
+                budget: Some(desktop::Budget {
+                    left: 1,
+                    of: 2,
+                    window_s: 1800,
+                    shared: false,
+                }),
+            }
+        })
+    }
+    fn close_member<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { true })
+    }
+}
+
+/// A second click on "Sign in", or a reload while Windows is still answering, makes the browser drop its first request
+/// and make another. The attempt must be seen through to its end, once, and the person must get its answer.
+#[tokio::test]
+async fn a_sign_in_the_browser_let_go_of_is_finished_and_its_answer_waits_for_the_person() {
+    for reload in [false, true] {
+        let backend = Arc::new(Held {
+            go: tokio::sync::Semaphore::new(0),
+            asked: tokio::sync::Semaphore::new(0),
+            tried: AtomicUsize::new(0),
+            settled: AtomicUsize::new(0),
+        });
+        let auth = member_auth();
+        let alice = member_cookie(&auth, "alice");
+        let login = DesktopLogin::new(auth, backend.clone());
+        let app = login.router();
+        let Issue::Login { url, .. } = login
+            .issue(
+                "alice",
+                desktop::Target {
+                    id: "office".into(),
+                    alias: "Office".into(),
+                    fingerprint_prefix: "0123456789ab".into(),
+                },
+            )
+            .await
+        else {
+            panic!("fixture issue");
+        };
+        let path = url.strip_prefix(ORIGIN).unwrap().to_owned();
+        let (_, csrf) = form_of(&call(&app, &path, Some(&alice), None, &[]).await.text);
+        let post = [("origin", "null"), ("sec-fetch-site", "same-origin")];
+        let body = format!("csrf={csrf}&username=human&password={PASSWORD}");
+        tokio::select! {
+            _ = call(&app, &path, Some(&alice), Some(&body), &post) => panic!("answered while held"),
+            asked = backend.asked.acquire() => asked.unwrap().forget(),
+        }
+        // The first request is gone. The attempt is not.
+        let second = async {
+            if reload {
+                call(&app, &path, Some(&alice), None, &[]).await
+            } else {
+                call(&app, &path, Some(&alice), Some(&body), &post).await
+            }
+        };
+        let (second, ()) = tokio::join!(second, async {
+            tokio::task::yield_now().await;
+            backend.go.add_permits(1);
+        });
+        assert_eq!(second.code, 200, "{}", second.text);
+        assert!(
+            second.text.contains("<h1>AUTH_FAILED</h1>"),
+            "{}",
+            second.text
+        );
+        assert_ne!(form_of(&second.text).0, path);
+        assert_eq!(backend.tried.load(Ordering::Relaxed), 1);
+        assert_eq!(backend.settled.load(Ordering::Relaxed), 1);
+    }
 }
 
 struct Net;
@@ -812,7 +944,7 @@ async fn workspace_node_mapping_and_saved_record_serialization() {
             case[1].as_str().unwrap()
         );
     }
-    let binding = MemoryBinding(Mutex::new(Some(true)));
+    let binding = MemoryBinding(reach_sync::Mutex::new(Some(true)));
     let cancel = CancellationToken::new();
     assert!(workspace::wait_ready(&binding, &cancel, 1000, 1)
         .await
@@ -1019,6 +1151,7 @@ async fn gateway_serves_the_desktop_view_for_the_trusted_host_only_and_never_und
     let bounce = call(&app, &path, None, None, &host).await;
     assert_eq!(bounce.code, 200);
     assert!(bounce.text.contains("Opening the desktop"));
+    assert!(bounce.text.contains(desktop::VIEWPORT));
     assert!(!bounce.text.contains("viewer-proof"));
     // The page script is plain, typed, and the same for everyone.
     let script = call(&app, &format!("{}/app.js", view::PREFIX), None, None, &host).await;
@@ -1190,7 +1323,10 @@ async fn site_logout_during_restoration_cancels_the_binding() {
         let mut headers = HeaderMap::new();
         headers.insert("origin", ORIGIN.parse().unwrap());
         headers.insert("cookie", cookie.parse().unwrap());
-        assert_eq!(auth.logout(&headers).unwrap().as_deref(), Some("alice"));
+        assert_eq!(
+            auth.logout_everywhere(&headers).unwrap().as_deref(),
+            Some("alice")
+        );
     };
     let (response, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
         tokio::join!(open, logout)

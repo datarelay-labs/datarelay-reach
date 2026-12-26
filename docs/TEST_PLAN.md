@@ -1336,3 +1336,146 @@ Expand the existing affected integration scenario (no second workflow, no test w
 - **Old originals**: an original record the product answers with 403 or 404 no longer refuses the whole Case evidence page (`build_approval.test.mjs`). Its Alert stays, without a proof. A foreign or mismatched original still refuses the page.
 - **Sign-in state**: a site that refused the sign-in for a product operation is listed with `auth_evidence: refused_by_site` until an operation is accepted or the person signs in, instead of `signed_in_by_user` or `restored_unverified`.
 - No test limit was raised and no assertion about safety was relaxed. The comment readback no longer compares the Case relation after the send: that comparison is made right before the send, and afterwards it said nothing about whether the comment exists but could make a saved comment unconfirmable for good.
+
+### Unused browsers, slow Case reads and session ends (2026-12-24, after `81cf78e`)
+
+- **Real PoC APAC with `81cf78e`** (read only, one sign-in by the owner). PASS: the saved sign-in came back in new Works; two Works kept their own pages and one refused the page of the other; large screens (`/home` 55 and `/cases` 67 controls in about 0.6 s, nothing cut off, two equal names answered as ambiguous); the evidence of a Case of 39 Alerts in three calls (12, 20 and 7 records). The comment left `OUTCOME_UNKNOWN` on 2026-12-23 was settled by its request ID in under 10 s, from another Work, without sending anything: read back under the owner's name, other comments unchanged. FAIL: `soc.case.comment.plan` on that Case ran out of its 60 s, and the browser with the sign-in was ended by it.
+- **Cause of the slow reads** (packet times on the real product, no content): about eighty small requests of 120 to 400 ms, each waiting for the one before it, 25 s for one inventory. The checks are the same now. The ones that do not depend on each other are asked for together: session and person on the way in, everything that closes a page (session, Case, relations, build, roster, owner) after the last Alert with the person checked after all of them, and ten Alerts instead of six side by side. The page waits 41 times instead of 79 for 39 Alerts (`case_comment_apac.test.mjs`, counted, not timed). The time on the real product is NOT_RUN until this version is deployed.
+- **Cause of the lost browser**: a worker call that ran out of time ended the whole allocation, also when it only read. A native read now ends alone, before its next request (`private_native_soc_investigation`, `case_comment_apac.test.mjs`). A native effect still ends the allocation.
+- **Cause of the idle CPU**: see "A browser nobody uses rests" in DESIGN. Seen on the real product too: pausing the frame process of a session on `/home` took its browser from 50% to 2 to 3% of a core for 60 s, and the next call worked. `frame_rest.fixture.test.mjs` (real Chromium): no frame at rest while timers and requests go on, one press for one click after it, a new tab at rest, WebGL readback, closing, a killed worker. A rest of 20 minutes on a moving page: same process, no growth of memory, a screenshot in 0.4 s afterwards.
+- **A paused process outlived a killed worker**: the profile cleanup did not recognise browser helpers, which write their command line into one argument. They used to end with the browser; a paused one does not. Both cleanups now find it.
+- **Very large documents**: in real use of PoC APAC on the same day ten reads ended after 8.2 s with `isolation_denied`, `scan_deadline` and a page that did not answer. Every read walked the whole document for the controls beside a credential field, also when there was no such field. It does so now only when there is one, and stops at 64 controls (`credential_scan_settle.fixture.test.mjs`). The check of a page of 100,000 nodes takes 1.4 to 1.8 s instead of 1.9 to 2.4 s; the rest is the two counts of the browser engine. Whether those ten reads were all due to it is not proven: the page was another Work's and was not looked at.
+- **Two tests depended on how fast the machine was** (both failed the same way on `81cf78e` under the same load). UB14 kept its 4 s idle limit while a second Work opened; the limit now belongs to the part that tests it. UB13 (8 of 8 side by side failed, none of 8 since) sent input for a picture the viewer had replaced by one of its own size; it now goes to the picture that replaced it, as the viewer sends it.
+- **Reasons**: a sign-in nobody finished in 15 minutes and a session at its own limit were told as `closed_reason: error`. They are `login_wait_expired` and `session_limit`.
+
+### Sign-ins, connections and Works of one person (2026-12-24)
+
+| ID | What | Where |
+|---|---|---|
+| ID-01 | 30 browsers of one person stay signed in; a browser that signs in again keeps its sign-in; another person takes its place on that browser only | `reach-gateway/tests/sign_in.rs` |
+| ID-02 | Idle, longest time, unclaimed answers, and what the browser is told | same |
+| ID-03 | Five wrong codes pause the name; who is signed in is not affected; the wait is told | same, `member/console/sign_ins.rs` |
+| ID-04 | One sign-in, this one, all; never another person's; cross-origin refused | same |
+| ID-05 | Restart, killed process, replaced invitation, removed member, damaged record, disk that takes no writes | `sign_in.rs` |
+| ID-06 | Sign-ins page and every refusal against the page schema; the way a person was going is kept | `member/console/sign_ins.rs`, `portal-ui/test.mjs` |
+| ID-07 | Three browsers and three clients (Claude, ChatGPT, one on loopback) with 1, 5 and 10 Works at once: no added sign-in, separate tokens, only own Works listed; end a browser, revoke a connection, close a Work, sign out at the target, sign out everywhere; then a restart | `work_sessions.rs`, scenarios `identity` and `identity_restarted` |
+| ID-08 | State of the build before (`REACH_PREVIOUS_CORE`), upgrade, rollback, upgrade again: connections, Works and target sign-ins stay | `work_sessions.rs` |
+| ID-09 | Waiting for a target sign-in and strangers' requests do not use up a member's requests to connect | `browser_contract.rs` |
+
+## Product builds, long Native calls, restarts (2026-12-24)
+
+| ID | What | Where |
+|---|---|---|
+| BUILD-01 | Approvals are data; an unknown, foreign or withdrawn build is refused with its digest; a candidate is read and never written; approval only after all four reads | `browser/build_approval.test.mjs`, `native_builds.rs`, `native_fixture::public_soc_build_approval` |
+| CALL-01 | A call asks who, where and whose at its start and at its end, on AIO and PoC APAC; a change in between, a 401 or a 403 refuses it | `browser/case_comment_apac.test.mjs` |
+| CALL-02 | 39 Alerts: inventory within 13 waits, plan within 25, comment within 27 (at 400 ms: 5, 10 and 11 s of 60) | `browser/case_comment_apac.test.mjs` |
+| CALL-03 | A Case too large for one call is read on; void when its Alerts changed; nothing partial is given out | `browser/case_comment_apac.test.mjs` |
+| CALL-04 | The definitions of the organization once per look; a large organization or roster does not refuse a tenant | `browser/read_catalog.test.mjs` |
+| CALL-05 | A refusal of the product with its words after the object was seen unchanged; otherwise unknown | `browser/case_comment_apac.test.mjs`, `browser/ath_selected_create.test.mjs` |
+| CALL-06 | An unmarked change is not sent by any branch; deferred operations do not run in a deployed worker | `browser/read_catalog.test.mjs`, `browser/registered_native_reads.test.mjs` |
+| LOGIN-01 | A sign-in answer that failed after a form was sent is not reloaded: the form is sent once | `browser/playwright_binding.test.mjs` (B-08) |
+| RESTART-01 | No new call and no new sign-in while the Core makes room; calls under way are counted; the report names member, target and kind | `restart.rs`, `work_sessions.rs` (before and after a restart, a deploy called off once) |
+| RESTART-02 | Upgrade with clients connected; a call that does not end, a loss before or during the wait, a Core that cannot make room, the unit after a failed upgrade | `deploy/test-deploy.sh` |
+
+Real product, NOT_RUN until a deploy: the plan of a comment on a Case with 39 Alerts, a comment the product refuses, a candidate
+build on a product, an upgrade with people connected.
+
+### Pages that compute for minutes: PoC APAC Threat Hunting (2026-12-25)
+
+Reported: Threat Hunting opens in the owner's own Chrome, and through Reach it ended in `page_unresponsive` / `BROWSER_UNAVAILABLE` each time.
+
+What was measured, on the dev machine (Xeon E5-2620, 2.0 GHz, 2012, no AVX2):
+
+| | |
+|---|---|
+| Entering the view through Reach, menu or address, all indices | The page's main thread at 100 % for 184 s and 178 s, without one read by Reach in that time; then the page works |
+| The same view with one index (`?index=aella-adr-*`) | 40 s; changing the tenant 32 s; a search 11 s |
+| What was asked of the product | Reach's saved screen asked for less than the owner's (12 hours, 14 indices, no charts against 24 hours, all, charts), so the amount of data is not the cause |
+| The product's field list | 4.8 MB, about 110,000 entries. The view makes a table column of every field of the chosen indices; the table looks each column up in the list of all of them, so the work grows with the square |
+| The product's own page code against invented answers, same machine, 20,000 fields | Chromium with nothing attached 187 s, with the automation attached 190 s |
+
+So the time is the page's and the machine's, not Reach's reading, checking, idle rendering or attachment. The same table code ran about four times faster on a newer server processor. What was Reach's, and is changed:
+
+- The answer called a computing page unavailable and told the caller to have the site closed and opened again, which starts the computation from the beginning. It is now `STILL_LOADING` / `OUTCOME_UNVERIFIED` with `page_busy` and `busy_ms`, and says to wait and not to reload.
+- `browser_ready` waits for such a page (one question is left with it and is answered the moment it is free) for as long as the caller asks, up to 20 s in a call. It used to spend 8 s on a check that could not succeed and return an error.
+- Rows: a value drawn as a button (the addresses of this table) came back empty; without a table named, the empty grid before the results was read.
+- A control of an icon and a label (`Export CSV`) was listed by its name and not found by it.
+- A work session closed for being idle came back with the tenant another work session had chosen last: the site's one saved sign-in carries the application's choices too. Each work session now gets its own choices back, on the newest sign-in (`workers/view.rs`).
+
+Run on dev with `240a499` the same evening, in the product itself, with no reload and no new browser:
+
+| | |
+|---|---|
+| Entering over every index, three jobs at once | 206 s of the page's own work, told as `page_busy` throughout, then `READY` |
+| From 12 to 24 hours, charts shown | 25 s, the same way; 612,112 records |
+| One index, one sensor, an absolute range of ten minutes | 211 records; a narrower search 3, the test traffic |
+| Row detail as JSON, export of every column | Byte for byte what had been kept from the build before (49,371 bytes) |
+| Intrusion records of the test traffic | The search works and finds none in any index: not collected, not a failed read |
+| Two jobs in two tenants | Each stayed in its own while the other computed; the one closed for being idle after 15 minutes came back in its own tenant without a sign-in |
+| The Case list, on the page and through the Native API | The same 20 Cases in the same order |
+
+The time over every index is recorded here and is not a pass mark: it is the product's page on this processor.
+
+Met on the way, and changed after that build (`act_as_a_person.fixture.test.mjs`):
+
+- A click on a control that a panel covers waited out its time and was then called an unknown outcome. Nothing had been sent; it now says so, and that something lies over the control.
+- A text field could not be clicked by reference, which is how a date picker is opened.
+- A slider in a date picker closed the picker: the focus was given by script, and that picker only stays open for the mouse. The mouse now goes first, to the place of the value, and the exact value follows.
+- `choose` on a list the page draws itself ended as an unknown outcome. It now sends nothing and says to click the list and then the option.
+- A control the page did not answer for in time was counted as not there. The lookup is now undecided and says so.
+
+Run on dev with `d219147` the same night: every index again, 24 hours, 621,887 records with charts, entered from the menu with no reload; the test traffic is found in 12 hours over every index. A covered button is told as covered with nothing sent. What that build still did wrong, each repeated by a test before it was changed:
+
+- A date picker's slider was set to the exact value and told as unconfirmed. That picker puts the focus back on its own panel after every change, and the focus was taken for the proof. The value the slider told the page is the proof now; a press that lands beside it is corrected with the mouse (`act_as_a_person.fixture.test.mjs`).
+- A batch step that pressed nothing was told as perhaps dispatched. What the action says about itself (`effect: none`) now decides.
+- With 50 rows and an open menu or picker the page passes 6,000 nodes and is read by its screen, and the answer was empty after 8 s. Each control was looked up by a selector whose credential part was asked of the whole document: 2.6 s for one checkbox in a page of 4,600 nodes, 0.04 s when it is asked of that control alone (`dense_clickable.fixture.test.mjs`). Two more things made the same answer slow and short: the place of a control was looked up from the end of its CSS path (137 ms against 27 ms as a path the browser walks down), and the rows and cells of the grid, which are never listed, were each looked up and counted against the 160 targets of an answer. A grid of 7,500 nodes now takes 2.4 s and lists all 40 of its controls; it took 6.7 s and listed 30. `browser_ready` had the same in `semantic_witness`.
+- A `download` asked of a menu item was refused without a reason. It names one and says to click.
+- `busy_ms` began again whenever a long computation let go of the page for a moment.
+
+### A sign-in the application has ended (2026-12-25)
+
+The product asks for the email first and for the password on the next step. A sign-in page was known by a password or one-time-code field only, so the first step was never recognised: an ended session was told as restored, and the sign-in page was saved as the sign-in. It is not a matter of waiting longer. The page is now known by what it is made of (one text field, which names the person, a button, next to nothing else), on registered sites only (`session_restore.fixture.test.mjs`):
+
+- A restore that ends there is a failed restore (`sign_in_form`), the saved sign-in is ended and the person is asked.
+- While the AI works, such a page is answered `AUTH_REQUIRED`.
+- A browser that shows it saves nothing (`session_not_saved result=signed_out`).
+- The product draws nothing for six to eight seconds while it asks its server. An empty page is no longer taken for a page without a sign-in (`restore_quiet.test.mjs`).
+
+Checked against the product's own sign-in page, opened without a session: the rule before says it is none, the rule now says it is one. On dev with `c6695e9` (2026-12-26) a sign-in the application had ended was told as ended, with a link to sign in again; it was no longer told as restored.
+
+### Rows of the table that is meant (2026-12-26)
+
+`browser_observe` with `view: rows` and no `table` read the first table that has rows. With charts shown that is a chart's legend, and on a public list of 26,879 nodes it was a key of 5 rows before the 1,239 rows of data: a right answer to a question nobody asked. The table that holds the most is read now, the first of several alike, and `other_tables` names the ones left (number, rows, caption). Rows without a value in them do not count. A `table` that is named is read as before (`page_reading.fixture.test.mjs`; it fails on the code before).
+
+### An ornament that never stops (2026-12-26)
+
+On dev with `c6695e9` every article of a public encyclopedia was `STILL_LOADING` for as long as `browser_ready` was asked to wait: a dot beside the account menu pulses for ever, and an animation without an end counted as a loader. The two look alike, so they are told apart by what else goes on. On a loaded document where no request has been open and nothing has changed for 2 s, an animation without an end that has run that long is an ornament. A loader with an open request, or on a page that goes on changing, is waited for as before (`endless_motion.fixture.test.mjs`; the ornament fails on the code before). A wait whose last sample is cut short no longer says that the document has not loaded when the sample before it said that it had.
+
+### A sign-in that was handed back a moment ago (2026-12-26)
+
+Ten Works of one person failed once in the full run: the person had signed in, and a second sign-in was asked for. A browser counts as signed in as soon as it is handed back, and its sign-in is saved a moment later. A Work that asked for the site in between found no saved sign-in and began one of its own, and every further Work was told to wait for that one. It now waits for the save and opens from it (`a_sign_in_handed_back_a_moment_ago_is_not_asked_for_again`, with a browser that takes 1.2 s to give its state; it fails every time on the code before).
+
+### Real use on dev with `8daddbe` (2026-12-26)
+
+On the product, in the test tenant: a date picker's sliders confirmed and the search narrowed by them (395,379 to 376,554 records), a covered control told as covered with nothing sent, 67 controls of a page of 6,105 nodes with 50 rows, charts and an open menu, the rows of the data and not of four chart legends, and one approved Case comment sent once and read back. Two things that build still did wrong, each repeated by a test before it was changed (`act_as_a_person.fixture.test.mjs`):
+
+- The tenants of an open tenant list were not seen. Its search field owns the list (`aria-owns`), as fields of a common component library do, and what stands below a field was left out as its text. A list, tree or panel that a field owns is seen and used now.
+- A click that was refused as covered had scrolled the page from edge to edge on the way, also where nobody can scroll by hand, and left it so. The page goes back to where it was.
+
+### A desktop sign-in sent twice (2026-12-26)
+
+A wrong password on dev ended on "This sign-in link is not valid" and not on the form to try again. The journal had the form sent and Windows answering `AUTH_FAILED` a second later, and no line for the attempt's result: the browser had dropped its first request and made another, as it does on a second click or a reload, and the work of a request ended with the request. The attempt stayed counted as a failure (it is counted before it is made), but its answer was lost, and the second request met a spent link. A right password sent twice would have been lost the same way. A submitted form is now finished on its own, and the browser that sent it gets its answer when it asks again (`a_sign_in_the_browser_let_go_of_is_finished_and_its_answer_waits_for_the_person`, for a second click and for a reload; both fail with the same page on the code before). A real Chromium does the same: pressed again a quarter of a second later it sends a second request and drops the first, and the person is shown the answer of the one attempt (`gateway_chromium_owner_and_desktop_isolation`). Two presses of one double click are one request. The credentials still go to the host once, another browser session still gets nothing, and the allowance of failed attempts is unchanged.
+
+A link whose Work was closed took the person's password and then said that the desktop could not be reached in time, though nobody had tried to reach it. The page now says that the work that asked for the sign-in has ended, when the link is opened, or after the form is sent if the Work ended in between (`a_link_whose_work_has_ended_says_so`; it fails on the code before).
+
+On dev the same day a desktop was signed in, seen, and typed in ("한글 English 123" in an unsaved Notepad), an act of the AI was refused while the person had control, and the hand-over ran out: its link was said to be good for 600 s, and the desktop, which nobody touched, was closed after its 300 s. The answer now says the shorter of the two (`a_hand_over_is_not_said_to_wait_longer_than_the_desktop_does`; it fails on the code before). The limits are unchanged.
+
+### The desktop on a phone (2026-12-26)
+
+With `ea4835b` on dev the owner took a desktop over on a phone. The page was drawn as wide as a desk's screen, a finger that rested on it selected the picture as text, and no keyboard came up, because a phone shows one only for a field. What did work: the finger's presses reached the desktop, and the control was handed back. The page now says the width of the device, a finger selects nothing, a tap is sent when the finger lifts and a drag when it moves, two fingers zoom the page without pressing anything on the desktop, and there is a field whose text is typed on the desktop when it is sent, with Enter, Backspace, Tab and Esc beside it (`gen_desktop_viewer.test.mjs`; three of its tests fail on the page before). The sign-in form of a desktop says the width of the device too. The page of a link that has ended says why and what to do.
+
+With `403ae68` the owner wrote Korean on the desktop from the phone, and asked why it had to be written in a field below the picture and sent. It need not: a press on the picture now gives the keyboard to a hidden field over it, as the browser sign-in page does, and what is typed goes to the desktop at once. An input method builds a syllable by changing what it wrote, with composition events on a laptop and without them on an iPhone, so the desktop is given the difference, a Backspace for each character that went and the text that came. On a laptop Korean typed on the picture used to arrive as the letters of its keys. Letters still go as keys where the key gives that very letter, and chords as before. Keys that are down when the page loses the keyboard, or when a paste comes, are let go. The field below stays for a keyboard that does not work with the picture (`gen_desktop_viewer.test.mjs`; in Chromium, as a phone and as a laptop, with its own input method, the text arrived whole, also when another place was pressed in the middle of a syllable).
+
+### A capture of a page on the move (2026-12-26)
+
+On dev with `ea4835b` a capture asked for right after a navigation was answered `FORBIDDEN` with "Stop because this request is not permitted", and the same capture a few seconds later was fine: the product had gone on to another address of its own while the picture was taken. A picture of a changed page is still never kept, but it is now told as `STILL_LOADING` with `document_changed`, which says to wait and try again. A page that left what may be shown is refused as before (`playwright_navigation.test.mjs`, `browser_capture.fixture.test.mjs`; they fail on the code before).

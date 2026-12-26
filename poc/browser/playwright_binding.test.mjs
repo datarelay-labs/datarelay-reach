@@ -195,6 +195,33 @@ test("G01 login page recovers from a transient script HTTP 522 by reloading, wit
  }
 });
 
+// A reload repeats the request the page came from. When that was a sent form, the reload would send what the person typed again.
+test("B-08 a sign-in answer that failed after a form was sent is not reloaded: the form is sent once",{timeout:20000},async()=>{
+ const {key,cert,pin}=await createRelayCertificate();
+ let posts=0,gets=0;
+ const server=https.createServer({key,cert},(req,res)=>{
+   req.resume();
+   if(req.method==="POST"){posts++;return res.writeHead(522,{"content-type":"text/html"}).end("<main>Bad gateway</main>");}
+   if(req.url==="/")gets++;
+   return res.writeHead(req.url==="/"?200:404,{"content-type":"text/html"}).end('<form method="post" action="/signin"><input name="code" value="123"><button>Sign in</button></form>');
+ });
+ let binding,human;const events=[];
+ try{
+   await new Promise(r=>server.listen(0,"127.0.0.1",r));
+   binding=await openPlaywrightBinding({origin:"https://127.0.0.1:"+server.address().port,pin:"sha256//"+pin,connectAddress:"127.0.0.1",generic:true,
+     loginTtlMs:15000,sessionTtlMs:15000,loginRetryDelays:[50,50,50],allowRequest:()=>false,onDiagnostic:e=>events.push(e),
+     attachHuman:async info=>{human=info;return {revoke:async()=>false,close:async()=>{}};}});
+   await human.page.getByRole("button",{name:"Sign in"}).click();
+   await human.page.getByText("Bad gateway").waitFor();
+   await new Promise(r=>setTimeout(r,1500));
+   assert.deepEqual({posts,gets},{posts:1,gets:1});
+   assert.equal(events.filter(e=>e.kind==="login_render"&&e.reason==="login_retry").length,0);
+   assert.equal(human.loadIssue(),true,"the person sees that the page did not load");
+ }finally{
+   await binding?.dispose();server.closeAllConnections();await new Promise(r=>server.close(r));
+ }
+});
+
 // Rev18 Universal Browser Core: the relay adds no path/method rule and the target's own response (here a 403 with its own
 // body) reaches the page unchanged. The Native API carrier is the contrast: it refuses requests outside its API contract.
 async function relayBinding(options){
@@ -445,7 +472,8 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    const planned=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.plan",parameters:next});
    assert.equal(planned.status,"NATIVE_PLAN");
    const effect={operation:"ath.definition.schedule",parameters:next,plan:planned.data};
-   assert.equal((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...planned.data,body_json:"{}"}})).status,"CONFLICT");
+   assert.deepEqual(await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...planned.data,body_json:"{}"}}),
+     {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"CONFLICT"}});
    const evaluate=human.page.evaluate.bind(human.page);
    human.page.evaluate=async(fn,input)=>{
      if(fn!==browserRead||!input?.nativeEffect)return evaluate(fn,input);
@@ -460,7 +488,7 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
    };
    const executed=await binding.executeRegisteredNativeEffect(page.id,effect);
    assert.deepEqual(executed,{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OK"}});
-   assert.equal((await binding.executeRegisteredNativeEffect(page.id,effect)).status,"CONFLICT");
+   assert.deepEqual((await binding.executeRegisteredNativeEffect(page.id,effect)).data,{admitted:false,evaluator_status:"CONFLICT"});
    const verified=await binding.executeRegisteredNativeRead(page.id,{operation:"internal.ath.schedule.reconcile",
      parameters:{...next,query_revision:planned.data.query_revision}});
    assert.equal(verified.status,"OK");
@@ -474,7 +502,7 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
      assert.equal(p.status,"NATIVE_PLAN");
      const effect={operation,parameters,plan:p.data};
      assert.equal((await binding.executeRegisteredNativeRead(page.id,{operation,parameters})).status,"UNVERIFIED_OPERATION");
-     assert.equal((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...p.data,body_json:"{}"}})).status,"CONFLICT");
+     assert.deepEqual((await binding.executeRegisteredNativeEffect(page.id,{...effect,plan:{...p.data,body_json:"{}"}})).data,{admitted:false,evaluator_status:"CONFLICT"});
      const base=operation==="query.saved.create"?"/api/queries":"/api/alert_watchers";
      human.page.evaluate=async(fn,input)=>{
        if(fn!==browserRead||!input?.nativeEffect)return evaluate(fn,input);
@@ -489,7 +517,7 @@ test("G04 registered Browser and Native preview share one real Chromium sign-in"
      };
      const result=await binding.executeRegisteredNativeEffect(page.id,effect);
      assert.deepEqual(result,{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:id}});
-     assert.equal((await binding.executeRegisteredNativeEffect(page.id,effect)).status,"CONFLICT");
+     assert.deepEqual((await binding.executeRegisteredNativeEffect(page.id,effect)).data,{admitted:false,evaluator_status:"CONFLICT"});
      human.page.evaluate=evaluate;
      const {body,body_json,...scope}=p.data;
      const reconciliation={operation:reconcileOperation,parameters:{...parameters,...scope,assigned_id:id}};

@@ -286,7 +286,10 @@ fn failure(error: &str) -> Response {
             StatusCode::FORBIDDEN,
             "Access denied or item no longer available.",
         ),
-        "EXPIRED" => (StatusCode::UNAUTHORIZED, "Session expired. Sign in again."),
+        "EXPIRED" => (
+            StatusCode::UNAUTHORIZED,
+            Standing::Unknown.message().unwrap(),
+        ),
         "INVALID" => (StatusCode::BAD_REQUEST, "Invalid request."),
         "OUTCOME_UNKNOWN" => (
             StatusCode::CONFLICT,
@@ -686,7 +689,7 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
         page
     };
     let Some((a, cookie)) = actor(&c, &headers) else {
-        return failure("EXPIRED");
+        return signed_out(&c, &headers);
     };
     let Some(api) = &c.portal else {
         return failure("DENIED");
@@ -700,6 +703,7 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
             .files(&a)
             .await
             .map(|rows| files(rows, &app_names(&c, &a, api.as_ref()), &mut model)),
+        sign_ins::PAGE => sign_ins::page(&c, &headers, &mut model),
         "overview" | "clients" | "sessions" | "administration" | "target" => api
             .summary(&a)
             .await
@@ -707,7 +711,7 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
         _ => Err("INVALID"),
     };
     if a.cancelled.is_cancelled() || c.auth.identify(&headers).as_ref() != Some(&a.member) {
-        return failure("EXPIRED");
+        return signed_out(&c, &headers);
     }
     match result {
         Ok(content) => set_cookie(
@@ -1032,11 +1036,19 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
         return failure("INVALID");
     };
     let Some((a, cookie)) = actor(&c, &headers) else {
-        return failure("EXPIRED");
+        return signed_out(&c, &headers);
     };
     let Some(api) = c.portal.clone() else {
         return failure("DENIED");
     };
+    if fields.get("action").is_some_and(|x| {
+        matches!(
+            x.as_str(),
+            "signin_end" | "signin_end_all" | "workspace_erase"
+        )
+    }) {
+        return sign_ins::write(&c, &headers, &a, cookie, &fields).await;
+    }
     if fields.get("action").is_some_and(|x| x.starts_with("team_")) {
         return super::admin::write(&c, &a, &fields).await;
     }
@@ -1059,7 +1071,7 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
                 return failure("DENIED");
             };
             if c.auth.identify(&headers).as_ref() != Some(&a.member) {
-                return failure("EXPIRED");
+                return signed_out(&c, &headers);
             }
             return set_cookie(redirect(path, true), cookie);
         }
@@ -1204,7 +1216,8 @@ async fn portal_public_and_private_route_boundary() {
         let body = to_bytes(reply.into_body(), 16384).await.unwrap();
         let body = std::str::from_utf8(&body).unwrap();
         for value in ["synthetic-member", "fixture.invalid", "/mcp", "login_url"] {
-            assert!(!body.contains(value))
+            // The page to sign in names the gateway it signs in to.
+            assert!(!body.contains(value) || (status == 401 && value == "fixture.invalid"))
         }
         if method == "HEAD" {
             assert!(body.is_empty());
@@ -1981,6 +1994,13 @@ async fn portal_http_permissions_and_stream_integrity() {
                     assert_eq!(m["tasks"][2]["availability"], "unavailable");
                     assert_eq!(m["tasks"][0]["availability"], "read_only")
                 }
+                "sign-ins" => {
+                    // Their own only: each of the two is signed in on one browser.
+                    let marks = m["cards"].as_array().unwrap().iter();
+                    let here = marks.filter(|card| card["sections"][0].get("auth").is_some());
+                    assert_eq!(here.count(), 1);
+                    assert!(!raw.contains("signin_end\""))
+                }
                 _ => unreachable!(),
             }
         }
@@ -2085,7 +2105,10 @@ async fn portal_http_permissions_and_stream_integrity() {
             let b = to_bytes(r.into_body(), 65536).await.unwrap();
             clean(&b);
             assert!(!String::from_utf8_lossy(&b).contains("alice"));
-            assert!(!String::from_utf8_lossy(&b).contains("reach-model"));
+            // Nothing but the page to sign in.
+            for own in ["\"principal\"", "\"cards\"", "\"logout\""] {
+                assert!(!String::from_utf8_lossy(&b).contains(own));
+            }
         }
         if !path.is_empty() {
             let r = send("GET", path, origin, cookie, String::new())

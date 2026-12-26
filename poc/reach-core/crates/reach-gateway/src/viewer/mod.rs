@@ -11,13 +11,14 @@ use axum::{
 };
 use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine};
 use futures_util::{future::BoxFuture, stream};
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::{Duration, Instant},
 };

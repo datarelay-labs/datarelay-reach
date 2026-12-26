@@ -6,6 +6,7 @@ import {markBrowserProfile,workerProfileMarker} from "../browser/browser_runtime
 import {parseProxyArguments} from "../browser/external_proxy.mjs";
 import {createViewerDriverHost} from "../browser/viewer_driver.mjs";
 import {serveViewerDriver} from "../browser/viewer_socket.mjs";
+import {serveUnder} from "../browser/call_signal.mjs";
 import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
 import {parkedDecisions} from "./parked_decisions.mjs";
 import {DIAGNOSTIC_WORD,explained} from "./diagnostic_words.mjs";
@@ -13,12 +14,11 @@ import {workerStdio} from "./stdio.mjs";
 import {publishExport,publishResult,readResult,takeImport} from "./result_spool.mjs";
 
 const {input,output}=workerStdio();
-// Page operations of a public Web page. Capture, preview and the file and artifact tools are not here: a public page
+// Page operations of a public Web page. An input that does not fit a control frame arrives as a staged spool handle (`inputSpool`). Capture, preview and the file and artifact tools are not here: a public page
 // has no artifact store, so those stay refused in process too (captureAllowed is false).
 const pageOperations=new Set(["navigate","observe","ready","act_ref","act_point","batch","scroll","inspect_ref","snapshot","dialog"]);
 // A registered site also has captures, previews and file transfer (step d). They are refused in a public context. Bytes never
-// ride a control frame: results that carry them are base64 inside the result spool, and an upload's input arrives as a staged
-// spool handle (`inputSpool`).
+// ride a control frame: results that carry them are base64 inside the result spool, and an upload's input is staged as well.
 const siteOperations=new Set(["capture","preview","artifact_list","file_put"]);
 const operations=new Map();
 let tracker,decisions,binding,directory,opening,closing,hello=false,draining=false,goodbye=false;
@@ -39,10 +39,12 @@ function jsonSafe(result){
  return copy;
 }
 function registeredArguments(args){
- const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId,registeredNativeAccount}=args;
+ const {origin,pin,connectAddress,nativeCertificateException,headless,loginTtlMs,sessionTtlMs,restore,locale,timezoneId,registeredNativeAccount,nativeBuilds,nativeDormant}=args;
  return text(origin,2048)&&text(pin,128)&&(connectAddress===undefined||connectAddress===null||typeof connectAddress==="string"&&isIP(connectAddress)!==0)&&
    typeof nativeCertificateException==="boolean"&&typeof headless==="boolean"&&duration(loginTtlMs)&&(sessionTtlMs===null||duration(sessionTtlMs))&&
    (registeredNativeAccount===undefined||text(registeredNativeAccount,256)&&!/[\s/\x00-\x1f\x7f]/u.test(registeredNativeAccount))&&
+   (nativeBuilds===undefined||registeredNativeAccount!==undefined&&Array.isArray(nativeBuilds))&&
+   (nativeDormant===undefined||registeredNativeAccount!==undefined&&nativeDormant===true)&&
    (restore===undefined||object(restore))&&(locale===undefined||text(locale,64))&&(timezoneId===undefined||text(timezoneId,64));
 }
 // The viewer for one lease: the first sign-in, or the hand-over of a signed-in session (`reauthenticate`). The socket of the
@@ -140,7 +142,7 @@ function decisionContext(){
  return current?{deadline:current.deadline,signal:current.controller.signal}:undefined;
 }
 
-async function operation(name,args,signal){
+async function operation(name,args,signal,until){
  if(name==="allocate"){
    // The Core stages a saved state into the directory before a registered open; the directory must exist first.
    if(retired||opening)return {status:"BROWSER_UNAVAILABLE"};
@@ -159,8 +161,13 @@ async function operation(name,args,signal){
        registered=true;
        let restoreState;
        if(args.restore!==undefined)restoreState=await readResult(directory,args.restore,workerGeneration,false);
-       const nativeReads=args.registeredNativeAccount===undefined?undefined:
-         (await import("../browser/registered_native_reads.mjs")).createRegisteredNativeReads;
+       let nativeReads;
+       if(args.registeredNativeAccount!==undefined){
+         // The builds the deployment added or withdrew hold for this process from its start.
+         if(args.nativeBuilds!==undefined)(await import("../browser/build_policy.mjs")).useDeployedBuilds(args.nativeBuilds);
+         const {createRegisteredNativeReads}=await import("../browser/registered_native_reads.mjs");
+         nativeReads=options=>createRegisteredNativeReads({...options,onBuild:nativeBuildSeen,dormant:args.nativeDormant===true});
+       }
        binding=await openBrowserBinding({workerOwned:true,generic:true,registeredSite:true,createRegisteredReads:nativeReads,...(externalProxy?{externalProxy}:{}),
          origin:args.origin,pin:args.pin,connectAddress:args.connectAddress??undefined,nativeCertificateException:args.nativeCertificateException,
          headless:args.headless,locale:args.locale,timezoneId:args.timezoneId,registeredNativeAccount:args.registeredNativeAccount,
@@ -278,35 +285,63 @@ async function operation(name,args,signal){
    if(!registered)return {status:"ROUTE_UNAVAILABLE"};
    const execute=name==="native_read"?binding?.executeRegisteredNativeRead:binding?.executeRegisteredNativeEffect;
    if(!binding||retired||typeof execute!=="function")return {status:"AUTH_REQUIRED"};
-   if(!text(args.pageId,128)||!object(args.input)||Object.keys(args).length!==2)return {status:"INVALID_INPUT"};
-   const outcome=await execute(args.pageId,args.input,signal);
+   if(!text(args.pageId,128)||Object.keys(args).length!==2)return {status:"INVALID_INPUT"};
+   // A plan or a comment with a long text comes as a file too, like any other long input.
+   const input=await operationInput(args);
+   if(!object(input))return {status:"INVALID_INPUT"};
+   const outcome=await execute(args.pageId,input,signal,until);
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(registered&&siteOperations.has(name)){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
    const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
    if(!ui||typeof ui[name]!=="function")return {status:"AUTH_REQUIRED"};
-   let input=args.input;
-   if(args.inputSpool!==undefined){
-     if(args.input!==undefined)return {status:"INVALID_INPUT"};
-     try{input=await readResult(directory,args.inputSpool,workerGeneration,false);}catch{return {status:"INVALID_INPUT"};}
-   }
-   const outcome=await ui[name](input);
+   const input=await operationInput(args);
+   if(input===unreadable)return {status:"INVALID_INPUT"};
+   const outcome=await serveUnder(signal,()=>ui[name](input));
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(!pageOperations.has(name))return {status:"ROUTE_UNAVAILABLE"};
  if(!binding||retired)return {status:"AUTH_REQUIRED"};
  const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
  if(!ui)return {status:"AUTH_REQUIRED"};
+ const given=await operationInput(args);
+ if(given===unreadable)return {status:"INVALID_INPUT"};
  // snapshot takes null for "no parameters"; JSON drops an absent input.
- const input=args.input===undefined&&name==="snapshot"?null:args.input;
- return {body:await ui[name](input),pageIds:binding.listPages().map(({id})=>id)};
+ const input=given===undefined&&name==="snapshot"?null:given;
+ return {body:await serveUnder(signal,()=>ui[name](input)),pageIds:binding.listPages().map(({id})=>id)};
 }
 
+const unreadable=Symbol("unreadable");
+async function operationInput(args){
+ if(args.inputSpool===undefined)return args.input;
+ if(args.input!==undefined)return unreadable;
+ try{return await readResult(directory,args.inputSpool,workerGeneration,false);}catch{return unreadable;}
+}
+
+// An operation that has run and whose answer cannot be handed over (too large, no room) did run: that is not a failure to act,
+// and a caller that took it for one would do it again. What is known of the dispatch is kept.
+function unanswered(body){
+ if(!object(body?.body))return {status:"FAILED"};
+ const facts=body.body.data?.outcome_facts;
+ return {status:"OK",result:{body:{status:"OUTCOME_UNVERIFIED",data:{reason:"answer_not_delivered",
+   ...(object(facts)&&["boolean","string"].includes(typeof facts.dispatched)?{outcome_facts:{dispatched:facts.dispatched}}:{})}},pageIds:body.pageIds??[]}};
+}
+
+// How long an operation that was answered as late or cancelled may still take to end before its browser is given up.
+// Every page step has a budget of its own below this (the longest is 8 s).
+const OVERDUE_GRACE_MS=10_000;
 let lastDiagnostic=0n,lastExplained=0n;
 // The few diagnostics that explain a refusal leave the worker with their cause: short lowercase words and counters, never
 // page text, addresses or values. The Core validates the same vocabulary again before it writes a journal line.
 const FIXED_WORD=DIAGNOSTIC_WORD;
+let buildSeen=null;
+function nativeBuildSeen({build_sha256,standing}){
+ const seen=build_sha256+standing;
+ if(seen===buildSeen)return;
+ buildSeen=seen;
+ try{emit("native_build",{build_sha256,standing});}catch{}
+}
 function diagnostic(event){
  const data=explained(event);
  if(data){
@@ -325,10 +360,17 @@ function finish(id,status,payload){
  clearTimeout(item.timer);
  if(status!=="COMPLETE"){
    item.controller.abort();
-   if(item.browserCall){
-     // Playwright calls do not accept AbortSignal. Retire this allocation to stop
-     // in-flight browser work and close its tunnel.
-     void dispose().catch(()=>wire.stop());
+   if(item.browserCall&&!item.settled){
+     // The call is answered as late or cancelled, but its browser is not at fault for that: one slow or abandoned call
+     // must not cost the member the page, its tabs and its sign-in. The operation is told (call_signal.mjs): it sends
+     // nothing more to the page and ends within its own step budgets; the page answers the next call as busy meanwhile. Only an operation that is still running after the grace is a browser that no longer answers: then
+     // this allocation is retired, which stops its work and closes its tunnel.
+     item.overdue=setTimeout(()=>{
+       if(item.settled)return;
+       void dispose().catch(()=>wire.stop());
+       try{emit("binding_ended",{});}catch{}
+     },OVERDUE_GRACE_MS);
+     item.overdue.unref?.();
    }
  }
  wire.send(Kind.RESPONSE,status==="COMPLETE"?payload:{status},
@@ -336,7 +378,6 @@ function finish(id,status,payload){
      operations.delete(id);
      item.release();
      drain();
-     if(item.browserCall&&status!=="COMPLETE")emit("binding_ended",{});
    });
 }
 function receive(frame,release){
@@ -387,9 +428,19 @@ function receive(frame,release){
  void (async()=>{
    let result;
    try{
-     const body=await operation(payload.operation,payload.args,controller.signal);
-     result=await publishResult(directory,body,generation,wire.maxPayload);
-   }catch{result={status:"FAILED"};}
+     // When the caller stops waiting, on the clock a long read plans with.
+     const until=deadline===0n?null:performance.now()+Number(deadline-now());
+     const body=await operation(payload.operation,payload.args,controller.signal,until);
+     try{result=await publishResult(directory,body,generation,wire.maxPayload);}
+     catch{result=unanswered(body);emit("diagnostic",{kind:"answer_not_delivered"});}
+   }catch{
+     // The worker is alive and its operation threw. The Core's journal learns which one; the caller gets no page text of it.
+     result={status:"FAILED"};
+     try{emit("diagnostic",{kind:"operation_failed",operation:String(payload.operation)});}catch{}
+   }
+   // The operation has ended, in time or not: its browser answers, and is kept.
+   item.settled=true;
+   clearTimeout(item.overdue);
    try{
      const outcome=tracker.complete(generation,id,now());
      if(outcome!=="COMPLETE"&&result.spool)

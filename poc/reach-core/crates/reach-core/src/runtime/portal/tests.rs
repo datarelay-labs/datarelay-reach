@@ -689,7 +689,7 @@ async fn team_upgrade_removal_and_process_restart() {
                 .header("cookie", admin.to_str().unwrap().split(';').next().unwrap())
                 .header("content-type", "application/x-www-form-urlencoded")
                 .body(axum::body::Body::from(format!(
-                    "action={action}&surface=red&member=bob&id={resource}&generation={}",
+                    "action={action}&surface=red&member=bob&id={resource}&generation={}&confirm=yes",
                     other.generation
                 )))
                 .unwrap();

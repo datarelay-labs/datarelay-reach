@@ -946,6 +946,7 @@ scenarios:
         private_native_selected_investigation_artifact:1
         private_native_case_evidence_workflow:1
         private_native_soc_investigation:1
+        private_native_soc_read_on_a_browser:1
         private_native_receipt_epoch_continuity:1
         private_native_ingestion_configuration_review:2
       )

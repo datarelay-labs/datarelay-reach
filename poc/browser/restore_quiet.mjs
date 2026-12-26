@@ -4,22 +4,29 @@
 // conclude because the page was changing under it ("unproven": the isolation-unavailable denial). Only "login" is evidence
 // against the restore. "Unproven" is retried, but the last scan has to be "quiet", so a page that never lets a scan conclude
 // is still not trusted. Everything here is bounded: the window plus at most `extra` further scans.
+//
+// An application that starts by asking its server whether the person is still signed in draws nothing until it knows. An empty page
+// ("blank") is therefore no answer either: the window goes on until the page shows something, which is then looked at for
+// `settledMs`, and for at most `blankMs`. A page that stays empty for that long is judged as it is.
 const unprovenDenial=denial=>denial?.data?.credential_isolation==="unavailable";
-const classify=({count=0,denial}={})=>denial?(unprovenDenial(denial)?"unproven":"login"):count>0?"login":"quiet";
+const classify=({count=0,denial,blank=false}={})=>denial?(unprovenDenial(denial)?"unproven":"login"):count>0?"login":blank?"blank":"quiet";
 
-export async function waitUntilQuiet({scan,settle,sleep,now=Date.now,windowMs=2500,pauseMs=500,extra=3}){
+export async function waitUntilQuiet({scan,settle,sleep,now=Date.now,windowMs=2500,pauseMs=500,extra=3,blankMs=15000,settledMs=1000}){
  let last=classify(await scan());
  if(last==="login")return false;
  await settle();
- for(const end=now()+windowMs;now()<end;){
+ const latest=now()+blankMs;
+ for(let end=now()+windowMs;now()<end||last==="blank"&&now()<latest;){
   await sleep(pauseMs);
+  const before=last;
   last=classify(await scan());
   if(last==="login")return false;
+  if(before==="blank"&&last!=="blank")end=Math.max(end,now()+settledMs);
  }
  for(let more=0;more<extra&&last==="unproven";more++){
   await sleep(pauseMs);
   last=classify(await scan());
   if(last==="login")return false;
  }
- return last==="quiet";
+ return last==="quiet"||last==="blank";
 }

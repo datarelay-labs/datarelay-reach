@@ -36,7 +36,8 @@ struct State {
     closed: bool,
     pending: HashMap<Hash, Timed<(Fields, Identity)>>,
     returns: HashMap<Hash, Timed<(Fields, Hash)>>,
-    flights: HashMap<String, Flight>,
+    /// Per person and browser: approving a second connection from another device leaves the first one alone.
+    flights: HashMap<(String, Hash), Flight>,
 }
 
 struct Timed<T> {
@@ -45,7 +46,6 @@ struct Timed<T> {
 }
 type Identity = (String, String);
 struct Flight {
-    browser: Hash,
     fingerprint: String,
     id: Uuid,
     expires: u64,
@@ -99,6 +99,21 @@ pub(super) async fn authorize(provider: &Enrollment, request: Request) -> Respon
     let (parts, body) = request.into_parts();
     if browser.console.auth().is_closed() || browser.state.lock().unwrap().closed {
         return reject(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let waits = parts.method == Method::GET
+        && parts.uri.query().is_some_and(|query| {
+            url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == "continue")
+        });
+    if !waits {
+        let member = browser.console.auth().identify(&parts.headers);
+        let rate = provider.authorize_rate(member.as_deref());
+        if rate.exceeded() {
+            return rate.apply(tell(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many requests to connect",
+                &format!("Reach was asked to connect AI clients many times in a short while. Nothing is wrong with your sign-in, and the connections you have go on. Try again in {} minutes.", rate.seconds.div_ceil(60)),
+            ));
+        }
     }
     match parts.method {
         Method::GET => {
@@ -227,6 +242,23 @@ async fn get(
         return reject(StatusCode::BAD_REQUEST);
     };
     fields.insert("redirect_uri".into(), redirect);
+    match identity.as_ref().and_then(|(member, _)| provider.full(member)) {
+        Some(Full::Member(held)) => {
+            return tell(
+                StatusCode::CONFLICT,
+                "You have as many AI connections as one member may have",
+                &format!("That is {held} here. Your sign-in is fine. Revoke a connection you no longer use, then start connecting again from your AI client. <a href=\"{PREFIX}/portal/clients\">AI clients</a>"),
+            )
+        }
+        Some(Full::Everybody) => {
+            return tell(
+                StatusCode::CONFLICT,
+                "This Reach has no room for another AI connection",
+                "All members together have as many as it holds. Your sign-in and the connections you have are fine. Ask your Reach operator.",
+            )
+        }
+        None => (),
+    }
     let Ok(token) = secret() else {
         return reject(StatusCode::SERVICE_UNAVAILABLE);
     };
@@ -275,7 +307,10 @@ async fn get(
                 expires: now.saturating_add(RETURN_TTL),
             },
         );
-        let reply = html(StatusCode::UNAUTHORIZED, None, format!("{HEAD}<h1>Sign in first</h1><p>Open <a href=\"{PREFIX}/?resume={token}\">the team sign-in page</a> and sign in with your own invitation to continue this connection.</p>"));
+        // A browser that comes here from an AI client's page does not send the cookie of its sign-in along. The step to
+        // the team page is Reach's own, so there it does: a person who is signed in goes straight on, and only somebody
+        // who is not sees the form.
+        let reply = html(StatusCode::UNAUTHORIZED, None, format!("{HEAD}<meta http-equiv=\"refresh\" content=\"0;url={PREFIX}/?resume={token}\"><h1>Continuing with your Reach sign-in</h1><p>If this page stays, open <a href=\"{PREFIX}/?resume={token}\">the team sign-in page</a>. If you are not signed in there yet, use your own invitation to continue this connection.</p>"));
         set_browser_cookie(reply, &key, RETURN_TTL)
     }
 }
@@ -366,19 +401,19 @@ async fn finish(
     let (member, fingerprint) = bound;
     let id = Uuid::new_v4();
     let cancel = CancellationToken::new();
+    let place = (member, digest(&key));
     {
         let mut state = browser.state.lock().unwrap();
         if state.closed {
             return reject(StatusCode::SERVICE_UNAVAILABLE);
         }
         state.sweep((provider.config.clock)());
-        if !state.flights.contains_key(&member) && state.flights.len() >= 64 {
+        if !state.flights.contains_key(&place) && state.flights.len() >= 64 {
             return reject(StatusCode::TOO_MANY_REQUESTS);
         }
         state.flights.insert(
-            member.clone(),
+            place.clone(),
             Flight {
-                browser: digest(&key),
                 fingerprint,
                 id,
                 expires: (provider.config.clock)().saturating_add(FLIGHT_TTL),
@@ -400,7 +435,7 @@ async fn finish(
         let mut state = browser.state.lock().unwrap();
         if let Some(flight) = state
             .flights
-            .get_mut(&member)
+            .get_mut(&place)
             .filter(|flight| flight.id == id)
         {
             flight.location = reply
@@ -439,12 +474,17 @@ fn continue_flight(
     }) else {
         return reject(StatusCode::FORBIDDEN);
     };
-    let key = browser_key(headers).map(digest);
+    let Some(key) = browser_key(headers).map(digest) else {
+        return reject(StatusCode::FORBIDDEN);
+    };
+    let place = (member, key);
     let mut state = browser.state.lock().unwrap();
     state.sweep((provider.config.clock)());
-    let Some(flight) = state.flights.get(&member).filter(|flight| {
-        Some(&flight.browser) == key.as_ref() && flight.fingerprint == fingerprint
-    }) else {
+    let Some(flight) = state
+        .flights
+        .get(&place)
+        .filter(|flight| flight.fingerprint == fingerprint)
+    else {
         return reject(StatusCode::FORBIDDEN);
     };
     if let Some(location) = flight
@@ -453,15 +493,15 @@ fn continue_flight(
         .and_then(|value| value.to_str().ok())
     {
         let response = redirect(StatusCode::FOUND, location, None);
-        state.flights.remove(&member);
+        state.flights.remove(&place);
         return response;
     }
     if flight.ended {
-        state.flights.remove(&member);
+        state.flights.remove(&place);
         return reject(StatusCode::CONFLICT);
     }
     if let Some(url) = (!returned)
-        .then(|| browser.console.login_link(&member))
+        .then(|| browser.console.login_link(&place.0))
         .flatten()
     {
         return redirect(StatusCode::FOUND, &url, None);
@@ -544,11 +584,43 @@ fn secure(mut reply: Response, callback: Option<&str>) -> Response {
     reply
 }
 
-fn reject(status: StatusCode) -> Response {
-    secure(
-        (status, "Connection approval unavailable.").into_response(),
+/// Why the connection was not made, and what helps. `text` is Reach's own.
+fn tell(status: StatusCode, title: &str, text: &str) -> Response {
+    html(
+        status,
         None,
+        format!("{HEAD}<h1>Connection approval unavailable.</h1><h2>{title}</h2><p>{text}</p>"),
     )
+}
+
+fn reject(status: StatusCode) -> Response {
+    let (title, text) = match status {
+        StatusCode::BAD_REQUEST => (
+            "The request to connect is not valid",
+            "Start connecting again from your AI client. If this comes back, tell your Reach operator which client it is.",
+        ),
+        StatusCode::FORBIDDEN => (
+            "This request to connect is over",
+            "It ran out, was answered already, or belongs to another sign-in or browser. Start connecting again from your AI client. The connections you have go on.",
+        ),
+        StatusCode::CONFLICT => (
+            "The target sign-in was not finished",
+            "It was refused or took too long. Your Reach sign-in is fine. Start connecting again from your AI client.",
+        ),
+        StatusCode::TOO_MANY_REQUESTS => (
+            "Too many connections are being made right now",
+            "Your sign-in and the connections you have are fine. Try again in two minutes.",
+        ),
+        StatusCode::METHOD_NOT_ALLOWED => (
+            "Not a request to connect",
+            "Start connecting from your AI client.",
+        ),
+        _ => (
+            "Reach is not ready",
+            "It is starting or stopping. Try again in a minute from your AI client.",
+        ),
+    };
+    tell(status, title, text)
 }
 
 fn html(status: StatusCode, callback: Option<&str>, body: String) -> Response {

@@ -63,9 +63,9 @@ test("D3 the dense projection takes one control snapshot at a time",{timeout:120
   try{
    const pages=await observeAll(navigation(tab));
    assert.equal(pages[0].reason,"viewport_scope","the fixture must take the dense path");
-   // Six role=group wrappers and eleven generic pointer targets require AX.
-   // The 60 native controls and twelve nested buttons/links are projected in page.
-   assert.equal(watch.seen.calls,9,"only the six role=group wrappers and the three aria-labelledby buttons (which the page read does not model) take control snapshots; pointer targets and native controls are read in page");
+   // The 60 native controls, the twelve nested buttons and links and the eleven pointer targets are projected in page. The six
+   // role=group wrappers are no controls and never were in the answer, so nothing is asked about them.
+   assert.equal(watch.seen.calls,3,"only the three aria-labelledby buttons (which the page read does not model) take control snapshots; pointer targets and native controls are read in page");
    assert.equal(watch.seen.most,1,"a snapshot that overlaps another one takes its references away");
   }finally{watch.stop();}
  });

@@ -1,14 +1,16 @@
 //! Invitation-backed member identity for the Native Login and consent surfaces.
 //! The state here contains invitation digests and console-token digests only.
+pub mod sign_in;
 pub mod team;
 use crate::viewer::AuthorizeOwner;
 use axum::http::{header, request::Parts, HeaderMap, HeaderValue};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use futures_util::future::BoxFuture;
+use reach_sync::Mutex;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
@@ -22,13 +24,22 @@ type Hash = [u8; 32];
 pub struct MemberAuth {
     config: Arc<Config>,
     state: Arc<Mutex<State>>,
+    /// Held while a change of the teams is made and written.
+    changing: Arc<Mutex<()>>,
+    guesses: Arc<Mutex<team::Guesses>>,
+    /// Held while the sign-ins are written, so that a later state is never overwritten by an earlier one.
+    saving: Arc<Mutex<()>>,
 }
 
 #[derive(Clone)]
 pub struct Config {
     pub origin: String,
+    /// A sign-in that was not used for this long is over.
     pub idle_ms: u64,
-    pub max_consoles_per_member: usize,
+    /// The longest a sign-in lasts from the moment the code was entered, however much it is used.
+    pub lifetime_ms: u64,
+    /// So many wrong codes in a row pause signing in with that member name for `lockout_ms`. Browsers that are signed in,
+    /// AI connections and Works go on.
     pub max_failures: u32,
     pub lockout_ms: u64,
     pub clock: fn() -> u64,
@@ -39,7 +50,7 @@ impl Config {
         Self {
             origin,
             idle_ms: 86_400_000,
-            max_consoles_per_member: 4,
+            lifetime_ms: 30 * 86_400_000,
             max_failures: 5,
             lockout_ms: 60_000,
             clock: now_ms,
@@ -63,8 +74,12 @@ pub struct MemberReload {
 
 pub enum SignIn {
     Accepted(HeaderValue),
+    /// The member name and the code do not go together.
     Denied,
-    RateLimited,
+    /// Too many wrong codes for this name. Nothing is looked at until the time is over.
+    Locked {
+        retry_after_ms: u64,
+    },
     Unavailable,
 }
 
@@ -74,7 +89,8 @@ struct State {
     store: Option<reach_state::StateStore>,
     roster: HashMap<String, Member>,
     order: Vec<String>,
-    consoles: HashMap<Hash, Console>,
+    consoles: HashMap<Hash, sign_in::Console>,
+    book: sign_in::Book,
     unknown: Failures,
     closed: bool,
 }
@@ -82,18 +98,6 @@ struct State {
 struct Member {
     invitation: Hash,
     failures: Failures,
-}
-
-struct Console {
-    member: String,
-    expires: u64,
-    cancel: CancellationToken,
-}
-
-impl Drop for Console {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
 }
 
 #[derive(Default)]
@@ -116,9 +120,9 @@ impl MemberAuth {
     pub fn new(config: Config, members: &[MemberRecord]) -> Result<Self, &'static str> {
         if !Url::parse(&config.origin).is_ok_and(|url| {
             url.scheme() == "https" && url.origin().ascii_serialization() == config.origin
-        }) || !(1..=64).contains(&config.max_consoles_per_member)
-            || !(1..=64).contains(&config.max_failures)
+        }) || !(1..=64).contains(&config.max_failures)
             || !(1..=2_147_483_647).contains(&config.idle_ms)
+            || config.lifetime_ms < config.idle_ms
             || !(1..=2_147_483_647).contains(&config.lockout_ms)
         {
             return Err("Trusted member channel configuration required");
@@ -132,9 +136,13 @@ impl MemberAuth {
                 roster: roster(members)?,
                 order: members.iter().map(|record| record.id.clone()).collect(),
                 consoles: HashMap::new(),
+                book: Default::default(),
                 unknown: Failures::default(),
                 closed: false,
             })),
+            changing: Arc::default(),
+            guesses: Arc::default(),
+            saving: Arc::default(),
         })
     }
 
@@ -148,74 +156,6 @@ impl MemberAuth {
             .next()
             .is_some_and(|origin| origin.as_bytes() == self.config.origin.as_bytes())
             && origins.next().is_none()
-    }
-
-    pub fn sign_in(&self, headers: &HeaderMap, member: &str, invitation: &str) -> SignIn {
-        if !self.same_origin(headers) {
-            return SignIn::Denied;
-        }
-        let now = (self.config.clock)();
-        let mut state = self.state.lock().unwrap();
-        if state.closed {
-            return SignIn::Unavailable;
-        }
-        state.consoles.retain(|_, console| console.expires > now);
-        let max_failures = self.config.max_failures;
-        let lockout = self.config.lockout_ms;
-        let unknown_locked = state.unknown.locked_until;
-        let candidate = state.roster.get_mut(member);
-        if now
-            < candidate
-                .as_ref()
-                .map_or(unknown_locked, |member| member.failures.locked_until)
-        {
-            return SignIn::RateLimited;
-        }
-        if invitation.encode_utf16().count() > 256 {
-            return SignIn::Denied;
-        }
-        let decoy = digest(b"not-a-member");
-        let stored = candidate
-            .as_ref()
-            .map_or(&decoy, |member| &member.invitation);
-        let matches = bool::from(stored.ct_eq(&digest(invitation.as_bytes())));
-        match (matches, candidate) {
-            (true, Some(entry)) => entry.failures.count = 0,
-            (_, Some(entry)) => {
-                entry.failures.missed(max_failures, lockout, now);
-                return SignIn::Denied;
-            }
-            (_, None) => {
-                state.unknown.missed(max_failures * 4, lockout, now);
-                return SignIn::Denied;
-            }
-        }
-        let Some(owner) = state.primary(member) else {
-            return SignIn::Denied;
-        };
-        if state
-            .consoles
-            .values()
-            .filter(|console| console.member == owner)
-            .count()
-            >= self.config.max_consoles_per_member
-        {
-            return SignIn::RateLimited;
-        }
-        let mut random = [0; 32];
-        if getrandom::fill(&mut random).is_err() {
-            return SignIn::Unavailable;
-        }
-        let token = URL_SAFE_NO_PAD.encode(random);
-        state.consoles.insert(
-            digest(token.as_bytes()),
-            Console {
-                member: owner,
-                expires: now.saturating_add(self.config.idle_ms),
-                cancel: CancellationToken::new(),
-            },
-        );
-        SignIn::Accepted(cookie(&token, self.config.idle_ms))
     }
 
     pub(crate) fn clock_ms(&self) -> u64 {
@@ -247,61 +187,8 @@ impl MemberAuth {
             .map(|(member, fingerprint, cookie)| ((member, fingerprint), cookie))
     }
 
-    pub(crate) fn cancellation(&self, headers: &HeaderMap) -> Option<CancellationToken> {
-        let key = digest(console_token(headers)?.as_bytes());
-        let now = (self.config.clock)();
-        let state = self.state.lock().unwrap();
-        state
-            .consoles
-            .get(&key)
-            .filter(|session| !state.closed && session.expires > now)
-            .map(|session| session.cancel.clone())
-    }
-
     pub(crate) fn is_closed(&self) -> bool {
         self.state.lock().unwrap().closed
-    }
-
-    fn session(&self, headers: &HeaderMap, renew: bool) -> Option<(String, String, HeaderValue)> {
-        let token = console_token(headers)?;
-        let now = (self.config.clock)();
-        let mut state = self.state.lock().unwrap();
-        if state.closed {
-            return None;
-        }
-        state.consoles.retain(|_, console| console.expires > now);
-        let session = state.consoles.get_mut(&digest(token.as_bytes()))?;
-        if renew {
-            session.expires = now.saturating_add(self.config.idle_ms);
-        }
-        let member = session.member.clone();
-        let fingerprint = state.scoped(&member)?;
-        Some((member, fingerprint, cookie(token, self.config.idle_ms)))
-    }
-
-    /// The caller revokes the returned member's MCP, viewer and workspace state before completing logout.
-    pub fn logout(&self, headers: &HeaderMap) -> Result<Option<String>, &'static str> {
-        if !self.same_origin(headers) {
-            return Err("Member sign-out requires same origin");
-        }
-        let Some(token) = console_token(headers) else {
-            return Ok(None);
-        };
-        let mut state = self.state.lock().unwrap();
-        let now = (self.config.clock)();
-        if state.closed {
-            return Err("Member channel closed");
-        }
-        let member = state
-            .consoles
-            .get(&digest(token.as_bytes()))
-            .filter(|console| console.expires > now)
-            .map(|console| console.member.clone());
-        if let Some(member) = member.as_ref() {
-            let keys = state.keys(state.directory.owner(member).map_or(member, |x| &x.member));
-            state.consoles.retain(|_, c| !keys.contains(&c.member));
-        }
-        Ok(member)
     }
 
     pub fn clear_cookie() -> HeaderValue {
@@ -313,6 +200,13 @@ impl MemberAuth {
     }
 
     pub fn reload(&self, members: &[MemberRecord]) -> Result<MemberReload, &'static str> {
+        let change = self.replace_roster(members)?;
+        // What is not written now is written by the upkeep, and checked again at the next start.
+        let _ = self.save_sign_ins();
+        Ok(change)
+    }
+
+    fn replace_roster(&self, members: &[MemberRecord]) -> Result<MemberReload, &'static str> {
         roster(members)?;
         let mut state = self.state.lock().unwrap();
         if state.closed {
@@ -358,15 +252,22 @@ impl MemberAuth {
         change.ended.append(&mut removed);
         state.files = members.to_vec();
         change.ended = change.ended.iter().flat_map(|id| state.keys(id)).collect();
-        state
-            .consoles
-            .retain(|_, session| !change.ended.contains(&session.member));
+        let now = (self.config.clock)();
+        state.end_consoles(now, Some(sign_in::End::AccessChanged), |_, console| {
+            change.ended.contains(&console.member)
+        });
         state.roster = next;
         state.order = members.iter().map(|record| record.id.clone()).collect();
         Ok(change)
     }
 
     pub fn close(&self) {
+        // The sign-ins go on in the next process.
+        {
+            let mut state = self.state.lock().unwrap();
+            state.book.flush();
+        }
+        let _ = self.save_sign_ins();
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         state.consoles.clear();

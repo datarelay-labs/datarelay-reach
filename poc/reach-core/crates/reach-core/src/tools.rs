@@ -105,7 +105,8 @@ pub(crate) trait Plane: Send + Sync {
     ) -> BoxFuture<'a, SiteActivation>;
     /// Ends this work session's browser for the site; the saved sign-in stays. Other work sessions' browsers stay open.
     fn close<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool>;
-    /// A reported site sign-out ends the site's browsers in every Work.
+    /// The member signs out of the site (`logout` with `all_work_sessions`): the site's browsers end in every work
+    /// session and the saved sign-in is forgotten. Nothing a single work session reports or closes goes through here.
     fn close_everywhere<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, bool> {
         self.close(member, id)
     }
@@ -139,6 +140,14 @@ pub(crate) trait Plane: Send + Sync {
         call: PageCall,
     ) -> BoxFuture<'a, PageOutcome> {
         self.page_call(&scope.member, id, call)
+    }
+    /// The digest of the product build the site was seen running, once its worker said so.
+    fn native_build<'a>(
+        &'a self,
+        _scope: &'a reach_lease::work::Scope,
+        _id: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
     }
     /// Runs one page operation in the member's open browser for the site.
     fn page_call<'a>(
@@ -251,6 +260,8 @@ pub(crate) enum PageOutcome {
     Busy,
     /// The browser is gone.
     Gone,
+    /// A native effect that never left the Core: refused before the browser was asked, which is proof that nothing was sent.
+    NotSent,
 }
 
 pub(crate) fn invalid() -> Value {
@@ -283,8 +294,12 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
         Some(_) => Saved::Absent,
         None => plane.saved_standing(member, &site.site_id.to_string()),
     };
+    // A sign-in the person is completing in another work session's browser is not a browser of this one: the site is
+    // told as waiting for that sign-in, with its link, and as having no browser, page or controller here.
+    let elsewhere = live.is_some_and(|state| state.elsewhere);
     let (auth_state, session_state, control) = match live {
         Some(state) if state.ready => ("ready", "open", "ai"),
+        Some(_) if elsewhere => ("login_required", "none", "none"),
         Some(_) => ("login_required", "open", "human"),
         None => match saved {
             Saved::Usable => ("saved", "none", "none"),
@@ -300,7 +315,7 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
         "auth_state": auth_state,
         "session_state": session_state,
         "control": control,
-        "active": live.is_some(),
+        "active": live.is_some() && !elsewhere,
         "state": auth_state,
         // Whether the person has to sign in again: not while a browser is signed in or a saved sign-in can be offered.
         "reauth_required": !(auth_state == "ready" || saved == Saved::Usable),
@@ -318,6 +333,9 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
         Some(state) if state.ready => record["auth_evidence"] = json!("signed_in_by_user"),
         Some(state) => {
             record["login_url"] = json!(state.human_link(plane));
+            if elsewhere {
+                record["sign_in_pending"] = json!("other_work_session");
+            }
             if let Some((reason, kept)) = &state.restore_failure {
                 // A saved sign-in was offered and the site did not take it back: say why, and whether it is kept.
                 record["restore_failed"] = json!(reason);
@@ -366,7 +384,7 @@ pub(crate) async fn current_status(plane: &dyn Plane, member: &str, site: &Site)
     let id = site.site_id.to_string();
     let live = plane.live_site(member, &id).await;
     let mut record = site_status(plane, member, site, live.as_ref());
-    if live.is_some() {
+    if record["active"] == true {
         with_pages(plane, member, &id, &mut record).await;
     }
     if live.as_ref().is_some_and(|state| state.ready) {
@@ -858,20 +876,29 @@ async fn managed(
             Err(code) => status(code),
         },
         "site_close" | "logout" => {
+            // Both end this work session's browser for the site and nothing of another work session; the saved sign-in
+            // stays. Only a logout that says `all_work_sessions` signs the member out of the site: every work session's
+            // browser for it ends and the saved sign-in is forgotten.
+            let everywhere = match input.remove("all_work_sessions") {
+                None => false,
+                Some(Value::Bool(true)) if name == "logout" => true,
+                Some(_) => return invalid(),
+            };
             if !input.is_empty() {
                 return invalid();
             }
-            // Closing ends this work session's browser and keeps the saved sign-in for the next opening. A logout ends the
-            // site's session: every work session's browser for it, and the saved sign-in.
-            let mut clean = if name == "logout" {
-                plane.close_everywhere(member, &id).await
+            let clean = if everywhere {
+                let closed = plane.close_everywhere(member, &id).await;
+                plane.forget_saved_sign_in(member, &id) && closed
             } else {
                 plane.close(member, &id).await
             };
+            let mut answer =
+                json!({"status": if clean { "OK" } else { "OUTCOME_UNKNOWN" }, "site_id": id});
             if name == "logout" {
-                clean = plane.forget_saved_sign_in(member, &id) && clean;
+                answer["scope"] = json!(if everywhere { "member" } else { "work_session" });
             }
-            json!({"status": if clean { "OK" } else { "OUTCOME_UNKNOWN" }, "site_id": id})
+            answer
         }
         "auth_status" => {
             if !input.is_empty() {
@@ -891,9 +918,9 @@ async fn managed(
             {
                 return invalid();
             }
-            if signed_out.is_some() && !plane.close_everywhere(member, &id).await {
-                return status("OUTCOME_UNKNOWN");
-            }
+            // A sign-out the AI reports is what this work session's browser shows: only that browser is replaced (the
+            // opening below ends it first). Another work session's browser for the site keeps its pages, and finds out
+            // on its own, from the site, whether its sign-in still holds.
             let activation = plane.open(member, &id, signed_out.is_some()).await;
             let mut result = opened(plane, member, &site, activation).await;
             if result.get("login_url").is_none()
@@ -1133,6 +1160,13 @@ impl Plane for CorePlane {
             return Box::pin(async { PageOutcome::Gone });
         }
         Box::pin(self.workers.native_page_read(scope, id, call))
+    }
+    fn native_build<'a>(
+        &'a self,
+        scope: &'a reach_lease::work::Scope,
+        id: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(self.workers.native_build(scope, id))
     }
     fn page_call<'a>(
         &'a self,
@@ -1447,6 +1481,7 @@ pub(crate) mod tests {
                 restored,
                 refused: false,
                 restore_failure: None,
+                elsewhere: false,
             });
             self
         }
@@ -1459,6 +1494,7 @@ pub(crate) mod tests {
                 restored: false,
                 refused: false,
                 restore_failure: None,
+                elsewhere: false,
             });
             self
         }
@@ -1525,6 +1561,7 @@ pub(crate) mod tests {
                         restored: state.restored,
                         refused: state.refused,
                         restore_failure: state.restore_failure.clone(),
+                        elsewhere: state.elsewhere,
                     })
                     .collect()
             })
@@ -1662,6 +1699,7 @@ pub(crate) mod tests {
                             restored: ready,
                             refused: false,
                             restore_failure: None,
+                            elsewhere: false,
                         });
                     }
                 }
@@ -2164,6 +2202,41 @@ pub(crate) mod tests {
         .await;
         assert_eq!(waiting["login_url"], link(&docs));
         assert!(plane.world.lock().unwrap().opened[0].1);
+        // Only this work session's browser is replaced (by the opening itself): nothing is closed for the member's
+        // other work sessions on the word of one of them.
+        assert!(plane.world.lock().unwrap().closed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_pending_in_another_work_session_is_not_a_browser_of_this_one() {
+        let docs = site("Docs", "https://docs.example", Kind::Generic, None);
+        let plane = Fake::new(vec![docs.clone()]).with_live(false, false, &docs);
+        plane.world.lock().unwrap().live.as_mut().unwrap().elsewhere = true;
+        let status = call(&plane, "auth_status", json!({"site_id": "Docs"})).await;
+        let list = call(&plane, "site_list", json!({})).await;
+        let listed = list["sites"][0].clone();
+        for record in [&status, &listed] {
+            assert_eq!(record["auth_state"], "login_required", "{record}");
+            assert_eq!(record["sign_in_pending"], "other_work_session", "{record}");
+            assert_eq!(record["login_url"], link(&docs), "{record}");
+            // No browser, page or controller of this work session is claimed.
+            assert_eq!(record["active"], false, "{record}");
+            assert_eq!(record["session_state"], "none", "{record}");
+            assert_eq!(record["control"], "none", "{record}");
+            assert!(record.get("control_url").is_none(), "{record}");
+            assert!(record.get("page_ids_known").is_none(), "{record}");
+        }
+        // The two tools tell one site the same way.
+        for key in [
+            "auth_state",
+            "state",
+            "session_state",
+            "control",
+            "active",
+            "reauth_required",
+        ] {
+            assert_eq!(status[key], listed[key], "{key}");
+        }
     }
 
     #[tokio::test]
@@ -2321,10 +2394,44 @@ pub(crate) mod tests {
         let closed = call(&plane, "site_close", json!({"site_id": "Docs"})).await;
         assert_eq!(closed, json!({"status": "OK", "site_id": docs.site_id}));
         assert!(plane.world.lock().unwrap().forgotten.is_empty());
+        // A logout is this work session's too: its browser ends, and nobody is signed out of anything.
         let out = call(&plane, "logout", json!({"site_id": "Docs"})).await;
         assert_eq!(out["status"], "OK");
+        assert_eq!(out["scope"], "work_session");
         assert_eq!(plane.world.lock().unwrap().closed.len(), 2);
+        assert!(plane.world.lock().unwrap().forgotten.is_empty());
+        // Only the logout that says so signs the member out: every work session's browser, and the saved sign-in.
+        let out = call(
+            &plane,
+            "logout",
+            json!({"site_id": "Docs", "all_work_sessions": true}),
+        )
+        .await;
+        assert_eq!(out["status"], "OK");
+        assert_eq!(out["scope"], "member");
+        assert_eq!(plane.world.lock().unwrap().closed.len(), 3);
         assert_eq!(plane.world.lock().unwrap().forgotten.len(), 1);
+        for bad in [json!(false), json!("true"), json!(1)] {
+            assert_eq!(
+                call(
+                    &plane,
+                    "logout",
+                    json!({"site_id": "Docs", "all_work_sessions": bad})
+                )
+                .await,
+                invalid()
+            );
+        }
+        // Closing a site never takes the member-wide form.
+        assert_eq!(
+            call(
+                &plane,
+                "site_close",
+                json!({"site_id": "Docs", "all_work_sessions": true})
+            )
+            .await,
+            invalid()
+        );
         let mut stuck = Fake::new(vec![docs.clone()]);
         stuck.close_clean = false;
         assert_eq!(
@@ -2339,6 +2446,15 @@ pub(crate) mod tests {
         unforgotten.forget_clean = false;
         assert_eq!(
             call(&unforgotten, "logout", json!({})).await["status"],
+            "OK"
+        );
+        assert_eq!(
+            call(
+                &unforgotten,
+                "logout",
+                json!({"site_id": "Docs", "all_work_sessions": true})
+            )
+            .await["status"],
             "OUTCOME_UNKNOWN"
         );
         assert_eq!(
@@ -2445,7 +2561,7 @@ pub(crate) mod tests {
         let plane = Fake::new(vec![docs.clone()]).with_public(&["w1"]);
         let out = call(&plane, "logout", json!({})).await;
         assert_eq!(out["status"], "OK");
-        assert_eq!(plane.world.lock().unwrap().forgotten.len(), 1);
+        assert!(plane.world.lock().unwrap().forgotten.is_empty());
         assert_eq!(plane.world.lock().unwrap().public_closed, 1);
         // A logout that names a site is that site's alone.
         let plane = Fake::new(vec![docs.clone(), mail.clone()]).with_public(&["w1"]);

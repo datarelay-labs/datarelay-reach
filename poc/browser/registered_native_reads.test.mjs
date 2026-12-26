@@ -547,7 +547,24 @@ test("case inventory composes pinned pages and refuses cross-page gaps, drift an
 });
 
 
-test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
+test("a deployed worker runs what the tools lead to and nothing that is put off",async()=>{
+ const page={url:()=>origin,evaluate:async()=>assert.fail("reached the page")};
+ let phase="VERIFYING";
+ const carrier=createRegisteredNativeReads({origin,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page,dormant:false,
+  makeProof:()=>({identityBinding:async()=>({authenticated:true,current_user_read:true,identity_match:true,binding:pin})}),
+  bindIdentity:()=>({status:async()=>({authenticated:true}),inspectInventoryCandidate:async()=>assert.fail("read")})});
+ assert.equal(await carrier.attach(page),true);phase="AI";
+ for(const operation of ["internal.config.traffic.plan","internal.config.sensor_assignment.plan","internal.config.receiver.inspect","internal.config.watchlist.plan",
+  "internal.query.create.plan","internal.query.rename.plan","internal.ath.schedule.plan","internal.ath.manual.plan","internal.query.selected_review","nothing"])
+  assert.deepEqual(await carrier.execute(page,{operation,parameters:{}}),{status:"UNVERIFIED_OPERATION"},operation);
+ for(const operation of ["ath.definition.schedule","ath.run.manual","query.saved.rename","query.saved.create","detection.profile.create","traffic.group.update"])
+  assert.deepEqual(await carrier.executeEffect(page,{operation,parameters:{},plan:{}}),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"INVALID_INPUT"}},operation);
+});
+
+test("SOC comment plan binds inventory and rejects an unbound effect",async t=>{
+ // Every plan here is made long after the inventory before it, so each reads one of its own.
+ let hour=0;
+ t.mock.timers.enable({apis:["Date"],now:1_800_000_000_000});
  const tenant="tenant-a",id="case-1",artifact="b".repeat(64);
  const comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
  const p={id,comment,selected_tenant_id:tenant,relation_revision:pin,analysis_sha256:artifact,inventory_sha256:"c".repeat(64)};
@@ -579,17 +596,20 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async()=>{
    Object.fromEntries(Object.keys(v).sort().map(k=>[k,sorted(v[k])])):v;
  p.inventory_sha256=createHash("sha256").update(JSON.stringify(sorted(inventory))).digest("hex");
  reads=0;
- const run=(parameters=p)=>carrier.execute(page,{operation:"internal.soc.case_comment.plan",parameters});
+ const run=(parameters=p)=>{
+  t.mock.timers.setTime(1_800_000_000_000+3_600_000*++hour);
+  return carrier.execute(page,{operation:"internal.soc.case_comment.plan",parameters});
+ };
  const good=await run();assert.equal(good.status,"NATIVE_PLAN",JSON.stringify(good));
  assert.equal(good.data.analysis_sha256,artifact);assert.equal(good.data.identity_binding,pin);
  assert.equal(good.data.inventory_sha256,p.inventory_sha256);assert.equal(reads,1);assert.equal(plans,1);
- assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:{...good.data,comments_revision:"f".repeat(64)}})).status,"CONFLICT");
+ assert.equal((await carrier.executeEffect(page,{operation:"case.comment.create",parameters:p,plan:{...good.data,comments_revision:"f".repeat(64)}})).data.evaluator_status,"CONFLICT");
  assert.equal((await carrier.execute(page,{operation:"case.comment.create",parameters:p})).status,"UNVERIFIED_OPERATION");
  mode="restricted";
  page.route=async()=>{};page.unroute=async()=>{};
  const effect={operation:"case.comment.create",parameters:p,plan:good.data};
  assert.deepEqual(await carrier.executeEffect(page,effect),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
- assert.deepEqual(await carrier.executeEffect(page,effect),{status:"CONFLICT"});
+ assert.deepEqual(await carrier.executeEffect(page,effect),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"CONFLICT"}},"proof that nothing was sent");
  assert.deepEqual(await run(),{status:"OPERATION_UNAVAILABLE_ON_BUILD"});
  for(const [m,status] of [["drift","REVISION_CHANGED"],["foreign","UPSTREAM_ERROR"]]){
    mode=m;reads=0;assert.equal((await run()).status,status,m);

@@ -1,7 +1,7 @@
 // Offline discovery and verified PoC catalog are deliberately separate.
 // Discovery metadata is never executable or returned by MCP tool discovery.
 import {readFileSync} from "node:fs";
-import {validateBuilds} from "../browser/build_policy.mjs";
+import {approvedBuildsFor} from "../browser/build_policy.mjs";
 const load=url=>JSON.parse(readFileSync(url,"utf8"));
 const known=Object.freeze({
  "auth.status":Object.freeze({path:"/auth/is_authenticated",native_auth_required:false,summary:"Native authentication state"}),
@@ -14,7 +14,7 @@ export function validateCatalog(raw,discovered){
  if(raw?.status!=="poc-only"||raw.product!=="Stellar Cyber"||raw.version!=="7.0.0"||
     typeof raw.ui_build!=="string"||! /^[a-f0-9]{64}$/.test(raw.build_sha256)||!Array.isArray(raw.operations)||
     raw.operations.length!==Object.keys(known).length)throw Error("Invalid read catalog");
- validateBuilds(raw);
+ if(!approvedBuildsFor(null).some(entry=>entry.build_sha256===raw.build_sha256))throw Error("Invalid read catalog build");
  const ids=new Set(),out=[];
  for(const op of raw.operations){
    if(!keys(op,["id","method","path","effect","native_auth_required","evidence"])||

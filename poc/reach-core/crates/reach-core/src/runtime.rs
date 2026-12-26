@@ -22,10 +22,12 @@ use reach_gateway::{
     },
 };
 use reach_lease::work::WorkRegistry;
+use reach_sync::Mutex;
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
+    time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -33,11 +35,16 @@ use uuid::Uuid;
 /// The profile a signed-in member's tools are listed under until the native catalogs are bound.
 const PROFILE: &str = "registered_workspace_with_public_context";
 
+/// Ends the MCP sessions of one connection and says how many there were.
+type EndSessions = Box<dyn Fn(&str) -> usize + Send + Sync>;
+
 pub(crate) struct CoreRuntime {
     auth: MemberAuth,
     /// Connections approved since the start, by connection id; a grant restored after a restart carries its own record.
     approved: Mutex<HashMap<Uuid, String>>,
     enrollment: OnceLock<GrantAuthorizer>,
+    /// Ends the MCP sessions of a connection whose grant ended (bound once the MCP endpoint exists).
+    sessions: OnceLock<EndSessions>,
     /// What the member's tools act on; without it no tool is served.
     plane: Option<Arc<dyn Plane>>,
     native_reads: bool,
@@ -54,6 +61,7 @@ pub(crate) struct CoreRuntime {
     /// The ways each connection has bound its calls so far (`connection:how`), so that the journal says once how a client
     /// uses work sessions: it names them, leaves them out and is served by the default one, or is refused.
     noted: Mutex<HashSet<String>>,
+    restart: Option<Arc<crate::restart::Restart>>,
 }
 
 /// The member record a grant carries, in the form the Node gateway wrote (`{"m":member,"f":fingerprint}`), so a
@@ -79,6 +87,7 @@ impl CoreRuntime {
             auth,
             approved: Mutex::new(HashMap::new()),
             enrollment: OnceLock::new(),
+            sessions: OnceLock::new(),
             plane: None,
             native_reads: false,
             desktop: None,
@@ -87,7 +96,14 @@ impl CoreRuntime {
             binding: crate::config::WorkBinding::Default,
             audit: crate::config::WorkAudit::Off,
             noted: Mutex::new(HashSet::new()),
+            restart: None,
         }
+    }
+
+    /// Counts the calls under way and refuses new ones while the Core makes room for a restart.
+    pub(crate) fn with_restart(mut self, restart: Arc<crate::restart::Restart>) -> Self {
+        self.restart = Some(restart);
+        self
     }
 
     /// Whether the journal gets a line for every work-scoped call.
@@ -116,6 +132,11 @@ impl CoreRuntime {
                 ("how", &how),
             ],
         );
+    }
+
+    /// Binds what ends a connection's MCP sessions when its grant ends.
+    pub(crate) fn bind_sessions(&self, end: impl Fn(&str) -> usize + Send + Sync + 'static) {
+        let _ = self.sessions.set(Box::new(end));
     }
 
     /// Whether a call that names no work session is served by the connection's default one or refused.
@@ -180,6 +201,30 @@ impl CoreRuntime {
     }
 }
 
+/// Ends every work session one connection opened, with its browsers. `false` when one of them could not be ended yet.
+async fn end_works_of(
+    works: &WorkRegistry,
+    plane: Option<&Arc<dyn Plane>>,
+    member: &str,
+    connection: &str,
+) -> bool {
+    let Ok(open) = works.open_of(member) else {
+        return false;
+    };
+    let mut ended = true;
+    for record in open.iter().filter(|record| record.principal == connection) {
+        let id = record.id.to_string();
+        if works.close(member, connection, &id).is_err() {
+            ended = false;
+            continue;
+        }
+        if let Some(plane) = plane {
+            plane.close_work(member, &id).await;
+        }
+    }
+    ended
+}
+
 impl EnrollmentRuntime for CoreRuntime {
     fn approve<'a>(&'a self, request: Approval<'a>) -> BoxFuture<'a, bool> {
         Box::pin(async move {
@@ -217,10 +262,55 @@ impl EnrollmentRuntime for CoreRuntime {
         })
     }
 
-    fn revoked<'a>(&'a self, grant: &'a StoredGrant, _: GrantEnd) -> BoxFuture<'a, ()> {
+    fn revoked<'a>(&'a self, grant: &'a StoredGrant, reason: GrantEnd) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let Ok(connection) = grant.id.parse::<Uuid>() {
                 self.approved.lock().unwrap().remove(&connection);
+            }
+            let why = match reason {
+                GrantEnd::Expired => "expired",
+                GrantEnd::ClientRevoked => "revoked",
+                // A refresh token that had been exchanged before was used again: somebody else may hold it.
+                GrantEnd::Replay => "refresh_token_reused",
+                GrantEnd::RefreshFailed => "refresh_failed",
+                GrantEnd::Terminal => "member_ended",
+            };
+            // The tokens are gone; so is what was admitted with them: calls in flight are cancelled and open streams end.
+            if let Some(end) = self.sessions.get() {
+                let ended = end(&grant.id);
+                let short: String = grant.id.chars().take(8).collect();
+                crate::observe::event(
+                    "connection_revoked",
+                    &[
+                        ("connection", &short),
+                        ("sessions", &ended),
+                        ("reason", &why),
+                    ],
+                );
+            }
+            // No other connection can reach the work sessions this one opened: they end with it, and their browsers
+            // with them. Saved sign-ins stay the member's.
+            let member = grant
+                .extra
+                .as_deref()
+                .and_then(parse)
+                .map(|(member, _)| member);
+            if let (Some(works), Some(member)) = (&self.works, member) {
+                let (works, plane, grant) = (works.clone(), self.plane.clone(), grant.id.clone());
+                if !end_works_of(&works, plane.as_ref(), &member, &grant).await {
+                    // The connection is refused already; what it opened must not live on because the store could not be
+                    // written just now.
+                    tokio::spawn(async move {
+                        let mut pause = Duration::from_secs(1);
+                        loop {
+                            tokio::time::sleep(pause).await;
+                            if end_works_of(&works, plane.as_ref(), &member, &grant).await {
+                                break;
+                            }
+                            pause = (pause * 2).min(Duration::from_secs(60));
+                        }
+                    });
+                }
             }
         })
     }
@@ -238,6 +328,10 @@ impl EnrollmentRuntime for CoreRuntime {
             Some(row) => json!({"m":member,"f":f,"team":row.team}).to_string(),
             None => record(&member, &f),
         })
+    }
+
+    fn member_key(&self, extra: &str) -> Option<String> {
+        parse(extra).map(|(member, _)| member)
     }
 
     fn persist_grant(&self, connection: Uuid) -> bool {
@@ -297,6 +391,13 @@ impl BindingRuntime for CoreRuntime {
 
     fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
         Box::pin(async move {
+            let _under_way = match &self.restart {
+                Some(restart) => match restart.enter() {
+                    Some(under) => Some(under),
+                    None => return crate::restart::coming_back(),
+                },
+                None => None,
+            };
             let (name, links) = (call.name, call.resource_links);
             let reply = self.dispatch(call).await;
             if links {
@@ -395,7 +496,8 @@ impl CoreRuntime {
                 return BindingReply::Status(result);
             }
             // The work session the call names is not an argument of anything below it.
-            let named = if self.works.is_some() && catalog::work_scoped(call.name) {
+            let scoped_call = catalog::work_scoped(call.name);
+            let named = if self.works.is_some() && scoped_call {
                 match work::take_argument(&mut call.arguments) {
                     Ok(named) => named,
                     Err(refused) => {
@@ -413,8 +515,12 @@ impl CoreRuntime {
             // browsers, pages, references and artifacts and nobody else's.
             let mut bound = None;
             let mut scoped = None;
+            let mut _running = None;
+            // One that is for all of them needs none and opens none; it may still name the one it was called from.
+            let scoped_call = scoped_call
+                && (named.is_some() || !catalog::for_every_work(call.name, &call.arguments));
             if let Some(works) = &self.works {
-                if catalog::work_scoped(call.name) {
+                if scoped_call {
                     let required = self.binding == crate::config::WorkBinding::Required;
                     let how = match (named.is_some(), required) {
                         (true, _) => "named",
@@ -439,6 +545,7 @@ impl CoreRuntime {
                                 call.name,
                                 how,
                             );
+                            _running = Some(works.running(&record.id));
                             scoped = self.plane.as_ref().and_then(|base| base.scoped(&record.id));
                             bound = Some(record);
                         }
@@ -1066,6 +1173,22 @@ mod tests {
         );
         let again = run(&runtime, &alice, "work_close", json!({"work_session": id})).await;
         assert_eq!(again["data"]["already_closed"], true);
+        // A closed one is only listed for whoever asks for those too.
+        for (asked, expected) in [
+            (json!({}), 0),
+            (json!({"include_closed": false}), 0),
+            (json!({"include_closed": true}), 1),
+        ] {
+            let listed = run(&runtime, &alice, "work_list", asked).await;
+            assert_eq!(
+                listed["data"]["work_sessions"].as_array().unwrap().len(),
+                expected
+            );
+        }
+        assert_eq!(
+            run(&runtime, &alice, "work_list", json!({"closed": true})).await["status"],
+            "INVALID_INPUT"
+        );
         let after = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
         assert_eq!(reason(&after), ("NOT_FOUND", "work_session_closed"));
         // What is not an identifier is refused before anything looks it up.
@@ -1138,6 +1261,7 @@ mod tests {
             restored: false,
             refused: false,
             restore_failure: None,
+            elsewhere: false,
         });
         let in_reach = run(
             &runtime,
@@ -1171,7 +1295,13 @@ mod tests {
         };
         assert_eq!((sites_of(&reach), sites_of(&soc)), (Some(1), Some(0)));
         // The argument never reaches a tool that does not take it.
-        let refused = run(&runtime, &alice, "logout", json!({"work_session": reach})).await;
+        let refused = run(
+            &runtime,
+            &alice,
+            "site_update",
+            json!({"site_id": "Docs", "alias": "x", "work_session": reach}),
+        )
+        .await;
         assert_ne!(refused["status"], "OK");
     }
 
@@ -1219,9 +1349,15 @@ mod tests {
         let served = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
         assert_eq!(served["work_session"], json!(id), "{served}");
         assert_eq!(plane.world.lock().unwrap().closed_works.len(), 0);
-        // A tool that is not one job's (the sign-out) is not asked for one.
-        let logout = run(&runtime, &alice, "logout", json!({})).await;
-        assert_ne!(reason(&logout).1, "work_session_required", "{logout}");
+        // A logout ends the browser of one work session, so it says which. The one for all of them belongs to none.
+        let bare = run(&runtime, &alice, "logout", json!({"site_id": "Docs"})).await;
+        assert_eq!(reason(&bare).1, "work_session_required", "{bare}");
+        let named = json!({"site_id": "Docs", "work_session": id});
+        let named = run(&runtime, &alice, "logout", named).await;
+        assert_eq!(named["scope"], "work_session", "{named}");
+        let all = json!({"site_id": "Docs", "all_work_sessions": true});
+        let all = run(&runtime, &alice, "logout", all).await;
+        assert_eq!(all["scope"], "member", "{all}");
     }
 
     #[tokio::test]

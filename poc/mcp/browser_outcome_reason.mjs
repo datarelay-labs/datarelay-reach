@@ -8,6 +8,7 @@ const staleReasons=new Set(["not_observed","superseded","expired","document_chan
 export function browserOutcomeReason(tool,status,reason){
  if(["BROWSER_UNAVAILABLE","OUTCOME_UNVERIFIED"].includes(status)&&reason==="page_closed")return reason;
  if(["BROWSER_UNAVAILABLE","OUTCOME_UNVERIFIED"].includes(status)&&reason==="page_unresponsive")return reason;
+ if(["STILL_LOADING","OUTCOME_UNVERIFIED"].includes(status)&&reason==="page_busy")return reason;
  if(status==="OBSERVATION_FAILED"&&["projection_failed","snapshot_budget","read_timeout"].includes(reason))return reason;
  if(status==="OUTCOME_UNVERIFIED"&&reason==="result_unreadable")return reason;
  if(status==="OUTCOME_UNVERIFIED"&&reason==="credential_isolation_unavailable")return reason;

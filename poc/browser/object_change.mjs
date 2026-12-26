@@ -74,7 +74,7 @@ export function changeInput(p){
     Object.values(s).every(v=>v!==undefined);
   }else valid=id&&only(p,[...base,"id"]);
  }
- return valid&&Buffer.byteLength(JSON.stringify(p))<=2048?Object.freeze(structuredClone(p)):null;
+ return valid&&Buffer.byteLength(JSON.stringify(p))<=16384?Object.freeze(structuredClone(p)):null;
 }
 
 // ---- Derivation. Every refusal is a status, so an unsupported definition never turns into a guessed request.
@@ -224,7 +224,8 @@ export function deriveChange(p,snapshot,account){
  }catch(error){if(error instanceof Refused)return {status:error.status};throw error;}
 }
 // What the page has to look up besides the object itself.
-export const changeNeeds=p=>({name:p.object==="alert_type"?null:p.name??p.set?.name??null,query_id:p.set?.query_id??null,run:p.action==="run"});
+export const changeNeeds=p=>({name:p.object==="alert_type"?null:p.name??p.set?.name??null,query_id:p.set?.query_id??null,run:p.action==="run",
+ alert_type:p.object==="ath"&&p.action==="edit"?p.set?.alert?.type??null:null});
 
 const scopeKeys=["definition_revision","desired_revision","build_revision","tenant_id","organization_id","identity_binding","registry_revision"];
 const validRun=v=>v===null||only(v,["run_id_sha256","start_ts"])&&hex(v.run_id_sha256)&&count(v.start_ts);
@@ -275,13 +276,12 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const digest=v=>sha(JSON.stringify(canonical(v)));
  const build=await request("/auth/build_hash");
  if(build.status!==200||typeof build.body?.data!=="string"||!build.body.data)deny("Build unavailable");
- const revision=await sha(build.body.data),[aio,apac]=approvedBuilds??[];
- // Both identities are pinned here too, so other evaluator arguments cannot grant a build.
- const all=revision==="13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72"&&aio?.build_sha256===revision&&aio.effects==="all"&&aio.origins.length===0;
- const known=revision==="0bd0de6307f4144c20579350d78f8d0b3bf2f3da13858aefca7cf8a21bd7bdfc"&&apac?.build_sha256===revision&&
-  origin==="https://poc-apac.stellarcyber.cloud"&&apac.origins.includes(origin);
- if(!all&&!known)deny("Unsupported product build");
- if(!all&&!(Array.isArray(apac.scoped_object_change)&&apac.scoped_object_change.includes(change.object+"."+change.action)))deny("OPERATION_UNAVAILABLE_ON_BUILD");
+ const revision=await sha(build.body.data);
+ const approval=(Array.isArray(approvedBuilds)?approvedBuilds:[]).find(entry=>entry?.build_sha256===revision&&
+  Array.isArray(entry.origins)&&(entry.origins.length===0||entry.origins.includes(origin)));
+ if(!approval)deny("Unsupported product build");
+ if(approval.effects!=="all"&&!(Array.isArray(approval.scoped_object_change)&&approval.scoped_object_change.includes(change.object+"."+change.action)))
+  deny("OPERATION_UNAVAILABLE_ON_BUILD");
  let organization=null,tenantName=null;
  const identity=async()=>{
   const signed=await request("/auth/is_authenticated"),r=await request("/auth/getcurrentuser"),d=r.body?.data;
@@ -301,9 +301,9 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  };
  const failed=r=>r.status===401?"AUTH_REQUIRED":r.status===403?"FORBIDDEN":"UPSTREAM_ERROR";
  const list=async()=>{
-  const r=await request(root+"?cust_id="+encodeURIComponent(tenant),{max:1048576}),rows=r.body?.data;
+  const r=await request(root+"?cust_id="+encodeURIComponent(tenant),{max:8388608}),rows=r.body?.data;
   if(r.status!==200||!Array.isArray(rows))return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
-  if(rows.length>1000)return {status:"LIMIT_EXCEEDED"};
+  if(rows.length>10000)return {status:"LIMIT_EXCEEDED"};
   if(rows.some(row=>!row||typeof row.name!=="string"||typeof row.id!=="string"||![tenant,"all-tenants"].includes(row.cust_id)))return {status:"FORBIDDEN"};
   return {status:"OK",rows};
  };
@@ -344,7 +344,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  };
  const alertRecord=async()=>{
   let source;
-  if(all){
+  if(approval.effects==="all"){
    const must=[{term:{"tenantid.keyword":tenant}},{term:{_index:change.index}},{ids:{values:[change.id]}}];
    const r=await request("/api/asset_events",{method:"POST",body:JSON.stringify({query:{size:1,timeout:"2s",track_total_hits:false,
     _source:["tenantid","event_status","event_tags"],query:{constant_score:{filter:{bool:{must}}}}}})}),d=r.body?.data,hits=d?.hits?.hits;
@@ -435,6 +435,13 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    if(!own(q))return {status:"FORBIDDEN"};
    context.query={id:q.id,name:q.name};
   }
+  // An ATH may only raise a type that exists for this tenant. The one it raises already needs no second look.
+  if(needs.alert_type!=null&&before!==null&&before.custom_sec_events[0]!==needs.alert_type){
+   const r=await request("/api/custom_security_events/"+encodeURIComponent(needs.alert_type)),d=r.body?.data;
+   if(r.status===404||r.status===200&&d===null)return {status:"NOT_OBSERVED"};
+   if(r.status!==200||d?.name!==needs.alert_type)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+   if(d.built_in!==true&&(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization))return {status:"FORBIDDEN"};
+  }
   if(needs.run&&aux){const r=await latestRun(aux.logical_id,before.name);if(r.status!=="OK")return r;context.run=r.run;
    if(typeof tenantName!=="string"||!tenantName)return {status:"UPSTREAM_ERROR"};
    context.tenant_name=tenantName;}
@@ -466,7 +473,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  if(last!=="OK")return answer(last);
  try{
   const r=await request(effect.path,{method:effect.method,body:effect.body_json,marker:effect.marker,timeout:change.action==="run"?65000:8000});
-  if([400,422].includes(r.status)&&r.body!==null){
+  if([400,409,422].includes(r.status)&&r.body!==null){
    // The product refused this exact request. That is final only when the object is read again and nothing changed.
    const now=await observe(),kept=now.status==="OK"&&(change.action==="create"?now.before===null:now.before!==null&&await digest(now.before)===scope.definition_revision)&&
     (change.action!=="run"||await digest({run_after:now.context.run})===scope.desired_revision);

@@ -70,11 +70,13 @@ export async function browserProcessTable(directory){
      const [state,,,session,...rest]=stat.slice(stat.lastIndexOf(")")+2).split(" ");
      if(state==="Z"||state==="X")return null;
      const args=(await readFile("/proc/"+name+"/cmdline","utf8").catch(()=>"")).split("\0");
+     // A helper of the browser writes its whole command line into one argument. One that is paused (frame_rest.mjs) does not end
+     // with the browser either, so it is found by its directory like the browser itself.
      const cwd=directory?await readlink("/proc/"+name+"/cwd").catch(()=>null):null;
      return {pid:Number(name),session:Number(session),start:rest[15],
        args:args.filter(arg=>arg.startsWith("--user-data-dir=")),
        owned:cwd!==null&&(cwd===directory||cwd.startsWith(directory+"/"))&&
-         /^(?:chrome|chromium|headless_shell|chrome-headless-shell|chrome_crashpad_handler)$/u.test(basename(args[0]))};
+         /^(?:chrome|chromium|headless_shell|chrome-headless-shell|chrome_crashpad_handler)$/u.test(basename(args[0].split(" --")[0]))};
    }catch{return null;}
  }))).filter(Boolean);
 }
