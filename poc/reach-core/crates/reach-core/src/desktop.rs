@@ -2068,6 +2068,16 @@ impl Backend {
     fn row(&self, member: &str, target: &desktop_login::Target) -> Option<Arc<Row>> {
         self.targets.ticket_row(member, &target.id)
     }
+
+    /// Why there is no such row: the member still has the desktop and only the Work that asked for it has ended, or it is
+    /// not the member's.
+    fn refusal(&self, member: &str, target: &desktop_login::Target) -> Outcome {
+        let ended = self
+            .targets
+            .key_row(member, &target.id)
+            .is_some_and(|row| row.binding.is_some());
+        outcome(if ended { "CANCELLED" } else { "CONNECT_FAILED" })
+    }
 }
 
 impl desktop_login::Backend for Backend {
@@ -2079,7 +2089,7 @@ impl desktop_login::Backend for Backend {
         Box::pin(async move {
             match self.row(member, target) {
                 Some(row) => self.manager.begin_login(member, &row).await,
-                None => outcome("CONNECT_FAILED"),
+                None => self.refusal(member, target),
             }
         })
     }
@@ -2092,7 +2102,7 @@ impl desktop_login::Backend for Backend {
         Box::pin(async move {
             match self.row(member, target) {
                 Some(row) => self.manager.check_login(member, &row),
-                None => outcome("CONNECT_FAILED"),
+                None => self.refusal(member, target),
             }
         })
     }

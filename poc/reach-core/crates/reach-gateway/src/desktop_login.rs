@@ -417,6 +417,21 @@ async fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
         let known = answer.borrow().is_some();
         return with_cookie(answered(answer, known).await, cookie);
     }
+    // The work that asked for the sign-in may have ended since: said before the person types anything.
+    let target = login
+        .tickets()
+        .get(&token)
+        .filter(|ticket| ticket.member == member)
+        .map(|ticket| ticket.target.clone());
+    if let Some(target) = target {
+        if login.backend.check(&member, &target).await.status == "CANCELLED" {
+            if login.tickets().remove(&token).is_some() {
+                login.backend.note(&member, &target, "link_revoked");
+            }
+            let body = result_html("CANCELLED", None, None, false);
+            return with_cookie(page(200, &body), cookie);
+        }
+    }
     let mut tickets = login.tickets();
     let Some(ticket) = tickets.get_mut(&token).filter(|ticket| {
         ticket.member == member
@@ -782,6 +797,7 @@ fn result_html(
         "CONNECT_FAILED" | "CONNECT_TIMEOUT" => "Reach could not reach the desktop in time. No password was tried.",
         "PROTOCOL_REJECTED" => "The desktop did not accept the way Reach connects to it. No password was tried.",
         "SESSION_LIMIT" => "There is no free session for this sign-in right now.",
+        "CANCELLED" => "This sign-in is no longer open: the work that asked for it has ended, or the desktop was closed.",
         "RETRY_LATER" => "Reach is holding sign-in attempts for now. No password was tried.",
         _ => "The sign-in did not complete.",
     };
@@ -818,6 +834,10 @@ fn result_html(
     if code != "ACTIVE" {
         if form_below {
             html.push_str("<p>This sign-in link has been used. You can try again with the new form below; check the username, domain and password first.</p>");
+        } else if code == "CANCELLED" {
+            html.push_str(
+                "<p>Ask your AI to request a new desktop sign-in when you are ready.</p>",
+            );
         } else {
             html.push_str("<p>This sign-in link has been used. Ask your AI to request a new desktop sign-in when you are ready.</p>");
         }

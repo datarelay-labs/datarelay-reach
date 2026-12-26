@@ -5170,6 +5170,66 @@ async fn portal_desktop_files_belong_to_the_work_that_opened_the_session() {
     assert_eq!(listed(&stale, &scope_a).err(), Some("DENIED"));
 }
 
+/// The link of a Work that has ended cannot sign anybody in. The person is told so, on opening it where that is possible
+/// and not after typing a password, and never that the desktop was out of reach: nobody tried to reach it.
+#[tokio::test]
+async fn a_link_whose_work_has_ended_says_so() {
+    let h = harness(4, 4);
+    let dir = tempfile::tempdir().unwrap();
+    let registry = Arc::new(
+        reach_lease::work::WorkRegistry::new(
+            reach_state::StateStore::open(dir.path().join("state")).unwrap(),
+            4,
+            None,
+        )
+        .unwrap(),
+    );
+    assert!(h.targets.works.set(registry.clone()).is_ok());
+    let cookie = sign_in(&h, "rick");
+    let lab = h.row("rick", "Lab");
+    for typed in [false, true] {
+        let work = registry.open("rick", "one", "a").unwrap();
+        let row = lab.bind(Some(&reach_lease::work::Scope::from(&work)));
+        let desktop_login::Issue::Login { url, .. } = h
+            .desktop
+            .login
+            .issue(
+                "rick",
+                desktop_login::Target {
+                    id: row.key(),
+                    alias: "Lab".into(),
+                    fingerprint_prefix: "0123456789ab".into(),
+                },
+            )
+            .await
+        else {
+            panic!("a link");
+        };
+        let path = &url[url.find("/native-login").unwrap()..];
+        let form = if typed {
+            let (_, page) = login_call(&h, "GET", path, &cookie, None).await;
+            Some(format!(
+                "csrf={}&username=alice&password=pw",
+                csrf_of(&page)
+            ))
+        } else {
+            None
+        };
+        registry.close("rick", "one", &work.id).unwrap();
+        let method = if typed { "POST" } else { "GET" };
+        let (status, page) = login_call(&h, method, path, &cookie, form.as_deref()).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(
+            page.contains("the work that asked for it has ended"),
+            "{page}"
+        );
+        assert!(
+            !page.contains("in time") && !page.contains("<form"),
+            "{page}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn team_removal_closes_active_desktop_and_pending_ticket() {
     use member::team::{Action, Directory};

@@ -661,9 +661,10 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
         400
     );
     // Neither the link nor the re-entry form holds a connection: the desktop is reached only when the person submits
-    // (two submissions, two connections), and a form is given on a check that starts nothing (the link and the re-entry).
+    // (two submissions, two connections), and a form is given on a check that starts nothing (the link, its opening and
+    // the re-entry).
     assert_eq!(backend.begun.load(Ordering::Relaxed), 2);
-    assert_eq!(backend.checked.load(Ordering::Relaxed), 2);
+    assert_eq!(backend.checked.load(Ordering::Relaxed), 3);
 }
 
 /// A desktop that answers only when it is let go.
