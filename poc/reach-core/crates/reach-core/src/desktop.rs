@@ -168,6 +168,10 @@ pub(crate) struct Targets {
     allowed: Vec<Cidr>,
     forbidden: Vec<Cidr>,
     by_member: HashMap<String, Vec<Arc<Row>>>,
+    /// Every desktop, in the order of the roster file.
+    rows: Vec<Arc<Row>>,
+    /// Who may use which one, where an administrator chose. Bound once the accounts are there.
+    people: std::sync::OnceLock<reach_gateway::member::MemberAuth>,
 }
 
 /// An address block as the RDP policy reads it: an IPv4-mapped IPv6 block of at least /96 is the IPv4 block.
@@ -214,6 +218,8 @@ impl Targets {
             allowed,
             forbidden,
             by_member: HashMap::new(),
+            rows: Vec::new(),
+            people: Default::default(),
         };
         let mut by_member: HashMap<String, Vec<Arc<Row>>> = members
             .iter()
@@ -225,8 +231,7 @@ impl Targets {
             distinct.dedup();
             let alias = entry.alias.trim();
             let host = entry.host.to_ascii_lowercase();
-            if entry.members.is_empty()
-                || distinct.len() != entry.members.len()
+            if distinct.len() != entry.members.len()
                 || entry.members.iter().any(|id| !by_member.contains_key(id))
                 || entry.alias.chars().any(char::is_control)
                 || alias.is_empty()
@@ -246,6 +251,7 @@ impl Targets {
                 port: entry.port,
                 certificate_sha256: entry.certificate_sha256.clone(),
             });
+            targets.rows.push(row.clone());
             for id in &entry.members {
                 let rows = by_member.get_mut(id).expect("checked member");
                 if rows.iter().any(|existing| existing.id == row.id) {
@@ -269,14 +275,40 @@ impl Targets {
 
     /// Every desktop's alias, in lower case.
     pub(crate) fn aliases(&self) -> std::collections::HashSet<String> {
-        self.by_member
-            .values()
-            .flatten()
+        self.rows
+            .iter()
             .map(|row| row.alias.trim().to_lowercase())
             .collect()
     }
 
-    pub(crate) fn for_member(&self, member: &str) -> &[Arc<Row>] {
+    pub(crate) fn bind_people(&self, people: reach_gateway::member::MemberAuth) {
+        let _ = self.people.set(people);
+    }
+
+    pub(crate) fn all(&self) -> &[Arc<Row>] {
+        &self.rows
+    }
+
+    /// The desktops of the owner: those an administrator chose for the person, else those the roster file names.
+    pub(crate) fn for_member(&self, member: &str) -> Vec<Arc<Row>> {
+        match self.people.get().and_then(|p| p.chosen_desktops(member)) {
+            Some(chosen) => {
+                // The file may give one name to different desktops of different people: a person has one of that name,
+                // their own where the file says which that is.
+                let mut rows: Vec<Arc<Row>> = vec![];
+                for row in self.listed(member).iter().chain(&self.rows) {
+                    if chosen.contains(&row.id) && !rows.iter().any(|known| known.id == row.id) {
+                        rows.push(row.clone());
+                    }
+                }
+                rows
+            }
+            None => self.listed(member).to_vec(),
+        }
+    }
+
+    /// Those the roster file names.
+    pub(crate) fn listed(&self, member: &str) -> &[Arc<Row>] {
         self.by_member.get(member).map_or(&[], Vec::as_slice)
     }
 

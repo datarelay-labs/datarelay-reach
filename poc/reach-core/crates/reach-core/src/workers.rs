@@ -2736,6 +2736,14 @@ impl Workspace for Workers {
         })
     }
 
+    fn suspend<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            // The same as an end of the access, but what is saved stays for when the account is enabled again.
+            let ended = self.settings.works.revoke_member(member).is_ok();
+            self.close_scope_browsers(member).await && ended
+        })
+    }
+
     fn activate<'a>(&'a self, member: &'a str, site: &'a str) -> BoxFuture<'a, SiteActivation> {
         Box::pin(self.open(member, site))
     }

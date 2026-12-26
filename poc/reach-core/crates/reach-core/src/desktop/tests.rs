@@ -104,8 +104,9 @@ fn targets_refuse_every_unsafe_or_malformed_entry() {
         "10.0.0.5",
         &["rick"]
     )]));
-    // Members: none, unknown, repeated.
-    for list in [&[][..], &["ghost"][..], &["rick", "rick"][..]] {
+    // Members: unknown, repeated. A desktop for nobody waits until an administrator chooses who may use it.
+    assert!(accepted(vec![target("t", "10.0.0.5", &[])]));
+    for list in [&["ghost"][..], &["rick", "rick"][..]] {
         assert!(!accepted(vec![target("t", "10.0.0.5", list)]), "{list:?}");
     }
     // Pins and ports.
@@ -5250,7 +5251,7 @@ async fn a_link_whose_work_has_ended_says_so() {
 
 #[tokio::test]
 async fn team_removal_closes_active_desktop_and_pending_ticket() {
-    use member::team::{Action, Directory};
+    use member::team::Directory;
     let h = harness(4, 2);
     let tmp = tempfile::tempdir().unwrap();
     let store = reach_state::StateStore::open(tmp.path().join("metadata")).unwrap();
@@ -5276,12 +5277,8 @@ async fn team_removal_closes_active_desktop_and_pending_ticket() {
         h.submit("tester2", "Lab", b"other", b"pw").await.status,
         "ACTIVE"
     );
-    let ended = h
-        .auth
-        .apply_membership_change("tester2", "red", "rick", Action::Remove)
-        .unwrap()
-        .ended
-        .unwrap();
+    let grade = member::accounts::Grade::Member;
+    let ended = crate::team_tests::place(&h.auth, "rick", "blue", grade).remove(0);
     assert!(h.desktop.login.revoke_member(&ended).await);
     assert_eq!(h.state("rick", "Jump").0, "disconnected");
     assert_eq!(h.state("tester2", "Lab").0, "active");

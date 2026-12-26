@@ -42,19 +42,18 @@ pub(super) fn asset(name: &'static str) -> Response {
     );
     reply
 }
-pub(super) const NAV: [(&str, &str, &str, &str); 8] = [
+pub(super) const NAV: [(&str, &str, &str, &str); 7] = [
     ("overview", "Overview", "WORKSPACE", "home"),
     ("applications", "Applications", "WORKSPACE", "check"),
     ("clients", "AI clients", "WORKSPACE", "key"),
     ("sessions", "Sessions", "WORKSPACE", "activity"),
     ("files", "Evidence", "WORKSPACE", "download"),
-    ("sign-ins", "Sign-ins", "SYSTEM", "key"),
-    ("administration", "Workspace status", "SYSTEM", "audit"),
-    ("target", "Target login", "SCREENS", "info"),
+    ("target", "Target login", "WORKSPACE", "info"),
+    ("admin", "Administration", "SYSTEM", "settings"),
 ];
 pub(super) fn path(id: &str) -> String {
-    if id == "administration" {
-        return format!("{PREFIX}/portal/workspace-status");
+    if id == "admin" {
+        return format!("{PREFIX}/portal/administration");
     }
     if id == "applications" {
         format!("{PREFIX}/")
@@ -339,11 +338,9 @@ pub(super) struct Model {
     attention: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tasks: Option<Vec<Value>>,
-    /// A code that this page alone shows, and where to go from it.
+    /// What the Administration page may show and offer this person.
     #[serde(skip_serializing_if = "Option::is_none")]
-    secret: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    back: Option<Value>,
+    admin: Option<Value>,
 }
 pub(super) fn client_label(host: &str) -> &'static str {
     match host {
@@ -393,39 +390,26 @@ impl Model {
     }
     pub fn login(origin: &str) -> Self {
         Self {
-            subtitle: Some(format!("Gateway: {origin}")),
+            address: Some(origin.into()),
             login: Some(
                 Post::new("session", "Sign in")
-                    .input("member", "Member", None, true)
-                    .input("code", "Invitation code", None, true),
+                    .input("member", "Username", None, true)
+                    .input("password", "Password", None, true),
             ),
-            ..Self::new("login", "Team sign-in")
+            ..Self::new("login", "Welcome to DataRelay Reach")
         }
     }
-    pub fn join() -> Self {
+    /// The page that is open before a password was chosen.
+    pub fn choose_password(person: &str) -> Self {
         Self {
-            login: Some(
-                Post::new("join", "Join")
-                    .input("team", "Team", None, true)
-                    .input("member", "Member ID", None, true)
-                    .input("code", "Enrollment code", None, true),
-            ),
-            ..Self::new("login", "Join a team")
+            principal: Some(json!({"displayName": person})),
+            logout: Some(Post::new("logout", "Sign out")),
+            ..Self::new("password", "Choose your password")
         }
     }
-    pub fn once(title: &str, secret: &str, (label, to): (&str, &str)) -> Self {
-        Self {
-            secret: Some(secret.into()),
-            back: Some(json!({"label":label,"path":to})),
-            ..Self::new("login", title)
-        }
-    }
-    pub(super) fn titled(&self) -> &str {
-        &self.title
-    }
-    pub(super) fn told(&self) -> Option<(&str, &str)> {
-        let notice = self.notice.as_ref()?;
-        Some((notice["title"].as_str()?, notice["text"].as_str()?))
+    pub fn administer(&mut self, title: &str, facts: Value) {
+        self.title = title.into();
+        self.admin = Some(facts);
     }
     pub fn notice(mut self, tone: &str, title: &str, text: &str) -> Self {
         self.notice = Some(json!({"tone":tone,"title":title,"text":text}));
@@ -437,13 +421,24 @@ impl Model {
             if id == page {
                 m.title = label.into()
             }
-            m.nav.push(json!({"id":id,"label":label,"group":group,"icon":icon,"path":path(id),"current":id==page}));
+            // What is reached through Administration keeps it marked.
+            let current =
+                id == page || id == "admin" && matches!(page, "administration" | "sign-ins");
+            m.nav.push(json!({"id":id,"label":label,"group":group,"icon":icon,"path":path(id),"current":current}));
+        }
+        if m.title.is_empty() {
+            m.title = match page {
+                "administration" => "Workspace status",
+                "sign-ins" => "Sign-ins",
+                _ => "",
+            }
+            .into();
         }
         m.principal = Some(json!({"displayName":member}));
         let mut logout = Post::new("logout", "Sign out");
         logout.note = Some(connection::LOGOUT.into());
         m.logout = Some(logout);
-        if page != "administration" {
+        if !matches!(page, "administration" | "admin") {
             m.cards = Some(vec![]);
             m.empty = Some(match page {
                 "files" => "No available evidence.",
@@ -595,11 +590,13 @@ impl Model {
         );
         r.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_str(if self.page == "target" {
-                &TARGET
-            } else {
-                &POLICY
-            })
+            HeaderValue::from_str(
+                if matches!(self.page.as_str(), "target" | "admin" | "password") {
+                    &TARGET
+                } else {
+                    &POLICY
+                },
+            )
             .unwrap(),
         );
         r
@@ -998,7 +995,7 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
     let policy =
         serde_json::from_str::<Value>(include_str!("../../../../../portal-ui/csp.json")).unwrap();
     let mut expected = policy["portal"].as_str().unwrap().to_owned();
-    if page == "target" {
+    if matches!(page, "target" | "admin" | "password") {
         expected = expected.replace("connect-src 'none'", "connect-src 'self'")
     }
     assert_eq!(
@@ -1301,12 +1298,12 @@ fn desktop_registration_binds_logins_to_current_member_works() {
 impl Model {
     pub(super) fn team_menu(&mut self, current: bool) {
         if current {
-            self.title = "Team administration".into();
+            self.title = "Teams".into();
             for n in &mut self.nav {
                 n["current"] = json!(false)
             }
         }
-        self.nav.push(json!({"id":"team","label":"Team administration","group":"SYSTEM","icon":"audit","path":path("team"),"current":current}));
+        self.nav.push(json!({"id":"team","label":"Teams","group":"SYSTEM","icon":"user","path":path("team"),"current":current}));
     }
 }
 impl Block {

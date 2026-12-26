@@ -348,7 +348,7 @@ async fn desktop_login_is_bound_to_the_exact_same_name_work() {
 
 #[tokio::test]
 async fn team_legacy_and_second_grant_are_bound_to_distinct_epochs() {
-    use reach_gateway::member::team::{Action as TeamAction, Directory};
+    use reach_gateway::member::team::Directory;
     let tmp = tempfile::tempdir().unwrap();
     let p = fixture(tmp.path());
     let auth = &p.runtime.auth;
@@ -404,8 +404,11 @@ async fn team_legacy_and_second_grant_are_bound_to_distinct_epochs() {
     .await
     .unwrap();
     assert!(works.open_of("alice").unwrap().is_empty());
-    auth.apply_membership_change("bob", "red", "alice", TeamAction::Remove)
-        .unwrap();
+    let grade = reach_gateway::member::accounts::Grade::TeamAdmin;
+    assert_eq!(
+        crate::team_tests::place(auth, "alice", "blue", grade),
+        ["alice"]
+    );
     assert!(p.end_scope("alice").await);
     assert!(p.runtime.member_of(&old).is_none());
     assert_eq!(p.runtime.member_of(&extra).as_ref(), Some(blue));
@@ -425,8 +428,9 @@ async fn team_legacy_and_second_grant_are_bound_to_distinct_epochs() {
 async fn team_upgrade_removal_and_process_restart() {
     use crate::workers::Saved;
     use reach_gateway::member::{
+        accounts::Grade,
         console::Workspace,
-        team::{Action as Change, Directory, Engine, Role},
+        team::{Action as Change, Directory, Engine},
         SignIn,
     };
     use std::fs;
@@ -521,9 +525,11 @@ async fn team_upgrade_removal_and_process_restart() {
     let grant = data["grant"].as_str().unwrap().to_owned();
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("origin", "https://reach.example".parse().unwrap());
-    let SignIn::Accepted(cookie) =
-        auth.sign_in(&headers, "alice", "fixture-invitation-a-1234567890123456")
-    else {
+    // The code of before lets a person in once, to choose the password that counts from then on.
+    const CODE: &str = "fixture-invitation-a-1234567890123456";
+    const OWN: &str = "one that nobody else has";
+    let secret = if phase == "upgrade" { CODE } else { OWN };
+    let SignIn::Accepted(cookie) = auth.sign_in(&headers, "alice", secret) else {
         panic!("sign-in")
     };
     headers.insert(
@@ -537,6 +543,10 @@ async fn team_upgrade_removal_and_process_restart() {
             .parse()
             .unwrap(),
     );
+    if phase == "upgrade" {
+        assert!(auth.identify(&headers).is_none());
+        auth.change_password(&headers, CODE, OWN).unwrap();
+    }
     let grants = GrantStore::new(store.clone(), "oauth".into());
     if phase == "upgrade" {
         assert!(Directory::load(store).unwrap().teams.is_empty());
@@ -572,8 +582,7 @@ async fn team_upgrade_removal_and_process_restart() {
                 .unwrap();
         }
         auth.attach(store.clone()).unwrap();
-        auth.apply_membership_change("bob", "red", "alice", Change::Role(Role::Member))
-            .unwrap();
+        crate::team_tests::place(auth, "alice", "red", Grade::Member);
         auth.apply_membership_change("bob", "red", "bob", Change::Engine(Engine::Api, false))
             .unwrap();
         let blue = auth
@@ -618,8 +627,7 @@ async fn team_upgrade_removal_and_process_restart() {
             .unwrap(),
             ..p
         };
-        auth.apply_membership_change("bob", "red", "alice", Change::Remove)
-            .unwrap();
+        crate::team_tests::place(auth, "alice", "blue", Grade::TeamAdmin);
         assert!(app.workers.revoke_scope("alice").await);
         assert!(p.end_scope("alice").await);
         assert!(auth.identify(&headers).is_none());
@@ -671,11 +679,14 @@ async fn team_upgrade_removal_and_process_restart() {
         use tower::ServiceExt;
         // A legitimate red admin supplies valid blue resource IDs under a
         // legitimate red target. Both refusals must reach the durable audit.
-        let SignIn::Accepted(admin) =
-            auth.sign_in(&headers, "bob", "fixture-invitation-b-1234567890123456")
-        else {
+        const BOB: &str = "fixture-invitation-b-1234567890123456";
+        let SignIn::Accepted(admin) = auth.sign_in(&headers, "bob", BOB) else {
             panic!("admin sign-in")
         };
+        let mut as_admin = headers.clone();
+        let cookie = admin.to_str().unwrap().split(';').next().unwrap();
+        as_admin.insert("cookie", cookie.parse().unwrap());
+        auth.change_password(&as_admin, BOB, OWN).unwrap();
         let other = works
             .peek(blue, second, data["other"].as_str().unwrap())
             .unwrap();

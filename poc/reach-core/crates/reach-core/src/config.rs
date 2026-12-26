@@ -130,6 +130,35 @@ pub struct Config {
     /// its document. Without this block only registered clients are accepted.
     #[serde(default)]
     pub(crate) client_metadata: Option<ClientMetadataRuntime>,
+    /// The service that manages the public address and its certificate. Without it the address is `origin`, and the
+    /// portal does not offer to change it.
+    #[serde(default)]
+    pub(crate) edge: Option<EdgeLink>,
+}
+
+/// Where `reach-edge` is asked, and the file in which it states the address that is served now.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EdgeLink {
+    pub socket: PathBuf,
+    pub origin_file: PathBuf,
+}
+
+impl EdgeLink {
+    /// The address an administrator chose. Before the first one there is no file, and `origin` counts.
+    fn origin(&self) -> io::Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Stated {
+            origin: String,
+        }
+        match fs::read(&self.origin_file) {
+            Ok(bytes) => serde_json::from_slice::<Stated>(&bytes)
+                .map(|stated| Some(stated.origin))
+                .map_err(|_| invalid("the address reach-edge states cannot be read")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Default, PartialEq, Eq)]
@@ -456,7 +485,15 @@ impl Config {
         Ok(())
     }
 
-    fn validate(self) -> io::Result<Self> {
+    fn validate(mut self) -> io::Result<Self> {
+        if let Some(edge) = &self.edge {
+            if !edge.socket.is_absolute() || !edge.origin_file.is_absolute() {
+                return Err(invalid("invalid edge paths"));
+            }
+            if let Some(origin) = edge.origin()? {
+                self.origin = origin;
+            }
+        }
         if self
             .native_write_tenants
             .iter()

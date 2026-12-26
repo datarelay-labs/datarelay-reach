@@ -1,49 +1,8 @@
+//! The page of a team: what its people have open, what the team may use, and what was done. Accounts are made and changed
+//! in User Management (`api.rs`).
 use super::*;
 use crate::member::team::{Action, Engine, Role};
 const ADMIN: &str = "/native-login/member/portal/team";
-/// A page of its own, before or beside the portal: what it says, and what it asks for or shows.
-fn alone(c: &Console, code: StatusCode, model: Model, body: &str) -> Response {
-    let notice = model.told().map_or(String::new(), |(title, text)| {
-        format!(
-            "<p role=\"alert\"><strong>{}</strong> {}</p>",
-            escape(title),
-            escape(text)
-        )
-    });
-    let title = escape(model.titled());
-    let body = format!("<main><h1>{title}</h1>{notice}{body}</main>");
-    portal::styled(c, code, body, false, model)
-}
-fn join_page(c: &Console, code: StatusCode, notice: Option<(&str, &str)>) -> Response {
-    let mut model = Model::join();
-    if let Some((title, text)) = notice {
-        model = model.notice("warning", title, text);
-    }
-    alone(
-        c,
-        code,
-        model,
-        r#"<form method="post" action="/native-login/member/join" autocomplete="off"><label>Team <input required name="team"></label><label>Member ID <input required name="member"></label><label>Enrollment code <input type="password" required name="code"></label><button>Join</button></form>"#,
-    )
-}
-pub(super) async fn join(State(c): State<Console>) -> Response {
-    join_page(&c, StatusCode::OK, None)
-}
-/// A code that is shown once, with what to do with it.
-fn once(c: &Console, title: &str, text: &str, secret: &str, back: (&str, &str)) -> Response {
-    let model = Model::once(title, secret, back).notice(
-        "info",
-        "Copy this code now. It is not shown again.",
-        text,
-    );
-    let body = format!(
-        "<code>{}</code><p><a href=\"{}\">{}</a></p>",
-        escape(secret),
-        escape(back.1),
-        escape(back.0)
-    );
-    alone(c, StatusCode::OK, model, &body)
-}
 /// When something happened, for a person to read.
 fn when(ms: u64) -> String {
     let iso = crate::sites::iso_date(ms);
@@ -53,7 +12,7 @@ fn when(ms: u64) -> String {
     }
 }
 /// One line of the history: who did what to whom, and what came of it.
-fn told(e: &crate::member::team::Audit) -> (String, String) {
+pub(super) fn told(e: &crate::member::team::Audit) -> (String, String) {
     let (who, whom) = (&e.actor, &e.target);
     let done = match e.action.as_str() {
         "bootstrap" => format!("{whom} made the first Team Admin on the server"),
@@ -101,60 +60,21 @@ fn told(e: &crate::member::team::Audit) -> (String, String) {
     )
 }
 
-pub(super) async fn redeem(State(c): State<Console>, request: Request) -> Response {
-    if let Some(reply) = check_post(&c, request.headers()) {
-        return reply;
-    }
-    let Some(f) = form(request, 1024, 3).await else {
-        return status(StatusCode::BAD_REQUEST);
-    };
-    let (Some(t), Some(m), Some(code)) = (f.get("team"), f.get("member"), f.get("code")) else {
-        return status(StatusCode::BAD_REQUEST);
-    };
-    match c.auth.redeem(t, m, code) {
-        Ok(change) => match change.secret {
-            Some(s) => once(
-                &c,
-                "Your private sign-in code",
-                "Keep it where only you can read it. You sign in to Reach with your member ID and this code. Your team administrator does not see it.",
-                &s,
-                ("Sign in to Reach", &format!("{PREFIX}/")),
-            ),
-            None => status(StatusCode::FORBIDDEN),
-        },
-        Err(crate::member::team::Refusal::Limited) => join_page(
-            &c,
-            StatusCode::TOO_MANY_REQUESTS,
-            Some((
-                "Joining is paused",
-                "Too many codes were tried for this invitation. The code you have stays valid. Wait 15 minutes, then enter it again.",
-            )),
-        ),
-        Err(crate::member::team::Refusal::Unavailable) => status(StatusCode::SERVICE_UNAVAILABLE),
-        // One answer for whatever does not fit, so that it tells nobody which teams, members and invitations there are.
-        Err(_) => join_page(
-            &c,
-            StatusCode::FORBIDDEN,
-            Some((
-                "This did not work",
-                "Check the team, the member ID and the code with your team administrator. A code works once and for 24 hours.",
-            )),
-        ),
-    }
-}
 impl Console {
-    async fn revoke_scope(&self, member: &str, team: &str) -> bool {
-        let Some(key) = self.auth.removed_owner(member, team) else {
-            return false;
-        };
-        let owner = key.as_str();
+    /// Ends what is open under a key whose access is over already. `gone` says it does not come back: saved target sign-ins
+    /// are deleted too.
+    pub(super) async fn end_owner(&self, owner: &str, gone: bool) -> bool {
         self.pending.lock().unwrap().retain(|p| p.member != owner);
-        self.profiles.lock().unwrap().remove(owner);
         let mut clean = self
             .mcp
             .as_ref()
             .is_none_or(|mcp| mcp.revoke_member(owner).is_ok());
-        clean &= self.workspace.revoke_scope(owner).await;
+        if gone {
+            self.profiles.lock().unwrap().remove(owner);
+            clean &= self.workspace.revoke_scope(owner).await;
+        } else {
+            clean &= self.workspace.suspend(owner).await;
+        }
         if let Some(d) = &self.desktop_login {
             clean &= d.revoke_member(owner).await
         }
@@ -174,11 +94,6 @@ pub(super) async fn write(c: &Console, a: &portal::Actor, f: &HashMap<String, St
     };
     let op = read("action");
     let action = match op {
-        "team_invite" => Action::Invite,
-        "team_cancel" => Action::Cancel,
-        "team_remove" => Action::Remove,
-        "team_promote" => Action::Role(Role::TeamAdmin),
-        "team_demote" => Action::Role(Role::Member),
         "team_disconnect" => Action::Disconnect,
         "team_end" => Action::EndWork,
         "team_enable" | "team_disable" => Action::Engine(
@@ -193,11 +108,7 @@ pub(super) async fn write(c: &Console, a: &portal::Actor, f: &HashMap<String, St
         _ => return status(StatusCode::BAD_REQUEST),
     };
     // What takes something away from another person is confirmed, here as on the page.
-    if matches!(
-        op,
-        "team_remove" | "team_disconnect" | "team_end" | "team_disable"
-    ) && read("confirm") != "yes"
-    {
+    if matches!(op, "team_disconnect" | "team_end" | "team_disable") && read("confirm") != "yes" {
         return status(StatusCode::BAD_REQUEST);
     }
     if op == "team_end" && read("generation").parse::<u64>().is_err() {
@@ -210,34 +121,15 @@ pub(super) async fn write(c: &Console, a: &portal::Actor, f: &HashMap<String, St
         Ok(v) => v,
         Err(why) => {
             use crate::member::team::Refusal;
-            let text = match (why, action) {
-                (Refusal::LastAdmin, _) => {
-                    "The last active Team Admin must remain. Promote another member first."
-                }
-                (Refusal::Invalid, Action::Invite) if !crate::member::team::valid(m) => {
-                    "A member ID has up to 64 letters, digits, dots, hyphens and underscores, and no spaces."
-                }
-                (Refusal::Invalid, Action::Invite) => {
-                    "This member ID is taken: by a member, by somebody who was one, or by an open invitation."
-                }
-                (Refusal::Invalid, _) => {
-                    "This is not there any more. The page shows how it is now."
-                }
-                (Refusal::Unavailable, _) => return status(StatusCode::SERVICE_UNAVAILABLE),
+            let text = match why {
+                Refusal::Invalid => "This is not there any more. The page shows how it is now.",
+                Refusal::Unavailable => return status(StatusCode::SERVICE_UNAVAILABLE),
                 _ => return status(StatusCode::FORBIDDEN),
             };
             let notice = Some(("Nothing was changed", text));
             return show(c, a, Some(team), StatusCode::CONFLICT, notice);
         }
     };
-    if let Some(s) = change.secret {
-        let text = format!(
-            "Send it to {m} yourself, with the team name {team} and the address {}{PREFIX}/join. It works once, for 24 hours.",
-            c.auth.origin()
-        );
-        let title = format!("Enrollment code for {m}");
-        return once(c, &title, &text, &s, ("Team administration", ADMIN));
-    }
     if let (Action::Engine(..), Some(mcp)) = (action, &c.mcp) {
         for row in &change.directory.memberships {
             if row.team == team && row.removed.is_none() {
@@ -261,9 +153,6 @@ pub(super) async fn write(c: &Console, a: &portal::Actor, f: &HashMap<String, St
         if !clean {
             return status(StatusCode::SERVICE_UNAVAILABLE);
         }
-    }
-    if change.ended.is_some() && !c.revoke_scope(m, team).await {
-        return status(StatusCode::SERVICE_UNAVAILABLE);
     }
     if matches!(op, "team_disconnect" | "team_end") {
         let Some(target) = change.directory.active(m, team) else {
@@ -291,14 +180,10 @@ pub(super) async fn write(c: &Console, a: &portal::Actor, f: &HashMap<String, St
             return status(StatusCode::CONFLICT);
         }
     }
-    redirect(
-        if c.auth.admin(&a.member) {
-            ADMIN
-        } else {
-            "/native-login/member/"
-        },
-        true,
-    )
+    if !c.auth.admin(&a.member) {
+        return redirect("/native-login/member/", true);
+    }
+    redirect(&format!("{ADMIN}?team={team}"), true)
 }
 
 pub(super) async fn page(
@@ -328,11 +213,19 @@ fn show(
     notice: Option<(&str, &str)>,
 ) -> Response {
     let row = c.auth.team_of(&a.member);
-    let t = team.map_or_else(
-        || row.as_ref().map_or("legacy", |x| x.team.as_str()),
-        |team| team,
-    );
-    let id = row.as_ref().map_or(a.member.as_str(), |x| &x.member);
+    let person = c.auth.display_member(&a.member);
+    let id = person.as_str();
+    let Some((_, _, teams)) = c.auth.accounts(&a.member) else {
+        return status(StatusCode::FORBIDDEN);
+    };
+    let first = teams.first().cloned();
+    let Some(t) = team
+        .or(row.as_ref().map(|x| x.team.as_str()))
+        .or(first.as_deref())
+    else {
+        // A server without a team yet: accounts and teams are made in User Management.
+        return redirect("/native-login/member/portal/administration/users", true);
+    };
     let Ok(change) = c
         .auth
         .apply_membership_change(&a.member, t, id, Action::Read)
@@ -350,44 +243,23 @@ fn show(
             .field("site", m)
     };
     let mut people = Vec::new();
-    for (m, expires) in d.pending(t) {
-        people.push(Block::new(
-            m,
-            vec![format!(
-                "Invited \u{b7} the code works until {}",
-                when(expires)
-            )],
-            vec![post("team_cancel", m, "Take back")],
-        ));
-    }
-    let active: Vec<_> = d
+    for x in d
         .memberships
         .iter()
         .filter(|x| x.team == t && x.removed.is_none())
-        .collect();
-    let admins = active.iter().filter(|x| x.role != Role::Member).count();
-    for x in &active {
+    {
         let m = &x.member;
-        let mut lines = vec![];
-        let mut forms = vec![];
-        if x.role == Role::Member {
-            lines.push("Member".to_owned());
-            forms.push(post("team_promote", m, "Make Team Admin"));
+        let role = if x.role == Role::Member {
+            "Member"
         } else {
-            lines.push("Team Admin".to_owned());
-            if admins > 1 {
-                forms.push(post("team_demote", m, "Make Member"));
-            }
-        }
-        if x.role == Role::Member || admins > 1 {
-            forms.push(
-                post("team_remove", m, "Stop access")
-                    .confirmed("End this person's access, Work and connections"),
-            );
-        } else {
-            lines.push("The only Team Admin: make somebody else one before changing this.".into());
-        }
-        people.push(Block::new(m, lines, forms));
+            "Team Admin"
+        };
+        let mut row = Block::new(m, vec![role.to_owned()], vec![]);
+        row.link(
+            "Manage account",
+            format!("{PREFIX}/portal/administration/users?user={m}"),
+        );
+        people.push(row);
         let Ok(resources) = api.team_resources(a, &x.owner) else {
             return status(StatusCode::SERVICE_UNAVAILABLE);
         };
@@ -455,14 +327,9 @@ fn show(
             Block::new(&done, vec![line], vec![])
         })
         .collect();
-    let invite = Block::new(
-        "New member",
-        vec!["You get a code to send to the person. With it they get a sign-in code of their own, which you do not see.".into()],
-        vec![post("team_invite", "", "Invite").input("member", "Member ID", None, true)],
-    );
     let mut model = Model::member("team", id);
     model.team_menu(true);
-    let mut body = portal::links(true) + "<main><h1>Team administration</h1>";
+    let mut body = portal::links(true) + "<main><h1>Teams</h1>";
     if let Some((title, text)) = notice {
         body.push_str(&format!(
             "<p role=\"alert\"><strong>{}</strong> {}</p>",
@@ -471,9 +338,23 @@ fn show(
         ));
         model = model.notice("warning", title, text);
     }
+    let others: Vec<_> = teams
+        .iter()
+        .filter(|name| teams.len() > 1 && !name.is_empty())
+        .map(|name| {
+            let line = if name == t {
+                "Shown below"
+            } else {
+                "Not shown"
+            };
+            let mut row = Block::new(name, vec![line.to_owned()], vec![]);
+            row.link("Show", format!("{ADMIN}?team={name}"));
+            row
+        })
+        .collect();
     for (group, blocks) in [
-        (format!("Invite to {t}"), vec![invite]),
-        ("People".to_owned(), people),
+        ("Choose a team".to_owned(), others),
+        (format!("People of {t}"), people),
         ("What the team may use".to_owned(), engines.into()),
         ("History".to_owned(), history),
     ] {

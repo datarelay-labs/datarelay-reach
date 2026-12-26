@@ -136,23 +136,49 @@ fn start(program: &Path, config: &Path, log: &Option<std::path::PathBuf>) -> (Pr
     (core, address)
 }
 
+/// What every member of a test chooses.
+const PASSWORD: &str = "fixture-password-of-its-own";
+
+/// Signs in with the password, and the first time with the earlier code, which leads to choosing one.
 fn sign_in(address: SocketAddr, member: &str) -> String {
-    let login = send(
+    let enter = |given: &str| {
+        send(
+            address,
+            "POST",
+            "/native-login/member/session",
+            "",
+            &format!("member={member}&password={given}"),
+        )
+    };
+    let cookie = |reply: &str| {
+        reply
+            .lines()
+            .find_map(|line| line.strip_prefix("set-cookie: "))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let known = enter(PASSWORD);
+    if known.starts_with("HTTP/1.1 303") {
+        return cookie(&known);
+    }
+    let first = enter(&invitation(member));
+    status(&first, "303");
+    let cookie = cookie(&first);
+    let chosen = send(
         address,
         "POST",
-        "/native-login/member/session",
-        "",
-        &format!("member={member}&code={}", invitation(member)),
+        "/native-login/member/password",
+        &cookie,
+        &format!(
+            "current={}&new={PASSWORD}&again={PASSWORD}",
+            invitation(member)
+        ),
     );
-    status(&login, "303");
-    login
-        .lines()
-        .find_map(|line| line.strip_prefix("set-cookie: "))
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned()
+    status(&chosen, "303");
+    cookie
 }
 
 /// A member's invitation: every member has one of their own.
@@ -292,7 +318,7 @@ impl World {
             .env("REACH_ADDR", self.address.to_string())
             .env("REACH_ORIGIN", ORIGIN)
             .env("REACH_COOKIE", &self.cookie)
-            .env("REACH_INVITATION", INVITATION)
+            .env("REACH_PASSWORD", PASSWORD)
             .env("REACH_SITE_ID", &self.site_id)
             .env("REACH_FIXTURE_ORIGIN", &self.fixture_origin)
             .env(
@@ -765,6 +791,14 @@ fn team_stop_access_retires_live_browser_and_grant() {
         }
         assert!(cmd.status().unwrap().success());
     }
+    // Only a server administrator manages somebody of two teams.
+    let granted = Command::new(env!("CARGO_BIN_EXE_reach-core"))
+        .args(["account", "grant-admin"])
+        .arg(&world.config)
+        .arg("m1")
+        .status()
+        .unwrap();
+    assert!(granted.success());
     world.restart();
     let admin = sign_in(world.address, "m1");
     let result = world.driver("team_stop", &[("REACH_TEST_ADMIN", admin)]);

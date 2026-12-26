@@ -386,7 +386,7 @@ fn valid_alias(alias: &str) -> bool {
         && !alias.chars().any(|c| c.is_ascii_control())
 }
 
-pub(crate) fn iso_date(ms: u64) -> String {
+pub fn iso_date(ms: u64) -> String {
     // Convert Unix days to the proleptic Gregorian calendar via March-based 400-year eras.
     let days = ms / 86_400_000 + 719_468;
     let era = days / 146_097;

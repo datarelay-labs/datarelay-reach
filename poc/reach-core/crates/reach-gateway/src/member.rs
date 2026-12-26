@@ -1,5 +1,7 @@
-//! Invitation-backed member identity for the Native Login and consent surfaces.
-//! The state here contains invitation digests and console-token digests only.
+//! Who a person is on the Native Login and consent surfaces.
+//! The state here contains password hashes, digests of earlier codes and console-token digests only.
+pub mod accounts;
+pub mod journal;
 pub mod sign_in;
 pub mod team;
 use crate::viewer::AuthorizeOwner;
@@ -26,7 +28,6 @@ pub struct MemberAuth {
     state: Arc<Mutex<State>>,
     /// Held while a change of the teams is made and written.
     changing: Arc<Mutex<()>>,
-    guesses: Arc<Mutex<team::Guesses>>,
     /// Held while the sign-ins are written, so that a later state is never overwritten by an earlier one.
     saving: Arc<Mutex<()>>,
 }
@@ -42,6 +43,9 @@ pub struct Config {
     /// AI connections and Works go on.
     pub max_failures: u32,
     pub lockout_ms: u64,
+    /// Everybody signs in with a password of their own: a password that was given, or a code from before, opens nothing but
+    /// the page to choose one.
+    pub passwords: bool,
     pub clock: fn() -> u64,
 }
 
@@ -53,6 +57,7 @@ impl Config {
             lifetime_ms: 30 * 86_400_000,
             max_failures: 5,
             lockout_ms: 60_000,
+            passwords: false,
             clock: now_ms,
         }
     }
@@ -74,8 +79,10 @@ pub struct MemberReload {
 
 pub enum SignIn {
     Accepted(HeaderValue),
-    /// The member name and the code do not go together.
+    /// The name and the password do not go together.
     Denied,
+    /// They do, and an administrator disabled the account.
+    Disabled,
     /// Too many wrong codes for this name. Nothing is looked at until the time is over.
     Locked {
         retry_after_ms: u64,
@@ -86,6 +93,7 @@ pub enum SignIn {
 struct State {
     files: Vec<MemberRecord>,
     directory: team::Directory,
+    accounts: accounts::Book,
     store: Option<reach_state::StateStore>,
     roster: HashMap<String, Member>,
     order: Vec<String>,
@@ -96,7 +104,10 @@ struct State {
 }
 
 struct Member {
-    invitation: Hash,
+    /// What the access of the person is derived from.
+    seed: Hash,
+    secret: accounts::Secret,
+    disabled: bool,
     failures: Failures,
 }
 
@@ -132,6 +143,7 @@ impl MemberAuth {
             state: Arc::new(Mutex::new(State {
                 files: members.to_vec(),
                 directory: Default::default(),
+                accounts: Default::default(),
                 store: None,
                 roster: roster(members)?,
                 order: members.iter().map(|record| record.id.clone()).collect(),
@@ -141,7 +153,6 @@ impl MemberAuth {
                 closed: false,
             })),
             changing: Arc::default(),
-            guesses: Arc::default(),
             saving: Arc::default(),
         })
     }
@@ -212,32 +223,35 @@ impl MemberAuth {
         if state.closed {
             return Err("Member channel closed");
         }
-        let mut all = members.to_vec();
-        all.extend(
-            state
-                .directory
-                .dynamic
-                .iter()
-                .filter(|(id, _)| !members.iter().any(|r| &r.id == *id))
-                .map(|(id, h)| MemberRecord {
-                    id: id.clone(),
-                    code_hash: h.clone(),
-                }),
-        );
-        let mut next = roster(&all)?;
+        // A file that lost its content is not an order to end everybody it named.
+        if members.is_empty()
+            && state.roster.iter().any(|(id, member)| {
+                matches!(member.secret, accounts::Secret::Code(_))
+                    && !state.directory.dynamic.contains_key(id)
+            })
+        {
+            return Err("the roster names nobody any more");
+        }
+        // Once a person has a password the file no longer says who they are: only those who still use a code are added,
+        // removed and re-keyed by it.
+        let next = {
+            let state = &mut *state;
+            accounts::merged(
+                members,
+                &state.directory,
+                &state.accounts,
+                &mut state.roster,
+            )?
+        };
         let mut change = MemberReload::default();
         // Preserve insertion ordering of rotated members, as the Node roster does.
-        for record in &all {
-            let Some(past) = state.roster.get(&record.id) else {
-                change.added += 1;
+        for record in members {
+            let (Some(past), Some(fresh)) = (state.roster.get(&record.id), next.get(&record.id))
+            else {
+                change.added += usize::from(next.contains_key(&record.id));
                 continue;
             };
-            let fresh = next.get_mut(&record.id).unwrap();
-            fresh.failures = Failures {
-                count: past.failures.count,
-                locked_until: past.failures.locked_until,
-            };
-            if !bool::from(past.invitation.ct_eq(&fresh.invitation)) {
+            if !bool::from(past.seed.ct_eq(&fresh.seed)) {
                 change.rotated += 1;
                 change.ended.push(record.id.clone());
             }
@@ -292,7 +306,7 @@ impl AuthorizeOwner for MemberAuth {
 
 fn roster(members: &[MemberRecord]) -> Result<HashMap<String, Member>, &'static str> {
     const INVALID: &str = "Trusted member channel configuration required";
-    if !(1..=64).contains(&members.len()) {
+    if members.len() > accounts::MAX_ACCOUNTS {
         return Err(INVALID);
     }
     let mut roster = HashMap::new();
@@ -311,17 +325,15 @@ fn roster(members: &[MemberRecord]) -> Result<HashMap<String, Member>, &'static 
         {
             return Err(INVALID);
         }
-        let mut invitation = [0; 32];
-        for (index, byte) in invitation.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&member.code_hash[index * 2..index * 2 + 2], 16)
-                .map_err(|_| INVALID)?;
-        }
-        if !invitations.insert(invitation)
+        let seed = parse_digest(&member.code_hash)?;
+        if !invitations.insert(seed)
             || roster
                 .insert(
                     member.id.clone(),
                     Member {
-                        invitation,
+                        seed,
+                        secret: accounts::Secret::Code(member.code_hash.clone()),
+                        disabled: false,
                         failures: Failures::default(),
                     },
                 )
@@ -331,6 +343,18 @@ fn roster(members: &[MemberRecord]) -> Result<HashMap<String, Member>, &'static 
         }
     }
     Ok(roster)
+}
+
+fn parse_digest(text: &str) -> Result<Hash, &'static str> {
+    const INVALID: &str = "Trusted member channel configuration required";
+    if text.len() != 64 || !text.is_ascii() {
+        return Err(INVALID);
+    }
+    let mut hash = [0; 32];
+    for (index, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).map_err(|_| INVALID)?;
+    }
+    Ok(hash)
 }
 
 fn cookie(token: &str, ttl: u64) -> HeaderValue {

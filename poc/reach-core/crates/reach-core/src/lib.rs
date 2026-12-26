@@ -12,6 +12,7 @@ mod native_writes;
 mod observe;
 mod owner_projection;
 mod pages;
+mod platform;
 mod publicweb;
 mod restart;
 mod runtime;
@@ -179,6 +180,8 @@ struct Application {
     viewer: Viewer,
     leases: Arc<LeaseManager>,
     state_dir: std::path::PathBuf,
+    platform: Arc<platform::Server>,
+    restart: CancellationToken,
     _instance: StateStore,
 }
 
@@ -228,8 +231,14 @@ fn assemble_with(
     let metadata = client_metadata(&config, outbound)?;
     let members_file = config.members_file.clone();
     let roster = config.roster()?;
-    let auth = MemberAuth::new(member::Config::new(config.origin.clone()), &roster.members)
-        .map_err(invalid)?;
+    let auth = MemberAuth::new(
+        member::Config {
+            passwords: true,
+            ..member::Config::new(config.origin.clone())
+        },
+        &roster.members,
+    )
+    .map_err(invalid)?;
     // The roster's desktop targets and the worker runtime go together: serving targets without a verified worker, or a
     // worker without targets, would silently drop or invent a capability.
     // Admission looks at what the workers hold and at whether the group is stalling, not at its clean file cache. The
@@ -294,6 +303,16 @@ fn assemble_with(
         private_dir(&metadata_dir)?;
     }
     let store = instance.open_metadata(!initialized)?;
+    // A backup an administrator chose is put back before anything reads the state.
+    let platform_key = Arc::new(reach_state::native_intent::NativeIntentKey::from_state_key(
+        &state_key,
+    ));
+    platform::restore_if_asked(
+        &store,
+        &config.state_dir,
+        |backup| migrate::restore_into(&store, &config.state_startup, &platform_key, backup),
+        |txn| migrate::verify_startup_history(&config.state_startup, &platform_key, txn),
+    );
     let native_builds = Arc::new(native_builds::NativeBuilds::load(
         config.native_builds_file.clone(),
     )?);
@@ -330,7 +349,18 @@ fn assemble_with(
     // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
     let desktop_service = match (&roster.desktop, &config.rdp) {
         (Some(raw), Some(runtime)) => {
-            let targets = Arc::new(desktop::Targets::new(raw, &roster.members)?);
+            // A desktop may be given to somebody the file lists and to somebody who has an account.
+            let mut people = roster.members.clone();
+            for account in auth.all_accounts() {
+                if !people.iter().any(|record| record.id == account.id) {
+                    people.push(member::MemberRecord {
+                        id: account.id,
+                        code_hash: String::new(),
+                    });
+                }
+            }
+            let targets = Arc::new(desktop::Targets::new(raw, &people)?);
+            targets.bind_people(auth.clone());
             let policies = desktop::Policies::from_config(
                 runtime.auth_policy.as_ref(),
                 Some(&targets.aliases()),
@@ -530,14 +560,32 @@ fn assemble_with(
         enrollment = enrollment.with_client_metadata(resolver);
     }
     runtime.serve(&enrollment);
-    let console =
-        console
-            .with_mcp(mcp.clone())
-            .with_portal(Arc::new(runtime::portal::MemberPortal {
-                runtime: runtime.clone(),
-                workers: workers.clone(),
-                enrollment: enrollment.clone(),
-            }));
+    let restart = CancellationToken::new();
+    let platform = Arc::new(platform::Server {
+        auth: auth.clone(),
+        workers: workers.clone(),
+        desktops: desktop_manager.clone(),
+        store: store.clone(),
+        edge: config.edge,
+        state_dir: config.state_dir.clone(),
+        key: platform_key,
+        mode: config.state_startup,
+        restart: restart.clone(),
+        started: Instant::now(),
+        engines: vec![
+            ("Browser", true),
+            ("RDP", desktop_service.is_some()),
+            ("Native API", config.native_reads),
+        ],
+    });
+    let console = console
+        .with_mcp(mcp.clone())
+        .with_platform(platform.clone())
+        .with_portal(Arc::new(runtime::portal::MemberPortal {
+            runtime: runtime.clone(),
+            workers: workers.clone(),
+            enrollment: enrollment.clone(),
+        }));
     let health_workers = workers.clone();
     let health_desktops = desktop_manager.clone();
     let mut authorization = Router::new().route(
@@ -616,6 +664,8 @@ fn assemble_with(
         viewer,
         leases,
         state_dir: config.state_dir,
+        platform,
+        restart,
         _instance,
     })
 }
@@ -654,13 +704,22 @@ pub(crate) fn reload_roster(
     })
 }
 
+/// Why the Core ended cleanly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// It was told to.
+    Stopped,
+    /// An administrator asked for a restart. The service manager starts it again when it ends as if it had failed.
+    Restart,
+}
+
 /// Binds the configured loopback listener and serves the assembled application
 /// until the supplied shutdown future resolves.
 pub async fn run(
     config: Config,
     shutdown: impl Future<Output = ()>,
     ready: impl FnOnce(std::net::SocketAddr),
-) -> io::Result<()> {
+) -> io::Result<Ended> {
     let listener = TcpListener::bind(config.listen).await?;
     let addr = listener.local_addr()?;
     let Application {
@@ -680,6 +739,8 @@ pub async fn run(
         viewer,
         leases,
         state_dir,
+        platform,
+        restart,
         _instance,
     } = assemble(config, addr)?;
     let server_stop = CancellationToken::new();
@@ -816,9 +877,29 @@ pub async fn run(
             }
         })
     };
+    let rounds = {
+        let stop = server_stop.clone();
+        tokio::spawn(async move {
+            let every = |seconds| {
+                let mut round = tokio::time::interval(Duration::from_secs(seconds));
+                round.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                round
+            };
+            let (mut daily, mut often) = (every(86_400), every(600));
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => break,
+                    _ = daily.tick() => platform.tidy().await,
+                    _ = often.tick() => platform.catch_up().await,
+                }
+            }
+        })
+    };
     ready(addr);
     let server_result = tokio::select! {
         _ = shutdown => None,
+        _ = restart.cancelled() => None,
         result = &mut server => Some(result),
     };
     let result = shutdown_in_order(
@@ -835,6 +916,7 @@ pub async fn run(
         || async {
             let maintenance = maintenance.await;
             reloads.abort();
+            rounds.abort();
             workers.drain_admission().await;
             end_leases(&leases)?;
             maintenance.map_err(|_| io::Error::other("worker maintenance stopped unexpectedly"))
@@ -859,7 +941,12 @@ pub async fn run(
         None => server.await,
     };
     result?;
-    result_server.map_err(|_| io::Error::other("gateway stopped unexpectedly"))?
+    result_server.map_err(|_| io::Error::other("gateway stopped unexpectedly"))??;
+    Ok(if restart.is_cancelled() {
+        Ended::Restart
+    } else {
+        Ended::Stopped
+    })
 }
 
 /// Removes the browsers and browser profiles of workers that are gone. A Core that was killed could not do it itself, and
@@ -966,6 +1053,149 @@ async fn shutdown_in_order<
 
 pub use native_builds::{command as native_builds_command, Request as NativeBuildsRequest};
 pub use native_writes::{command as native_writes_command, Request as NativeWritesRequest};
+
+/// Keeps what is typed at the terminal from being shown until it is dropped.
+pub struct HiddenInput(libc::termios);
+impl HiddenInput {
+    pub fn start() -> io::Result<Self> {
+        // SAFETY: standard input stays open for the life of the process, and `termios` is plain data the call fills.
+        unsafe {
+            let mut now: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut now) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let before = now;
+            now.c_lflag &= !libc::ECHO;
+            if libc::tcsetattr(0, libc::TCSAFLUSH, &now) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(before))
+        }
+    }
+}
+impl Drop for HiddenInput {
+    fn drop(&mut self) {
+        // SAFETY: as above; the value is what the terminal had before.
+        unsafe {
+            libc::tcsetattr(0, libc::TCSAFLUSH, &self.0);
+        }
+    }
+}
+
+/// What the operator asks of the accounts on the server itself, with the Core stopped.
+pub enum AccountRequest<'a> {
+    List,
+    /// A new account, in a team that is made if it is not there.
+    Create {
+        id: &'a str,
+        team: &'a str,
+        admin: bool,
+    },
+    /// Makes an account a server administrator.
+    GrantAdmin {
+        id: &'a str,
+    },
+    /// Gives an account a new initial password, and enables it.
+    Reset {
+        id: &'a str,
+    },
+}
+
+/// The way in that needs nobody signed in: the first administrator, and one who lost the password. `password` is asked for
+/// only when the request needs one.
+pub fn account_command(
+    config: &Config,
+    request: AccountRequest<'_>,
+    password: impl FnOnce() -> io::Result<String>,
+) -> io::Result<()> {
+    use member::accounts::{password_problem, Change, Draft, Grade};
+    let store = config::lock_state(&config.state_dir)?.open_metadata(false)?;
+    let roster = config.roster()?;
+    let auth = MemberAuth::new(
+        member::Config {
+            passwords: true,
+            ..member::Config::new(config.origin.clone())
+        },
+        &roster.members,
+    )
+    .map_err(invalid)?;
+    auth.attach(store)?;
+    let refused = |why: member::team::Refusal| io::Error::other(why.text());
+    let find = |id: &str| {
+        auth.all_accounts()
+            .into_iter()
+            .find(|view| view.id == id)
+            .ok_or_else(|| invalid("no such account"))
+    };
+    let draft = |view: &member::accounts::View| Draft {
+        id: view.id.clone(),
+        team: view.teams.first().map(|(team, _)| team.clone()),
+        grade: view.grade,
+        disabled: view.disabled,
+        engines_off: view.engines_off.clone(),
+        desktops: view.desktops.clone(),
+    };
+    let done = match request {
+        AccountRequest::List => {
+            for view in auth.all_accounts() {
+                let teams: Vec<_> = view.teams.iter().map(|(team, _)| team.as_str()).collect();
+                println!(
+                    "{}\t{}\t{}\t{}\t{:?}",
+                    view.id,
+                    if teams.is_empty() {
+                        "-".to_owned()
+                    } else {
+                        teams.join(",")
+                    },
+                    view.grade.label(),
+                    if view.disabled { "disabled" } else { "active" },
+                    view.credential
+                );
+            }
+            return Ok(());
+        }
+        AccountRequest::Create { id, team, admin } => {
+            let password = password()?;
+            if let Some(problem) = password_problem(id, &password) {
+                return Err(invalid(problem));
+            }
+            match auth.operate_account(&Change::CreateTeam(team.to_owned()), None) {
+                Ok(_) | Err(member::team::Refusal::Taken) => (),
+                Err(why) => return Err(refused(why)),
+            }
+            let change = Change::Create(Draft {
+                id: id.to_owned(),
+                team: Some(team.to_owned()),
+                grade: if admin {
+                    Grade::ServerAdmin
+                } else {
+                    Grade::Member
+                },
+                disabled: false,
+                engines_off: vec![],
+                desktops: None,
+            });
+            auth.operate_account(&change, Some(&password))
+        }
+        AccountRequest::GrantAdmin { id } => {
+            let mut wanted = draft(&find(id)?);
+            wanted.grade = Grade::ServerAdmin;
+            auth.operate_account(&Change::Update(wanted), None)
+        }
+        AccountRequest::Reset { id } => {
+            let mut wanted = draft(&find(id)?);
+            wanted.disabled = false;
+            let password = password()?;
+            if let Some(problem) = password_problem(id, &password) {
+                return Err(invalid(problem));
+            }
+            auth.operate_account(&Change::Update(wanted), Some(&password))
+        }
+    }
+    .map_err(refused)?;
+    println!("{}: {} ({})", done.account, done.summary, done.audit);
+    Ok(())
+}
 
 pub fn team_command(config: &Config, bootstrap: Option<(&str, &str, bool)>) -> io::Result<()> {
     use member::team::Directory;
@@ -1235,7 +1465,7 @@ mod tests {
                     "POST",
                     "/native-login/member/session".into(),
                     String::new(),
-                    form(&[("member", "alice"), ("code", INVITATION)]),
+                    form(&[("member", "alice"), ("password", INVITATION)]),
                 )
                 .await;
                 let cookie = headers
@@ -1248,6 +1478,15 @@ mod tests {
                     .next()
                     .unwrap()
                     .to_owned();
+                const OWN: &str = "one that nobody else has";
+                let (status, _, _) = send(
+                    "POST",
+                    "/native-login/member/password".into(),
+                    cookie.clone(),
+                    form(&[("current", INVITATION), ("new", OWN), ("again", OWN)]),
+                )
+                .await;
+                assert_eq!(status, StatusCode::SEE_OTHER);
                 let challenge = "A".repeat(43);
                 let resource = format!("{ORIGIN}/mcp");
                 let query = form(&[
@@ -1451,14 +1690,80 @@ mod tests {
             mcp(None, None, initialize.clone()).await.status,
             StatusCode::UNAUTHORIZED
         );
-        // The member signs in with the invitation, and a client registers.
-        let login = |id: &str, code: &str| {
+        // The member signs in, chooses a password, and a client registers.
+        const OWN: &str = "a-password-of-its-own";
+        let login = |id: &str, given: &str| {
+            let (send, form_headers, form) = (&send, &form_headers, &form);
+            let (id, given) = (id.to_owned(), given.to_owned());
+            async move {
+                let signed = send(
+                    "POST",
+                    "/native-login/member/session".into(),
+                    form_headers(""),
+                    form(&[("member", &id), ("password", &given)]),
+                )
+                .await;
+                assert_eq!(signed.status, StatusCode::SEE_OTHER, "{}", signed.text());
+                assert_eq!(
+                    signed.headers["location"],
+                    "/native-login/member/portal/password"
+                );
+                let cookie = signed.cookie("__Host-isoc_member=");
+                // Nothing else is open yet: every page leads to the one for a password.
+                for page in ["/native-login/member/", "/native-login/member/portal/team"] {
+                    let shut =
+                        send("GET", page.to_owned(), form_headers(&cookie), String::new()).await;
+                    assert_eq!(
+                        shut.headers["location"],
+                        "/native-login/member/portal/password"
+                    );
+                }
+                let chosen = send(
+                    "POST",
+                    "/native-login/member/password".into(),
+                    form_headers(&cookie),
+                    form(&[("current", &given), ("new", OWN), ("again", OWN)]),
+                )
+                .await;
+                assert_eq!(chosen.status, StatusCode::SEE_OTHER, "{}", chosen.text());
+                cookie
+            }
+        };
+        let api = |method: &'static str, cookie: &str, path: &str, body: Value| {
+            let mut headers = form_headers(cookie);
+            headers.pop();
+            headers.push(("content-type", "application/json".to_owned()));
+            let text = if method == "GET" {
+                String::new()
+            } else {
+                body.to_string()
+            };
             send(
-                "POST",
-                "/native-login/member/session".into(),
-                form_headers(""),
-                form(&[("member", id), ("code", code)]),
+                method,
+                format!("/native-login/member/api/{path}"),
+                headers,
+                text,
             )
+        };
+        let account = |cookie: &str, draft: Value, password: Option<&str>| {
+            let (api, cookie) = (&api, cookie.to_owned());
+            let password = password.map(str::to_owned);
+            async move {
+                let looked = api("POST", &cookie, "users/preview", json!({"draft": draft})).await;
+                if looked.status != StatusCode::OK || looked.json()["allowed"] != true {
+                    return looked;
+                }
+                let mut body = json!({"draft": draft, "previewToken": looked.json()["token"]});
+                if let Some(password) = password {
+                    body["password"] = json!(password);
+                }
+                api("POST", &cookie, "users/apply", body).await
+            }
+        };
+        let draft = |operation: &str, id: &str, role: &str, revision: &Value| {
+            json!({"operation": operation, "accountId": if operation == "create" { Value::Null } else { json!(id) },
+                "username": id, "roleRef": role, "status": "active", "expectedRevision": revision,
+                "passwordChange": operation == "create", "teamRef": "red", "featureRefs": ["browser", "rdp", "api"]})
         };
         let admin_page = |cookie: &str| {
             send(
@@ -1484,37 +1789,16 @@ mod tests {
         };
         let mut admin = String::new();
         let code = if team {
-            admin = login("admin", INVITATION)
-                .await
-                .cookie("__Host-isoc_member=");
-            let other = login("other", &"other".repeat(10))
-                .await
-                .cookie("__Host-isoc_member=");
+            admin = login("admin", INVITATION).await;
+            let other = login("other", &"other".repeat(10)).await;
             assert_eq!(admin_page(&admin).await.status, StatusCode::OK);
-            assert!(!admin_page(&other).await.text().contains("Invite to red"));
+            assert!(!admin_page(&other).await.text().contains("People of red"));
             assert_eq!(
                 send(
                     "GET",
                     "/native-login/member/portal/team?team=red".into(),
                     form_headers(&other),
                     String::new()
-                )
-                .await
-                .status,
-                StatusCode::FORBIDDEN
-            );
-            assert_eq!(
-                manage(&other, "team_invite", "").await.status,
-                StatusCode::FORBIDDEN
-            );
-            let mut bad = form_headers(&admin);
-            bad.retain(|(k, _)| *k != "origin");
-            assert_eq!(
-                send(
-                    "POST",
-                    "/native-login/member/portal".into(),
-                    bad,
-                    "action=team_invite&site=alice&surface=red".into()
                 )
                 .await
                 .status,
@@ -1535,134 +1819,101 @@ mod tests {
                     std::fs::write(file, model).unwrap();
                 }
             };
-            // What cannot be done is said on the page itself, and nothing is changed by it.
-            let as_admin = |op: &str, member: &str| {
-                send(
-                    "POST",
-                    "/native-login/member/portal".into(),
-                    form_headers(&admin),
-                    form(&[
-                        ("action", op),
-                        ("surface", "red"),
-                        ("site", member),
-                        ("confirm", "yes"),
-                    ]),
-                )
-            };
-            for (op, member, why) in [
-                (
-                    "team_demote",
-                    "admin",
-                    "The last active Team Admin must remain.",
-                ),
-                (
-                    "team_remove",
-                    "admin",
-                    "The last active Team Admin must remain.",
-                ),
-                (
-                    "team_invite",
-                    "guest one!",
-                    "A member ID has up to 64 letters",
-                ),
-                ("team_invite", "admin", "This member ID is taken"),
-                ("team_cancel", "nobody", "This is not there any more."),
-            ] {
-                let refused = as_admin(op, member).await;
-                kept(&format!("refused-{op}"), &refused);
-                assert_eq!(refused.status, StatusCode::CONFLICT, "{op} {member}");
-                let text = refused.text();
-                assert!(text.contains(why), "{op} {member}: {text}");
-                assert!(text.contains("Nothing was changed") && text.contains("Invite to red"));
-            }
-            let invited = manage(&admin, "team_invite", "").await;
-            assert_eq!(invited.status, StatusCode::OK);
-            // The page with the code says for whom, for which team and where, and leads back.
-            kept("invited", &invited);
-            let text = invited.text();
-            for part in [
-                "Enrollment code for alice",
-                "with the team name red and the address",
-                &format!("{ORIGIN}/native-login/member/join"),
-                "/native-login/member/portal/team",
-                "id=\"reach-root\"",
-            ] {
-                assert!(text.contains(part), "{part}: {text}");
-            }
-            let taken = manage(&admin, "team_invite", "").await;
-            assert_eq!(taken.status, StatusCode::CONFLICT);
-            assert!(taken.text().contains("This member ID is taken"));
-            let secret = |r: &Reply| {
-                r.text()
-                    .split_once("<code>")
-                    .unwrap()
-                    .1
-                    .split_once("</code>")
-                    .unwrap()
-                    .0
-                    .to_owned()
-            };
-            let enrollment = secret(&invited);
-            let redeem = || {
-                send(
-                    "POST",
-                    "/native-login/member/join".into(),
-                    form_headers(""),
-                    form(&[("team", "red"), ("member", "alice"), ("code", &enrollment)]),
-                )
-            };
-            let joined = redeem().await;
-            assert_eq!(joined.status, StatusCode::OK);
-            // A used code, and a team or a person that is not there, get one and the same page to try again on.
-            kept("joined", &joined);
-            let again = redeem().await;
-            kept("join-refused", &again);
-            assert_eq!(again.status, StatusCode::FORBIDDEN);
-            assert!(
-                again.text().contains("This did not work")
-                    && again.text().contains("name=\"team\"")
-            );
-            let unknown = send(
-                "POST",
-                "/native-login/member/join".into(),
-                form_headers(""),
-                form(&[
-                    ("team", "nowhere"),
-                    ("member", "nobody"),
-                    ("code", &enrollment),
-                ]),
+            let read = |cookie: &str| api("GET", cookie, "users", Value::Null);
+            let seen = read(&admin).await.json();
+            assert_eq!(seen["accounts"].as_array().unwrap().len(), 1, "{seen}");
+            assert_eq!(seen["roles"].as_array().unwrap().len(), 2, "no server role");
+            let revision = &seen["revision"];
+            // Another team's admin cannot make somebody here, nor can anything be asked from another site.
+            let there = read(&other).await.json();
+            let refused = account(
+                &other,
+                draft("create", "alice", "member", &there["revision"]),
+                Some("given-by-the-admin"),
             )
             .await;
-            assert_eq!(unknown.status, StatusCode::FORBIDDEN);
-            assert!(unknown.text().contains("This did not work"));
-            let s = secret(&joined);
+            assert_eq!(refused.status, StatusCode::FORBIDDEN);
+            for (header, value) in [
+                ("origin", "https://elsewhere.example"),
+                ("content-type", "text/plain"),
+            ] {
+                let mut headers = form_headers(&admin);
+                headers.retain(|(name, _)| *name != header && *name != "content-type");
+                headers.push((header, value.to_owned()));
+                if header == "origin" {
+                    headers.push(("content-type", "application/json".into()));
+                }
+                let reply = send(
+                    "POST",
+                    "/native-login/member/api/users/preview".into(),
+                    headers,
+                    json!({"draft": draft("create", "alice", "member", revision)}).to_string(),
+                )
+                .await;
+                assert!(reply.status.is_client_error());
+            }
+            // What was not looked at first is not applied.
+            let unseen = api(
+                "POST",
+                &admin,
+                "users/apply",
+                json!({"draft": draft("create", "alice", "member", revision), "previewToken": "99999999999999.00", "password": "given-by-the-admin"}),
+            )
+            .await;
+            assert_eq!(unseen.status, StatusCode::CONFLICT);
+            let made = account(
+                &admin,
+                draft("create", "alice", "member", revision),
+                Some("given-by-the-admin"),
+            )
+            .await;
+            assert_eq!(made.json()["applied"], true, "{}", made.text());
+            let after = read(&admin).await.json();
+            assert_eq!(after["revision"], made.json()["revision"]);
             let page = admin_page(&admin).await;
             kept("page", &page);
-            let page = page.text();
-            assert!(!page.contains(&s) && !page.contains(&enrollment));
-            // The history is in words and in times a person reads.
-            for line in [
-                "admin invited alice",
-                "alice joined with the enrollment code",
-                "Refused: admin made admin a Member",
-                "The last Team Admin has to stay",
-                " UTC",
+            for task in [
+                "",
+                "/users",
+                "/password",
+                "/sessions",
+                "/audit",
+                "/timezone",
             ] {
-                assert!(page.contains(line), "{line}: {page}");
+                let page = send(
+                    "GET",
+                    format!("/native-login/member/portal/administration{task}"),
+                    form_headers(&admin),
+                    String::new(),
+                )
+                .await;
+                assert_eq!(page.status, StatusCode::OK, "{task}");
+                kept(&format!("admin{}", task.replace('/', "-")), &page);
             }
-            assert!(!page.contains("refused:"));
-            s
+            for task in ["https", "network", "backup", "retention", "health"] {
+                let page = send(
+                    "GET",
+                    format!("/native-login/member/portal/administration/{task}"),
+                    form_headers(&admin),
+                    String::new(),
+                )
+                .await;
+                assert_eq!(page.status, StatusCode::FORBIDDEN, "{task}");
+                assert_eq!(
+                    api("GET", &admin, task, Value::Null).await.status,
+                    StatusCode::FORBIDDEN
+                );
+            }
+            let audit = api("GET", &admin, "audit?limit=50&offset=0", Value::Null).await;
+            let audit = audit.text();
+            assert!(audit.contains("account_created") && !audit.contains("given-by-the-admin"));
+            let there = api("GET", &other, "audit?limit=50&offset=0", Value::Null).await;
+            assert!(!there.text().contains("alice"), "{}", there.text());
+            "given-by-the-admin".to_owned()
         } else {
             INVITATION.to_owned()
         };
-        let signed = send(
-            "POST",
-            "/native-login/member/session".into(),
-            form_headers(""),
-            form(&[("member", "alice"), ("code", &code)]),
-        )
-        .await;
-        let alice = signed.cookie("__Host-isoc_member=");
+        let alice = login("alice", &code).await;
         let scoped_alice = application
             .auth
             .identify(&{
@@ -1674,9 +1925,18 @@ mod tests {
         if team {
             assert_eq!(admin_page(&alice).await.status, StatusCode::FORBIDDEN);
             assert_eq!(
-                manage(&alice, "team_promote", "").await.status,
+                manage(&alice, "team_disable", "Browser").await.status,
                 StatusCode::FORBIDDEN
             );
+            for path in ["users", "audit", "network", "sessions?subject=admin"] {
+                assert_eq!(
+                    api("GET", &alice, path, Value::Null).await.status,
+                    StatusCode::FORBIDDEN,
+                    "{path}"
+                );
+            }
+            let own = api("GET", &alice, "sessions", Value::Null).await.json();
+            assert_eq!(own["sessions"].as_array().unwrap().len(), 1);
             for (cookie, visible) in [(&admin, true), (&alice, false)] {
                 let menu = send(
                     "GET",
@@ -1686,18 +1946,19 @@ mod tests {
                 )
                 .await;
                 assert_eq!(menu.status, StatusCode::OK);
-                assert_eq!(menu.text().contains("Team administration"), visible);
-                assert!(menu.text().contains("Workspace status"));
+                assert_eq!(menu.text().contains(">Teams</a>"), visible);
+                assert!(menu.text().contains("Administration"));
             }
-            assert!(manage(&admin, "team_promote", "")
-                .await
-                .status
-                .is_redirection());
-            assert_eq!(admin_page(&alice).await.status, StatusCode::OK);
-            assert!(manage(&admin, "team_demote", "")
-                .await
-                .status
-                .is_redirection());
+            for (role, status) in [
+                ("team_admin", StatusCode::OK),
+                ("member", StatusCode::FORBIDDEN),
+            ] {
+                let revision =
+                    api("GET", &admin, "users", Value::Null).await.json()["revision"].clone();
+                let done = account(&admin, draft("update", "alice", role, &revision), None).await;
+                assert_eq!(done.json()["applied"], true, "{}", done.text());
+                assert_eq!(admin_page(&alice).await.status, status);
+            }
         }
         let registered = send(
             "POST",
@@ -1938,8 +2199,11 @@ mod tests {
         if team {
             // A team role grants no administrative MCP authority. Exercise
             // both the member and promoted administrator on this live grant.
-            for role in ["team_promote", "team_demote"] {
-                assert!(manage(&admin, role, "").await.status.is_redirection());
+            for role in ["team_admin", "member"] {
+                let revision =
+                    api("GET", &admin, "users", Value::Null).await.json()["revision"].clone();
+                let done = account(&admin, draft("update", "alice", role, &revision), None).await;
+                assert_eq!(done.json()["applied"], true, "{}", done.text());
                 for target in ["red", "blue"] {
                     let denied = tool("team_remove", json!({"team":target,"member":"other"}))
                         .0
@@ -1976,10 +2240,10 @@ mod tests {
                 tool("browser_navigate", json!({})).0.await.json()["error"]["code"],
                 -32602
             );
-            assert!(manage(&admin, "team_remove", "")
-                .await
-                .status
-                .is_redirection());
+            let revision =
+                api("GET", &admin, "users", Value::Null).await.json()["revision"].clone();
+            let done = account(&admin, draft("delete", "alice", "member", &revision), None).await;
+            assert_eq!(done.json()["applied"], true, "{}", done.text());
             assert!(application
                 .workers
                 .settings

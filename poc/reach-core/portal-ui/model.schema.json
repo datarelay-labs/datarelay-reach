@@ -20,7 +20,7 @@
             "/native-login/member/portal",
             "/native-login/member/batch",
             "/native-login/member/target",
-            "/native-login/member/join"
+            "/native-login/member/password"
           ]
         },
         "method": {
@@ -72,7 +72,7 @@
                 "type": "string",
                 "enum": [
                   "member",
-                  "code",
+                  "password", "current", "new", "again",
                   "origin",
                   "alias",
                   "address",
@@ -578,8 +578,7 @@
             "type": "string",
             "enum": [
               "WORKSPACE",
-              "SYSTEM",
-              "SCREENS"
+              "SYSTEM"
             ]
           },
           "icon": {
@@ -591,7 +590,11 @@
               "audit",
               "download",
               "info",
-              "check"
+              "check",
+              "settings",
+              "users",
+              "network",
+              "shield"
             ]
           },
           "current": {
@@ -1235,30 +1238,8 @@
         "login": {
           "$ref": "#/definitions/form"
         },
-        "secret": {
-          "type": "string",
-          "maxLength": 256
-        },
-        "back": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "label",
-            "path"
-          ],
-          "properties": {
-            "label": {
-              "type": "string",
-              "maxLength": 64
-            },
-            "path": {
-              "type": "string",
-              "enum": [
-                "/native-login/member/",
-                "/native-login/member/portal/team"
-              ]
-            }
-          }
+        "address": {
+          "type": "string"
         }
       }
     },
@@ -1333,6 +1314,142 @@
         },
         "html": {
           "type": "string"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "password"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "title",
+        "nav",
+        "page",
+        "admin"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "subtitle": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/definitions/notice"
+        },
+        "nav": {
+          "$ref": "#/definitions/nav"
+        },
+        "page": {
+          "type": "string",
+          "enum": [
+            "admin"
+          ]
+        },
+        "principal": {
+          "$ref": "#/definitions/principal"
+        },
+        "logout": {
+          "$ref": "#/definitions/form"
+        },
+        "admin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "task",
+            "authority",
+            "role",
+            "offers"
+          ],
+          "properties": {
+            "task": {
+              "type": "string",
+              "enum": [
+                "hub",
+                "https",
+                "users",
+                "password",
+                "sessions",
+                "timezone",
+                "network",
+                "retention",
+                "backup",
+                "audit",
+                "health"
+              ]
+            },
+            "authority": {
+              "type": "string",
+              "enum": [
+                "server",
+                "team",
+                "none"
+              ]
+            },
+            "team": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "timezone": {
+              "type": "string"
+            },
+            "offers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "network",
+                  "retention",
+                  "backup",
+                  "health"
+                ]
+              }
+            }
+          }
         }
       }
     }

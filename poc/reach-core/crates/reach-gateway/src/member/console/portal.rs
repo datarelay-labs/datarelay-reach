@@ -153,6 +153,14 @@ pub trait Portal: Send + Sync {
         offset: u64,
     ) -> BoxFuture<'a, ResultOf<Chunk>>;
     /// The member's registered desktop targets (operator roster rows for this member). Empty when the deployment has none.
+    /// Every desktop this server knows, for whoever chooses who may use them.
+    fn desktop_catalog(&self) -> Vec<DesktopTarget> {
+        vec![]
+    }
+    /// The desktops the roster file gives a person nobody chose any for.
+    fn default_desktops(&self, _person: &str) -> Vec<String> {
+        vec![]
+    }
     fn desktop_targets(&self, _member: &str) -> Vec<DesktopTarget> {
         Vec::new()
     }
@@ -178,7 +186,13 @@ pub(super) fn routes() -> Router<Console> {
         )
         .route("/reach", get(public))
         .route("/reach/docs", get(documentation))
+        .route("/native-login/member/portal/password", get(password))
+        .route("/native-login/member/password", post(set_password))
         .route("/native-login/member/portal/{page}", get(page))
+        .route(
+            "/native-login/member/portal/administration/{task}",
+            get(administration_task),
+        )
         .route("/native-login/member/portal", post(action))
         .route(
             "/native-login/member/reach.css",
@@ -196,21 +210,21 @@ pub(super) fn routes() -> Router<Console> {
 }
 
 const PUBLIC: &str = r#"<main><h1>DataRelay Reach</h1>
-<p>Reach lets invited members use an AI client with applications they can access. You sign in to each target and decide when to return control.</p>
+<p>Reach lets the people of a team use an AI client with applications they can access. You sign in to each target and decide when to return control.</p>
 <h2>Get started</h2>
 <ol>
-<li>Sign in to Reach with your invitation and register an application.</li>
+<li>Sign in to Reach with your account and register an application.</li>
 <li>Sign in to the target in the trusted viewer.</li>
 <li>Connect your AI client and review its Work in Reach.</li>
 </ol>
 <p><a href="/reach/docs">Setup and client guides</a></p>
-<a href="/native-login/member">Member sign-in</a></main>"#;
+<a href="/native-login/member">Reach sign-in</a></main>"#;
 
 const DOCUMENTATION: &str = r#"<main><h1>Reach documentation</h1>
 <h2>Setup guide</h2>
 <ol>
-<li>Ask your Reach operator for a member invitation.</li>
-<li>Use your invitation at <a href="/native-login/member">Member sign-in</a>.</li>
+<li>Ask your Reach administrator for an account.</li>
+<li>Sign in at <a href="/native-login/member">Reach sign-in</a> with the username and the initial password you were given, and choose a password of your own.</li>
 <li>In Applications, register an HTTPS application. Create a separate registration for each account.</li>
 <li>Open the trusted viewer and sign in to the target application.</li>
 <li>Open AI clients and follow the guide below for your client.</li>
@@ -219,16 +233,16 @@ const DOCUMENTATION: &str = r#"<main><h1>Reach documentation</h1>
 <h2>Client guides</h2>
 <p>Your Reach sign-in identifies you to the portal. Your target sign-in gives you access to the application. An OAuth grant authorizes an AI client connection. Revoking a grant in AI clients stops only that connection.</p>
 <h3>ChatGPT</h3>
-<p>Copy the endpoint from AI clients in Reach. In ChatGPT, create an MCP app, paste the endpoint and choose OAuth. Sign in to Reach with your own invitation and approve the connection.</p>
+<p>Copy the endpoint from AI clients in Reach. In ChatGPT, create an MCP app, paste the endpoint and choose OAuth. Sign in to Reach with your own account and approve the connection.</p>
 <h3>Claude</h3>
-<p>In Claude, add a custom connector. Paste the endpoint you copied from AI clients in Reach. Connect with OAuth, sign in to Reach with your own invitation and approve the connection.</p>
+<p>In Claude, add a custom connector. Paste the endpoint you copied from AI clients in Reach. Connect with OAuth, sign in to Reach with your own account and approve the connection.</p>
 <h2>Work and evidence</h2>
 <p>A Work is one job opened by your AI client. The console cannot start Work. Ending a Work closes only that job’s browsers and removes its temporary files. Other Work and saved sign-ins stay intact.</p>
 <p>Reach keeps live evidence separate for each member and Work. Before ending Work, open Evidence and choose Keep as member evidence for supported captures. You can delete your own evidence. Even retained evidence expires, so download what you need before expiry.</p>
 <h2>Safety</h2>
 <p>Never type a target password or one-time code into an AI chat. Sign in to the target only in the trusted viewer. Check the application and account before you decide to return control. Desktop targets require a separate one-use sign-in.</p>
 <h2>Availability and support</h2>
-<p>Browser, IronRDP desktop and Native API availability depends on the deployment. Check Workspace status to see which are available. Contact your Reach operator for access, license terms and support.</p>
+<p>Browser, IronRDP desktop and Native API availability depends on the deployment. Check Workspace status to see which are available. Contact your Reach administrator for access, license terms and support.</p>
 <a href="/reach">About Reach</a></main>"#;
 
 pub(super) fn styled(
@@ -275,7 +289,7 @@ pub(super) fn links(admin: bool) -> String {
         out.push_str(&format!(r#"<a href="{href}">{label}</a> "#));
     }
     if admin {
-        out.push_str(r#"<a href="/native-login/member/portal/team">Team administration</a>"#)
+        out.push_str(r#"<a href="/native-login/member/portal/team">Teams</a>"#)
     }
     out + "</nav>"
 }
@@ -682,14 +696,176 @@ pub(super) fn session_attention(names: &HashMap<String, String>, data: &Summary)
     out
 }
 
+/// The pages under Administration. Who may do what is asked again by every call they make.
+const TASKS: [(&str, &str, &str); 10] = [
+    ("https", "HTTPS", "server"),
+    ("users", "User Management", "admin"),
+    ("password", "Password Management", "all"),
+    ("sessions", "Sessions", "all"),
+    ("timezone", "Display timezone", "all"),
+    ("network", "Network", "server"),
+    ("retention", "Retention", "server"),
+    ("backup", "Backup & Recovery", "server"),
+    ("audit", "Audit", "admin"),
+    ("health", "System Health", "server"),
+];
+
+async fn administration_task(
+    State(c): State<Console>,
+    Path(task): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some((a, cookie)) = actor(&c, &headers) else {
+        return signed_out(&c, &headers);
+    };
+    let Some((_, _, who)) = TASKS.iter().find(|(id, ..)| *id == task) else {
+        return failure("INVALID");
+    };
+    let allowed = match *who {
+        "server" => c.auth.server_admin(&a.member),
+        "admin" => c.auth.admin(&a.member),
+        _ => true,
+    };
+    if !allowed {
+        return failure("DENIED");
+    }
+    set_cookie(administered(&c, &a, &task), cookie)
+}
+
+fn administered(c: &Console, a: &Actor, task: &str) -> Response {
+    let mut model = Model::member("admin", &c.auth.display_member(&a.member));
+    if c.auth.admin(&a.member) {
+        model.team_menu(false)
+    }
+    let title = TASKS
+        .iter()
+        .find(|(id, ..)| *id == task)
+        .map_or("Administration", |(_, title, _)| title);
+    model.administer(title, api::facts(c, a, task));
+    model.render(
+        StatusCode::OK,
+        format!(
+            "{}<main><h1>{}</h1><p>This page needs JavaScript.</p></main>",
+            links(c.auth.admin(&a.member)),
+            escape(title)
+        ),
+    )
+}
+
+/// The page to choose a password, the only one that is open before it was chosen.
+async fn password(
+    State(c): State<Console>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    let query = super::fields(uri.query().unwrap_or_default().as_bytes(), 2).unwrap_or_default();
+    choose_password(&c, &headers, StatusCode::OK, &query, None)
+}
+
+fn choose_password(
+    c: &Console,
+    headers: &HeaderMap,
+    code: StatusCode,
+    going: &HashMap<String, String>,
+    notice: Option<&str>,
+) -> Response {
+    let Some((key, _, cookie)) = c.auth.session_any(headers, true) else {
+        return signed_out(c, headers);
+    };
+    if !c.auth.must_change(&key) {
+        return set_cookie(
+            redirect(&format!("{PREFIX}/portal/administration/password"), true),
+            cookie,
+        );
+    }
+    let mut hidden = resume_field(
+        going
+            .get("resume")
+            .map(String::as_str)
+            .filter(|v| opaque(v)),
+    );
+    if let Some(next) = going
+        .get("next")
+        .filter(|v| site_next(v) || (c.desktop && desktop_next(v)))
+    {
+        hidden.push_str(&format!(
+            r#"<input type="hidden" name="next" value="{}">"#,
+            escape(next)
+        ));
+    }
+    let person = c.auth.display_member(&key);
+    let mut model = Model::choose_password(&person);
+    let mut told = String::new();
+    if let Some(text) = notice {
+        told = format!(r#"<p role="alert">{}</p>"#, escape(text));
+        model = model.notice("critical", "Nothing was changed", text);
+    }
+    set_cookie(
+        model.render(
+            code,
+            format!(
+                r#"<h1>Choose your password</h1>{told}<p>You signed in as <strong>{}</strong> with a password that somebody gave you. Choose one that only you know. It has 10 to 128 characters.</p><form method="post" action="{PREFIX}/password">{hidden}<label>Current password <input name="current" type="password" autocomplete="current-password" required></label> <label>New password <input name="new" type="password" autocomplete="new-password" required></label> <label>New password again <input name="again" type="password" autocomplete="new-password" required></label> <button>Save password</button></form><form method="post" action="{PREFIX}/logout"><button>Sign out</button></form>"#,
+                escape(&person)
+            ),
+        ),
+        cookie,
+    )
+}
+
+async fn set_password(State(c): State<Console>, request: Request) -> Response {
+    if let Some(reply) = check_post(&c, request.headers()) {
+        return reply;
+    }
+    let headers = request.headers().clone();
+    let Some(fields) = form(request, 4096, 5).await else {
+        return failure("INVALID");
+    };
+    let (Some(current), Some(new), Some(again)) = (
+        fields.get("current"),
+        fields.get("new"),
+        fields.get("again"),
+    ) else {
+        return failure("INVALID");
+    };
+    if new != again {
+        return choose_password(
+            &c,
+            &headers,
+            StatusCode::BAD_REQUEST,
+            &fields,
+            Some("The new password was typed differently the second time."),
+        );
+    }
+    match api::password_changed(&c, &headers, current.clone(), new.clone()).await {
+        Ok(_) => {
+            let location = fields
+                .get("next")
+                .filter(|v| site_next(v) || (c.desktop && desktop_next(v)))
+                .cloned()
+                .or_else(|| {
+                    fields
+                        .get("resume")
+                        .filter(|v| opaque(v))
+                        .map(|v| format!("{PREFIX}/?resume={v}"))
+                })
+                .unwrap_or_else(|| format!("{PREFIX}/"));
+            redirect(&location, true)
+        }
+        Err(why) => choose_password(&c, &headers, why.status, &fields, Some(&why.message)),
+    }
+}
+
 async fn page(State(c): State<Console>, Path(page): Path<String>, headers: HeaderMap) -> Response {
+    let Some((a, cookie)) = actor(&c, &headers) else {
+        return signed_out(&c, &headers);
+    };
+    if page == "administration" {
+        return set_cookie(administered(&c, &a, "hub"), cookie);
+    }
     let page = if page == "workspace-status" {
         "administration".to_owned()
     } else {
         page
-    };
-    let Some((a, cookie)) = actor(&c, &headers) else {
-        return signed_out(&c, &headers);
     };
     let Some(api) = &c.portal else {
         return failure("DENIED");
@@ -1868,10 +2044,12 @@ async fn portal_http_permissions_and_stream_integrity() {
             ("public", "", "", ""),
             ("docs", "", "", ""),
             ("login", "", "", ""),
+            ("administration", "", "", ""),
         ]) {
             let uri = match page {
                 "public" => "/reach".into(),
                 "docs" => "/reach/docs".into(),
+                "administration" => format!("{PREFIX}/portal/workspace-status"),
                 "login" => format!("{PREFIX}/?resume={}", "x".repeat(43)),
                 _ => model::path(page),
             };
@@ -1989,6 +2167,12 @@ async fn portal_http_permissions_and_stream_integrity() {
                     assert!(raw.contains("Office <own>") && raw.contains("Start desktop login"));
                     assert!(raw.contains("link_pending") && raw.contains("No one has control"))
                 }
+                "admin" => {
+                    // Who administers nothing gets the pages about themselves, and is told no more.
+                    assert_eq!(m["admin"]["task"], "hub");
+                    assert_eq!(m["admin"]["authority"], "none");
+                    assert_eq!(m["admin"]["offers"], serde_json::json!([]))
+                }
                 "administration" => {
                     assert_eq!(m["tasks"].as_array().unwrap().len(), 5);
                     assert_eq!(m["tasks"][2]["availability"], "unavailable");
@@ -2013,7 +2197,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                 .uri(format!("{PREFIX}/session"))
                 .header(header::ORIGIN, origin)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from("member=unknown&code=wrong"))
+                .body(Body::from("member=unknown&password=wrong"))
                 .unwrap(),
         )
         .await
