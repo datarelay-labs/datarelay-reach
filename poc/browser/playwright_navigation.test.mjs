@@ -246,14 +246,21 @@ test("capture and preview return the browser rendering unmodified and store only
 
 test("capture rejects a document switch during the screenshot even on the same surface",async()=>{
  const origin="https://fixture.invalid";
- let url=origin+"/cases/case-detail/case-1";
+ let url=origin+"/cases/case-detail/case-1",next=origin+"/cases/case-detail/case-2";
  const main={childFrames:()=>[]};
  const page=Object.assign(new EventEmitter(),{url:()=>url,locator:()=>({count:async()=>0}),viewportSize:()=>({width:640,height:480}),
    mainFrame:()=>main,frames:()=>[main],
-   screenshot:async()=>{url=origin+"/cases/case-detail/case-2";page.emit("framenavigated",main);return Buffer.from("fixture");}});
+   screenshot:async()=>{url=next;page.emit("framenavigated",main);return Buffer.from("fixture");}});
  const browser=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{
    captureAllowed:()=>true,artifacts:{store:()=>assert.fail("a changed document cannot be stored")}
  });
+ // The page went on to another view of the same product: nobody forbade the picture, it can be taken once the page is there.
+ const moved={status:"STILL_LOADING",data:{reason:"document_changed"}};
+ assert.deepEqual(await browser.capture({kind:"viewport"}),moved);
+ url=origin+"/cases/case-detail/case-1";
+ assert.deepEqual(await browser.preview({}),moved);
+ // Where the page may not be shown, that is still what is said.
+ url=origin+"/cases/case-detail/case-1";next="https://other.invalid/cases";
  assert.deepEqual(await browser.capture({kind:"viewport"}),{status:"FORBIDDEN"});
 });
 

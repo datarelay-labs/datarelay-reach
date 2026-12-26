@@ -1700,13 +1700,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const navigation=()=>{navigated=true;};
       const frameEvents=["framenavigated","frameattached","framedetached"];
       const stillCurrent=async()=>!navigated&&captureAllowed(surface)===true&&JSON.stringify(scope())===JSON.stringify(shown);
+      // A page that went on to another view while it was looked at is not a page that may not be shown. Only one that left
+      // what is allowed is refused; the other can be captured once it has settled.
+      const changed=()=>{
+        const now=scope()?.surface;
+        return now&&captureAllowed(surface)===true&&captureAllowed(now)===true?
+          {status:"STILL_LOADING",data:{reason:"document_changed"}}:{status:"FORBIDDEN"};
+      };
       for(const event of frameEvents)page.on?.(event,navigation);
       try{
-        if(!await stillCurrent())return {status:"FORBIDDEN"};
+        if(!await stillCurrent())return changed();
         const source=await pageSource();
         const output=await measurePhase("capture_encode",()=>render({locator:undefined,dpr:deviceScaleFactor,
           timeout:budget(timeout,reservation),stillCurrent}));
-        return await stillCurrent()?{...output,shown,source}:{status:"FORBIDDEN"};
+        return await stillCurrent()?{...output,shown,source}:changed();
       }finally{for(const event of frameEvents)page.off?.(event,navigation);}
     },reservation,false,false,false,true);
   }
