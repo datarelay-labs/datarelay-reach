@@ -1461,3 +1461,7 @@ On the product, in the test tenant: a date picker's sliders confirmed and the se
 
 - The tenants of an open tenant list were not seen. Its search field owns the list (`aria-owns`), as fields of a common component library do, and what stands below a field was left out as its text. A list, tree or panel that a field owns is seen and used now.
 - A click that was refused as covered had scrolled the page from edge to edge on the way, also where nobody can scroll by hand, and left it so. The page goes back to where it was.
+
+### A desktop sign-in sent twice (2026-12-26)
+
+A wrong password on dev ended on "This sign-in link is not valid" and not on the form to try again. The journal had the form sent and Windows answering `AUTH_FAILED` a second later, and no line for the attempt's result: the browser had dropped its first request and made another, as it does on a second click or a reload, and the work of a request ended with the request. The attempt stayed counted as a failure (it is counted before it is made), but its answer was lost, and the second request met a spent link. A right password sent twice would have been lost the same way. A submitted form is now finished on its own, and the browser that sent it gets its answer when it asks again (`a_sign_in_the_browser_let_go_of_is_finished_and_its_answer_waits_for_the_person`, for a second click and for a reload; both fail with the same page on the code before). The credentials still go to the host once, another browser session still gets nothing, and the allowance of failed attempts is unchanged.

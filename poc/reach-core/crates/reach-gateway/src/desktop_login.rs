@@ -17,6 +17,7 @@ use reach_sync::Mutex;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc};
 use subtle::ConstantTimeEq;
+use tokio::sync::watch;
 
 pub const PREFIX: &str = "/native-login/desktop";
 const TTL: u64 = 600_000;
@@ -115,11 +116,29 @@ struct Ticket {
     proof: Option<(Hash, Hash)>,
 }
 
+/// The answer page of a submitted form, once there is one.
+type Answer = watch::Receiver<Option<Arc<str>>>;
+
+/// A form that was submitted: its ticket is spent and nothing can be tried with it again. What is kept is the answer,
+/// for the browser that sent it. A second click on the button or a reload makes the browser drop its first request and
+/// make another, and that one is told how the attempt ended instead of that the link is not valid.
+struct Sent {
+    member: String,
+    member_fingerprint: String,
+    target_id: String,
+    key: Hash,
+    csrf: Hash,
+    expires: u64,
+    answer: Answer,
+}
+
 #[derive(Clone)]
 pub struct DesktopLogin {
     auth: MemberAuth,
     backend: Arc<dyn Backend>,
     tickets: Arc<Mutex<HashMap<Hash, Ticket>>>,
+    /// At most one for each member and desktop: the form submitted last. Locked after `tickets`, never before.
+    sent: Arc<Mutex<HashMap<Hash, Sent>>>,
 }
 
 impl DesktopLogin {
@@ -128,6 +147,7 @@ impl DesktopLogin {
             auth,
             backend,
             tickets: Arc::default(),
+            sent: Arc::default(),
         }
     }
 
@@ -153,6 +173,7 @@ impl DesktopLogin {
             return Issue::Status(cancelled());
         }
         self.drop_tickets(&mut tickets, member, Some(&target.id), "link_replaced");
+        self.forget_sent(member, Some(&target.id));
         let Some(token) = random() else {
             return Issue::Status(cancelled());
         };
@@ -177,6 +198,30 @@ impl DesktopLogin {
     pub fn clear(&self, member: &str, target: Option<&str>) {
         let mut tickets = self.tickets.lock().unwrap();
         self.drop_tickets(&mut tickets, member, target, "link_revoked");
+        self.forget_sent(member, target);
+    }
+
+    fn forget_sent(&self, member: &str, target: Option<&str>) {
+        self.sent.lock().unwrap().retain(|_, sent| {
+            sent.member != member || target.is_some_and(|id| sent.target_id != id)
+        });
+    }
+
+    /// The answer of a form this browser already sent (`csrf` is the form's own proof, when it is sent again).
+    fn answer_of(
+        &self,
+        token: &Hash,
+        member: &str,
+        key: &Hash,
+        csrf: Option<&Hash>,
+    ) -> Option<Answer> {
+        let sent = self.sent.lock().unwrap();
+        let sent = sent.get(token)?;
+        (sent.member == member
+            && self.auth.desktop_access(member).as_ref() == Some(&sent.member_fingerprint)
+            && bool::from(sent.key.ct_eq(key))
+            && csrf.is_none_or(|csrf| bool::from(sent.csrf.ct_eq(csrf))))
+        .then(|| sent.answer.clone())
     }
 
     /// Removes the member's tickets (those of one desktop, or all), and says so for each.
@@ -225,6 +270,7 @@ impl DesktopLogin {
 
     pub fn close(&self) {
         self.tickets.lock().unwrap().clear();
+        self.sent.lock().unwrap().clear();
     }
 
     fn tickets(&self) -> std::sync::MutexGuard<'_, HashMap<Hash, Ticket>> {
@@ -242,6 +288,10 @@ impl DesktopLogin {
             }
             live
         });
+        self.sent
+            .lock()
+            .unwrap()
+            .retain(|_, sent| sent.expires > now);
         tickets
     }
 }
@@ -328,13 +378,13 @@ async fn dispatch(
         return invalid();
     }
     match *request.method() {
-        Method::GET | Method::HEAD => form(login, token, request),
+        Method::GET | Method::HEAD => form(login, token, request).await,
         Method::POST => submit(login, token, uri, request).await,
         _ => invalid(),
     }
 }
 
-fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
+async fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
     let session = login.auth.browser_session(request.headers());
     if !opaque(token) {
         return match session {
@@ -353,8 +403,22 @@ fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
         }
         return page(200, &format!("<meta name=\"referrer\" content=\"strict-origin\"><h1>Sign in to continue</h1><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{path}\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form>"));
     };
+    let token = digest(token);
+    // The page was reloaded after its form was sent.
+    let sent = {
+        let tickets = login.tickets();
+        if tickets.contains_key(&token) {
+            None
+        } else {
+            login.answer_of(&token, &member, &key, None)
+        }
+    };
+    if let Some(answer) = sent {
+        let known = answer.borrow().is_some();
+        return with_cookie(answered(answer, known).await, cookie);
+    }
     let mut tickets = login.tickets();
-    let Some(ticket) = tickets.get_mut(&digest(token)).filter(|ticket| {
+    let Some(ticket) = tickets.get_mut(&token).filter(|ticket| {
         ticket.member == member
             && login.auth.desktop_access(&member).as_ref() == Some(&ticket.member_fingerprint)
     }) else {
@@ -517,36 +581,95 @@ async fn submit_authenticated(
     let Some((csrf, credentials)) = form else {
         return invalid();
     };
-    let target = {
+    let (answer, known) = {
         let mut tickets = login.tickets();
         let hash = digest(token);
-        let Some((expected_key, expected_csrf)) = tickets
-            .get(&hash)
-            .filter(|ticket| {
+        if let Some(ticket) = tickets.get(&hash) {
+            let Some((expected_key, expected_csrf)) = ticket.proof.filter(|_| {
                 ticket.member == member
                     && login.auth.desktop_access(member).as_ref()
                         == Some(&ticket.member_fingerprint)
-            })
-            .and_then(|ticket| ticket.proof)
-        else {
-            return invalid();
-        };
-        if !bool::from(expected_key.ct_eq(&key))
-            || !renew(&login.auth, headers, key, cookies)
-            || !bool::from(expected_csrf.ct_eq(&csrf))
-        {
-            return invalid();
+            }) else {
+                return invalid();
+            };
+            if !bool::from(expected_key.ct_eq(&key))
+                || !renew(&login.auth, headers, key, cookies)
+                || !bool::from(expected_csrf.ct_eq(&csrf))
+            {
+                return invalid();
+            }
+            let ticket = tickets.remove(&hash).unwrap();
+            login
+                .backend
+                .note(&ticket.member, &ticket.target, "form_submitted");
+            // From here the attempt is Reach's to finish, whether or not the browser stays for the answer: Windows may
+            // already have counted it, so its result must be recorded and the person must be able to get it.
+            let (tell, answer) = watch::channel(None);
+            login.forget_sent(member, Some(&ticket.target.id));
+            login.sent.lock().unwrap().insert(
+                hash,
+                Sent {
+                    member: member.into(),
+                    member_fingerprint: ticket.member_fingerprint,
+                    target_id: ticket.target.id.clone(),
+                    key,
+                    csrf,
+                    expires: login.auth.clock_ms().saturating_add(TTL),
+                    answer: answer.clone(),
+                },
+            );
+            let (login, member, headers) = (login.clone(), member.to_owned(), headers.clone());
+            tokio::spawn(async move {
+                let body =
+                    attempt(&login, &member, ticket.target, key, &headers, credentials).await;
+                tell.send_replace(Some(body.into()));
+            });
+            (answer, false)
+        } else {
+            // The same form sent again: what was typed is dropped here and the first one's answer is given.
+            drop(credentials);
+            let Some(answer) = login.answer_of(&hash, member, &key, Some(&csrf)) else {
+                return invalid();
+            };
+            let known = answer.borrow().is_some();
+            (answer, known)
         }
-        let ticket = tickets.remove(&hash).unwrap();
-        login
-            .backend
-            .note(&ticket.member, &ticket.target, "form_submitted");
-        ticket.target
     };
+    let response = answered(answer, known).await;
+    // A person who was signed out meanwhile gets no form.
+    if !renew(&login.auth, headers, key, cookies) {
+        return invalid();
+    }
+    response
+}
+
+/// The page that answers a submitted form, when the attempt has ended. `known`: it had ended before this request came.
+async fn answered(mut answer: Answer, known: bool) -> Response {
+    let body = match answer.wait_for(Option::is_some).await {
+        Ok(body) => body.as_deref().unwrap_or_default().to_owned(),
+        Err(_) => result_html("AUTH_RESULT_UNKNOWN", None, None, false),
+    };
+    let note = if known {
+        "<p>This form was already sent, so nothing was sent again. This is the answer it got.</p>"
+    } else {
+        ""
+    };
+    page(200, &format!("{note}{body}"))
+}
+
+/// Makes the one attempt of a submitted form and writes the page that tells its result.
+async fn attempt(
+    login: &DesktopLogin,
+    member: &str,
+    target: Target,
+    key: Hash,
+    headers: &HeaderMap,
+    credentials: Credentials,
+) -> String {
     let mut result = login.backend.begin(member, &target).await;
     if result.status == "AUTH_REQUIRED" {
-        if !renew(&login.auth, headers, key, cookies) {
-            return invalid();
+        if !renew(&login.auth, headers, key, &mut Vec::new()) {
+            return result_html("CANCELLED", None, None, false);
         }
         result = login.backend.submit(member, &target, credentials).await;
     }
@@ -599,7 +722,7 @@ async fn submit_authenticated(
             csrf,
         ));
     }
-    page(200, &body)
+    body
 }
 
 /// A new one-use ticket for the same member, desktop and browser session, once the desktop is waiting for
