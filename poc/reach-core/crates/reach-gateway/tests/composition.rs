@@ -413,6 +413,8 @@ impl Backend for Desktop {
             assert!(
                 credentials.fields() == (b"human".as_slice(), PASSWORD.as_bytes(), b"".as_slice())
             );
+            // A desktop takes a moment to answer, and people press the button again.
+            tokio::time::sleep(std::time::Duration::from_millis(900)).await;
             self.0.fetch_add(1, Ordering::Relaxed);
             Outcome::new("ACTIVE")
         })

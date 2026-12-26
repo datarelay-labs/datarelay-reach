@@ -32,11 +32,22 @@ try {
   assert.equal((await page.goto(base + desktop)).status(), 200);
   await page.getByLabel("Remote username").fill("human");
   await page.getByLabel("Remote password").fill("synthetic-remote-password");
-  const dispatched = page.waitForRequest(req=>req.method()==="POST" && req.url()===base+desktop);
-  await page.getByRole("button",{name:"Sign in"}).click();
-  assert.equal((await (await dispatched).allHeaders()).origin,"null");
-  await page.getByRole("heading",{name:"ACTIVE"}).waitFor();
-  assert.equal((await page.goto(base + desktop)).status(), 400);
+  const sent = [];
+  page.on("request", req => { if (req.method()==="POST" && req.url()===base+desktop) sent.push(req); });
+  // Pressed again while the desktop is still answering: the browser drops its first request and makes a second.
+  const box = await page.getByRole("button",{name:"Sign in"}).boundingBox();
+  for (const wait of [250, 0]) {
+    await page.mouse.click(box.x + 5, box.y + 5);
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
+  await page.getByRole("heading",{name:"ACTIVE"}).waitFor({timeout:10000});
+  assert.equal(sent.length, 2);
+  assert.equal((await sent[0].allHeaders()).origin,"null");
+  // The browser that sent the form is told its answer again, with nothing to send; another person's is refused.
+  assert.equal((await page.goto(base + desktop)).status(), 200);
+  await page.getByText("already sent").waitFor();
+  assert.equal(await page.getByLabel("Remote password").count(), 0);
+  assert.equal((await foreign.goto(base + desktop)).status(), 400);
 } finally {
   await browser.close();
 }
