@@ -4449,6 +4449,8 @@ async fn a_link_alone_opens_nothing_and_only_the_member_it_was_made_for_can_use_
 #[tokio::test]
 async fn control_the_person_never_used_or_left_goes_back_to_the_ai() {
     let h = harness(4, 2);
+    // The viewer's own clock is what is looked at here, on a desktop that stays open longer.
+    h.manager.limit_sessions(Some(60 * MINUTE), None);
     let row = active(&h, "Jump").await;
     first_frame(&h, &row).await;
     // Not signed in, or not yet active: there is nothing to take.
@@ -5168,6 +5170,22 @@ async fn portal_desktop_files_belong_to_the_work_that_opened_the_session() {
     let mut stale = wanted(&a);
     stale.generation += 1;
     assert_eq!(listed(&stale, &scope_a).err(), Some("DENIED"));
+}
+
+#[tokio::test]
+async fn a_hand_over_is_not_said_to_wait_longer_than_the_desktop_does() {
+    for (idle, told) in [
+        (None, 300),
+        (Some(2 * MINUTE), 120),
+        (Some(60 * MINUTE), 600),
+    ] {
+        let h = harness(4, 2);
+        h.manager.limit_sessions(idle, None);
+        active(&h, "Jump").await;
+        let taken = drive(&h, "site_request_control", json!({"site_id": "Jump"})).await;
+        assert_eq!(taken["status"], "OK", "{taken}");
+        assert_eq!(taken["expires_in_s"], told, "{taken}");
+    }
 }
 
 /// The link of a Work that has ended cannot sign anybody in. The person is told so, on opening it where that is possible

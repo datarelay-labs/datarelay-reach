@@ -964,6 +964,11 @@ impl Manager {
         *self.limits.lock().unwrap() = (idle_ms.unwrap_or(IDLE), lifetime_ms.unwrap_or(LIFETIME));
     }
 
+    /// How long a desktop nobody touches stays open.
+    pub(crate) fn idle_ms(&self) -> u64 {
+        self.limits.lock().unwrap().0
+    }
+
     #[cfg(test)]
     pub(crate) fn new(
         targets: Arc<Targets>,

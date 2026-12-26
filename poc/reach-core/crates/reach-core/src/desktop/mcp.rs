@@ -639,7 +639,9 @@ impl Desktop {
         match self.view.issue(member, target).await {
             Ok(issued) => BindingReply::Status(json!({
                 "status": "OK", "site_id": row.id, "kind": "desktop", "control": "human",
-                "control_url": issued.url, "expires_in_s": issued.expires_in_s,
+                "control_url": issued.url,
+                // The desktop does not wait for the person longer than it waits for anybody.
+                "expires_in_s": issued.expires_in_s.min(self.manager.idle_ms() / 1000),
             })),
             Err(code) => BindingReply::Status(json!({"status": public(code), "site_id": row.id})),
         }
