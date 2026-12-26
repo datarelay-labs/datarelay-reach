@@ -223,3 +223,40 @@ test("a control that could not be read in time is undecided, not absent",{timeou
   assert.equal(absent.status,"TARGET_NOT_FOUND");
  });
 });
+
+test("the list a search field owns is seen and chosen from, wherever it stands in the page",{timeout:60000},async()=>{
+ await withPage(async({page,ui,act})=>{
+  // What a common component library draws: the panel is at the end of the page and the search field in it names the list as its own.
+  await page.evaluate(()=>{
+   document.body.insertAdjacentHTML("beforeend",`<div style="position:absolute;left:300px;top:300px"><input id="find" type="text" role="searchbox" placeholder="Search Tenants" aria-owns="tenants" aria-activedescendant="t0">
+    <div><ul id="tenants" role="listbox" aria-label="Tenants"><li id="t0" role="option" aria-selected="true">All Tenants</li><li id="t1" role="option" aria-selected="false">Rick Test</li></ul></div></div>`);
+   document.getElementById("t1").onclick=()=>log.push("chosen");
+  });
+  for(const view of ["compact","interactive"]){
+   const seen=(await ui.observe({view})).data.items;
+   assert.deepEqual(seen.filter(item=>item.role==="option").map(item=>item.name),["All Tenants","Rick Test"],view+" "+JSON.stringify(seen).slice(-600));
+   assert.equal(seen.filter(item=>item.role==="searchbox").length,1);
+  }
+  const chosen=await act("option","Rick Test","click");
+  assert.equal(chosen.status,"OK",JSON.stringify(chosen));
+  assert.equal((await page.evaluate(()=>window.log)).at(-1),"chosen");
+ });
+});
+
+test("a click that is refused leaves the page where it was",{timeout:60000},async()=>{
+ await withPage(async({page,act,log})=>{
+  // An application shell that cannot be scrolled by hand, and in it a part that can.
+  await page.evaluate(()=>{
+   const cover=document.getElementById("cover");cover.hidden=false;cover.style.cssText="position:fixed;inset:0;background:#0008";
+   document.body.style.cssText="margin:0;height:100vh;overflow:hidden;position:relative";
+   document.body.insertAdjacentHTML("beforeend",`<div style="position:absolute;top:900px;left:0;width:10px;height:900px"></div>`);
+  });
+  const places=()=>page.evaluate(()=>[document.scrollingElement.scrollTop,document.body.scrollTop,document.getElementById("menu").getBoundingClientRect().top]);
+  const before=await places();
+  const covered=await act("button","Cases","click");
+  assert.equal(covered.status,"ELEMENT_NOT_ACTIONABLE",JSON.stringify(covered));
+  assert.equal(covered.data.effect,"none");
+  assert.deepEqual(await places(),before);
+  assert.deepEqual(await log(),[]);
+ });
+});

@@ -111,6 +111,18 @@ function neverPressed(error){
   const seen=[...log.matchAll(/intercepts pointer events|outside of the viewport|element is not (?:visible|stable|enabled)/gu)].at(-1)?.[0];
   return seen===undefined?null:seen.endsWith("stable")?"not_stable":seen.endsWith("enabled")?"disabled":"covered_or_off_screen";
 }
+// Playwright scrolls a control it cannot press from one edge of the view to the other, also in a page that nobody can scroll by
+// hand. When it is given up the page goes back to where it was: nothing was done, and nothing is to look otherwise.
+// A record only: an action goes on without it.
+const scrolledAround=async element=>{try{return await element.evaluateHandle(node=>{
+  const held=[];
+  for(let at=node;at;at=at.parentElement??at.getRootNode().host??null)
+    if(at.scrollHeight>at.clientHeight||at.scrollWidth>at.clientWidth)held.push({at,left:at.scrollLeft,top:at.scrollTop});
+  return held;
+});}catch{return null;}};
+const scrollBack=held=>held.evaluate(list=>{
+  for(const {at,left,top} of list)if(at.scrollLeft!==left||at.scrollTop!==top)at.scrollTo({left,top,behavior:"instant"});
+}).catch(()=>{});
 const complexRefActions=new Set(["dblclick","contextclick","drag","slide"]);
 const actionFields={drag:["target_ref"],slide:["value"],type:["text"],fill:["text"],choose:["text"],press:["key"],check:["checked"],request_effect:["effect_id"],execute_effect:["effect_id"]};
 const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(input.kind)&&
@@ -1116,7 +1128,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const shown={surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref};
     return leased(async()=>{
-      let dispatched=false,dispatchAttempted=false,mark,link=null;
+      let dispatched=false,dispatchAttempted=false,mark,link=null,scrolled=null;
       const deadline=performance.now()+actionTimeout();
       const remaining=()=>Math.max(1,Math.min(actionTimeout(),Math.ceil(deadline-performance.now())));
       let detail={};
@@ -1150,6 +1162,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if((link||complexRefActions.has(kind))&&!await stillCurrent())return staleReference();
         mark=kind==="contextclick"?null:await beginOutcome(input.expect);
         if(input.expect&&mark&&!await stillCurrent())return staleReference();
+        if(["click","select","dblclick","contextclick","hover"].includes(kind))scrolled=await scrolledAround(element);
         if(performance.now()>=deadline||callEnded())return {status:"DEADLINE_REACHED"};
         startOutcomeDispatch(mark);
         dispatchAttempted=true;
@@ -1309,13 +1322,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
       }catch(error){
         const reason=["click","select","dblclick","contextclick","hover"].includes(kind)&&!dispatched&&dispatchAttempted?neverPressed(error):null;
-        if(reason)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason,effect:"none"}};
+        if(reason){
+          if(scrolled)await askedOf(page,scrollBack(scrolled),1000);
+          return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason,effect:"none"}};
+        }
         if(link&&dispatchAttempted&&mark&&scope()&&page.url()!==mark.url&&sameAddress(page.url(),link)){
           return {status:"OK",data:{...shown,...scope(),outcome:"DISPATCHED",outcome_detail:"destination_reached",
             phase_ms:{dispatch:null,url_change:Date.now()-mark.startedAt,ready:null},outcome_facts:{dispatched:true,...unobservedExpectation(input.expect)}}};
         }
         return unverified(["type","slide"].includes(kind)?{value_confirmed:"unknown"}:{});
-      }
+      }finally{void scrolled?.dispose?.().catch(()=>{});}
     },shown,reservation);
   }
   // An action that was refused before anything went to the page says so: the caller may correct it and try again without first

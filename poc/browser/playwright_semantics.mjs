@@ -17,6 +17,11 @@ const interactive=new Set(["button","link","tab","menuitem","menuitemcheckbox","
 // Only compact observations expose capture-only references for rendered content.
 const captureRoles=new Set(["table","grid","img","figure","region","group","tabpanel"]);
 const formFields=new Set(["textbox","searchbox","combobox","spinbutton","slider"]);
+// What stands below a field in the accessibility tree is its own text and the options of a native select, told as its value. A
+// field may also own a list, a tree or a panel (`aria-owns`) that stands anywhere in the page: those are controls of their own.
+const ownedPopups=new Set(["listbox","tree","grid","treegrid","menu","dialog"]);
+const below=node=>formFields.has(node.role)&&Array.isArray(node.children)?
+ node.children.filter(child=>child!==null&&typeof child==="object"&&ownedPopups.has(child.role)):node.children;
 const flags=["disabled","checked","expanded","selected","pressed","invalid"];
 const internalRef=/^(?:f[0-9]+)?e[0-9]+$/u;
 export const observationLimits=Object.freeze({nodes:160,visited:480,text:180,bytes:16384,depth:12,ttlMs:300000,timeout:2000});
@@ -1390,7 +1395,7 @@ export function createSemanticObserver(page,fileTransfer=false,
              return handle&&{handle,identity:await handleRead(handle,fastElementIdentity,identityArgs(false,true))};
            }});
        }
-       if(!form)collectReads(node.children,entry,jobs,budget);
+       collectReads(below(node),entry,jobs,budget);
      }
      return jobs;
    };
@@ -1526,7 +1531,7 @@ export function createSemanticObserver(page,fileTransfer=false,
            else itemEntries.set(item,entry);
            }finally{if(!batch&&handle&&!retained)void handle.dispose().catch(()=>{});}
          }
-         if(!form&&!viewportLocator)await project(node.children,entry,depth+1);
+         if(!viewportLocator)await project(below(node),entry,depth+1);
        }
        if(exhausted)return;
      }
@@ -1922,7 +1927,7 @@ export function createSemanticObserver(page,fileTransfer=false,
          continue;
        }
        if(node.role!=="document"&&node.ref===selected.ref&&refKey(node.ref,path)===refKey(selected.ref,selected.path))return node;
-       const child=formFields.has(node.role)?null:find(node.children,path);
+       const child=find(below(node),path);
        if(child)return child;
      }
      return null;

@@ -1454,3 +1454,10 @@ On dev with `c6695e9` every article of a public encyclopedia was `STILL_LOADING`
 ### A sign-in that was handed back a moment ago (2026-12-26)
 
 Ten Works of one person failed once in the full run: the person had signed in, and a second sign-in was asked for. A browser counts as signed in as soon as it is handed back, and its sign-in is saved a moment later. A Work that asked for the site in between found no saved sign-in and began one of its own, and every further Work was told to wait for that one. It now waits for the save and opens from it (`a_sign_in_handed_back_a_moment_ago_is_not_asked_for_again`, with a browser that takes 1.2 s to give its state; it fails every time on the code before).
+
+### Real use on dev with `8daddbe` (2026-12-26)
+
+On the product, in the test tenant: a date picker's sliders confirmed and the search narrowed by them (395,379 to 376,554 records), a covered control told as covered with nothing sent, 67 controls of a page of 6,105 nodes with 50 rows, charts and an open menu, the rows of the data and not of four chart legends, and one approved Case comment sent once and read back. Two things that build still did wrong, each repeated by a test before it was changed (`act_as_a_person.fixture.test.mjs`):
+
+- The tenants of an open tenant list were not seen. Its search field owns the list (`aria-owns`), as fields of a common component library do, and what stands below a field was left out as its text. A list, tree or panel that a field owns is seen and used now.
+- A click that was refused as covered had scrolled the page from edge to edge on the way, also where nobody can scroll by hand, and left it so. The page goes back to where it was.
