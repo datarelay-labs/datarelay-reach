@@ -192,7 +192,7 @@ class Run(unittest.TestCase):
         with self.assertRaisesRegex(run.Refused, f"{kinds[-1]} was not tried"):
             self.put(restored)
         self.ok("ended", "add", kinds[-1], "--kind", kinds[-1], "--note", "replaced in the roster")
-        self.ok("ended", "probe", kinds[-1], "RESTORE", "alive", "--note", "the old invitation signs in again")
+        self.ok("ended", "probe", kinds[-1], "RESTORE", "alive", "--note", "the old one signs in again")
         with self.assertRaisesRegex(run.Refused, "was not tried and refused"):
             self.put(restored)
         self.assertEqual([f["severity"] for f in run.summary(self.led)["open"]["findings"]], ["P0"])

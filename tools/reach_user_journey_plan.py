@@ -111,8 +111,13 @@ def surface():
     console, admin, signs = text(GATE + "member/console.rs"), text(GATE + "member/console/admin.rs"), text(GATE + "member/console/sign_ins.rs")
     pages = set(re.findall(r'\("([a-z-]+)", "', cut(model, "const NAV:", "];", "Portal menu")))
     routes = set(re.findall(r'\.route\(\s*"([^"]+)"', console + portal))
-    pages |= {n for n, r in {"team": "/native-login/member/portal/team", "join": "/native-login/member/join", "login": "/native-login/member/session", "public": "/reach", "docs": "/reach/docs"}.items() if r in routes}
-    known_routes = {"/native-login/member/portal/team", "/native-login/member/join", "/native-login/member/session", "/reach", "/reach/docs", "/native-login/member/", "/native-login/member/pending", "/native-login/member/pending.js",
+    pages |= {n for n, r in {"team": "/native-login/member/portal/team", "password": "/native-login/member/password", "login": "/native-login/member/session", "public": "/reach", "docs": "/reach/docs"}.items() if r in routes}
+    # Two pages that Administration leads to, which the menu does not name.
+    pages |= {n for n, there in {"workspace-status": 'page == "workspace-status"' in portal, "sign-ins": 'const PAGE: &str = "sign-ins"' in signs}.items() if there}
+    # A page of its own for each task of Administration, with what an administrator can change there.
+    pages |= {f"administration/{n}" for n in re.findall(r'\("([a-z]+)", "[^"]+", "(?:all|admin|server)"\)', cut(portal, "const TASKS:", "];", "administration tasks"))}
+    known_routes = {"/native-login/member/password", "/native-login/member/portal/password", "/native-login/member/portal/administration/{task}",
+                    "/native-login/member/portal/team", "/native-login/member/join", "/native-login/member/session", "/reach", "/reach/docs", "/native-login/member/", "/native-login/member/pending", "/native-login/member/pending.js",
                     "/native-login/member/copy.js", "/native-login/member/logout", "/native-login/member/target", "/native-login/member/sites", "/native-login/member/batch", "/native-login/member/portal/{page}", "/native-login/member/portal",
                     "/native-login/member/reach.css", "/native-login/member/assets/portal.js", "/native-login/member/assets/portal.css", "/native-login/member/assets/reach-favicon.svg"}
     if routes - known_routes:
@@ -126,6 +131,8 @@ def surface():
     commands = {c for c in re.findall(r'usage: reach-core ([a-z][a-z-]+) CONFIG', main) if c != "native-builds"}
     builds = re.search(r'usage: reach-core native-builds CONFIG ([^"]+)"', main)
     commands |= {"native-builds " + part.split()[0] for part in builds.group(1).split(" | ")} if builds else set()
+    account = re.search(r'usage: reach-core account ([^("]+)', main)
+    commands |= {"account " + part.split()[0] for part in account.group(1).split(" | ")} if account else set()
     commands |= {"team " + name for name in re.findall(r'\["team", "([a-z]+)", "--config"', main)}
     commands |= {p.name for p in (ROOT / "poc/reach-core/deploy").glob("*.sh") if not p.name.startswith("test-") and p.name != "deploy-lib.sh"}
     config = cut(text(CORE + "config.rs"), "pub struct Config {", "\n}\n", "configuration")
