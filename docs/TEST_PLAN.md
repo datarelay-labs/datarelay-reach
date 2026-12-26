@@ -1450,3 +1450,7 @@ Checked against the product's own sign-in page, opened without a session: the ru
 ### An ornament that never stops (2026-12-26)
 
 On dev with `c6695e9` every article of a public encyclopedia was `STILL_LOADING` for as long as `browser_ready` was asked to wait: a dot beside the account menu pulses for ever, and an animation without an end counted as a loader. The two look alike, so they are told apart by what else goes on. On a loaded document where no request has been open and nothing has changed for 2 s, an animation without an end that has run that long is an ornament. A loader with an open request, or on a page that goes on changing, is waited for as before (`endless_motion.fixture.test.mjs`; the ornament fails on the code before). A wait whose last sample is cut short no longer says that the document has not loaded when the sample before it said that it had.
+
+### A sign-in that was handed back a moment ago (2026-12-26)
+
+Ten Works of one person failed once in the full run: the person had signed in, and a second sign-in was asked for. A browser counts as signed in as soon as it is handed back, and its sign-in is saved a moment later. A Work that asked for the site in between found no saved sign-in and began one of its own, and every further Work was told to wait for that one. It now waits for the save and opens from it (`a_sign_in_handed_back_a_moment_ago_is_not_asked_for_again`, with a browser that takes 1.2 s to give its state; it fails every time on the code before).

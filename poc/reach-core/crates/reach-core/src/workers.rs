@@ -445,6 +445,9 @@ struct Control {
     return_attempt: Mutex<Option<HeaderMap>>,
     /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
     save_lock: Mutex<()>,
+    /// Held from before the browser counts as signed in until the sign-in the person handed back is saved. Whoever sees
+    /// the browser signed in and wants its saved sign-in finds this held, and waits for the save.
+    hand_back: Mutex<()>,
     last_save: Mutex<Instant>,
     saving: AtomicBool,
     opened_at: Instant,
@@ -475,6 +478,7 @@ impl Control {
             save_note: Mutex::new(""),
             return_attempt: Mutex::new(None),
             save_lock: Mutex::new(()),
+            hand_back: Mutex::new(()),
             last_save: Mutex::new(Instant::now()),
             saving: AtomicBool::new(false),
             opened_at: Instant::now(),
@@ -927,6 +931,34 @@ impl Workers {
             })
     }
 
+    /// Whether there is a saved sign-in to open the site from. One that the person has handed back in another work session a
+    /// moment ago is about to be saved: that is waited for, a sign-in of this work session's own would ask the person twice.
+    async fn sign_in_to_restore(&self, member: &str, work: &str, site: &str) -> bool {
+        let usable = || matches!(self.saved_standing(member, site), Saved::Usable);
+        if usable() {
+            return true;
+        }
+        let signed_in: Vec<Arc<Control>> = {
+            let live = self.live.lock().await;
+            live.iter()
+                .filter(|((owner, other, id), entry)| {
+                    owner == member
+                        && id == site
+                        && other != work
+                        && entry.control.ready.load(Ordering::Acquire)
+                })
+                .map(|(_, entry)| entry.control.clone())
+                .collect()
+        };
+        for control in signed_in {
+            if control.hand_back.try_lock().is_ok() {
+                continue;
+            }
+            let _ = tokio::task::spawn_blocking(move || drop(control.hand_back.lock())).await;
+        }
+        usable()
+    }
+
     pub(crate) async fn fresh_login(&self, member: &str, work: &str, id: &str) -> SiteActivation {
         let current = || self.connection_current(member) && self.work_open(member, work);
         self.open_while(member, work, id, true, &current).await
@@ -1001,7 +1033,7 @@ impl Workers {
         // Without a saved sign-in the person has to sign in to the site, and does so once, whichever work session asked:
         // these openings go one after another, so that the next finds this one's sign-in waiting. With a saved sign-in
         // every work session restores its own browser and none waits for another.
-        let _sign_in = if !fresh && matches!(self.saved_standing(member, id), Saved::Usable) {
+        let _sign_in = if !fresh && self.sign_in_to_restore(member, work, id).await {
             None
         } else {
             let gate = Gate::enter(&self.signing_in, (member.to_owned(), id.to_owned())).await;
@@ -1607,6 +1639,7 @@ impl Workers {
                         );
                         match outcome {
                             HandBack::Approved => {
+                                let _handing_back = control.hand_back.lock().unwrap();
                                 control.returned_to_ai();
                                 // The sign-in is saved as soon as it is handed back, so a crash before the first
                                 // periodic save does not lose it.

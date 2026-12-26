@@ -1204,6 +1204,37 @@ async function identity() {
   fs.writeFileSync(stateFile, JSON.stringify({ desk: seat.desk.cookie, laptop: seat.laptop.cookie, kept: kept.id, claude: { ...claude }, codex: { ...codex }, extra: extra.length }));
 }
 
+/** Several chats wait for one sign-in and ask again at the very moment the person hands it back. Nobody is asked to sign in a second time. */
+async function handed_back() {
+  const chat = await connect("chat");
+  const works = await Promise.all(Array.from({ length: 6 }, async (_, index) => (await openWork(chat, `chat-${index}`)).id));
+  const sibling = works.slice(1);
+  let handed = false, over = false;
+  const asked = [];
+  // They ask without a pause from before the hand-back until each of them has the site.
+  const asking = async work => {
+    while (!over) {
+      const after = handed;
+      const answer = await tool(chat, "site_login", { site_id: SITE, work_session: work });
+      if (after && answer.data.state === "login_required") asked.push(answer);
+      if (answer.data.state === "ready") return true;
+      await pause(2);
+    }
+    return false;
+  };
+  const opening = await tool(chat, "site_login", { site_id: SITE, work_session: works[0] });
+  check("the first Work waits for the person", opening.data.state === "login_required", words(opening.data));
+  const others = Promise.all(sibling.map(asking));
+  const signed = await signInAsThePerson(chat, works[0]);
+  handed = true;
+  check("the person signs in once", signed.ok, words(signed));
+  const limit = setTimeout(() => { over = true; }, 90_000);
+  const ready = await others;
+  clearTimeout(limit);
+  check("nobody is asked to sign in after that", asked.length === 0, `${asked.length} times, first: ${asked.length ? textOf(asked[0]) : ""}`);
+  check("every other Work has the site from that sign-in", ready.every(Boolean), words(ready));
+}
+
 async function identity_restarted() {
   const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
   const desk = new Browser(AGENTS.desk, saved.desk), laptop = new Browser(AGENTS.laptop, saved.laptop);
@@ -1222,7 +1253,7 @@ async function identity_restarted() {
   check("still one sign-in", (await desk.signIns()).length === 1);
 }
 
-const scenarios = { identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+const scenarios = { handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

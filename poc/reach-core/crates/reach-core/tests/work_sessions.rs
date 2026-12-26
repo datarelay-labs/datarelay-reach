@@ -596,6 +596,15 @@ fn work_sessions_survive_a_reconnect_and_a_core_restart_without_mixing() {
     assert!(after.success(), "scenario after_restart failed");
 }
 
+/// The save of a sign-in takes a moment after the person has handed the browser back. A Work that asks for the site in that
+/// moment waits for it and does not begin a sign-in of its own.
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn a_sign_in_handed_back_a_moment_ago_is_not_asked_for_again() {
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/slow_save_worker.mjs");
+    run("handed_back", json!({"worker_script": worker}), &[]);
+}
+
 /// One person with several browsers and AI clients: `works` Works at once, then what ends one sign-in, one connection or
 /// one Work, and what a restart keeps.
 fn one_person_everywhere(works: usize) {
