@@ -8,6 +8,8 @@
   const state = document.getElementById('state');
   const back = document.getElementById('return');
   const text = document.getElementById('text');
+  const capture = document.getElementById('capture');
+  const stage = document.getElementById('stage');
   const KEYS = ['Enter', 'Backspace', 'Tab', 'Escape'];
   const controls = [text, document.getElementById('send'), ...KEYS.map((key) => document.getElementById('key-' + key))];
   const context = canvas.getContext('2d');
@@ -16,6 +18,11 @@
   canvas.style.cursor = 'crosshair';
   canvas.style.border = '1px solid #888';
   canvas.style.boxSizing = 'border-box';
+  canvas.style.display = 'block';
+  // The field that takes the keyboard for the picture: there, but not seen. It is as tall as a line of 16 px, below which
+  // a phone zooms into it.
+  stage.style.position = 'relative';
+  for (const [name, value] of Object.entries({ position: 'absolute', left: '0', top: '0', width: '1px', height: '1em', padding: '0', border: '0', opacity: '0', resize: 'none', overflow: 'hidden', fontSize: '16px' })) capture.style[name] = value;
   // A finger resting on the page must not select it, and two fingers zoom the page; one finger is the desktop's.
   for (const element of [document.body, canvas]) {
     element.style.userSelect = 'none';
@@ -26,8 +33,11 @@
   document.body.style.fontFamily = 'system-ui, sans-serif';
   text.style.userSelect = 'text';
   text.style.webkitUserSelect = 'text';
-  text.style.width = '100%';
   text.style.boxSizing = 'border-box';
+  text.style.width = '100%';
+  document.getElementById('name').style.fontSize = '18px';
+  document.getElementById('name').style.margin = '4px 0';
+  state.style.margin = '4px 0 8px';
   // Below 16 px a phone zooms into the field it types in; a finger needs a control of this height.
   for (const control of [...controls, back]) {
     control.style.fontSize = '16px';
@@ -121,14 +131,18 @@
     sendMove(p.x, p.y);
   });
   canvas.addEventListener('pointercancel', (event) => { if (event.pointerType === 'touch') drop(); });
+  // The keyboard stays with the hidden field: a press on the picture must not take it away, and a phone shows its keyboard
+  // only for a field that is given the focus by the tap itself.
+  canvas.addEventListener('mousedown', (event) => event.preventDefault());
+  canvas.addEventListener('click', () => capture.focus({ preventScroll: true }));
   canvas.addEventListener('pointerdown', (event) => {
+    settle();
     if (event.pointerType === 'touch') {
-      event.preventDefault();
       drop();
       if (event.isPrimary) finger = { id: event.pointerId, x: event.clientX, y: event.clientY, last: point(event), down: false };
       return;
     }
-    canvas.focus();
+    capture.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
     const p = point(event);
@@ -162,25 +176,76 @@
     'Space', 'Home', 'End', 'PageUp', 'PageDown', 'Insert', 'AltLeft', 'AltRight', 'ControlLeft', 'ControlRight', 'MetaLeft', 'MetaRight', 'ShiftLeft', 'ShiftRight']);
   const known = (code) => NAMED.has(code) || /^Key[A-Z]$/.test(code) || /^Digit[0-9]$/.test(code) || /^F([1-9]|1[0-2])$/.test(code);
 
-  canvas.addEventListener('keydown', (event) => {
+  // What the keyboard writes in the hidden field, as the desktop has it. An input method builds a syllable by changing what
+  // is there (with composition events on a laptop, without them on an iPhone), so the desktop is given the difference: a
+  // Backspace for each character that went and the text that came. The person sees the syllable grow there as it is typed.
+  let written = [];
+  let composing = false;
+  const tap = (key) => send({ type: 'input_key', action: 'press', key, modifiers: [] });
+  capture.addEventListener('compositionstart', () => { composing = true; });
+  capture.addEventListener('compositionend', () => { composing = false; });
+  capture.addEventListener('input', () => {
+    if (!mine()) { settle(); return; }
+    const now = Array.from(capture.value);
+    let same = 0;
+    while (same < now.length && now[same] === written[same]) same += 1;
+    for (let gone = written.length - same; gone > 0; gone -= 1) tap('Backspace');
+    if (now.length > same) type(now.slice(same).join(''));
+    written = now;
+    // A line that was ended, or a long one between two words, is done with.
+    if (!composing && (now.includes('\n') || (now.length > 200 && now.at(-1) === ' '))) settle();
+  });
+  // The caret of the desktop is about to be somewhere else: what was written stays there and is not changed any more.
+  function settle() {
+    // An input method that is still composing would go on with the old syllable at the new place.
+    if (composing) { composing = false; capture.blur(); }
+    written = [];
+    capture.value = '';
+  }
+
+  // Keys that are down on the desktop. One whose release this page will not see is let go.
+  const held = new Set();
+  function release() {
+    for (const key of held) send({ type: 'input_key', action: 'up', key, modifiers: [] });
+    held.clear();
+  }
+  capture.addEventListener('blur', () => { release(); written = []; capture.value = ''; });
+
+  // The name of the key to press on the desktop, or null when the character is the field's to take: a letter goes as its
+  // key only where that key gives this very letter, so an input method, Caps Lock and other layouts keep their meaning.
+  function keyOf(event) {
+    const { code, key } = event;
+    if (key === 'Dead' || key === 'Unidentified') return null;
+    if (!known(code)) return NAMED.has(key) ? key : null;
+    if (event.ctrlKey || event.metaKey || event.altKey || key.length > 1) return code;
+    if (code === 'Space') return key === ' ' ? code : null;
+    if (code.startsWith('Key')) return key === (event.shiftKey ? code[3] : code[3].toLowerCase()) ? code : null;
+    return code.startsWith('Digit') && key === code[5] ? code : null;
+  }
+  capture.addEventListener('keydown', (event) => {
     if (!mine()) return;
+    // Key code 229 is a key an input method took; what it makes of it comes as input.
+    if (event.isComposing || composing || event.key === 'Process' || event.keyCode === 229) return;
     // A paste is sent as the text itself by the paste handler; the chord must not also reach the desktop.
     if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') return;
+    const key = keyOf(event);
+    if (key === null) return;
+    // The field takes back what it has itself, a letter of a syllable at a time.
+    if (key === 'Backspace' && capture.value && !event.ctrlKey && !event.metaKey && !event.altKey) return;
+    event.preventDefault();
+    if (!/^(Shift|Control|Alt|Meta)/.test(key)) settle();
     if (known(event.code)) {
-      event.preventDefault();
-      send({ type: 'input_key', action: 'down', key: event.code, modifiers: [] });
-    } else if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      event.preventDefault();
-      send({ type: 'input_text', text: event.key });
-    }
+      held.add(key);
+      send({ type: 'input_key', action: 'down', key, modifiers: [] });
+    } else tap(key);
   });
-  canvas.addEventListener('keyup', (event) => {
-    if (!mine()) return;
-    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyV') return;
-    if (known(event.code)) {
-      event.preventDefault();
-      send({ type: 'input_key', action: 'up', key: event.code, modifiers: [] });
-    }
+  capture.addEventListener('keyup', (event) => {
+    if (!mine() || !held.has(event.code)) return;
+    event.preventDefault();
+    held.delete(event.code);
+    send({ type: 'input_key', action: 'up', key: event.code, modifiers: [] });
+    // A Mac does not tell of a letter that is let go while Command is down.
+    if (/^Meta/.test(event.code)) release();
   });
   function type(value) {
     const lines = value.replace(/\r\n?/g, '\n').split('\n');
@@ -195,11 +260,13 @@
   document.addEventListener('paste', (event) => {
     if (!mine() || event.target === text) return;
     event.preventDefault();
+    // The Ctrl of the paste is still down on the desktop, where it would make something else of the text.
+    release();
+    settle();
     type((event.clipboardData && event.clipboardData.getData('text')) || '');
   });
 
-  // A phone shows its keyboard only for a field, and composes Korean and the like only in one: what is written there is
-  // typed on the desktop when it is sent, and the field is emptied.
+  // For a keyboard that does not work with the picture: what is written here is typed on the desktop when it is sent.
   document.getElementById('type').addEventListener('submit', (event) => {
     event.preventDefault();
     if (!mine()) return;
@@ -208,7 +275,13 @@
     text.focus();
   });
   for (const key of KEYS) {
-    document.getElementById('key-' + key).addEventListener('click', () => send({ type: 'input_key', action: 'press', key, modifiers: [] }));
+    const control = document.getElementById('key-' + key);
+    // Pressed while typing on the picture, it leaves the keyboard where it is.
+    control.addEventListener('mousedown', (event) => event.preventDefault());
+    control.addEventListener('click', () => {
+      settle();
+      send({ type: 'input_key', action: 'press', key, modifiers: [] });
+    });
   }
   const enable = (on) => { for (const control of controls) control.disabled = !on; };
   enable(false);

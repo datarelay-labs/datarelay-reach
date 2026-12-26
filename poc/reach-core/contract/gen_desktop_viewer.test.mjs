@@ -29,6 +29,7 @@ async function page({ first = reply(200, FIRST), giveBack = { status: 'OK' } } =
   const state = element({ id: 'state' });
   const back = element({ id: 'return' });
   const text = element({ id: 'text', value: '' });
+  const capture = element({ id: 'capture', value: '', focused: 0, focus() { this.focused += 1; }, blur() { listeners['capture:blur']?.({}); } });
   const others = Object.fromEntries(['type', 'send', 'key-Enter', 'key-Backspace', 'key-Tab', 'key-Escape'].map((id) => [id, element({ id })]));
   const posts = [];
   let frames = 0;
@@ -37,7 +38,7 @@ async function page({ first = reply(200, FIRST), giveBack = { status: 'OK' } } =
     document: {
       querySelector: (selector) => (selector === 'meta[name="viewer-proof"]' ? { content: 'PROOF' } : null),
       body: element({ id: 'body' }),
-      getElementById: (id) => ({ screen: canvas, state, return: back, text, ...others })[id],
+      getElementById: (id) => ({ screen: canvas, state, return: back, text, capture, stage: element({ id: 'stage' }), name: element({ id: 'name' }), ...others })[id],
       addEventListener: (type, fn) => { listeners[`document:${type}`] = fn; },
     },
     fetch: async (url, init = {}) => {
@@ -55,7 +56,7 @@ async function page({ first = reply(200, FIRST), giveBack = { status: 'OK' } } =
   vm.runInNewContext(source, context);
   await tick();
   const fire = (target, type, event = {}) => listeners[`${target}:${type}`]({ preventDefault() {}, ...event });
-  return { canvas, state, back, text, others, body: context.document.body, posts, press: (id) => fire(id, 'click'), type: (value) => { text.value = value; fire('type', 'submit'); }, fire: (type, event) => fire('screen', type, event), document: (type, event) => fire('document', type, event), click: () => fire('return', 'click') };
+  return { canvas, state, back, text, capture, others, key: (type, event) => fire('capture', type, event), write: (value, isComposing = false) => { capture.value = value; fire('capture', 'input', { isComposing }); }, body: context.document.body, posts, press: (id) => fire(id, 'click'), type: (value) => { text.value = value; fire('type', 'submit'); }, fire: (type, event) => fire('screen', type, event), document: (type, event) => fire('document', type, event), click: () => fire('return', 'click') };
 }
 
 const inputs = (view) => view.posts.filter((post) => post.url.endsWith('/input')).map((post) => post.body);
@@ -104,14 +105,15 @@ test('the wheel is sent as a nonzero delta within the Core range', async () => {
 
 test('keys the desktop knows go as keys, other printable characters as text, and a paste chord is left to the paste', async () => {
   const view = await page();
-  view.fire('keydown', { code: 'KeyA', key: 'a' });
-  view.fire('keyup', { code: 'KeyA', key: 'a' });
-  view.fire('keydown', { code: 'Period', key: '.' });
-  view.fire('keydown', { code: 'Enter', key: 'Enter' });
-  view.fire('keydown', { code: 'F13', key: 'F13' });
-  view.fire('keydown', { code: 'KeyV', key: 'v', ctrlKey: true });
-  view.fire('keyup', { code: 'KeyV', key: 'v', ctrlKey: true });
-  view.fire('keydown', { code: 'KeyQ', key: 'q', ctrlKey: true });
+  view.key('keydown', { code: 'KeyA', key: 'a' });
+  view.key('keyup', { code: 'KeyA', key: 'a' });
+  view.key('keydown', { code: 'Period', key: '.' });
+  view.write('.');
+  view.key('keydown', { code: 'Enter', key: 'Enter' });
+  view.key('keydown', { code: 'F13', key: 'F13' });
+  view.key('keydown', { code: 'KeyV', key: 'v', ctrlKey: true });
+  view.key('keyup', { code: 'KeyV', key: 'v', ctrlKey: true });
+  view.key('keydown', { code: 'KeyQ', key: 'q', ctrlKey: true });
   await tick();
   assert.deepEqual(inputs(view).map((post) => post.input), [
     { type: 'input_key', action: 'down', key: 'KeyA', modifiers: [] },
@@ -141,25 +143,25 @@ test('nothing is sent while the AI has control, or the desktop is not there', as
   assert.equal(ai.state.textContent, 'The AI has control.');
   assert.equal(ai.back.disabled, true);
   ai.fire('pointerdown', { clientX: 1, clientY: 1, button: 0, pointerId: 1 });
-  ai.fire('keydown', { code: 'KeyA', key: 'a' });
+  ai.key('keydown', { code: 'KeyA', key: 'a' });
   ai.document('paste', { clipboardData: { getData: () => 'x' } });
   await tick();
   assert.equal(ai.posts.length, 0);
   const gone = await page({ first: reply(409, {}, { status: 'NOT_READY' }) });
   assert.match(gone.state.textContent, /not available \(NOT_READY\)/);
-  gone.fire('keydown', { code: 'KeyA', key: 'a' });
+  gone.key('keydown', { code: 'KeyA', key: 'a' });
   await tick();
   assert.equal(gone.posts.length, 0);
 });
 
 test('handing back waits for the input before it, ends the page, and nothing is sent after it', async () => {
   const view = await page();
-  view.fire('keydown', { code: 'KeyA', key: 'a' });
+  view.key('keydown', { code: 'KeyA', key: 'a' });
   await view.click();
   await tick();
   assert.deepEqual(view.posts.map((post) => post.url.split('/').at(-1)), ['input', 'return']);
   assert.match(view.state.textContent, /back with the AI/);
-  view.fire('keydown', { code: 'KeyB', key: 'b' });
+  view.key('keydown', { code: 'KeyB', key: 'b' });
   await tick();
   assert.equal(view.posts.length, 2);
   const refused = await page({ giveBack: { status: 'NOT_READY' } });
@@ -171,7 +173,7 @@ test('handing back waits for the input before it, ends the page, and nothing is 
 test('the keys the viewer sends as keys are exactly the key vocabulary of the contract file', async () => {
   const contract = JSON.parse(readFileSync(new URL('./desktop_keys.json', import.meta.url), 'utf8'));
   const view = await page();
-  for (const code of [...contract.accepted, ...contract.refused]) view.fire('keydown', { code, key: code });
+  for (const code of [...contract.accepted, ...contract.refused]) view.key('keydown', { code, key: code });
   await tick();
   assert.deepEqual(
     inputs(view).map((post) => post.input),
@@ -247,4 +249,98 @@ test('text written in the field is typed on the desktop, and a paste into the fi
   assert.equal(ai.posts.length, 0);
   // What was written is not lost to a moment without control.
   assert.equal(ai.text.value, 'no');
+});
+
+const said = (view) => {
+  // What a desktop shows that got these inputs, one field and a caret at its end.
+  let shown = '';
+  for (const { input } of inputs(view)) {
+    if (input.type === 'input_text') shown += input.text;
+    else if (input.type === 'input_key' && input.key === 'Backspace' && input.action !== 'up') shown = Array.from(shown).slice(0, -1).join('');
+    else if (input.type === 'input_key' && input.key === 'Enter' && input.action !== 'up') shown += '\n';
+    else if (input.type === 'input_key' && input.key === 'Space' && input.action !== 'up') shown += ' ';
+    else if (input.type === 'input_key' && /^Key[A-Z]$/.test(input.key) && input.action !== 'up') shown += input.key[3].toLowerCase();
+  }
+  return shown;
+};
+
+test('Korean is typed on the desktop as it is composed, with or without composition events, and nothing is sent twice', async () => {
+  // A laptop's input method: keys it consumed, composition events, and the field changing under them.
+  const laptop = await page();
+  laptop.key('compositionstart');
+  for (const value of ['ㅎ', '하', '한', '한ㄱ', '한그', '한글']) {
+    laptop.key('keydown', { code: 'KeyG', key: 'Process', keyCode: 229, isComposing: true });
+    laptop.write(value, true);
+    await tick();
+    assert.equal(said(laptop), value);
+  }
+  laptop.key('compositionend', { data: '한글' });
+  laptop.write('한글');
+  await tick();
+  assert.equal(said(laptop), '한글');
+  assert.ok(inputs(laptop).every(({ input }) => input.type !== 'input_key' || input.key === 'Backspace'));
+  // An iPhone's keyboard: no composition, the syllable is replaced in the field, and keys without a code.
+  const phone = await page();
+  for (const value of ['ㅇ', '이', '이ㄱ', '이거', '이거 ', '이거 a', '이거 ab']) {
+    phone.key('keydown', { code: '', key: value.at(-1) });
+    phone.write(value);
+  }
+  phone.key('keydown', { code: '', key: 'Backspace' });
+  phone.write('이거 a');
+  phone.key('keydown', { code: '', key: 'Enter' });
+  await tick();
+  assert.equal(said(phone), '이거 a\n');
+  assert.equal(phone.capture.value, '');
+  // With nothing written since, Backspace is the desktop's own.
+  phone.key('keydown', { code: '', key: 'Backspace' });
+  await tick();
+  assert.equal(said(phone), '이거 a');
+});
+
+test('a key pressed as a key ends what was being written, so a later Backspace takes one character of the desktop', async () => {
+  const view = await page();
+  view.write('한');
+  view.key('keydown', { code: 'KeyA', key: 'a' });
+  view.key('keyup', { code: 'KeyA', key: 'a' });
+  assert.equal(view.capture.value, '');
+  view.key('keydown', { code: 'Backspace', key: 'Backspace' });
+  view.key('keyup', { code: 'Backspace', key: 'Backspace' });
+  await tick();
+  assert.equal(said(view), '한');
+  // A letter the keys would not give (Caps Lock, another layout, a jamo) is left to the field.
+  for (const event of [{ code: 'KeyA', key: 'A' }, { code: 'KeyQ', key: 'a' }, { code: 'KeyG', key: 'ㅎ' }, { code: 'Digit1', key: '!', shiftKey: true }, { code: 'KeyE', key: 'Dead' }]) {
+    const before = view.posts.length;
+    view.key('keydown', event);
+    await tick();
+    assert.equal(view.posts.length, before, JSON.stringify(event));
+  }
+});
+
+test('a press on the picture brings the keyboard and starts a new place to write', async () => {
+  const view = await page();
+  view.write('한');
+  view.fire('pointerdown', finger(1, 160, 120));
+  view.fire('pointerup', finger(1, 160, 120));
+  view.fire('click', {});
+  assert.equal(view.capture.focused, 1);
+  assert.equal(view.capture.value, '');
+  view.write('글');
+  await tick();
+  assert.deepEqual(inputs(view).map(({ input }) => input.text ?? input.action), ['한', 'down', 'up', '글']);
+  const mouse = await page();
+  mouse.fire('pointerdown', { clientX: 1, clientY: 1, button: 0, pointerId: 1, pointerType: 'mouse' });
+  assert.equal(mouse.capture.focused, 1);
+});
+
+test('keys still held when the page loses the keyboard, or a paste comes, are let go', async () => {
+  const view = await page();
+  view.key('keydown', { code: 'ControlLeft', key: 'Control', ctrlKey: true });
+  view.key('keydown', { code: 'KeyV', key: 'v', ctrlKey: true });
+  view.document('paste', { clipboardData: { getData: () => 'x' } });
+  view.key('keyup', { code: 'KeyV', key: 'v', ctrlKey: true });
+  view.key('keyup', { code: 'ControlLeft', key: 'Control' });
+  view.key('keydown', { code: 'ShiftLeft', key: 'Shift', shiftKey: true });
+  view.key('blur');
+  await tick();
+  assert.deepEqual(inputs(view).map(({ input }) => input.text ?? `${input.key} ${input.action}`), ['ControlLeft down', 'ControlLeft up', 'x', 'ShiftLeft down', 'ShiftLeft up']);
 });
