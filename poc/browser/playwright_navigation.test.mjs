@@ -821,6 +821,7 @@ test("adaptive row pages expose only extracted cells and reject foreign or expir
  const now=Date.now(),stale={status:"STALE_REFERENCE",data:{reason:"observation_changed"}};
  const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0}),
    async evaluate(_extract,[,{index,start,count}]){
+     if(index===null)return {status:"OK",tables:2,sizes:[{rows:2,cells:2},{rows:2,cells:2}]};
      const rows=[{row_index:0,cells:["ordinary"]},{row_index:1,cells:["second"]}].slice(start,start+count);
      return {status:"OK",table_index:index,tables:2,rows,rendered_rows:2,total_rows:2,virtualized:false};
    }};

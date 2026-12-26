@@ -53,6 +53,10 @@ export function navigationOutcome({matched,changed,pending,ready,dispatched,fail
 // Whether the action changed the page. Where only what moved by itself anyway went on moving, that cannot be told.
 const domChanged=(mark,activity)=>activity.count>mark.count||(activity.background>(mark.background??0)?"unknown":false);
 
+// An animation without an end is what a loader without a name looks like, and what an ornament looks like that never stops. A
+// loader stands for work, and work shows: a request is open, the page changes, its thread is held. Where nothing of that has
+// happened for this long, on a document that has loaded, what goes on moving is an ornament.
+const endlessRestMs=2000;
 const readSurface=`(ignoreInfiniteBefore)=>{
  const visible=(node,inViewport=false,opacity=true)=>{
   const box=node.getBoundingClientRect();
@@ -64,17 +68,21 @@ const readSurface=`(ignoreInfiniteBefore)=>{
    .some(node=>!node.closest('[aria-hidden="true"],[hidden]')&&!node.closest(${JSON.stringify(credentialSelector)})&&visible(node));
  const root=document.documentElement,body=document.body;
  const bounds=body?.getBoundingClientRect();
- const moving=document.getAnimations().some(animation=>{
+ // Those without an end are told apart from those that will come to rest, and only once they have gone on for a while.
+ let endless=true;
+ const moving=document.getAnimations().filter(animation=>{
   const {effect,startTime}=animation;
   if(animation.playState!=="running"||!effect?.target)return false;
   if(ignoreInfiniteBefore!==null&&Number.isFinite(startTime)&&startTime<ignoreInfiniteBefore&&
      !Number.isFinite(effect.getComputedTiming().endTime))return false;
   const keys=effect.getKeyframes?.().flatMap(Object.keys)??[];
   const opacityAnimation=keys.includes("opacity");
-  return visible(effect.target,true,!opacityAnimation)&&(opacityAnimation||keys.some(key=>
+  const counts=visible(effect.target,true,!opacityAnimation)&&(opacityAnimation||keys.some(key=>
    /^(width|height|margin|padding|top|left|right|bottom|inset|transform|translate|scale|rotate|flex|grid)/u.test(key)));
- });
- return {moving,document:document.readyState!=="loading",images,fonts:document.fonts?.status==="loading",indicator,
+  if(counts&&(Number.isFinite(effect.getComputedTiming().endTime)||!Number.isFinite(startTime)||performance.now()-startTime<${endlessRestMs}))endless=false;
+  return counts;
+ }).length>0;
+ return {moving,endless:moving&&endless,document:document.readyState!=="loading",images,fonts:document.fonts?.status==="loading",indicator,
   layout:[root?.scrollWidth,root?.scrollHeight,bounds?.x,bounds?.y,bounds?.width,bounds?.height].join(",")};
 }`;
 // Background or stalled renderers cannot be required to produce a frame.
@@ -95,7 +103,8 @@ const readReadiness=(mark,all)=>`(async()=>{
  const framesAvailable=firstFrame&&await frame();
  const last=framesAvailable?surface(ignoreInfiniteBefore):first,end=activity();
  return {...end,surface:{...last,framesAvailable,stable:!first.moving&&!last.moving&&first.layout===last.layout&&
-   before.count===end.count}};
+   before.count===end.count,
+  endless:(!first.moving||first.endless)&&(!last.moving||last.endless)&&first.layout===last.layout&&before.count===end.count}};
 })()`;
 
 export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now(),mainDocumentResponse=()=>null,onDiagnostic=null}={}){
@@ -156,7 +165,9 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   const sampledRevision=revision,address=page.url();
   const task=frames?page.evaluate(readReadiness(mark,all)).catch(()=>null):probe(all);
   const activity=maxMs===undefined?await task:await sample(task,maxMs);
-  const surface=activity?.surface;
+  let surface=activity?.surface;
+  if(surface?.endless&&!surface.stable&&activity.loading===false&&inFlight()===0&&
+     Math.min(activity.idle,now()-lastRequestAt)>=endlessRestMs)surface={...surface,moving:false,stable:true};
   const navigation=navigating.has(page.mainFrame?.())||address!==page.url();
   return {all,surface,activity,requests:appPending(since,page.url()),navigation,
    stable:surface?.stable===true&&sampledRevision===revision&&!navigation,

@@ -1446,3 +1446,7 @@ Checked against the product's own sign-in page, opened without a session: the ru
 ### Rows of the table that is meant (2026-12-26)
 
 `browser_observe` with `view: rows` and no `table` read the first table that has rows. With charts shown that is a chart's legend, and on a public list of 26,879 nodes it was a key of 5 rows before the 1,239 rows of data: a right answer to a question nobody asked. The table that holds the most is read now, the first of several alike, and `other_tables` names the ones left (number, rows, caption). Rows without a value in them do not count. A `table` that is named is read as before (`page_reading.fixture.test.mjs`; it fails on the code before).
+
+### An ornament that never stops (2026-12-26)
+
+On dev with `c6695e9` every article of a public encyclopedia was `STILL_LOADING` for as long as `browser_ready` was asked to wait: a dot beside the account menu pulses for ever, and an animation without an end counted as a loader. The two look alike, so they are told apart by what else goes on. On a loaded document where no request has been open and nothing has changed for 2 s, an animation without an end that has run that long is an ornament. A loader with an open request, or on a page that goes on changing, is waited for as before (`endless_motion.fixture.test.mjs`; the ornament fails on the code before). A wait whose last sample is cut short no longer says that the document has not loaded when the sample before it said that it had.

@@ -1539,15 +1539,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const started=performance.now(),until=heldUp?Math.max(patience,started+Math.min(1000,budget(input.wait_ms,reservation))):
           started+budget(input.wait_ms,reservation);
         const changed={status:"SURFACE_NOT_OBSERVED",data:{reason:"document_changed"}};
-        let results,regions,witnessesReady,reached,rendering,appData,pending,hitCeiling=false,ceilingActivity;
+        let results,regions,witnessesReady,reached,rendering,appData,pending,hitCeiling=false,ceilingActivity,seen=null;
         trackCause=trackSettleCause();
         for(;;){
           if(page.isClosed?.())return pageClosed();
           const sampledNavigation=navigation;
           try{
             const budgetLeft=Math.max(0,until-performance.now());
-            const signals=await tracker?.readiness({since:-Infinity,frames:budgetLeft>0&&requested!=="document",
+            let signals=await tracker?.readiness({since:-Infinity,frames:budgetLeft>0&&requested!=="document",
               maxMs:budgetLeft>0?budgetLeft:undefined});
+            // A sample that the end of the wait cut short says nothing about the document. The one before it still does.
+            if(signals?.activity)seen={signals,navigation};
+            else if(seen?.navigation===navigation&&performance.now()>=until)signals={...seen.signals,navigation:signals.navigation};
             if(page.isClosed?.())return pageClosed();
             if(leftTarget)return changed;
             const surface=signals?.surface;
