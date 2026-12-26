@@ -120,6 +120,39 @@ test("rows without a table named are those of the first table that has some, and
  }finally{await close();}
 });
 
+test("rows without a table named are those of the table that holds the data, not of a legend before it, and the others are named",{timeout:60000},async()=>{
+ const legend='<table><caption>Legend</caption>'+["Alerts","Assets","Traffic"].map(name=>`<tr><td>*</td><td>${name}</td></tr>`).join("")+"</table>";
+ const grid='<div role=grid aria-label="Results"><div role=row><div role=columnheader>Time</div><div role=columnheader>Host</div></div>'+
+  Array.from({length:12},(_,i)=>`<div role=row><div role=gridcell>10:${i}</div><div role=gridcell>host-${i}</div></div>`).join("")+"</div>";
+ const layout=inner=>`<table><tr><td>${inner}</td><td>Side</td></tr></table>`;
+ const {ui,close}=await open({"/":legend+layout(grid)+"<table><tr><td></td></tr></table>","/one":grid,"/same":legend+legend.replace("Legend","Second"),
+  "/framed":legend+'<iframe src="/one" style="width:400px;height:300px"></iframe>',
+  "/virtual":legend+'<div role=grid aria-rowcount=5000><div role=row aria-rowindex=2><div role=gridcell>only one drawn</div></div></div>'});
+ try{
+  const {data}=await ui.observe({view:"rows"});
+  assert.equal(data.table_index,2,JSON.stringify(data));
+  assert.deepEqual(data.columns,["Time","Host"]);
+  assert.equal(data.total_rows,12);
+  assert.deepEqual(data.other_tables,[{table:0,rows:3,name:"Legend"},{table:1,rows:1}]);
+  // A table that is asked for is read as it is, and nobody is told about others then.
+  const named=(await ui.observe({view:"rows",table:0})).data;
+  assert.equal(named.caption,"Legend");assert.equal(named.other_tables,undefined);
+  // The next page goes on in the table that was chosen.
+  const first=(await ui.observe({view:"rows",limit:5})).data,next=(await ui.observe({view:"rows",limit:5,row_cursor:first.row_cursor})).data;
+  assert.equal(next.table_index,2);assert.equal(next.rows[0].row_index,5);
+  await ui.navigate({path:"/one",surface:"page"});
+  const one=(await ui.observe({view:"rows"})).data;
+  assert.equal(one.table_index,0);assert.equal(one.other_tables,undefined);
+  await ui.navigate({path:"/same",surface:"page"});
+  assert.equal((await ui.observe({view:"rows"})).data.table_index,0,"of two alike the first");
+  await ui.navigate({path:"/framed",surface:"page"});
+  const framed=(await ui.observe({view:"rows"})).data;
+  assert.equal(framed.total_rows,12,JSON.stringify(framed));assert.deepEqual(framed.frame,[0]);
+  await ui.navigate({path:"/virtual",surface:"page"});
+  assert.equal((await ui.observe({view:"rows"})).data.table_index,1,"a grid that draws one of its 5,000 rows is still the large one");
+ }finally{await close();}
+});
+
 test("a list that only draws the rows in view is not called complete",{timeout:60000},async()=>{
  const rows=Array.from({length:12},(_,i)=>`<div role=row style="height:20px"><div role=gridcell>row ${i}</div></div>`).join("");
  const {ui,close}=await open({"/":`<div style="height:200px;overflow:auto"><div style="height:20000px"><div role=grid>${rows}</div></div></div><div role=grid>${rows}</div>`});

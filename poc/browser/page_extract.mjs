@@ -174,8 +174,9 @@ function pageRows([skip,{index,start,count}]){
  const roots=[document];
  for(let i=0;i<roots.length;i++)for(const element of roots[i].querySelectorAll("*"))if(element.shadowRoot)roots.push(element.shadowRoot);
  const tables=roots.flatMap(root=>[...root.querySelectorAll(tableSelector)]).filter(table=>eligible(table,skip));
- const table=tables[index];
- if(!table)return {status:"NOT_FOUND",tables:tables.length};
+ // No index: how much each table holds, for the caller to choose from.
+ const choosing=index===null,table=choosing?null:tables[index];
+ if(!table&&!choosing)return {status:"NOT_FOUND",tables:tables.length};
  const normalized=text=>(text??"").replace(/\s+/gu," ").trim().slice(0,300);
  const textOf=(element,reference=false)=>{
   if(!reference&&!eligible(element))return "";
@@ -250,12 +251,22 @@ function pageRows([skip,{index,start,count}]){
    return {row,cells,pane:row.parentElement,rect,index:row.getAttribute("aria-rowindex"),
     key:row.getAttribute("data-row-key")??row.getAttribute("data-row-id")??row.getAttribute("row-id")};
   });
- const rows=readRows(table);
+ const rows=choosing?[]:readRows(table);
  const isColumnHeader=cell=>cell.matches("[role=columnheader],.ag-header-cell")||
   cell.localName==="th"&&cell.getAttribute("scope")!=="row"&&cell.getAttribute("role")!=="rowheader";
  const isHeader=({row,cells})=>!!row.closest("thead")||row.matches(".ag-header-row")||
   cells.some(cell=>cell.matches("[role=columnheader],.ag-header-cell"))||
   cells.length>0&&cells.every(isColumnHeader);
+ if(choosing)return {status:"OK",tables:tables.length,sizes:tables.slice(0,64).map(owner=>{
+  const own=[...owner.querySelectorAll(rowSelector)].filter(row=>row.closest(tableSelector)===owner&&eligible(row,skip))
+   .map(row=>({row,cells:cellsOf(row,owner)}));
+  // Rows without a value in them (what a layout or a grid of commands is made of) are no data.
+  const body=own.filter(entry=>!isHeader(entry)&&entry.cells.some(cell=>cell.textContent.trim()&&!cell.querySelector(tableSelector)));
+  const wide=body.slice(0,50).reduce((most,{cells})=>Math.max(most,cells.length),0);
+  const held=body.length?Math.max(body.length,Number(owner.getAttribute("aria-rowcount"))||0):0;
+  const name=(owner.caption&&textOf(owner.caption)||normalized(owner.getAttribute("aria-label"))).slice(0,120);
+  return {rows:held,cells:held*wide,...(name?{name}:{})};
+ })};
  const colIndex=cell=>cell.getAttribute("aria-colindex");
  const colId=cell=>cell.getAttribute("col-id")??cell.getAttribute("data-column-key");
  const sideBySide=(left,right)=>left.width>0&&right.width>0&&
@@ -404,6 +415,27 @@ export async function extractContent(target,{offset=0,limit=contentPageSize,revi
  return {status:"OK",revision:current,offset,next_offset:last?null:end,complete:last&&!stopped&&!unread,total_chars:text.length,
   text:text.slice(offset,end),...(stopped?{incomplete:"time_limit"}:unread?{incomplete:"frame_unreadable"}:{}),
   ...(includeLinks&&offset===0?{links,links_truncated}:{})};
+}
+
+// Which table is meant when none is named: the one that holds the most, the first of several alike. A chart's legend, a key or a table
+// that only arranges the page often stands before the data, and its rows read as data would be a wrong answer. The others are
+// given with it, so that the caller can see what was left and ask for it. Null when there is nothing to choose between.
+export async function chooseTable(target,{frames=[]}={}){
+ const sizes=[];
+ let before=0;
+ for(const place of [{frame:target,path:null},...frames]){
+  if(place.current?.()===false)continue;
+  let found=null;
+  try{found=await place.frame.evaluate(pageRows,[skipSelector,{index:null}]);}
+  catch(error){if(!place.path)throw error;}
+  if(!found||place.current?.()===false)continue;
+  for(const [index,size] of found.sizes.entries())sizes.push({table:before+index,...size});
+  before+=found.tables;
+ }
+ const held=sizes.filter(size=>size.rows>0);
+ if(!held.length||sizes.length<2)return null;
+ const best=held.reduce((most,size)=>size.cells>most.cells?size:most);
+ return {table:best.table,others:held.filter(size=>size!==best).slice(0,8).map(({table,rows,name})=>({table,rows,...(name?{name}:{})}))};
 }
 
 // Tables are numbered through the page and then through its readable child frames.

@@ -1,6 +1,6 @@
 import {createHash,randomUUID} from "node:crypto";
 import {readTextDocument} from "./text_document.mjs";
-import {extractContent,extractOverview,extractRows} from "./page_extract.mjs";
+import {chooseTable,extractContent,extractOverview,extractRows} from "./page_extract.mjs";
 import {callEnded} from "./call_signal.mjs";
 import {isSecretField,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
@@ -969,15 +969,10 @@ export function createSemanticObserver(page,fileTransfer=false,
      }
      const mark=await mutationProbe?.();
      if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return refuse("observation_changed",mark);
-     let result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames:readableFrames()});
-     // Nobody asked for the first table: when it has no rows (the header a grid keeps apart from its body, a layout table), the
-     // first one that has some is the one that is meant. table_index says which it was.
-     if(table===undefined&&row_cursor===undefined&&result.status==="OK"&&result.total_rows===0){
-       for(let other=1;other<Math.min(result.tables,16);other++){
-         const next=await extractRows(page,{table:other,cursor:0,limit,frames:readableFrames()});
-         if(next.status==="OK"&&next.total_rows>0){result=next;index=other;break;}
-       }
-     }
+     // Nobody asked for a table: the one that holds the data is meant. table_index says which it was, other_tables what else there is.
+     const chosen=table===undefined&&row_cursor===undefined?await chooseTable(page,{frames:readableFrames()}):null;
+     if(chosen)index=chosen.table;
+     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames:readableFrames()});
      const afterMark=await mutationProbe?.();
      const denial=await finish();
      if(denial)return denial;
@@ -987,7 +982,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const {status,cursor:_position,next_cursor:next,...data}=result;
      const token=next===null?null:randomUUID();
      rowPage={...context,cursor:token,next,table:index,mark};
-     return {status,data:{...shown,...data,row_cursor:token,truncated:!data.complete,
+     return {status,data:{...shown,...data,...(chosen?.others.length?{other_tables:chosen.others}:{}),row_cursor:token,truncated:!data.complete,
        counts:{...counts,tables:data.tables,rows:data.total_rows}}};
    }
    const region=view==="region";

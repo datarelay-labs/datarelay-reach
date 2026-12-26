@@ -1441,4 +1441,8 @@ The product asks for the email first and for the password on the next step. A si
 - A browser that shows it saves nothing (`session_not_saved result=signed_out`).
 - The product draws nothing for six to eight seconds while it asks its server. An empty page is no longer taken for a page without a sign-in (`restore_quiet.test.mjs`).
 
-Checked against the product's own sign-in page, opened without a session: the rule before says it is none, the rule now says it is one. An ended session on dev with this build: not run.
+Checked against the product's own sign-in page, opened without a session: the rule before says it is none, the rule now says it is one. On dev with `c6695e9` (2026-12-26) a sign-in the application had ended was told as ended, with a link to sign in again; it was no longer told as restored.
+
+### Rows of the table that is meant (2026-12-26)
+
+`browser_observe` with `view: rows` and no `table` read the first table that has rows. With charts shown that is a chart's legend, and on a public list of 26,879 nodes it was a key of 5 rows before the 1,239 rows of data: a right answer to a question nobody asked. The table that holds the most is read now, the first of several alike, and `other_tables` names the ones left (number, rows, caption). Rows without a value in them do not count. A `table` that is named is read as before (`page_reading.fixture.test.mjs`; it fails on the code before).
