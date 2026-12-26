@@ -26,6 +26,9 @@ const TTL: u64 = 600_000;
 /// form it gives is good for `TTL`, as before, and a link is still one use.
 const LINK_TTL: u64 = 1_800_000;
 type Hash = [u8; 32];
+/// The person is often on a phone, which otherwise draws the page as wide as a desk's screen and its fields too small.
+pub const VIEWPORT: &str =
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">";
 
 #[derive(Clone)]
 pub struct Target {
@@ -333,7 +336,7 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 fn page(code: u16, body: &str) -> Response {
-    let mut response = reply(code, "text/html; charset=utf-8", format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title>{body}"));
+    let mut response = reply(code, "text/html; charset=utf-8", format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">{VIEWPORT}<title>DataRelay Reach</title>{body}"));
     for (name, value) in [
         ("cache-control", "no-store"),
         ("referrer-policy", "no-referrer"),

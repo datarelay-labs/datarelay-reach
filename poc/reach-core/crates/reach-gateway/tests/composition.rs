@@ -68,7 +68,14 @@ impl Exchange {
                 "{key}"
             );
         }
-        assert_eq!(self.text, row["body"].as_str().unwrap());
+        // The width of a phone is said by this gateway only; the pages are otherwise those of the reference.
+        let body = row["body"].as_str().unwrap();
+        let text = if body.contains(desktop::VIEWPORT) {
+            self.text.clone()
+        } else {
+            self.text.replacen(desktop::VIEWPORT, "", 1)
+        };
+        assert_eq!(text, body);
         assert_eq!(
             self.headers.get_all("set-cookie").iter().count(),
             row["cookies"].as_array().unwrap().len()
@@ -1144,6 +1151,7 @@ async fn gateway_serves_the_desktop_view_for_the_trusted_host_only_and_never_und
     let bounce = call(&app, &path, None, None, &host).await;
     assert_eq!(bounce.code, 200);
     assert!(bounce.text.contains("Opening the desktop"));
+    assert!(bounce.text.contains(desktop::VIEWPORT));
     assert!(!bounce.text.contains("viewer-proof"));
     // The page script is plain, typed, and the same for everyone.
     let script = call(&app, &format!("{}/app.js", view::PREFIX), None, None, &host).await;

@@ -28,13 +28,16 @@ async function page({ first = reply(200, FIRST), giveBack = { status: 'OK' } } =
   const canvas = element({ id: 'screen' });
   const state = element({ id: 'state' });
   const back = element({ id: 'return' });
+  const text = element({ id: 'text', value: '' });
+  const others = Object.fromEntries(['type', 'send', 'key-Enter', 'key-Backspace', 'key-Tab', 'key-Escape'].map((id) => [id, element({ id })]));
   const posts = [];
   let frames = 0;
   const context = {
     location: { pathname: '/native-login/desktop-view/TOKEN' },
     document: {
       querySelector: (selector) => (selector === 'meta[name="viewer-proof"]' ? { content: 'PROOF' } : null),
-      getElementById: (id) => ({ screen: canvas, state, return: back })[id],
+      body: element({ id: 'body' }),
+      getElementById: (id) => ({ screen: canvas, state, return: back, text, ...others })[id],
       addEventListener: (type, fn) => { listeners[`document:${type}`] = fn; },
     },
     fetch: async (url, init = {}) => {
@@ -52,7 +55,7 @@ async function page({ first = reply(200, FIRST), giveBack = { status: 'OK' } } =
   vm.runInNewContext(source, context);
   await tick();
   const fire = (target, type, event = {}) => listeners[`${target}:${type}`]({ preventDefault() {}, ...event });
-  return { canvas, state, back, posts, fire: (type, event) => fire('screen', type, event), document: (type, event) => fire('document', type, event), click: () => fire('return', 'click') };
+  return { canvas, state, back, text, others, body: context.document.body, posts, press: (id) => fire(id, 'click'), type: (value) => { text.value = value; fire('type', 'submit'); }, fire: (type, event) => fire('screen', type, event), document: (type, event) => fire('document', type, event), click: () => fire('return', 'click') };
 }
 
 const inputs = (view) => view.posts.filter((post) => post.url.endsWith('/input')).map((post) => post.body);
@@ -174,4 +177,74 @@ test('the keys the viewer sends as keys are exactly the key vocabulary of the co
     inputs(view).map((post) => post.input),
     contract.accepted.map((key) => ({ type: 'input_key', action: 'down', key, modifiers: [] })),
   );
+});
+
+const finger = (id, x, y, isPrimary = true) => ({ pointerType: 'touch', pointerId: id, isPrimary, clientX: x, clientY: y, button: 0 });
+
+test('a tap is a click where the finger was, sent when it lifts', async () => {
+  const view = await page();
+  view.fire('pointerdown', finger(1, 160, 120));
+  view.fire('pointermove', finger(1, 162, 121));
+  await tick();
+  assert.equal(inputs(view).length, 0);
+  view.fire('pointerup', finger(1, 162, 121));
+  await tick();
+  assert.deepEqual(inputs(view).map((post) => post.input), [
+    { type: 'input_pointer', action: 'down', x: 960, y: 540, button: 'left' },
+    { type: 'input_pointer', action: 'up', x: 960, y: 540, button: 'left' },
+  ]);
+});
+
+test('a finger that moves drags, from where it touched', async () => {
+  const view = await page();
+  view.fire('pointerdown', finger(1, 160, 120));
+  view.fire('pointermove', finger(1, 200, 120));
+  view.fire('pointerup', finger(1, 200, 120));
+  await tick();
+  assert.deepEqual(inputs(view).map((post) => post.input), [
+    { type: 'input_pointer', action: 'down', x: 960, y: 540, button: 'left' },
+    { type: 'input_pointer', action: 'move', x: 1200, y: 540 },
+    { type: 'input_pointer', action: 'up', x: 1200, y: 540, button: 'left' },
+  ]);
+});
+
+test('two fingers zoom the page and touch nothing on the desktop, and a drag they interrupt lets go of the button', async () => {
+  const view = await page();
+  view.fire('pointerdown', finger(1, 100, 100));
+  view.fire('pointerdown', finger(2, 200, 200, false));
+  view.fire('pointermove', finger(1, 60, 60));
+  view.fire('pointercancel', finger(1, 60, 60));
+  view.fire('pointerup', finger(2, 240, 230, false));
+  await tick();
+  assert.equal(inputs(view).length, 0);
+  view.fire('pointerdown', finger(3, 160, 120));
+  view.fire('pointermove', finger(3, 200, 120));
+  view.fire('pointercancel', finger(3, 0, 0));
+  await tick();
+  assert.deepEqual(inputs(view).map((post) => post.input.action), ['down', 'move', 'up']);
+  assert.deepEqual(inputs(view).at(-1).input, { type: 'input_pointer', action: 'up', x: 1200, y: 540, button: 'left' });
+  // Nothing on the page is selected by a finger that rests on it.
+  assert.equal(view.body.style.webkitUserSelect, 'none');
+  assert.equal(view.canvas.style.touchAction, 'pinch-zoom');
+});
+
+test('text written in the field is typed on the desktop, and a paste into the field stays in the field', async () => {
+  const view = await page();
+  view.type('한글 rick');
+  view.type('');
+  for (const key of ['Enter', 'Backspace', 'Tab', 'Escape']) view.press(`key-${key}`);
+  view.document('paste', { target: view.text, clipboardData: { getData: () => 'x' } });
+  await tick();
+  assert.deepEqual(inputs(view).map((post) => post.input), [
+    { type: 'input_text', text: '한글 rick' },
+    ...['Enter', 'Backspace', 'Tab', 'Escape'].map((key) => ({ type: 'input_key', action: 'press', key, modifiers: [] })),
+  ]);
+  assert.equal(view.text.value, '');
+  const ai = await page({ first: reply(200, { ...FIRST, 'x-controller-owner': 'ai' }) });
+  assert.equal(ai.text.disabled, true);
+  ai.type('no');
+  await tick();
+  assert.equal(ai.posts.length, 0);
+  // What was written is not lost to a moment without control.
+  assert.equal(ai.text.value, 'no');
 });

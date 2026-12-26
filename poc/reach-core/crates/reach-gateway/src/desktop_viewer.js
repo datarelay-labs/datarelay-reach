@@ -7,11 +7,33 @@
   const canvas = document.getElementById('screen');
   const state = document.getElementById('state');
   const back = document.getElementById('return');
+  const text = document.getElementById('text');
+  const KEYS = ['Enter', 'Backspace', 'Tab', 'Escape'];
+  const controls = [text, document.getElementById('send'), ...KEYS.map((key) => document.getElementById('key-' + key))];
   const context = canvas.getContext('2d');
   canvas.style.maxWidth = '100%';
   canvas.style.outline = 'none';
   canvas.style.cursor = 'crosshair';
   canvas.style.border = '1px solid #888';
+  canvas.style.boxSizing = 'border-box';
+  // A finger resting on the page must not select it, and two fingers zoom the page; one finger is the desktop's.
+  for (const element of [document.body, canvas]) {
+    element.style.userSelect = 'none';
+    element.style.webkitUserSelect = 'none';
+    element.style.webkitTouchCallout = 'none';
+  }
+  canvas.style.touchAction = 'pinch-zoom';
+  document.body.style.fontFamily = 'system-ui, sans-serif';
+  text.style.userSelect = 'text';
+  text.style.webkitUserSelect = 'text';
+  text.style.width = '100%';
+  text.style.boxSizing = 'border-box';
+  // Below 16 px a phone zooms into the field it types in; a finger needs a control of this height.
+  for (const control of [...controls, back]) {
+    control.style.fontSize = '16px';
+    control.style.minHeight = '44px';
+    control.style.margin = '4px 4px 4px 0';
+  }
 
   let revision = 0;
   let owner = 'none';
@@ -76,8 +98,36 @@
   }
   const button = (event) => (event.button === 2 ? 'right' : event.button === 1 ? 'middle' : 'left');
 
-  canvas.addEventListener('pointermove', (event) => { const p = point(event); sendMove(p.x, p.y); });
+  // A finger is not a mouse: when it touches it may be about to zoom with a second one. So nothing is pressed until it
+  // lifts (a click where it touched) or moves (a drag from there), and a gesture the browser takes over presses nothing.
+  const SLOP = 8;
+  let finger = null;
+  const press = (action, p) => send({ type: 'input_pointer', action, x: p.x, y: p.y, button: 'left' });
+  function drop() {
+    if (finger && finger.down) press('up', finger.last);
+    finger = null;
+  }
+  canvas.addEventListener('pointermove', (event) => {
+    const p = point(event);
+    if (event.pointerType === 'touch') {
+      if (!finger || finger.id !== event.pointerId) return;
+      if (!finger.down) {
+        if (Math.hypot(event.clientX - finger.x, event.clientY - finger.y) < SLOP) return;
+        finger.down = true;
+        press('down', finger.last);
+      }
+      finger.last = p;
+    }
+    sendMove(p.x, p.y);
+  });
+  canvas.addEventListener('pointercancel', (event) => { if (event.pointerType === 'touch') drop(); });
   canvas.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'touch') {
+      event.preventDefault();
+      drop();
+      if (event.isPrimary) finger = { id: event.pointerId, x: event.clientX, y: event.clientY, last: point(event), down: false };
+      return;
+    }
     canvas.focus();
     canvas.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -86,6 +136,14 @@
   });
   canvas.addEventListener('pointerup', (event) => {
     event.preventDefault();
+    if (event.pointerType === 'touch') {
+      if (!finger || finger.id !== event.pointerId) return;
+      if (finger.down) finger.last = point(event);
+      else press('down', finger.last);
+      press('up', finger.last);
+      finger = null;
+      return;
+    }
     const p = point(event);
     send({ type: 'input_pointer', action: 'up', x: p.x, y: p.y, button: button(event) });
   });
@@ -124,11 +182,8 @@
       send({ type: 'input_key', action: 'up', key: event.code, modifiers: [] });
     }
   });
-  document.addEventListener('paste', (event) => {
-    if (!mine()) return;
-    event.preventDefault();
-    const text = (event.clipboardData && event.clipboardData.getData('text')) || '';
-    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  function type(value) {
+    const lines = value.replace(/\r\n?/g, '\n').split('\n');
     lines.forEach((line, index) => {
       const clean = Array.from(line.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''));
       for (let at = 0; at < clean.length; at += 512) send({ type: 'input_text', text: clean.slice(at, at + 512).join('') });
@@ -136,10 +191,31 @@
         send({ type: 'input_key', action: 'press', key: 'Enter', modifiers: [] });
       }
     });
+  }
+  document.addEventListener('paste', (event) => {
+    if (!mine() || event.target === text) return;
+    event.preventDefault();
+    type((event.clipboardData && event.clipboardData.getData('text')) || '');
   });
+
+  // A phone shows its keyboard only for a field, and composes Korean and the like only in one: what is written there is
+  // typed on the desktop when it is sent, and the field is emptied.
+  document.getElementById('type').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!mine()) return;
+    type(text.value);
+    text.value = '';
+    text.focus();
+  });
+  for (const key of KEYS) {
+    document.getElementById('key-' + key).addEventListener('click', () => send({ type: 'input_key', action: 'press', key, modifiers: [] }));
+  }
+  const enable = (on) => { for (const control of controls) control.disabled = !on; };
+  enable(false);
 
   back.addEventListener('click', async () => {
     back.disabled = true;
+    enable(false);
     // The answer is shown on the button the person just pressed: the state line sits above a large picture and is out
     // of sight once the page is scrolled or zoomed.
     back.textContent = 'Returning control…';
@@ -172,6 +248,7 @@
           epoch = Number(response.headers.get('x-controller-epoch')) || 0;
           say(owner === 'human' ? 'You have control.' : owner === 'ai' ? 'The AI has control.' : 'Waiting for the desktop.');
           back.disabled = owner !== 'human';
+          enable(mine());
         } else if (response.status === 409) {
           const body = await response.json();
           if (ENDED.has(body.status)) {

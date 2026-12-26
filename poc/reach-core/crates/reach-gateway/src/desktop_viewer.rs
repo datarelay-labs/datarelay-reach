@@ -299,14 +299,14 @@ fn page(code: u16, csp: &'static str, body: &str) -> Response {
         reply(
             code,
             "text/html; charset=utf-8",
-            format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>DataRelay Reach</title>{body}"),
+            format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>{body}"),
         ),
         csp,
     )
 }
 
 fn invalid() -> Response {
-    page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1>")
+    page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1><p>This link has ended: it was not opened in time, control was handed back, or the desktop was closed.</p><p>Ask your AI for a new link.</p>")
 }
 
 fn data(code: u16, value: Value) -> Response {
@@ -376,7 +376,7 @@ async fn open(
         page(
             200,
             PAGE_CSP,
-            &format!("<meta name=\"viewer-proof\" content=\"{proof}\"><h1>{alias}</h1><p id=\"state\">Connecting</p><canvas id=\"screen\" tabindex=\"0\" width=\"640\" height=\"480\"></canvas><p><button id=\"return\" type=\"button\">Return control to the AI</button></p><script src=\"{PREFIX}/app.js\"></script>"),
+            &format!("<meta name=\"viewer-proof\" content=\"{proof}\"><h1>{alias}</h1><p id=\"state\">Connecting</p><canvas id=\"screen\" tabindex=\"0\" width=\"640\" height=\"480\"></canvas><form id=\"type\"><label for=\"text\">Text to type on the desktop</label><input id=\"text\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" enterkeyhint=\"send\"><button id=\"send\">Type it</button><button id=\"key-Enter\" type=\"button\">Enter</button><button id=\"key-Backspace\" type=\"button\">Backspace</button><button id=\"key-Tab\" type=\"button\">Tab</button><button id=\"key-Escape\" type=\"button\">Esc</button></form><p><button id=\"return\" type=\"button\">Return control to the AI</button></p><script src=\"{PREFIX}/app.js\"></script>"),
         ),
         cookie,
     )
