@@ -335,6 +335,9 @@ impl MemberAuth {
                 self.drop_sign_in(&answer);
                 return SignIn::Unavailable;
             }
+            if self.config.passwords {
+                let _ = self.mark_signed_in(member);
+            }
             // Not being able to write it now does not keep the person out. The upkeep writes it later.
             let _ = self.save_sign_ins();
         }
@@ -426,6 +429,20 @@ impl MemberAuth {
             // The account changed while the password was looked at.
             _ => return SignIn::Denied,
         }
+        if state.account(member).is_some_and(|a| a.mfa.is_some()) {
+            return state.challenge(headers, member, now);
+        }
+        self.open(&mut state, headers, member, now)
+    }
+
+    /// Signs the browser in as the person, who gave everything that is asked for.
+    pub(super) fn open(
+        &self,
+        state: &mut State,
+        headers: &HeaderMap,
+        member: &str,
+        now: u64,
+    ) -> SignIn {
         let Some(owner) = state.primary(member) else {
             return SignIn::Denied;
         };

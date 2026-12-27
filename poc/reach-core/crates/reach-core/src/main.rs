@@ -125,7 +125,7 @@ fn account(arguments: &[std::ffi::OsString]) -> io::Result<()> {
     let usage = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: reach-core account list CONFIG | create CONFIG USERNAME TEAM [--server-admin] | grant-admin CONFIG USERNAME | reset-password CONFIG USERNAME (the password is read from the terminal or the input; the Core must be stopped)",
+            "usage: reach-core account list CONFIG | create CONFIG USERNAME TEAM [--server-admin] | grant-admin CONFIG USERNAME | reset-password CONFIG USERNAME | reset-mfa CONFIG USERNAME (the password is read from the terminal or the input; the Core must be stopped)",
         )
     };
     let words = arguments
@@ -153,6 +153,7 @@ fn account(arguments: &[std::ffi::OsString]) -> io::Result<()> {
         ),
         ["grant-admin", config, id] => (config, Request::GrantAdmin { id }),
         ["reset-password", config, id] => (config, Request::Reset { id }),
+        ["reset-mfa", config, id] => (config, Request::ResetMfa { id }),
         _ => return Err(usage()),
     };
     reach_core::account_command(&Config::load(Path::new(config))?, request, read_password)

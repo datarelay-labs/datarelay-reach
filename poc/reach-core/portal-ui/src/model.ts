@@ -92,7 +92,7 @@ export type Task = {
 };
 /** Who administers what here. The server asks again for every call; this only decides what is shown. */
 export type Admin = {
-  task: "hub" | "https" | "users" | "password" | "sessions" | "timezone" | "network" | "retention" | "backup" | "audit" | "health";
+  task: "hub" | "https" | "users" | "password" | "mfa" | "sessions" | "timezone" | "network" | "retention" | "backup" | "audit" | "health";
   authority: "server" | "team" | "none";
   role: string;
   team?: string;
@@ -110,6 +110,7 @@ export type Model = {
 } & (
   | { page: "login"; login?: Post; address?: string }
   | { page: "password" }
+  | { page: "factor" }
   | { page: "admin"; admin: Admin }
   | { page: "public"; html: string }
   | { page: "docs"; html: string }

@@ -2,6 +2,7 @@
 //! The state here contains password hashes, digests of earlier codes and console-token digests only.
 pub mod accounts;
 pub mod journal;
+pub mod mfa;
 pub mod sign_in;
 pub mod team;
 use crate::viewer::AuthorizeOwner;
@@ -18,6 +19,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 use url::Url;
+use zeroize::Zeroizing;
 
 const COOKIE: &str = "__Host-isoc_member";
 type Hash = [u8; 32];
@@ -87,6 +89,10 @@ pub enum SignIn {
     Locked {
         retry_after_ms: u64,
     },
+    /// The password is right, and the account asks for a second factor. Nothing is open yet; this names the attempt.
+    SecondFactor(String),
+    /// The attempt a code was given for is over.
+    Expired,
     Unavailable,
 }
 
@@ -100,6 +106,7 @@ struct State {
     consoles: HashMap<Hash, sign_in::Console>,
     book: sign_in::Book,
     unknown: Failures,
+    desk: mfa::Desk,
     closed: bool,
 }
 
@@ -150,6 +157,7 @@ impl MemberAuth {
                 consoles: HashMap::new(),
                 book: Default::default(),
                 unknown: Failures::default(),
+                desk: Default::default(),
                 closed: false,
             })),
             changing: Arc::default(),

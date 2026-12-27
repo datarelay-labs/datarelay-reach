@@ -106,7 +106,11 @@ test("sign-in and Administration", async (t) => {
   await t.test("the first password is replaced on a page of its own", async () => {
     start({ version: 1, page: "password", title: "Choose your password", nav: [], logout, principal: { displayName: "uat1" }, notice: { tone: "critical", title: "Nothing was changed", text: "This password is too common." } });
     const p = await open("/", { width: 390 });
-    assert.match(await p.locator("body").innerText(), /You signed in as uat1[^]*This password is too common\./);
+    const shown = await p.locator("body").innerText();
+    assert.match(shown, /You signed in as uat1[^]*Check the entered information[^]*This password is too common\./);
+    // What is asked for stands above the fields, and a refused password is not told as a failed sign-in.
+    assert.match(shown, /10 to 128 characters[^]*username[^]*Current password/);
+    assert.doesNotMatch(shown, /Authentication failed/);
     await p.getByLabel("Current password").fill("given"); await p.getByLabel("New password", { exact: true }).fill("a new one of mine"); await p.getByLabel("Confirm new password").fill("a different one");
     await p.getByRole("button", { name: "Update password" }).click();
     assert.match(await p.locator("body").innerText(), /do not match/);
@@ -117,13 +121,77 @@ test("sign-in and Administration", async (t) => {
     await p.close();
   });
 
+  await t.test("the code after the password goes with its attempt, which is not in the model", async () => {
+    for (const width of [360, 1280]) {
+      start({ version: 1, page: "factor", title: "Enter your code", nav: [], principal: { displayName: "uat1" }, notice: { tone: "critical", title: "Not signed in", text: "This code is not right." } });
+      going = `<form action="/native-login/member/session/code"><input type="hidden" name="attempt" value="fixture-attempt"><input type="hidden" name="member" value="uat1"><input type="hidden" name="resume" value="fixture"></form>`;
+      const p = await open("/", { width });
+      assert.ok(await fits(p));
+      const shown = await p.locator("body").innerText();
+      assert.match(shown, /password of uat1 is right[^]*This code is not right/);
+      assert.doesNotMatch(await p.locator("#reach-model").textContent(), /fixture-attempt/);
+      await p.getByLabel("Recovery code", { exact: true }).first().check();
+      await p.getByRole("textbox").fill(" ABCD-EFGH-JKLM-NPQR ");
+      await p.getByRole("button", { name: "Verify" }).click();
+      await p.locator("#sent").waitFor();
+      assert.deepEqual(sent("/native-login/member/session/code"), [{ attempt: "fixture-attempt", member: "uat1", resume: "fixture", method: "recovery_code", code: "ABCD-EFGH-JKLM-NPQR" }]);
+      await p.close();
+    }
+  });
+
+  await t.test("a person turns the authenticator app on, and sees key and recovery codes once", async () => {
+    let on = false;
+    const codes = Array.from({ length: 8 }, (_, i) => `AAAA-BBBB-CCCC-DDD${i + 2}`);
+    start(model("mfa", { authority: "none", role: "Member", offers: [] }), {
+      "GET mfa": () => [200, { on, since: on ? "2026-12-27T08:00:00Z" : null, recoveryLeft: on ? 8 : 0, account: "uat1" }],
+      "POST mfa/start": (v) => v.password === "mine" ? [200, { account: "uat1", issuer: "DataRelay Reach", secret: "GEZDGNBVGY3TQOJQ", uri: "otpauth://totp/DataRelay%20Reach:uat1?secret=GEZDGNBVGY3TQOJQ&issuer=DataRelay%20Reach", until: "2026-12-27T08:05:00Z" }] : [403, { error: "WRONG_PASSWORD", message: "This is not your current password." }],
+      "POST mfa/confirm": (v) => v.code === "123456" ? (on = true, [200, { codes, auditRef: "audit-1" }]) : [422, { error: "INVALID", message: "This code is not right." }],
+    });
+    const p = await open(PORTAL + "administration/mfa", { width: 390 });
+    const text = () => p.locator("body").innerText();
+    const field = p.locator("form input[type=password]:visible");
+    await field.fill("wrong"); await p.getByRole("button", { name: "Set up an authenticator app" }).click();
+    await p.getByText("This is not your current password.").waitFor();
+    await field.fill("mine"); await p.getByRole("button", { name: "Set up an authenticator app" }).click();
+    await p.getByAltText("QR code for the authenticator app").waitFor();
+    assert.ok(await p.getByAltText("QR code for the authenticator app").evaluate((i) => i.naturalWidth >= 192));
+    assert.match(await text(), /GEZDGNBVGY3TQOJQ/);
+    assert.ok(await fits(p));
+    await p.getByLabel("Confirm authentication code").fill("000000"); await p.getByRole("button", { name: "Confirm MFA" }).click();
+    await p.getByText("This code is not right.").waitFor();
+    await p.getByLabel("Confirm authentication code").fill("123456"); await p.getByRole("button", { name: "Confirm MFA" }).click();
+    await p.getByText(codes[7]).waitFor();
+    assert.doesNotMatch(await text(), /GEZDGNBVGY3TQOJQ/);
+    await p.getByRole("button", { name: "I stored the codes" }).click();
+    await p.getByText("Recovery codes left").waitFor();
+    assert.doesNotMatch(await text(), /AAAA-BBBB/);
+    await close(p);
+  });
+
+  await t.test("administrators see when accounts were used and reset a lost authenticator after asking", async () => {
+    let lost = true;
+    const people = () => { const d = directory(); d.accounts[0] = { ...d.accounts[0], createdAt: null, lastSignInAt: "2026-12-27T08:00:00Z" }; d.accounts.push({ id: "uat1", username: "uat1", roleRef: "member", status: "active", mfaRequired: lost, teamRef: "lab", featureRefs: [], credentialRevision: "password-1", createdAt: "2026-12-26T00:00:00Z", lastSignInAt: null }); return d; };
+    start(model("users"), { "GET users": () => [200, people()], "GET network": () => [200, edge()], "POST mfa/reset": () => (lost = false, [200, { auditRef: "audit-2" }]) });
+    const p = await open(PORTAL + "administration/users", { width: 390 });
+    await p.getByText(/Created before there were accounts · Last sign-in 2026/).waitFor();
+    await p.getByText(/Created 2026[^·]*· Last sign-in not recorded yet · Authenticator app on/).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Reset authenticator" }).count(), 1);
+    await p.getByRole("button", { name: "Reset authenticator" }).click();
+    assert.equal(sent(API + "mfa/reset").length, 0);
+    await p.getByRole("button", { name: "Reset authenticator" }).click();
+    await p.getByText("The authenticator app of uat1 was removed.").waitFor();
+    assert.deepEqual(calls.filter(([m]) => m === "POST").map(([, path, value]) => [path, value]), [["mfa/reset", { username: "uat1" }]]);
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
   await t.test("the hub shows what a person can really use, in the four shared groups", async () => {
     const titles = ["Access & security", "Platform & network", "Lifecycle & recovery", "Operations & audit"];
     const cases = [
-      [{}, ["HTTPS", "User Management", "Password Management", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
-      [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
-      [{ authority: "team", team: "lab", offers: [] }, ["User Management", "Password Management", "Sessions", "Display timezone", "Audit", "Teams", "Workspace status"]],
-      [{ authority: "none", offers: [] }, ["Password Management", "Sessions", "Display timezone", "Workspace status"]],
+      [{}, ["HTTPS", "User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
+      [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
+      [{ authority: "team", team: "lab", offers: [] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Audit", "Teams", "Workspace status"]],
+      [{ authority: "none", offers: [] }, ["Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Workspace status"]],
     ];
     for (const [admin, tasks] of cases) for (const width of [360, 1280]) {
       start(model("hub", admin), { "GET network": () => [200, edge()] });

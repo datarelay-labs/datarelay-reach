@@ -316,6 +316,7 @@ fn assemble_with(
     let native_builds = Arc::new(native_builds::NativeBuilds::load(
         config.native_builds_file.clone(),
     )?);
+    auth.seal_factors_with(&state_key);
     let sign_ins = auth.attach(store.clone())?;
     observe::event(
         "portal_sign_ins_restored",
@@ -1099,6 +1100,10 @@ pub enum AccountRequest<'a> {
     Reset {
         id: &'a str,
     },
+    /// Takes the authenticator app away from an account whose person lost it.
+    ResetMfa {
+        id: &'a str,
+    },
 }
 
 /// The way in that needs nobody signed in: the first administrator, and one who lost the password. `password` is asked for
@@ -1185,6 +1190,13 @@ pub fn account_command(
                 desktops: None,
             });
             auth.operate_account(&change, Some(&password))
+        }
+        AccountRequest::ResetMfa { id } => {
+            auth.reset_factor(None, id).map_err(refused)?;
+            println!(
+                "{id} signs in with the password alone until an authenticator app is set up again"
+            );
+            return Ok(());
         }
         AccountRequest::GrantAdmin { id } => {
             let mut wanted = draft(&find(id)?);

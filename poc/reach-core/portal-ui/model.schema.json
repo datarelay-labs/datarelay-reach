@@ -1345,7 +1345,8 @@
         "page": {
           "type": "string",
           "enum": [
-            "password"
+            "password",
+            "factor"
           ]
         },
         "principal": {
@@ -1411,6 +1412,7 @@
                 "https",
                 "users",
                 "password",
+                "mfa",
                 "sessions",
                 "timezone",
                 "network",

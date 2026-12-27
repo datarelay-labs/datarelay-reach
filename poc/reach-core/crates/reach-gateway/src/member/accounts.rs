@@ -61,7 +61,13 @@ pub(super) struct Account {
     /// Sign-ins from before this moment are over.
     pub(super) password_at: u64,
     /// Counts the passwords.
-    credential: u64,
+    pub(super) credential: u64,
+    /// The second factor, when the person turned one on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) mfa: Option<mfa::Factor>,
+    /// When the person signed in last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) signed_in: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timezone: Option<String>,
     /// What a later version wrote and this one does not know; kept as it is.
@@ -83,6 +89,8 @@ impl Account {
             created: 0,
             password_at: 0,
             credential: 0,
+            mfa: None,
+            signed_in: None,
             timezone: None,
             later: BTreeMap::new(),
         }
@@ -127,7 +135,7 @@ impl Book {
         sound.then_some(book).ok_or_else(invalid)
     }
 
-    fn save(&self, txn: &mut Txn) -> io::Result<()> {
+    pub(super) fn save(&self, txn: &mut Txn) -> io::Result<()> {
         txn.put(NAMESPACE, KEY, serde_json::to_vec(self)?)
     }
 
@@ -147,6 +155,9 @@ fn is_digest(text: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+
+/// What `password_problem` asks for, for the person who is about to choose one.
+pub const RULES: &str = "It has 10 to 128 characters, does not contain the username, does not begin or end with a space, does not begin with a common word such as password or 12345678, and is not the one you have now.";
 
 /// Why a password cannot be taken, for the person who chose it.
 pub fn password_problem(id: &str, password: &str) -> Option<&'static str> {
@@ -318,6 +329,9 @@ pub struct View {
     pub credential: Credential,
     pub revision: u64,
     pub created: u64,
+    pub signed_in: Option<u64>,
+    /// Whether signing in asks for a second factor.
+    pub mfa: bool,
     /// The keys this person's Work, connections and registrations are kept under.
     pub owners: Vec<String>,
 }
@@ -415,6 +429,8 @@ fn view(directory: &Directory, id: &str, account: &Account) -> View {
         },
         revision: account.credential,
         created: account.created,
+        signed_in: account.signed_in,
+        mfa: account.mfa.is_some(),
         owners: owners(directory, id),
     }
 }
@@ -670,10 +686,19 @@ fn engines(list: &[Engine]) -> Vec<Engine> {
         .collect()
 }
 
-/// Names the accounts, teams and permissions as they are, so that a change is made to what the person looked at.
+/// Names the accounts, teams and permissions as they are, so that a change is made to what the person looked at. That
+/// somebody signed in meanwhile is no change.
 fn revision(directory: &Directory, book: &Book, files: &[MemberRecord]) -> String {
+    let mut book = book.clone();
+    for account in book.accounts.values_mut() {
+        account.signed_in = None;
+        if let Some(factor) = &mut account.mfa {
+            factor.last = 0;
+            factor.recovery.clear();
+        }
+    }
     let mut hash = Sha256::new();
-    hash.update(serde_json::to_vec(book).unwrap_or_default());
+    hash.update(serde_json::to_vec(&book).unwrap_or_default());
     hash.update(directory.fingerprint());
     for file in files {
         hash.update(&file.id);
@@ -697,7 +722,7 @@ impl State {
         self.accounts.accounts.get(id)
     }
 
-    fn person_of<'a>(&'a self, key: &'a str) -> &'a str {
+    pub(super) fn person_of<'a>(&'a self, key: &'a str) -> &'a str {
         self.directory.owner(key).map_or(key, |x| &x.member)
     }
 
@@ -711,6 +736,20 @@ impl State {
             .owner(key)
             .filter(|x| x.role == Role::TeamAdmin)
             .map(|x| Authority::Team(x.team.clone()))
+    }
+
+    /// Whether the asker may touch the account of that name.
+    pub(super) fn may_reach(
+        &self,
+        id: &str,
+        authority: Authority,
+        target: &str,
+    ) -> Result<(), Refusal> {
+        let account = self.account(target).ok_or(Refusal::Gone)?;
+        reach(
+            &Asker { id, authority },
+            &view(&self.directory, target, account),
+        )
     }
 
     /// The sign-ins of the person that are older than the password are over, but for the one named.
@@ -1061,8 +1100,30 @@ impl MemberAuth {
         Ok(())
     }
 
+    /// Keeps when the person signed in last. It says something to an administrator and decides nothing.
+    pub(super) fn mark_signed_in(&self, id: &str) -> io::Result<()> {
+        let _one_at_a_time = self.changing.lock().unwrap();
+        let Some(store) = self.store() else {
+            return Ok(());
+        };
+        let mut txn = store.begin()?;
+        let mut book = Book::load(&txn)?;
+        let Some(account) = book.accounts.get_mut(id) else {
+            return Ok(());
+        };
+        account.signed_in = Some(self.clock_ms());
+        book.save(&mut txn)?;
+        txn.commit()?;
+        self.state.lock().unwrap().accounts = book;
+        Ok(())
+    }
+
     /// Whether what was typed is the password of the person this browser is signed in as. Counts like a sign-in.
-    fn prove(&self, headers: &HeaderMap, password: &str) -> Result<(String, Hash), Proof> {
+    pub(super) fn prove(
+        &self,
+        headers: &HeaderMap,
+        password: &str,
+    ) -> Result<(String, Hash), Proof> {
         let (key, _, _) = self.session_any(headers, true).ok_or(Proof::SignedOut)?;
         let cookie = digest(console_token(headers).ok_or(Proof::SignedOut)?.as_bytes());
         let now = self.clock_ms();

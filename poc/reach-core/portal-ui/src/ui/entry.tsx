@@ -1,11 +1,12 @@
 import { useContext, useState } from "react";
-import { AuthLayout, DataRelayLoginPage, PasswordChangeForm, type AuthResourceLink } from "@datarelay-labs/foundation";
+import { AuthLayout, DataRelayLoginPage, MfaChallengeForm, PasswordChangeForm, type AuthResourceLink } from "@datarelay-labs/foundation";
 import type { Model } from "../model";
 import { ReachMark } from "../brand";
 import { Continuations, Form } from "./forms";
 
 const SIGN_IN = "/native-login/member/session";
 const CHOOSE = "/native-login/member/password";
+const CODE = "/native-login/member/session/code";
 const RESOURCES: readonly AuthResourceLink[] = [
   { title: "Documentation", description: "Set up applications and AI clients", href: "/reach/docs" },
   { title: "About Reach", description: "What Reach is for", href: "/reach" },
@@ -72,14 +73,39 @@ export function ChoosePassword({ m }: { m: Extract<Model, { page: "password" }> 
           <PasswordChangeForm
             busy={busy}
             allowPasswordReveal
-            guidance="Use 10 to 128 characters."
-            {...(m.notice ? { errorCategory: "failed" as const, errorMessage: `${m.notice.title}. ${m.notice.text}` } : {})}
+            guidance="Use 10 to 128 characters. Leave out your username, spaces at either end, beginnings such as password or 12345678, and the password you have now."
+            {...(m.notice ? { errorCategory: "validation" as const, errorMessage: `${m.notice.title}. ${m.notice.text}` } : {})}
             onSubmit={(typed) => {
               setBusy(true);
               post(CHOOSE, [...going, ["current", typed.currentPassword ?? ""], ["new", typed.newPassword], ["again", typed.confirmPassword]]);
             }}
           />
           {m.logout && <Form form={m.logout} variant="secondary" />}
+        </div>
+      </AuthLayout>
+    </div>
+  );
+}
+
+/** Between a right password and the sign-in. The attempt it belongs to stays out of the model. */
+export function SecondFactor({ m }: { m: Extract<Model, { page: "factor" }> }) {
+  const going = useGoing(CODE);
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="dr-login-canvas">
+      <AuthLayout className="dr-login-page" {...PRODUCT} brandMark={<ReachMark size="login" />} showWordmark={false} title={m.title}
+        subtitle={`The password of ${m.principal?.displayName ?? "this account"} is right. Enter the code your authenticator app shows for DataRelay Reach.`}>
+        <div className="dr-login-page__form reach-stack">
+          <MfaChallengeForm
+            busy={busy}
+            autoFocus
+            {...(m.notice ? { errorCategory: "validation" as const, errorMessage: `${m.notice.title}. ${m.notice.text}` } : {})}
+            onSubmit={(typed) => {
+              setBusy(true);
+              post(CODE, [...going, ["method", typed.method], ["code", typed.value]]);
+            }}
+          />
+          <p className="reach-meta">No app and no recovery code left? Ask your administrator to reset it. <a href="/native-login/member">Start again</a></p>
         </div>
       </AuthLayout>
     </div>

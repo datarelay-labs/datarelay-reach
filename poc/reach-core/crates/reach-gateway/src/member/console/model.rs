@@ -399,6 +399,13 @@ impl Model {
             ..Self::new("login", "Welcome to DataRelay Reach")
         }
     }
+    /// The page between a right password and the sign-in, for an account with a second factor.
+    pub fn second_factor(person: &str) -> Self {
+        Self {
+            principal: Some(json!({"displayName": person})),
+            ..Self::new("factor", "Enter your code")
+        }
+    }
     /// The page that is open before a password was chosen.
     pub fn choose_password(person: &str) -> Self {
         Self {
@@ -1305,6 +1312,7 @@ fn administration_pages_fit_the_schema() {
         "https",
         "users",
         "password",
+        "mfa",
         "sessions",
         "timezone",
         "network",
@@ -1320,8 +1328,13 @@ fn administration_pages_fit_the_schema() {
         let m: Value = serde_json::from_str(&m.encoded()).unwrap();
         assert!(conforms(&schema, &schema, &m), "{m}");
     }
-    let m: Value = serde_json::from_str(&Model::choose_password("root").encoded()).unwrap();
-    assert!(conforms(&schema, &schema, &m), "{m}");
+    for m in [
+        Model::choose_password("root"),
+        Model::second_factor("root").notice("critical", "Not signed in", "Wrong code."),
+    ] {
+        let m: Value = serde_json::from_str(&m.encoded()).unwrap();
+        assert!(conforms(&schema, &schema, &m), "{m}");
+    }
 }
 
 impl Model {

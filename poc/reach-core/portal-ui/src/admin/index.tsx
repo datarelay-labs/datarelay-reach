@@ -6,6 +6,7 @@ import type { Admin } from "../model";
 import { Audit, HealthPage, Password, Sessions, Timezone, Users } from "./accounts";
 import { Https, Network, TrialNotice } from "./address";
 import { Backup, Retention } from "./keeping";
+import { Mfa } from "./mfa";
 import { PasswordAgain } from "./parts";
 
 const HOME = "/native-login/member/portal/administration";
@@ -16,6 +17,7 @@ const WORDS: Record<string, Partial<Pick<AdministrationCoreTask, "label" | "desc
   "core.https": { description: "Certificate in use, issue, import and renew, and what plain HTTP does." },
   "core.users": { description: "Accounts, roles, teams, and whether a person may use Browser, RDP and Native API." },
   "core.password": { description: "Change your own password." },
+  "core.mfa": { description: "A code from an authenticator app when you sign in, and recovery codes." },
   "core.sessions": { description: "Browsers that are signed in to Reach, and signing them out." },
   "core.network": { description: "Service domain, HTTP and HTTPS ports, and a reverse proxy in front." },
   "core.retention": { description: "How long audit entries and backups are kept." },
@@ -31,6 +33,7 @@ export function tasksOf(admin: Admin): readonly AdministrationCoreTask[] {
     ["core.https", "https", offered("network")],
     ["core.users", "users", some],
     ["core.password", "password", true],
+    ["core.mfa", "mfa", true],
     ["core.sessions", "sessions", true],
     ["core.timezone", "timezone", true],
     ["core.network", "network", offered("network")],
@@ -64,7 +67,7 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
 }
 
 const PAGES: Record<Exclude<Admin["task"], "hub">, (props: { admin: Admin }) => ReactNode> = {
-  https: Https, network: Network, users: Users, password: Password, sessions: Sessions, timezone: Timezone,
+  https: Https, network: Network, users: Users, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
   retention: Retention, backup: Backup, audit: Audit, health: HealthPage,
 };
 
