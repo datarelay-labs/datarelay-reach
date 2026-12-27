@@ -14,6 +14,7 @@ libc = "=0.2.191"
 reach-artifact = { path = "../reach-artifact" }
 reach-compose = { path = "../reach-compose" }
 reach-gateway = { path = "../reach-gateway" }
+reach-edge = { path = "../reach-edge" }
 reach-lease = { path = "../reach-lease" }
 reach-netproxy = { path = "../reach-netproxy" }
 reach-scheduler = { path = "../reach-scheduler" }

@@ -1,6 +1,9 @@
 # Team administration (PH4-A..C, PH5) — design and invariants
 
-Status: implementation in progress on `codex/reach-team-admin-candidate-20261222`. Source of scope: `docs/ROADMAP.md` O-23 (PR #105). Not merged, not deployed.
+**Accounts replaced the enrollment codes on 2026-12-27.** An administrator makes a person's account with a team, a role and an initial
+password; there is no page to join with a code any more. What is written here about codes, joining and `team bootstrap` as the way to
+a first administrator is history. The team scope, the storage keys, the epochs and the engine switches below are in force. The current
+rules are in [ADMINISTRATION](ADMINISTRATION.md).
 
 ## Existing facts this builds on
 - Member identity today = roster entry `{id, invitation code hash}` from `members_file`, loaded into `reach_gateway::member::MemberAuth` (console cookie sessions in memory, `reload()` on SIGHUP returns `ended` members whose workers, saved sign-ins, desktop logins and stale OAuth grants are revoked).

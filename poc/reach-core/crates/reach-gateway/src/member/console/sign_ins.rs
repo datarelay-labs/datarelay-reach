@@ -277,7 +277,7 @@ mod tests {
         async fn sign_in(&mut self) {
             let code = "fixture".repeat(8);
             let reply = self
-                .send("POST", "/session", &format!("member=alice&code={code}"))
+                .send("POST", "/session", &format!("member=alice&password={code}"))
                 .await;
             assert_eq!(reply.status(), StatusCode::SEE_OTHER);
         }
@@ -397,13 +397,13 @@ mod tests {
         let going = format!("resume={}&member=alice", "r".repeat(43));
         for _ in 0..5 {
             let reply = person
-                .send("POST", "/session", &format!("{going}&code=no"))
+                .send("POST", "/session", &format!("{going}&password=no"))
                 .await;
             assert_eq!(reply.status(), StatusCode::FORBIDDEN);
         }
         let code = "fixture".repeat(8);
         let reply = person
-            .send("POST", "/session", &format!("{going}&code={code}"))
+            .send("POST", "/session", &format!("{going}&password={code}"))
             .await;
         assert_eq!(reply.status(), StatusCode::TOO_MANY_REQUESTS);
         let wait = reply.headers()[header::RETRY_AFTER].to_str().unwrap();

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/reach-sync", "crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway", "crates/reach-artifact", "crates/reach-seal", "crates/reach-compose", "crates/reach-core"]
+members = ["crates/reach-sync", "crates/reach-state", "crates/reach-lease", "crates/reach-scheduler", "crates/reach-supervisor", "crates/reach-netproxy", "crates/reach-gateway", "crates/reach-artifact", "crates/reach-seal", "crates/reach-compose", "crates/reach-core", "crates/reach-edge"]
 resolver = "2"
 
 [workspace.package]
@@ -22,6 +22,13 @@ aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "a
 
 # The artifact replay hashes tens of MiB; keep the digest and encoder fast in debug builds.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# Hashing a password takes its time on purpose, not a debug build's time on top.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
 opt-level = 3
 
 [profile.dev.package.base64]

@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 
 mod admin;
+pub mod api;
 mod connection;
 mod model;
 use model::{Block, Model, Post};
@@ -33,6 +34,10 @@ pub trait Workspace: Send + Sync {
         Box::pin(async { false })
     }
     fn revoke<'a>(&'a self, member: &'a str) -> BoxFuture<'a, bool>;
+    /// Ends everything that is open for the owner and keeps what is saved.
+    fn suspend<'a>(&'a self, _owner: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
     fn site_status(&self, _member: &str, _site_id: &str) -> Option<&'static str> {
         None
     }
@@ -89,6 +94,7 @@ pub struct Console {
     auth: MemberAuth,
     workspace: Arc<dyn Workspace>,
     portal: Option<Arc<dyn portal::Portal>>,
+    platform: Option<Arc<dyn api::Platform>>,
     pending: Arc<Mutex<Vec<Pending>>>,
     login_ttl_ms: u64,
     max_pending: usize,
@@ -136,6 +142,7 @@ impl Console {
             workspace,
             mcp: None,
             portal: None,
+            platform: None,
             pending: Default::default(),
             login_ttl_ms,
             max_pending,
@@ -156,6 +163,12 @@ impl Console {
     }
     pub fn with_portal(mut self, portal: Arc<dyn portal::Portal>) -> Self {
         self.portal = Some(portal);
+        self
+    }
+
+    /// What administers the machine around the accounts.
+    pub fn with_platform(mut self, platform: Arc<dyn api::Platform>) -> Self {
+        self.platform = Some(platform);
         self
     }
 
@@ -231,10 +244,7 @@ impl Console {
 
     pub fn router(&self) -> Router {
         let mut router = Router::new()
-            .route(
-                "/native-login/member/join",
-                get(admin::join).post(admin::redeem),
-            )
+            .route("/native-login/member/join", get(joined_before))
             .route("/native-login/member/portal/team", get(admin::page))
             .route(PREFIX, get(home))
             .route("/native-login/member/", get(home))
@@ -256,7 +266,7 @@ impl Console {
                 .route("/native-login/member/batch", post(batch));
         }
         if self.portal.is_some() {
-            router = router.merge(portal::routes());
+            router = router.merge(portal::routes()).merge(api::routes());
         }
         router.with_state(self.clone())
     }
@@ -476,7 +486,17 @@ fn opaque(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
+/// The administration page somebody was on the way to: the one a new address of Reach is confirmed at, among others.
+fn admin_next(value: &str) -> bool {
+    value
+        .strip_prefix("/native-login/member/portal/administration")
+        .is_some_and(|rest| rest.is_empty() || rest.strip_prefix('/').is_some_and(portal::is_task))
+}
+
 fn site_next(value: &str) -> bool {
+    if admin_next(value) {
+        return true;
+    }
     let id = |value: &str| {
         value.len() == 36
             && value
@@ -569,14 +589,56 @@ fn sign_in_page(
     portal::styled(
         console,
         code,
-        format!("<h1>Team sign-in</h1>{told}<p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(origin)),
+        if console.portal.is_none() {
+            // The standalone console keeps the page the Node gateway serves.
+            format!("<h1>Team sign-in</h1>{told}<p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(origin))
+        } else {
+            format!("<h1>Welcome to DataRelay Reach</h1>{told}<p>Address: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Username <input name=\"member\" autocomplete=\"username\" required></label> <label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label> <button>Sign in</button></form><p>Use your Reach account here. Never enter the password of an application on this page.</p>", escape(origin))
+        },
         false,
         model,
     )
 }
 
+/// An address from before there were accounts.
+async fn joined_before(State(console): State<Console>) -> Response {
+    sign_in_page(
+        &console,
+        StatusCode::OK,
+        Some((
+            "info",
+            "Enrollment codes are not used any more",
+            "Your administrator makes your account and gives you a username and an initial password. Sign in with them here.",
+        )),
+        None,
+        None,
+    )
+}
+
+/// Where a person goes who has to choose a password first.
+fn password_page(resume: Option<&str>, next: Option<&str>) -> Response {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    if let Some(resume) = resume {
+        query.append_pair("resume", resume);
+    }
+    if let Some(next) = next {
+        query.append_pair("next", next);
+    }
+    let query = query.finish();
+    let mark = if query.is_empty() { "" } else { "?" };
+    redirect(&format!("{PREFIX}/portal/password{mark}{query}"), true)
+}
+
 /// The answer to a page or an action of a browser that is not signed in: why not, and the form to sign in.
 fn signed_out(console: &Console, headers: &HeaderMap) -> Response {
+    signed_out_on(console, headers, None)
+}
+
+/// The same, for a page to come back to after signing in.
+fn signed_out_on(console: &Console, headers: &HeaderMap, next: Option<&str>) -> Response {
+    if console.portal.is_some() && console.auth.standing(headers) == Standing::PasswordNeeded {
+        return password_page(None, next);
+    }
     let message = console
         .auth
         .standing(headers)
@@ -587,7 +649,7 @@ fn signed_out(console: &Console, headers: &HeaderMap) -> Response {
         StatusCode::UNAUTHORIZED,
         Some(("warning", "Sign-in needed", message)),
         None,
-        None,
+        next,
     )
 }
 
@@ -604,14 +666,25 @@ async fn home(
         .get("resume")
         .map(String::as_str)
         .filter(|v| opaque(v));
+    // A link somebody opened before signing in, which goes on afterwards.
+    let next = query
+        .get("next")
+        .map(String::as_str)
+        .filter(|v| site_next(v) || (console.desktop && desktop_next(v)));
     let hidden = resume_field(resume);
     let Some((actor, cookie)) = portal::actor(&console, &headers) else {
+        if console.portal.is_some() && console.auth.standing(&headers) == Standing::PasswordNeeded {
+            return password_page(resume, next);
+        }
         let (code, notice) = match console.auth.standing(&headers).message() {
             Some(message) => (StatusCode::OK, Some(("warning", "Signed out", message))),
             None => (StatusCode::OK, None),
         };
-        return sign_in_page(&console, code, notice, resume, None);
+        return sign_in_page(&console, code, notice, resume, next);
     };
+    if let Some(next) = next {
+        return set_cookie(redirect(next, true), cookie);
+    }
     let member = actor.member.clone();
     let profile = console.profile(&member);
     if let Some(resume) = resume.filter(|_| console.sites.is_some() || profile.is_some()) {
@@ -759,7 +832,12 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
     let next = form
         .get("next")
         .filter(|v| site_next(v) || (console.desktop && desktop_next(v)));
-    let (Some(member), Some(code)) = (form.get("member"), form.get("code")) else {
+    let given = if console.portal.is_some() {
+        "password"
+    } else {
+        "code"
+    };
+    let (Some(member), Some(code)) = (form.get("member"), form.get(given)) else {
         return status(StatusCode::FORBIDDEN);
     };
     if form.len() != 2 + usize::from(resume.is_some()) + usize::from(next.is_some()) {
@@ -782,6 +860,15 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
         sign_ins::apart(move || auth.sign_in(&headers, &member, &code)).await
     };
     match answer.unwrap_or(SignIn::Unavailable) {
+        SignIn::Accepted(cookie) if console.auth.person_must_change(member) => set_cookie(
+            password_page(resume.map(String::as_str), next.map(String::as_str)),
+            cookie,
+        ),
+        SignIn::Disabled => refused(
+            StatusCode::FORBIDDEN,
+            "Account disabled",
+            "An administrator disabled this account. Ask your administrator to enable it.",
+        ),
         SignIn::Accepted(cookie) => {
             let location = next.cloned().unwrap_or_else(|| {
                 resume.map_or_else(|| format!("{PREFIX}/"), |v| format!("{PREFIX}/?resume={v}"))
@@ -791,14 +878,14 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
         SignIn::Denied => refused(
             StatusCode::FORBIDDEN,
             "Not signed in",
-            "The member name and the invitation code do not go together. Check your member name and invitation code. After several failed tries, signing in with that name pauses for a short time.",
+            "The username and the password do not go together. Check both. After several failed tries, signing in with that name pauses for a short time.",
         ),
         SignIn::Locked { retry_after_ms } => {
             let seconds = retry_after_ms.div_ceil(1000).max(1);
             let mut reply = refused(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Sign-in paused",
-                &format!("Several wrong codes were entered for this member name. Signing in with it is paused for {seconds} seconds. Browsers that are signed in, AI connections and open Work go on. Try again after that. If your code no longer works, ask your Reach operator for a new one."),
+                &format!("Several wrong passwords were entered for this username. Signing in with it is paused for {seconds} seconds. Browsers that are signed in, AI connections and open Work go on. Try again after that. If you do not know your password, ask your administrator to reset it."),
             );
             reply
                 .headers_mut()
@@ -808,7 +895,7 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
         SignIn::Unavailable => refused(
             StatusCode::SERVICE_UNAVAILABLE,
             "Reach is not ready",
-            "Reach is starting or stopping. Nothing is wrong with your code. Try again in a minute.",
+            "Reach is starting or stopping. Nothing is wrong with your password. Try again in a minute.",
         ),
     }
 }

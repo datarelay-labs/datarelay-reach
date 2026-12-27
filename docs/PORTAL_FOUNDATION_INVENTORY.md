@@ -1,5 +1,7 @@
 # O-23 PH1 — Portal integration inventory
 
+> Sign-in and Administration changed on 2026-12-27: accounts have a password, invitation codes are gone, and Administration works. [ADMINISTRATION.md](ADMINISTRATION.md) is current where this page differs.
+
 Historical PH1 observation: source inventory for the sampled boundaries; PH1 remains IN PROGRESS (SDK exact package qualification, full adapter and migration acceptance pending). 2026-12-17 KST. Platform source baseline `ba3a8e6d0215ca455dbe773140086a6852484773` (PR #92); Foundation source baseline `e861cf0f03976b580089ee372a1327906ec96cd0`. No source/runtime/auth changes or installation performed.
 
 ## G1 verified package surface for development

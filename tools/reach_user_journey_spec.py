@@ -27,8 +27,9 @@ PREREQS = {
 "UI_WRITE": ("a run-owned lab object that may be changed in the product's own UI", "owner", "not named", "name the object per step"),
 "WEBLAB": ("a non-DP web application with a disposable form, upload and login", "owner", "not named", "name one; otherwise the fixture gives L2 only"),
 "TWO_ACCOUNTS": ("two accounts on one URL", "owner", "not known", "name a second lab account"),
-"MEMBER2": ("a second invited member with a client of their own", "owner", "the dev roster has 3 members", "agree a time with one of them"),
-"TEAM": ("Team Admin, Member and another team's admin; team bootstrap stops the Core", "owner", "only the approved team 'lab'", "approve one bootstrap in the quiet window and name the people"),
+"MEMBER2": ("a second member with an account and a client of their own", "owner", "the dev roster has 3 members", "agree a time with one of them"),
+"EDGE": ("the address service on the dev host, and a second port that is free and reachable", "owner", "not installed", "approve edge.sh install with the deploy, and name the port"),
+"TEAM": ("Team Administrator, Member and another team's admin; team bootstrap stops the Core", "owner", "only the approved team 'lab'", "approve one bootstrap in the quiet window and name the people"),
 "MEMBERS5": ("five distinct members", "owner", "3 on the roster", "two more members"),
 "MEMBERS10": ("ten distinct members", "owner", "3 on the roster", "seven more members"),
 "DESKTOPS": ("enough Windows sessions: 5 and 10", "owner", "rdp.capacity 2, member_capacity 1, one test PC", "Windows accounts or targets, and the capacity setting"),
@@ -381,14 +382,21 @@ b MEA RD 1 WIN M | RW-06 NR-T07 | Added delay and loss on the way to the test PC
 """,skip="POS NEG")
 
 # ------------------------------------------------------------------ J08 teams and working side by side
-step("J08.01","LIVE","team","J01.04","SERVED TEAM MEMBER2","dev-core:S","member","calls=0 human=20","""
-a POS PO P DEV A | PH-FR-05 U08 | Invite, hand over the code, the invitee joins in their own browser and gets a private code only they see
-b POS PO P DEV A | PH-FR-05 PH-T01 | Role up, role down, revoke an unused invitation, end one Work, revoke one connection, stop access: each done in the page and shown in the history
-c NEG PO P DEV AMX | PH-T02 PH-T01 U15 S06 | A Member and the other team's admin see no such page; the direct address and the post are refused and recorded
-d NEG PO P DEV A | PH-FR-05 | The last Team Admin cannot be demoted or removed, not even by two requests at once
-e NEG PO P DEV A | PH-FR-05 PH-FR-06 U08 | A used, expired and wrong code are refused; the history names who, whom, what and result and holds no code
-f NEG PO P DEV A | PH-T02 PH-FR-06 | The admin finds no password, sign-in, evidence or tool access of a member
-g REC PO P DEV AZ | PH-FR-05 U15 | Somebody removed is refused in Portal, client, viewer and evidence at once; the ID is not given out again, and under a new one they do not get the old things back
+step("J08.01","LIVE","team","J01.04","SERVED TEAM MEMBER2","dev-core:S","member","calls=0 human=25","""
+a POS PO P DEV A | PH-FR-05 U08 | An account is made with a username, a first password (typed, and generated and shown once), a team, a role and the parts it may use; the person signs in with it in their own browser, can open nothing before they chose a password only they know, and starts with nothing of anybody else
+b POS PO P DEV A | PH-FR-05 PH-T01 | Role up, role down, other parts, turned off and on, another team, password reset, one Work ended, one connection revoked, account deleted: each says before what it does to open work, is applied in the page and shown in the audit
+c NEG PO P DEV AMX | PH-T02 PH-T01 U15 S06 | A Member sees no accounts and the other team's administrator only their own; the direct address and the call are refused and recorded
+d NEG PO P DEV A | PH-FR-05 | The last Team Administrator and the last Platform Administrator cannot be demoted, turned off or deleted, not even by two requests at once, and nobody changes the own role
+e NEG PO P DEV A | PH-FR-05 PH-FR-06 U08 | A name in use, a weak password, a list that changed meanwhile and the sixth attempt after five wrong passwords are refused in words that help; the audit names who, whom, what and result and holds no password
+f NEG PO P DEV A | PH-T02 PH-FR-06 | The administrator finds no password, sign-in, evidence or tool access of a member
+g REC PO P DEV AZ | PH-FR-05 U15 | Somebody turned off or deleted is refused in Portal, client, viewer and evidence at once; turned on again they have their applications back; a later account of a deleted name has none of the old things
+""")
+step("J08.07","LIVE","team","J08.01","SERVED TEAM MEMBER2","dev-core:S","","calls=4 human=10","""
+a POS PO P DEV M | PH-FR-05 PH-T05 | A person from before accounts types the code once as password and chooses an own one: same ID, applications, connections and open Work; from then on the code is refused
+b NEG PO P DEV AM | PH-T01 PH-T02 S06 | A Team Administrator and a Member are offered no Network, HTTPS, Backup, Retention or System Health, and their address and call are refused; neither can give the administration of the server
+c POS PO P DEV M | PH-T01 PH-FR-02 | Own password, sign-ins and timezone: changing the password ends the other browsers of this person, keeps this one and the AI connections, and touches nobody else
+d POS PO P DEV A | PH-FR-05 U08 | Audit and System Health tell what happened and what stands badly, filtered and in the chosen timezone, without a secret in them
+e REC MC 1 DEV M | PH-T03 PH-FR-03 | Browser, RDP and Native API are taken from one account and given back: its AI client is refused that part at the next call and has it again without connecting anew
 """)
 step("J08.02","LIVE","team","J08.01","SERVED TEAM MEMBER2 AIO","dev-core:S","work","calls=20 human=8","""
 a POS PO P DEV A | PH-T03 PH-FR-03 S05 | Browser, RDP and Native API are switched off and on one at a time for one team
@@ -468,16 +476,28 @@ a POS OP O FRESH O | U01 S01 FR-13 | First installation on a clean Linux host by
 b NEG OP O FRESH O | U01 | A missing dependency, a wrong file mode and a port in use are named, and nothing half installed is left running
 c REC OP O FRESH O | U01 | The host restarts: the service comes back by itself and the member goes on
 """)
+step("J09.10","LIVE","ops","J09.04","SERVED QUIET EDGE","dev-core:X","","calls=10 human=20 hold=10","""
+a POS PO P DEV O | PH-T01 S01 | Network shows what is served and what is kept for later; another port is checked, tried, opened at the new address and kept there, and System Health and the audit say so
+b NEG PO P DEV O | PH-T01 | A port of another program, a name that is none, a certificate for another name and one that has expired are refused before anything changes, each with what to do
+c REC PO P DEV O | RESTART-02 | Nobody keeps the new address: the one of before is back by itself after the time that was told, also when the service was restarted meanwhile; Go back now does it at once
+d POS MC B DEV M | U01 S01 T01 | After a change sign-in, OAuth metadata, consent, the MCP address and the sign-in links name one address; the client is told where Reach is now, connects there, and its Work goes on after the way back
+e POS PO P DEV O | S01 | A certificate is made or uploaded, shown with its names and end, chosen and applied the same way; its key is never shown again
+""")
+step("J09.11","LIVE","ops","J09.10","SERVED QUIET RESTORE","dev-core:X","","calls=4 human=10","""
+a POS PO P DEV O | PH-FR-05 ID-05 | A backup made in the Portal is checked and listed; restoring it brings applications back as they were, keeps accounts and teams as they are now, and the page comes back by itself
+b NEG PO P DEV O | PH-T01 PH-T02 | Without the own password again, for a damaged backup and for a time under the limit nothing is restored, deleted or kept shorter
+c REC PO P DEV O | ID-05 | The state from before the restore was kept and can be restored in turn
+""")
 step("J09.05","TECH+LIVE","ops","J05.01","SERVED AIO APAC","dev-core:S","work","calls=16","""
 a POS NA 1 AIO+APAC M | API-T06 S03 | The build of each product and its standing are shown through the public tools
 b NEG NA 1 AIO/APAC M | BUILD-01 U06 S07 | An unknown or withdrawn build is refused with its digest and the browser still works there
 c NEG OP T FIX O | BUILD-01 API-T05 API-T07 API-FR-05 API-FR-07 | A candidate build is read, never written; approval needs all four reads; nothing learned from traffic is run without review
 """,skip="REC")
 step("J09.06","LIVE","ops","J09.03 J08.05 J08.01","SERVED QUIET RESTORE TEAM","dev-core:X","member grant signin work","calls=40 human=15","""
-a NEG MC 1 DEV Z | U15 U18 ID-05 | Ended before a backup is restored: connection, portal sign-in, Work, saved target sign-in, membership, role and replaced invitation. Each is tried at once and is refused
+a NEG MC 1 DEV Z | U15 U18 ID-05 | Ended before a backup is restored: connection, portal sign-in, Work, saved target sign-in, membership, role and replaced password. Each is tried at once and is refused
 b NEG MC 1 DEV Z | ID-05 W8 | Each is tried again after a Core restart
 c NEG MC 1 DEV Z | ID-08 | Each is tried again after upgrade and after rollback
-d NEG MC 1 DEV Z | PH-T05 U08 | Each is tried again after a backup from before the ending was restored. The rule tested is the one of DECISIONS and REACH_OPERATIONS; TEAM_ADMINISTRATION still says the opposite and has to be corrected
+d NEG MC 1 DEV Z | PH-T05 U08 | Each is tried again after a backup from before the ending was restored. The rule tested is the one of DECISIONS and REACH_OPERATIONS
 e POS MC 1 DEV MN | U18 | What was not ended works after each of the four
 f NEG OP O DEV O | ID-05 | An unreadable carried part is told as carried=false in the journal, and the operator ends it again
 """,skip="REC")
@@ -610,24 +630,26 @@ CHANGE_ROUTE = {
 "alert_type.create": "J04.04-a", "alert_type.delete": "J04.04-f J04.04-e",
 }
 PORTAL_PAGES = {
-"overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "administration": "J01.01-a", "target": "J07.01-a",
-"team": "J08.01-b", "join": "J08.01-a", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
+"overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b", "target": "J07.01-a",
+"team": "J08.02-a", "password": "J08.01-a", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
+"administration/users": "J08.01-a J08.01-b", "administration/password": "J08.07-c", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/health": "J08.07-d",
+"administration/network": "J09.10-a J09.10-c", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
 }
 PORTAL_ACTIONS = {
 "revoke": "J01.03-c", "end": "J08.05-d", "login": "J07.01-a", "desktop": "J07.01-f", "delete": "J10.01-e", "retain": "J10.01-e", "acquire": "J05.07-a J10.01-e",
 "signin_end": "J01.04-b", "signin_end_all": "J01.04-b", "workspace_erase": "J01.08-c",
-"team_invite": "J08.01-a", "team_cancel": "J08.01-b", "team_remove": "J08.01-g", "team_promote": "J08.01-b", "team_demote": "J08.01-d", "team_disconnect": "J08.01-b", "team_end": "J08.01-b", "team_enable": "J08.02-e", "team_disable": "J08.02-a",
+"team_disconnect": "J08.01-b", "team_end": "J08.01-b", "team_enable": "J08.02-e", "team_disable": "J08.02-a",
 "site:update": "J01.08-a", "site:remove": "J01.08-a", "site:test": "J01.08-e", "site:disconnect": "J01.08-a", "site:close": "J01.08-a", "site:login": "J01.08-a",
 }
 OPERATOR_COMMANDS = {
 "check-config": "J00.01-a J00.01-c", "backup-state": "J09.04-e", "restore-state": "J09.06-d", "migrate-state": "J09.09-a", "provision-native-history": "J04.05-b", "check-native-history": "J04.05-b",
-"native-builds list": "J09.05-a", "native-builds candidate": "J09.05-c", "native-builds approve": "J09.05-c", "native-builds withdraw": "J09.05-b", "team list": "J08.01-b", "team bootstrap": "J08.01-a",
+"native-builds list": "J09.05-a", "native-builds candidate": "J09.05-c", "native-builds approve": "J09.05-c", "native-builds withdraw": "J09.05-b", "team list": "J08.01-b", "account list": "J08.01-b", "account create": "J08.01-a", "account grant-admin": "J08.07-b", "account reset-password": "J08.01-b", "edge.sh": "J09.10-a", "team bootstrap": "J08.01-a",
 "native-writes": "J04.05-g J04.05-h", "deploy.sh": "J09.04-b", "deploy-core.sh": "J09.04-b J09.04-c", "rollback-core.sh": "J09.04-b", "provision-native-history.sh": "J04.05-b",
 }
 CONFIG_KEYS = {
 "J00.01-a": "listen origin state_dir state_startup state_key_file members_file node worker_script worker_manifest_sha256 openssl owner redirects headed",
 "J00.01-e": "native_reads native_write_tenants native_change_actions work_binding rdp", "J09.05-b": "native_builds_file", "J02.01-c": "network", "J02.06-d": "idle_ms session_state",
-"J09.01-e": "max_workers member_workers member_contexts", "J03.04-a": "member_sites", "J08.04-c": "work_sessions work_idle_ms", "J01.03-d": "max_grants max_grants_per_member", "J08.03-e": "work_audit", "J00.02-b": "client_metadata",
+"J09.01-e": "max_workers member_workers member_contexts", "J03.04-a": "member_sites", "J08.04-c": "work_sessions work_idle_ms", "J01.03-d": "max_grants max_grants_per_member", "J08.03-e": "work_audit", "J00.02-b": "client_metadata", "J09.10-a": "edge",
 }
 
 # ------------------------------------------------------------------ what the acting person is told (no tool names, no expected answers)
@@ -680,18 +702,21 @@ GOALS = {
 "J09.08": "팀 열 명: 웹, 데이터 조회, Windows 업무를 섞어 동시에 하세요.",
 "J09.09": "운영자: 안내서만 보고 새 서버에 처음부터 설치하세요.",
 "J07.05": "Windows 사용자: 다른 작업이 같은 PC를 쓰려 할 때 서로 방해하지 않는지 보세요.",
-"J08.01": "팀 관리자: 새 팀원을 초대하고 역할을 바꾸고, 떠난 사람의 접근을 막으세요.",
+"J08.01": "팀 관리자: 새 팀원의 계정을 만들고 역할과 쓸 수 있는 기능을 바꾸고, 떠난 사람의 접근을 막으세요.",
 "J08.02": "팀 관리자: 팀이 쓸 수 있는 기능을 하나씩 끄고 켜 보세요.",
 "J08.03": "분석가: 채팅 두 개에서 서로 다른 고객을 동시에 조사하세요.",
 "J08.04": "분석가: 한 채팅이 다른 채팅의 화면이나 파일을 쓰려 하면 어떻게 되는지 보세요.",
 "J08.05": "회원: 작업 끝내기, 사이트 로그아웃, 포털 로그아웃, 연결 끊기를 하나씩 해 보고 무엇이 남는지 확인하세요.",
 "J08.06": "분석가: 같은 계정으로 두 작업을 열었을 때 고객 선택이 서로 옮겨 가는지 먼저 확인하세요.",
+"J08.07": "회원과 관리자: 예전 코드로 쓰던 계정을 비밀번호로 바꾸고, 각자 자기 관리 화면에서 할 수 있는 일을 해 보세요.",
 "J09.01": "회원 한 명: 평소 업무를 하세요. 그다음에는 작업을 둘, 다섯, 열 개로 늘리세요.",
 "J09.02": "팀 전체: 하루 동안 평소처럼 쓰세요.",
 "J09.03": "운영자: 사람들이 쓰는 중에 서비스를 다시 시작하고 장애를 복구하세요.",
 "J09.04": "운영자: 사람들이 연결된 채로 업그레이드하고, 되돌리고, 다시 올리세요.",
 "J09.05": "운영자: 제품이 업데이트된 뒤 조회 기능을 다시 써도 되는지 확인하고 승인하세요.",
 "J09.06": "운영자: 접근을 끊은 사람이 재시작이나 백업 복원 뒤에 다시 들어올 수 있는지 확인하세요.",
+"J09.10": "서버 관리자: Reach의 주소, 포트, 인증서를 바꿔 보고 원래대로 되돌리세요.",
+"J09.11": "서버 관리자: 화면에서 백업하고, 무언가를 바꾼 뒤 백업으로 되돌리세요.",
 "J10.01": "회원: 모아 둔 증거를 다시 꺼내 받고, 필요 없는 것은 지우세요.",
 "J10.02": "모두: 시작한 일을 모두 닫고 남은 것이 없는지 확인하세요.",
 "J10.03": "검증 담당: 후보의 전체 회귀와 필수 CI를 돌리세요.",
@@ -713,5 +738,5 @@ AT_LEAST = {"J09.01-b": {"works": 10}, "J09.07-a": {"people": 5}, "J09.08-a": {"
 # These change something real: a PASS needs a request noted before it was sent and confirmed afterwards.
 AT_LEAST.update({a: {"effects": 1} for a in "J02.02-a J02.05-b J04.02-a J04.03-a J04.03-b J04.03-g J04.04-a J04.04-b J04.04-f J05.04-a J05.04-b J06.01-d J06.02-a J06.03-a J06.04-a".split()})
 # Everything a person, a client or a Work can lose, and when it is tried again after it was ended.
-AUTHORITY_KINDS = ("grant", "portal_sign_in", "work", "target_sign_in", "membership", "role", "invitation")
+AUTHORITY_KINDS = ("grant", "portal_sign_in", "work", "target_sign_in", "membership", "role", "replaced_password")
 AUTHORITY_CELLS = {"J09.06-a": ("NOW",), "J09.06-b": ("RESTART",), "J09.06-c": ("UPGRADE", "ROLLBACK"), "J09.06-d": ("RESTORE",)}

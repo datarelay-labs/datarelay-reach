@@ -1,7 +1,6 @@
 //! The first epoch owns the pre-team storage key forever. Later epochs use
 //! keys outside the roster alphabet. Never infer a new owner for an old key.
 use super::*;
-use base64::Engine as _;
 use reach_state::StateStore;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io};
@@ -39,14 +38,12 @@ pub struct Team {
     pub created: u64,
     pub revision: u64,
     pub disabled: Vec<Engine>,
+    /// When it was deleted. Its name stays taken and its history readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<u64>,
     /// What a later version wrote and this one does not know; kept as it is.
     #[serde(flatten)]
     later: BTreeMap<String, serde_json::Value>,
-}
-#[derive(Clone, Serialize, Deserialize)]
-struct Invite {
-    hash: String,
-    expires: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Audit {
@@ -83,7 +80,9 @@ fn retain_history(audit: &mut Vec<Audit>) {
 pub struct Directory {
     pub teams: BTreeMap<String, Team>,
     pub memberships: Vec<Membership>,
-    invites: BTreeMap<String, BTreeMap<String, Invite>>,
+    /// Enrollment codes of the versions before accounts. None is taken any more; an earlier version needs the field.
+    #[serde(default)]
+    invites: BTreeMap<String, serde_json::Value>,
     pub(super) dynamic: BTreeMap<String, String>,
     pub audit: Vec<Audit>,
     /// What a later version wrote and this one does not know; kept as it is.
@@ -95,35 +94,57 @@ pub enum Refusal {
     Forbidden,
     Invalid,
     LastAdmin,
+    LastServerAdmin,
     AlreadyAdmin,
-    Expired,
-    /// Too many codes were tried for this invitation. Later ones are looked at again.
-    Limited,
+    /// The name is in use, or was.
+    Taken,
+    Gone,
+    NoTeam,
+    NotEmpty,
+    /// One's own access is changed by somebody else.
+    Own,
+    Password,
+    Full,
+    /// It is like that already.
+    Same,
+    /// Somebody changed the accounts since the asker looked.
+    Stale,
     Unavailable,
 }
+impl Refusal {
+    /// For the person who asked.
+    pub fn text(&self) -> &'static str {
+        match self {
+            Self::Forbidden => "You may not do this.",
+            Self::Invalid => "An ID or team name has up to 64 letters, digits, dots, hyphens and underscores, and no spaces.",
+            Self::LastAdmin => "The last active Team Administrator must remain. Make another member a Team Administrator first.",
+            Self::LastServerAdmin => "The last active Platform Administrator must remain. Make somebody else one first.",
+            Self::AlreadyAdmin => "This team already has an administrator.",
+            Self::Taken => "This name is taken.",
+            Self::Gone => "This is not there any more. Look at the current list.",
+            Self::NoTeam => "Choose a team that exists.",
+            Self::NotEmpty => "This team still has members. Move or delete them first.",
+            Self::Own => "Another administrator has to change your own access.",
+            Self::Password => "This password does not fit the rules.",
+            Self::Full => "No more accounts fit on this server.",
+            Self::Same => "Nothing would change.",
+            Self::Stale => "Somebody changed the accounts meanwhile. Look at the current list and try again.",
+            Self::Unavailable => "The change could not be written. Try again in a moment.",
+        }
+    }
+}
 #[derive(Clone, Copy)]
-pub enum Action<'a> {
+pub enum Action {
     Bootstrap(bool),
-    Invite,
-    Cancel,
-    Redeem(&'a str),
-    Role(Role),
-    Remove,
     Engine(Engine, bool),
     Read,
     EndWork,
     Disconnect,
 }
-impl Action<'_> {
+impl Action {
     fn label(&self) -> &'static str {
         match self {
             Self::Bootstrap(_) => "bootstrap",
-            Self::Invite => "invite",
-            Self::Cancel => "enrollment_revoked",
-            Self::Redeem(_) => "redeemed",
-            Self::Role(Role::Member) => "demote",
-            Self::Role(_) => "promote",
-            Self::Remove => "removed",
             Self::Engine(e, on) => match (e, on) {
                 (Engine::Browser, true) => "browser_on",
                 (Engine::Browser, false) => "browser_off",
@@ -139,8 +160,6 @@ impl Action<'_> {
     }
 }
 pub struct Change {
-    pub secret: Option<String>,
-    pub ended: Option<String>,
     pub directory: Directory,
 }
 pub(crate) fn valid(id: &str) -> bool {
@@ -148,11 +167,6 @@ pub(crate) fn valid(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-fn secret() -> Result<String, Refusal> {
-    let mut b = [0; 32];
-    getrandom::fill(&mut b).map_err(|_| Refusal::Unavailable)?;
-    Ok(URL_SAFE_NO_PAD.encode(b))
 }
 impl Directory {
     pub fn load(store: &StateStore) -> io::Result<Self> {
@@ -211,12 +225,88 @@ impl Directory {
             .iter()
             .find(|x| x.owner == key && x.removed.is_none())
     }
-    pub fn pending(&self, t: &str) -> impl Iterator<Item = (&String, u64)> {
-        self.invites
-            .get(t)
-            .into_iter()
-            .flatten()
-            .map(|(id, i)| (id, i.expires))
+    pub(super) fn read(txn: &reach_state::Txn) -> io::Result<Self> {
+        Self::decode(txn.get("team", "directory.json")?)
+    }
+    pub(super) fn save(&self, txn: &mut reach_state::Txn) -> io::Result<()> {
+        txn.put("team", "directory.json", serde_json::to_vec(self)?)
+    }
+    /// The teams, who is in them and what they may use, without the history.
+    pub(super) fn fingerprint(&self) -> Vec<u8> {
+        serde_json::to_vec(&(&self.teams, &self.memberships, &self.dynamic)).unwrap_or_default()
+    }
+    pub fn is_open(&self, t: &str) -> bool {
+        self.teams.get(t).is_some_and(|team| team.closed.is_none())
+    }
+    pub fn open_teams(&self) -> Vec<String> {
+        self.teams
+            .keys()
+            .filter(|t| self.is_open(t))
+            .cloned()
+            .collect()
+    }
+    pub(super) fn team_of_owner(&self, owner: &str) -> Option<String> {
+        self.memberships
+            .iter()
+            .find(|x| x.owner == owner)
+            .map(|x| x.team.clone())
+    }
+    pub(super) fn create_team(&mut self, t: &str, now: u64) {
+        self.teams.insert(
+            t.into(),
+            Team {
+                name: t.into(),
+                created: now,
+                revision: 1,
+                ..Team::default()
+            },
+        );
+    }
+    pub(super) fn close_team(&mut self, t: &str, now: u64) -> Result<(), Refusal> {
+        let team = self.teams.get_mut(t).ok_or(Refusal::Gone)?;
+        team.closed = Some(now);
+        team.revision += 1;
+        Ok(())
+    }
+    /// Somebody who is new here, whoever had the name before: never the storage of another person.
+    pub(super) fn add_new(&mut self, m: &str, t: &str, role: Role, now: u64) {
+        self.enter(m, t, role, now, false);
+    }
+    /// Somebody who has an account already. Without a team before, what is theirs is bound to this one.
+    pub(super) fn join(&mut self, m: &str, t: &str, role: Role, now: u64) {
+        self.add(m, t, role, now);
+    }
+    pub(super) fn set_role(&mut self, m: &str, t: &str, role: Role) {
+        if let Some(x) = self
+            .memberships
+            .iter_mut()
+            .find(|x| x.member == m && x.team == t && x.removed.is_none())
+        {
+            x.role = role;
+        }
+    }
+    /// Ends the membership and names the storage it ends for.
+    pub(super) fn leave(&mut self, m: &str, t: &str, actor: &str, now: u64) -> Option<String> {
+        let x = self
+            .memberships
+            .iter_mut()
+            .find(|x| x.member == m && x.team == t && x.removed.is_none())?;
+        x.removed = Some((actor.to_owned(), now));
+        let owner = x.owner.clone();
+        if let Some(team) = self.teams.get_mut(t) {
+            team.revision += 1;
+        }
+        if !self
+            .memberships
+            .iter()
+            .any(|x| x.member == m && x.removed.is_none())
+        {
+            self.dynamic.remove(m);
+        }
+        Some(owner)
+    }
+    pub(super) fn forget(&mut self, m: &str) {
+        self.dynamic.remove(m);
     }
     pub fn authorize(&self, actor: &str, t: &str) -> Result<(), Refusal> {
         self.owner(actor)
@@ -225,11 +315,14 @@ impl Directory {
             .ok_or(Refusal::Forbidden)
     }
     fn add(&mut self, m: &str, t: &str, role: Role, now: u64) {
-        let epoch = self.memberships.len() as u64 + 1;
         // An invited identifier may have belonged to a departed file member.
         // Its first login must never claim the departed user's unscoped state.
         let inherited =
             !self.dynamic.contains_key(m) && !self.memberships.iter().any(|x| x.member == m);
+        self.enter(m, t, role, now, inherited);
+    }
+    fn enter(&mut self, m: &str, t: &str, role: Role, now: u64, inherited: bool) {
+        let epoch = self.memberships.len() as u64 + 1;
         let owner = if !inherited {
             format!("@{epoch}-{m}")
         } else {
@@ -261,29 +354,34 @@ impl Directory {
             t,
             m,
             Action::Bootstrap(add),
+            false,
             now_ms(),
         )
     }
+    #[allow(clippy::too_many_arguments)]
     fn apply(
         store: &StateStore,
         files: &HashSet<String>,
         actor: &str,
         t: &str,
         m: &str,
-        a: Action<'_>,
+        a: Action,
+        server: bool,
         now: u64,
     ) -> io::Result<Result<Change, Refusal>> {
         let mut tx = store.begin()?;
         let mut d = Self::decode(tx.get("team", "directory.json")?)?;
         let before = d.teams.get(t).map_or(0, |x| x.revision);
         let actor_name = d.owner(actor).map_or(actor, |x| &x.member).to_owned();
-        let mut code = None;
-        let mut ended = None;
         let result = (|| {
             if !valid(t) || !valid(m) {
                 return Err(Refusal::Invalid);
             }
-            if !matches!(a, Action::Bootstrap(_) | Action::Redeem(_)) {
+            if server {
+                if !d.teams.contains_key(t) {
+                    return Err(Refusal::Forbidden);
+                }
+            } else if !matches!(a, Action::Bootstrap(_)) {
                 d.authorize(actor, t)?;
             }
             let known = |id: &str| files.contains(id) || d.dynamic.contains_key(id);
@@ -320,86 +418,6 @@ impl Directory {
                         d.add(m, t, Role::TeamAdmin, now)
                     }
                 }
-                Action::Invite => {
-                    if known(m)
-                        || d.memberships.iter().any(|x| x.member == m)
-                        || d.pending(t).any(|(id, exp)| id == m && exp > now)
-                    {
-                        return Err(Refusal::Invalid);
-                    }
-                    let s = secret()?;
-                    d.invites.entry(t.into()).or_default().insert(
-                        m.into(),
-                        Invite {
-                            hash: hash_invitation(&s).unwrap(),
-                            expires: now.saturating_add(86400000),
-                        },
-                    );
-                    code = Some(s);
-                }
-                Action::Cancel => {
-                    d.invites
-                        .get_mut(t)
-                        .and_then(|v| v.remove(m))
-                        .ok_or(Refusal::Invalid)?;
-                }
-                Action::Redeem(input) => {
-                    if known(m)
-                        || d.memberships.iter().any(|x| x.member == m)
-                        || files.len() + d.dynamic.len() >= 64
-                    {
-                        return Err(Refusal::Invalid);
-                    }
-                    let i = d
-                        .invites
-                        .get(t)
-                        .and_then(|v| v.get(m))
-                        .ok_or(Refusal::Invalid)?;
-                    if !bool::from(
-                        i.hash.as_bytes().ct_eq(
-                            hash_invitation(input)
-                                .map_err(|_| Refusal::Invalid)?
-                                .as_bytes(),
-                        ),
-                    ) {
-                        return Err(Refusal::Invalid);
-                    }
-                    if i.expires <= now {
-                        return Err(Refusal::Expired);
-                    }
-                    let s = secret()?;
-                    d.invites.get_mut(t).unwrap().remove(m);
-                    d.dynamic.insert(m.into(), hash_invitation(&s).unwrap());
-                    d.add(m, t, Role::Member, now);
-                    code = Some(s);
-                }
-                Action::Remove | Action::Role(_) => {
-                    let x = d
-                        .memberships
-                        .iter_mut()
-                        .find(|x| x.team == t && x.member == m && x.removed.is_none())
-                        .ok_or(Refusal::Invalid)?;
-                    if x.role == Role::TeamAdmin
-                        && known(m)
-                        && admins <= 1
-                        && !matches!(a, Action::Role(Role::TeamAdmin))
-                    {
-                        return Err(Refusal::LastAdmin);
-                    }
-                    if let Action::Role(role) = a {
-                        x.role = role
-                    } else {
-                        x.removed = Some((actor_name.clone(), now));
-                        ended = Some(x.owner.clone());
-                        if !d
-                            .memberships
-                            .iter()
-                            .any(|x| x.member == m && x.removed.is_none())
-                        {
-                            d.dynamic.remove(m);
-                        }
-                    }
-                }
                 Action::Engine(e, on) => {
                     let v = &mut d.teams.get_mut(t).ok_or(Refusal::Invalid)?.disabled;
                     v.retain(|x| *x != e);
@@ -414,19 +432,9 @@ impl Directory {
             }
             Ok(())
         })();
-        // A successful view is not an action, and an unauthenticated guess that
-        // matches no pending enrollment must not grow stored state.
-        let unrecorded = match (&a, &result) {
-            (Action::Read, Ok(())) => true,
-            (Action::Redeem(_), Err(_)) => !d.pending(t).any(|(id, _)| id == m),
-            _ => false,
-        };
-        if unrecorded {
-            return Ok(result.map(|_| Change {
-                secret: None,
-                ended: None,
-                directory: d,
-            }));
+        // A successful view is not an action.
+        if matches!((&a, &result), (Action::Read, Ok(()))) {
+            return Ok(result.map(|_| Change { directory: d }));
         }
         let after = before + u64::from(result.is_ok());
         if let Some(team) = d.teams.get_mut(t) {
@@ -458,9 +466,7 @@ impl Directory {
             time: now,
         });
         retain_history(&mut d.audit);
-        if let Some(owner) = &ended {
-            reach_lease::work::WorkRegistry::update_scope_in(&mut tx, owner, t, Some(now))?;
-        } else if result.is_ok() && matches!(a, Action::Bootstrap(_)) {
+        if result.is_ok() && matches!(a, Action::Bootstrap(_)) {
             reach_lease::work::WorkRegistry::update_scope_in(
                 &mut tx,
                 &d.active(m, t).unwrap().owner,
@@ -470,11 +476,7 @@ impl Directory {
         }
         tx.put("team", "directory.json", serde_json::to_vec(&d)?)?;
         tx.commit()?;
-        Ok(result.map(|_| Change {
-            secret: code,
-            ended,
-            directory: d,
-        }))
+        Ok(result.map(|_| Change { directory: d }))
     }
 }
 
@@ -510,7 +512,7 @@ impl State {
             return None;
         }
         if let Some(x) = self.directory.owner(key) {
-            let hash = fingerprint(&self.roster.get(&x.member)?.invitation);
+            let hash = fingerprint(&self.current(&x.member)?.seed);
             Some(format!(
                 "{:x}",
                 Sha256::digest(format!("{hash}\0{}\0{}", x.team, x.epoch))
@@ -523,26 +525,15 @@ impl State {
         {
             None
         } else {
-            Some(fingerprint(&self.roster.get(key)?.invitation))
+            Some(fingerprint(&self.current(key)?.seed))
         }
     }
-    fn install(&mut self, d: Directory, now: u64) -> Result<(), &'static str> {
-        let mut all = self.files.clone();
-        all.extend(
-            d.dynamic
-                .iter()
-                .filter(|(id, _)| !self.files.iter().any(|r| &r.id == *id))
-                .map(|(id, h)| MemberRecord {
-                    id: id.clone(),
-                    code_hash: h.clone(),
-                }),
-        );
-        let mut merged = roster(&all)?;
-        for (k, v) in &mut merged {
-            if let Some(old) = self.roster.get_mut(k) {
-                v.failures = std::mem::take(&mut old.failures)
-            }
-        }
+    /// The person, unless an administrator disabled the account.
+    fn current(&self, id: &str) -> Option<&Member> {
+        self.roster.get(id).filter(|member| !member.disabled)
+    }
+    pub(super) fn install(&mut self, d: Directory, now: u64) -> Result<(), &'static str> {
+        let merged = accounts::merged(&self.files, &d, &self.accounts, &mut self.roster)?;
         self.roster = merged;
         self.directory = d;
         let removed = self
@@ -555,56 +546,29 @@ impl State {
         self.end_consoles(now, Some(sign_in::End::AccessChanged), |_, c| {
             removed.contains(&c.member)
         });
+        // An account that is gone or disabled has no sign-in either.
+        let gone = self
+            .consoles
+            .values()
+            .map(|c| c.member.clone())
+            .filter(|key| self.scoped(key).is_none())
+            .collect::<HashSet<_>>();
+        self.end_consoles(now, Some(sign_in::End::AccessChanged), |_, c| {
+            gone.contains(&c.member)
+        });
         Ok(())
     }
 }
-/// How many codes that do not fit may be tried for one invitation in one window.
-const REDEEM_WINDOW_MS: u64 = 15 * 60 * 1000;
-const REDEEM_PER_INVITATION: usize = 10;
-
-/// When a code was recently tried for an invitation (team and member) that exists.
-#[derive(Default)]
-pub(super) struct Guesses(Vec<(u64, (String, String))>);
-
 impl MemberAuth {
-    /// Redeems an enrollment code. Anybody can call it: a code for an invitation that does not exist is turned away without
-    /// a look at the store, and for one that does only so many are tried.
-    pub fn redeem(&self, team: &str, member: &str, code: &str) -> Result<Change, Refusal> {
-        let now = self.clock_ms();
-        let known = {
-            let s = self.state.lock().unwrap();
-            let known = s.directory.pending(team).any(|(id, _)| id == member);
-            known
-        };
-        if !known {
-            return Err(Refusal::Forbidden);
-        }
-        let this = (team.to_owned(), member.to_owned());
-        {
-            let mut guesses = self.guesses.lock().unwrap();
-            guesses
-                .0
-                .retain(|(at, _)| now.saturating_sub(*at) < REDEEM_WINDOW_MS);
-            if guesses.0.iter().filter(|(_, who)| *who == this).count() >= REDEEM_PER_INVITATION {
-                return Err(Refusal::Limited);
-            }
-            guesses.0.push((now, this.clone()));
-        }
-        let change = self.apply_membership_change("", team, member, Action::Redeem(code))?;
-        // The right code: what was mistyped before it no longer counts.
-        self.guesses
-            .lock()
-            .unwrap()
-            .0
-            .retain(|(_, who)| *who != this);
-        Ok(change)
-    }
-
     /// Takes the teams and the portal sign-ins from the state of the Core.
     pub fn attach(&self, store: StateStore) -> std::io::Result<sign_in::Restored> {
-        let directory = Directory::load(&store)?;
+        let (directory, accounts) = {
+            let txn = store.begin_read()?;
+            (Directory::read(&txn)?, accounts::Book::load(&txn)?)
+        };
         {
             let mut s = self.state.lock().unwrap();
+            s.accounts = accounts;
             s.install(directory, self.clock_ms())
                 .map_err(io::Error::other)?;
             s.store = Some(store.clone());
@@ -628,28 +592,29 @@ impl MemberAuth {
     pub fn team_of(&self, key: &str) -> Option<Membership> {
         self.state.lock().unwrap().directory.owner(key).cloned()
     }
-    pub(crate) fn removed_owner(&self, member: &str, team: &str) -> Option<String> {
-        self.state
-            .lock()
-            .unwrap()
-            .directory
-            .memberships
-            .iter()
-            .rev()
-            .find(|x| x.member == member && x.team == team)
-            .filter(|x| x.removed.is_some())
-            .map(|x| x.owner.clone())
-    }
     pub fn display_member(&self, key: &str) -> String {
         self.team_of(key).map_or_else(|| key.into(), |x| x.member)
     }
+    /// Whether the person administers a team or the server.
     pub fn admin(&self, key: &str) -> bool {
-        self.team_of(key).is_some_and(|x| x.role == Role::TeamAdmin)
-            && self.scope_access(key).is_some()
+        self.authority(key).is_some()
+    }
+    /// Whether the person administers the team this storage belongs to.
+    pub fn administers(&self, key: &str, owner: &str) -> bool {
+        match self.authority(key) {
+            Some(accounts::Authority::Server) => true,
+            Some(accounts::Authority::Team(team)) => {
+                self.team_of(owner).is_some_and(|x| x.team == team)
+            }
+            None => false,
+        }
     }
     pub fn allows(&self, key: &str, e: Engine) -> bool {
         let s = self.state.lock().unwrap();
+        let person = s.directory.owner(key).map_or(key, |x| &x.member);
         s.scoped(key).is_some()
+            && s.account(person)
+                .is_none_or(|a| !a.engines_off.contains(&e))
             && s.directory.owner(key).is_none_or(|x| {
                 s.directory
                     .teams
@@ -668,10 +633,7 @@ impl MemberAuth {
     }
     pub fn accepts_legacy(&self, key: &str, f: &str) -> bool {
         let s = self.state.lock().unwrap();
-        s.scoped(key).is_some()
-            && s.roster
-                .get(key)
-                .is_some_and(|v| fingerprint(&v.invitation) == f)
+        s.scoped(key).is_some() && s.roster.get(key).is_some_and(|v| fingerprint(&v.seed) == f)
     }
     // External effects complete asynchronously. Append the result without
     // rewriting the authorization event, even if the actor was since removed.
@@ -706,7 +668,7 @@ impl MemberAuth {
         actor: &str,
         t: &str,
         m: &str,
-        a: Action<'_>,
+        a: Action,
     ) -> Result<Change, Refusal> {
         // Changes follow one another here. The state itself is not locked while one is written: every call of every member
         // asks it who is calling.
@@ -715,9 +677,8 @@ impl MemberAuth {
         if s.closed || matches!(a, Action::Bootstrap(_)) {
             return Err(Refusal::Forbidden);
         }
-        let actor = if matches!(a, Action::Redeem(_)) {
-            "invitee"
-        } else if s.scoped(actor).is_some() {
+        let server = s.authority(actor) == Some(accounts::Authority::Server);
+        let actor = if s.scoped(actor).is_some() {
             actor
         } else {
             "@unknown"
@@ -725,7 +686,7 @@ impl MemberAuth {
         let files = s.files.iter().map(|r| r.id.clone()).collect();
         let store = s.store.clone().ok_or(Refusal::Unavailable)?;
         drop(s);
-        let change = Directory::apply(&store, &files, actor, t, m, a, self.clock_ms())
+        let change = Directory::apply(&store, &files, actor, t, m, a, server, self.clock_ms())
             .map_err(|_| Refusal::Unavailable)??;
         let mut s = self.state.lock().unwrap();
         if s.install(change.directory.clone(), self.clock_ms())

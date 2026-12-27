@@ -1,11 +1,12 @@
 {
   "version": 1,
   "page": "login",
-  "title": "Team sign-in",
+  "title": "Welcome to DataRelay Reach",
   "nav": [],
   "notice": {
     "tone": "critical",
     "title": "Unavailable",
     "text": "Sign-in expired."
-  }
+  },
+  "address": "https://example.invalid"
 }

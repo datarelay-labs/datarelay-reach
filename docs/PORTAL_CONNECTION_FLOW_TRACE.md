@@ -1,5 +1,7 @@
 # Portal connection flow trace
 
+> Sign-in and Administration changed on 2026-12-27: accounts have a password, invitation codes are gone, and Administration works. [ADMINISTRATION.md](ADMINISTRATION.md) is current where this page differs.
+
 Reach AUTHREC · source snapshot `1936fa8bef80d91ccb71a8a4245ae2de546e712d` · 2026-12-21
 
 Static reading only. No live session, provider behavior, bundled asset parity or test result is certified here. The owner goal is a common start → authenticate → check → reconnect/disconnect experience with separate credentials. See the handoff and Portal baseline at `cf1de599`, especially screens 03, 07 and 08. The earlier recon describes other tips. This trace follows the assigned tip.

@@ -219,7 +219,7 @@ fn binary_serves_health_refuses_owner_and_opens_and_closes_a_worker() {
         "POST",
         "/native-login/member/session",
         "",
-        &format!("member=alice&code={INVITATION}"),
+        &format!("member=alice&password={INVITATION}"),
     );
     status(&login, "303");
     let cookie = login
@@ -229,6 +229,14 @@ fn binary_serves_health_refuses_owner_and_opens_and_closes_a_worker() {
         .split(';')
         .next()
         .unwrap();
+    let chosen = send(
+        address,
+        "POST",
+        "/native-login/member/password",
+        cookie,
+        &format!("current={INVITATION}&new=fixture-password-of-its-own&again=fixture-password-of-its-own"),
+    );
+    status(&chosen, "303");
     let registration = send(
         address,
         "POST",

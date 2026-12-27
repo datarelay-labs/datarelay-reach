@@ -1,18 +1,18 @@
 {
   "files": {
     "portal.js": {
-      "sha256": "7e553073dfa9438b6d46ff333a513ce446d86b68c983d52f16bb34b092f64362",
-      "bytes": 305070
+      "sha256": "19465dcb62eafdc9b65e3500cbd662b3105c15aabfe9bf23e4633ebd99e6f93c",
+      "bytes": 450416
     },
     "portal.css": {
-      "sha256": "26af92528c9dfdde03421f5d7ebfa6e454b20c2f5ecf8703a100de4c142a6d86",
-      "bytes": 36614
+      "sha256": "695cd1cd3421ddc0fe55fa321b27244f193a1b61511a0f1e26d5075e84faa3c0",
+      "bytes": 109766
     },
     "reach-favicon.svg": {
       "sha256": "c586486ca7000765a78a11a86dcd40a1c29486f3ba5a791f4dacc11f5592a4fe",
       "bytes": 511
     }
   },
-  "foundation": "0.1.0-rc.4",
+  "foundation": "0.1.0-rc.51",
   "react": "19.3.1"
 }

@@ -2,7 +2,6 @@ import { createRoot } from "react-dom/client";
 import { useLayoutEffect } from "react";
 import {
   Alert,
-  AuthLayout,
   Card,
   EmptyState,
   ProductShell,
@@ -10,8 +9,9 @@ import {
 } from "@datarelay-labs/foundation";
 import "@datarelay-labs/foundation/styles.css";
 import "./portal.css";
-import { valid, type Model } from "./model";
-import { Administration } from "./pages/administration";
+import { valid, type Admin, type Model } from "./model";
+import { Status } from "./pages/administration";
+import { Administration } from "./admin";
 
 import { Continuations, Form, type Continuation } from "./ui/forms";
 import { ContentWidth } from "./ui";
@@ -20,7 +20,7 @@ import { Overview } from "./pages/overview";
 
 import { Activity } from "./pages/activity";
 import { Team } from "./pages/team";
-import { CopyField } from "./ui/copy";
+import { ChoosePassword, SignIn } from "./ui/entry";
 import { ReachMark } from "./brand";
 
 const descriptions = {
@@ -29,10 +29,24 @@ const descriptions = {
   clients: "Connect ChatGPT or Claude to your Reach address.",
   sessions: "Work your AI clients have open.",
   files: "Files captured during your Work.",
-  administration: "What this Reach deployment provides to you.",
+  administration: "Which parts of Reach work for you right now.",
   target: "Sign in to a target and return control in the trusted viewer.",
   team: "Who is in your team, what it may use, and what was changed.",
   "sign-ins": "Browsers signed in to Reach as you, and what ends what.",
+};
+
+const purposes: Record<Admin["task"], string> = {
+  hub: "Accounts, address, recovery and records of this Reach.",
+  https: "Which certificate Reach uses, and what plain HTTP does.",
+  users: "Who may use Reach, in which team, and what each person may use.",
+  password: "Your own password.",
+  sessions: "Browsers that are signed in to Reach.",
+  timezone: "In which timezone times are shown.",
+  network: "Where people and AI clients reach this Reach.",
+  retention: "How long records are kept.",
+  backup: "Copies of this Reach to go back to.",
+  audit: "Who did what, and what was refused.",
+  health: "Whether this server and its parts work.",
 };
 
 function TrustedHtml({
@@ -55,28 +69,8 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
     </Alert>
   );
   if (m.page === "login")
-    return (
-      <AuthLayout
-        productName="Reach"
-        productSubtitle="Member portal"
-        brandMark={<ReachMark size="login" />}
-        title={m.title}
-        subtitle={m.subtitle}
-        description={m.secret ? "This code is for one person only." : m.login?.action.endsWith("/join")
-          ? "Use the code your team administrator sent you. Never enter your DP password here."
-          : "Use your own invitation code. Never enter your DP password here."}
-      >
-        {notice}
-        {m.secret && <CopyField value={m.secret} />}
-        {m.login ? (
-          <Form form={m.login} />
-        ) : m.back ? (
-          <a href={m.back.path}>{m.back.label}</a>
-        ) : (
-          <a href="/native-login/member/">Return to sign-in</a>
-        )}
-      </AuthLayout>
-    );
+    return <SignIn m={m} />;
+  if (m.page === "password") return <ChoosePassword m={m} />;
   if (m.page === "public" || m.page === "docs")
     return (
       <div className="reach-public">
@@ -92,7 +86,7 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
       product={{
         name: "Reach",
         shortName: "Reach",
-        subtitle: "Member portal",
+        subtitle: "Access for AI clients",
         mark: <ReachMark />,
         homePath: "/native-login/member/portal/overview",
       }}
@@ -101,7 +95,7 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
       currentPath={m.nav.find((n) => n.current)?.path ?? location.pathname}
       onNavigate={(path) => location.assign(path)}
       pageTitle={m.title}
-      pageSubtitle={descriptions[m.page]}
+      pageSubtitle={m.page === "admin" ? purposes[m.admin.task] : descriptions[m.page]}
       principal={m.principal}
       userActions={m.logout && (m.logout.note
         ? <details><summary>Sign out</summary><Form form={m.logout} variant="danger" /></details>
@@ -110,7 +104,9 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
       <ContentWidth>
         {notice}
         {m.page === "administration" ? (
-          <Administration tasks={m.tasks} />
+          <Status tasks={m.tasks} />
+        ) : m.page === "admin" ? (
+          <Administration admin={m.admin} />
         ) : m.page === "applications" ? (
           <Applications viewers={viewers} cards={m.cards} pending={pending} empty={m.empty} />
         ) : m.page === "overview" ? (
@@ -153,7 +149,7 @@ function mount() {
     'input[name="resume"][type="hidden"], input[name="next"][type="hidden"]',
   )) {
     const action = form?.getAttribute("action");
-    if (action === "/native-login/member/session" || action === "/native-login/member/target")
+    if (action === "/native-login/member/session" || action === "/native-login/member/password" || action === "/native-login/member/target")
       continuations.push({ action, name, value });
   }
   createRoot(root).render(

@@ -174,10 +174,7 @@ fn owned_work(
 impl MemberPortal {
     fn check_team(&self, a: &Actor, owner: &str) -> ResultOf<()> {
         let auth = &self.runtime.auth;
-        if !auth.admin(&a.member)
-            || auth.team_of(&a.member).ok_or("DENIED")?.team
-                != auth.team_of(owner).ok_or("DENIED")?.team
-        {
+        if !auth.administers(&a.member, owner) {
             return Err("DENIED");
         }
         Ok(())
@@ -324,6 +321,27 @@ impl Portal for MemberPortal {
             return "disabled";
         }
         self.workers.portal_native_state(member, &site.to_string())
+    }
+    fn desktop_catalog(&self) -> Vec<DesktopTarget> {
+        self.runtime.desktop.as_ref().map_or_else(Vec::new, |d| {
+            d.targets
+                .all()
+                .iter()
+                .map(|row| DesktopTarget {
+                    id: row.id.clone(),
+                    alias: row.alias.clone(),
+                })
+                .collect()
+        })
+    }
+    fn default_desktops(&self, person: &str) -> Vec<String> {
+        self.runtime.desktop.as_ref().map_or_else(Vec::new, |d| {
+            d.targets
+                .listed(person)
+                .iter()
+                .map(|row| row.id.clone())
+                .collect()
+        })
     }
     fn desktop_targets(&self, member: &str) -> Vec<DesktopTarget> {
         if !self.runtime.auth.allows(member, Engine::Rdp) {

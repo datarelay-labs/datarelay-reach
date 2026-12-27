@@ -1,6 +1,6 @@
 use reach_core::{
     backup_state, check_config, check_native_history, migrate_state, provision_native_history,
-    restore_state, run, Config,
+    restore_state, run, Config, Ended,
 };
 use std::{io, path::Path, process::ExitCode};
 use tokio::signal::unix::{signal, SignalKind};
@@ -93,8 +93,76 @@ fn check(arguments: &[std::ffi::OsString]) -> io::Result<()> {
     Ok(())
 }
 
-async fn serve() -> io::Result<()> {
+/// Reads the password for an account: twice without showing it at a terminal, or one line of the input. Never an argument,
+/// which every user of the machine could read.
+fn read_password() -> io::Result<String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let input = io::stdin();
+    if !input.is_terminal() {
+        let mut line = String::new();
+        input.lock().read_line(&mut line)?;
+        return Ok(line.trim_end_matches(['\r', '\n']).to_owned());
+    }
+    let ask = |prompt: &str| -> io::Result<String> {
+        eprint!("{prompt}");
+        io::stderr().flush()?;
+        let hidden = reach_core::HiddenInput::start()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        drop(hidden);
+        eprintln!();
+        Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+    };
+    let first = ask("Initial password: ")?;
+    if ask("Again: ")? != first {
+        return Err(io::Error::other("the two passwords differ"));
+    }
+    Ok(first)
+}
+
+fn account(arguments: &[std::ffi::OsString]) -> io::Result<()> {
+    use reach_core::AccountRequest as Request;
+    let usage = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: reach-core account list CONFIG | create CONFIG USERNAME TEAM [--server-admin] | grant-admin CONFIG USERNAME | reset-password CONFIG USERNAME (the password is read from the terminal or the input; the Core must be stopped)",
+        )
+    };
+    let words = arguments
+        .iter()
+        .map(|word| word.to_str())
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(usage)?;
+    let (config, request) = match words.as_slice() {
+        ["list", config] => (config, Request::List),
+        ["create", config, id, team] => (
+            config,
+            Request::Create {
+                id,
+                team,
+                admin: false,
+            },
+        ),
+        ["create", config, id, team, "--server-admin"] => (
+            config,
+            Request::Create {
+                id,
+                team,
+                admin: true,
+            },
+        ),
+        ["grant-admin", config, id] => (config, Request::GrantAdmin { id }),
+        ["reset-password", config, id] => (config, Request::Reset { id }),
+        _ => return Err(usage()),
+    };
+    reach_core::account_command(&Config::load(Path::new(config))?, request, read_password)
+}
+
+async fn serve() -> io::Result<Ended> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if arguments.first().is_some_and(|name| name == "account") {
+        return account(&arguments[1..]).map(|()| Ended::Stopped);
+    }
     if arguments.first().is_some_and(|x| x == "team") {
         let args = arguments
             .iter()
@@ -103,7 +171,7 @@ async fn serve() -> io::Result<()> {
                     .ok_or_else(|| io::Error::other("invalid team argument"))
             })
             .collect::<io::Result<Vec<_>>>()?;
-        return match args.as_slice() {
+        return (match args.as_slice() {
             ["team", "list", "--config", path] => {
                 reach_core::team_command(&Config::load(Path::new(path))?, None)
             }
@@ -118,43 +186,44 @@ async fn serve() -> io::Result<()> {
             _ => Err(io::Error::other(
                 "expected team list --config PATH or team bootstrap --config PATH --team ID --member ID [--add-admin]",
             )),
-        };
+        })
+        .map(|()| Ended::Stopped);
     }
     if arguments
         .first()
         .is_some_and(|name| name == "native-builds")
     {
-        return native_builds(&arguments[1..]);
+        return native_builds(&arguments[1..]).map(|()| Ended::Stopped);
     }
     if arguments
         .first()
         .is_some_and(|name| name == "native-writes")
     {
-        return native_writes(&arguments[1..]);
+        return native_writes(&arguments[1..]).map(|()| Ended::Stopped);
     }
     if arguments
         .first()
         .is_some_and(|name| name == "migrate-state")
     {
-        return migrate(&arguments[1..]);
+        return migrate(&arguments[1..]).map(|()| Ended::Stopped);
     }
     if arguments
         .first()
         .is_some_and(|name| name == "restore-state")
     {
-        return restore(&arguments[1..]);
+        return restore(&arguments[1..]).map(|()| Ended::Stopped);
     }
     if arguments.first().is_some_and(|name| name == "backup-state") {
-        return backup(&arguments[1..]);
+        return backup(&arguments[1..]).map(|()| Ended::Stopped);
     }
     if arguments.first().is_some_and(|name| name == "check-config") {
-        return check(&arguments[1..]);
+        return check(&arguments[1..]).map(|()| Ended::Stopped);
     }
     if arguments
         .first()
         .is_some_and(|name| name == "provision-native-history")
     {
-        return provision(&arguments[1..]);
+        return provision(&arguments[1..]).map(|()| Ended::Stopped);
     }
     if arguments
         .first()
@@ -168,7 +237,7 @@ async fn serve() -> io::Result<()> {
         };
         check_native_history(&Config::load(Path::new(config))?)?;
         println!("Native intent history compatible and authenticated");
-        return Ok(());
+        return Ok(Ended::Stopped);
     }
     let mut arguments = arguments.into_iter();
     let config = match (arguments.next(), arguments.next()) {
@@ -285,7 +354,9 @@ fn native_writes(arguments: &[std::ffi::OsString]) -> io::Result<()> {
 #[tokio::main]
 async fn main() -> ExitCode {
     match serve().await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Ended::Stopped) => ExitCode::SUCCESS,
+        // systemd starts it again (`Restart=on-failure`), and the number says that nothing went wrong.
+        Ok(Ended::Restart) => ExitCode::from(75),
         Err(error) => {
             // The migration command is run by the operator and its errors name what to fix; serving stays generic.
             if std::env::args_os().nth(1).is_some_and(|name| {
@@ -293,6 +364,7 @@ async fn main() -> ExitCode {
                     || name == "native-builds"
                     || name == "native-writes"
                     || name == "team"
+                    || name == "account"
                     || name == "restore-state"
                     || name == "backup-state"
                     || name == "check-config"

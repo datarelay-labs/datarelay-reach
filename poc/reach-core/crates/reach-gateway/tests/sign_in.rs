@@ -1,8 +1,9 @@
 //! Portal sign-ins: one person on many browsers, what ends one, and what a restart keeps.
 use axum::http::{header, HeaderMap, HeaderValue};
 use reach_gateway::member::{
+    accounts::{Change, Draft, Grade},
     sign_in::{End, Standing},
-    team::{Action, Directory, Role},
+    team::Directory,
     Config, MemberAuth, MemberRecord, SignIn,
 };
 use reach_state::StateStore;
@@ -369,15 +370,21 @@ fn a_person_whose_team_access_ends_is_signed_out_now_and_after_a_restart() {
     let alice = signed_in(&first, "alice");
     let bob = signed_in(&first, "bob");
     let actor = first.identify(&alice).unwrap();
-    first
-        .apply_membership_change(&actor, "lab", "bob", Action::Role(Role::Member))
-        .ok()
-        .unwrap();
+    let change = |change: Change| {
+        first
+            .change_account(&actor, &first.account_revision(), &change, None)
+            .unwrap()
+    };
+    change(Change::Update(Draft {
+        id: "bob".into(),
+        team: Some("lab".into()),
+        grade: Grade::Member,
+        disabled: false,
+        engines_off: vec![],
+        desktops: None,
+    }));
     assert!(first.identify(&bob).is_some());
-    first
-        .apply_membership_change(&actor, "lab", "bob", Action::Remove)
-        .ok()
-        .unwrap();
+    change(Change::Delete("bob".into()));
     assert_eq!(first.standing(&bob), Standing::Over(End::AccessChanged));
     drop(first);
     let second = auth(clock);

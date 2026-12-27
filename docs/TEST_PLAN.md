@@ -1362,6 +1362,19 @@ Expand the existing affected integration scenario (no second workflow, no test w
 | ID-08 | State of the build before (`REACH_PREVIOUS_CORE`), upgrade, rollback, upgrade again: connections, Works and target sign-ins stay | `work_sessions.rs` |
 | ID-09 | Waiting for a target sign-in and strangers' requests do not use up a member's requests to connect | `browser_contract.rs` |
 
+### Accounts, teams, the address and what an administrator keeps (2026-12-27)
+
+| ID | What | Where |
+|---|---|---|
+| ADM-01 | An account is made, signs in with the given password, has to choose its own, is turned off, on, moved to another team and deleted; every step is refused to who may not take it, on the server | `reach-gateway/tests/accounts.rs`, `reach-core/src/lib.rs` |
+| ADM-02 | Accounts of before: same id, same applications, same connections, same sign-ins; the old code is good once, to choose a password | same |
+| ADM-03 | A change of one person's password ends that person's other sign-ins and nobody else's | same |
+| ADM-04 | Browser, Windows desktops and Native API can be withheld from one account, for pages and for AI clients | same |
+| ADM-05 | Name, port and certificate: checked, tried, confirmed at the new address or gone back by itself, after a crash too; nothing but the five values of the settings reaches a root process | `reach-edge` |
+| ADM-06 | Every page of Administration on the shared components: password again, refusal, unknown outcome, trial, phone, no script | `portal-ui/test-admin.mjs`, `portal-ui/test.mjs` |
+| ADM-07 | The pages with a real Core, address service, nginx and Chromium, and an OAuth client that keeps its connection over a change of name and port | by hand for a candidate; the results are in its pull request |
+| ADM-08 | The address service is installed in place of a site of nginx, serves the same address, and a failed installation puts the site back | `deploy/test-deploy.sh` |
+
 ## Product builds, long Native calls, restarts (2026-12-24)
 
 | ID | What | Where |

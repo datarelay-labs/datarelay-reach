@@ -99,14 +99,28 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
     let metadata = config.state_dir.join("metadata");
     require_private_dir(&metadata)?;
     let key = maintenance_key(config)?;
-    let store = instance.open_metadata(false)?;
+    restore_into(
+        &instance.open_metadata(false)?,
+        &config.state_startup,
+        &key,
+        backup,
+    )
+}
+
+/// As `restore_state`, for whoever holds the state already.
+pub(crate) fn restore_into(
+    store: &StateStore,
+    mode: &StateStartup,
+    key: &NativeIntentKey,
+    backup: &Path,
+) -> io::Result<()> {
     let grants = GrantStore::new(store.clone(), "oauth".to_owned());
     store.restore_backup_carrying(
         backup,
-        |txn| verify_startup_history(&config.state_startup, &key, txn),
+        |txn| verify_startup_history(mode, key, txn),
         |now, restored| keep_what_was_ended(&grants, now, restored),
     )?;
-    retire_registrations(&store)
+    retire_registrations(store)
 }
 
 fn keep_what_was_ended(grants: &GrantStore, now: &Txn, restored: &mut Txn) -> io::Result<()> {
@@ -125,7 +139,11 @@ fn keep_what_was_ended(grants: &GrantStore, now: &Txn, restored: &mut Txn) -> io
             sound
         }
     };
+    // Who may sign in and what was administered goes back as little as a membership does: a password that was changed, an
+    // account that was disabled or deleted, and the record of it.
     for namespace in [
+        reach_gateway::member::accounts::NAMESPACE,
+        reach_gateway::member::journal::NAMESPACE,
         "session-state",
         "desktop-attempts",
         reach_gateway::member::sign_in::NAMESPACE,
@@ -195,6 +213,7 @@ pub(crate) fn verify_startup_history(
     txn: &reach_state::Txn,
 ) -> io::Result<()> {
     reach_gateway::member::team::Directory::verify(txn)?;
+    reach_gateway::member::accounts::verify(txn)?;
     if *mode == StateStartup::ExistingNative {
         key.verify(txn)
     } else {

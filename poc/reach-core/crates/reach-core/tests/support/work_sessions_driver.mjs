@@ -1051,19 +1051,30 @@ async function viewer_isolation() {
 async function team_stop() {
   const chat = await connect("red");
   const work = (await openWork(chat, "red")).id;
-  const manage = action => request("POST", "/native-login/member/portal", {
-    headers: formHeaders({ cookie: env.REACH_TEST_ADMIN }),
-    body: form({ action, member: "alice", surface: "red", confirm: "yes" }),
-  });
-  check("red admin demotes dual member", (await manage("team_demote")).status === 303);
+  const api = async (method, path, body) => {
+    const reply = await request(method, `/native-login/member/api/${path}`, {
+      headers: { cookie: env.REACH_TEST_ADMIN, origin: ORIGIN, "content-type": "application/json" },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: reply.status, json: JSON.parse(reply.text) };
+  };
+  const place = async teamRef => {
+    const { json: seen } = await api("GET", "users");
+    const { featureRefs } = seen.accounts.find(account => account.id === "alice");
+    const draft = { operation: "update", accountId: "alice", username: "alice", roleRef: "member", status: "active",
+      expectedRevision: seen.revision, passwordChange: false, teamRef, featureRefs };
+    const looked = await api("POST", "users/preview", { draft });
+    return api("POST", "users/apply", { draft, previewToken: looked.json.token });
+  };
+  check("a member of two teams becomes a plain member of the first", (await place("red")).json.applied === true);
   check("red sign-in", (await signInAsThePerson(chat, work)).ok && (await readySite(chat, work)).ok);
   const state = await tool(chat, "site_request_control", { site_id: SITE, work_session: work });
   const url = new URL(state.data.control_url);
   const get = path => request("GET", path, { headers: { cookie: COOKIE } });
   const viewer = (await get(url.pathname + url.search)).headers.location;
   check("live red handoff", viewer && (await get(new URL(viewer, ORIGIN).pathname)).status === 200 && browsers().length === 1);
-  const stop = await manage("team_remove");
-  check("stop access completes", stop.status === 303, stop.status);
+  const stop = await place("blue");
+  check("leaving the team completes", stop.json.applied === true && !stop.json.warning, words(stop.json));
   check("browser ends", await eventually(() => browsers().length === 0));
   check("old console cannot read team", (await get("/native-login/member/portal/team")).status !== 200);
   check("old viewer cannot reopen", (await get(new URL(viewer, ORIGIN).pathname)).status !== 200);
@@ -1090,7 +1101,7 @@ class Browser {
     for (const line of answer.headers["set-cookie"] ?? []) if (line.startsWith("__Host-isoc_member=")) this.cookie = line.split(";")[0];
     return answer;
   }
-  signIn(code = env.REACH_INVITATION) { return this.send("POST", `${HOME}session`, { member: "alice", code }); }
+  signIn(password = env.REACH_PASSWORD) { return this.send("POST", `${HOME}session`, { member: "alice", password }); }
   async model(path) {
     const answer = await this.send("GET", path);
     const text = /id="reach-model">([^<]*)</u.exec(answer.text)?.[1];

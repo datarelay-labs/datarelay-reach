@@ -5,9 +5,9 @@
 //! is decided where they run, not here.
 //!
 //! A sign-in ends when it was not used for `idle_ms`, `lifetime_ms` after the code was entered, when its person ends it
-//! from this or another browser, or when the member's access changes. It does not end with the process: what is needed to
-//! recognise it (a digest of the cookie, never the cookie) is kept in the Core's state, bound to the invitation it was
-//! made with.
+//! from this or another browser, when the password changes, or when the member's access changes. It does not end with the
+//! process: what is needed to recognise it (a digest of the cookie, never the cookie) is kept in the Core's state, bound to
+//! the access it was made with.
 use super::*;
 use reach_state::StateStore;
 use serde::{Deserialize, Serialize};
@@ -34,8 +34,10 @@ pub(super) struct Console {
     /// The member's access as it was when the code was entered.
     proof: String,
     device: String,
-    since: u64,
-    used: u64,
+    pub(super) since: u64,
+    pub(super) used: u64,
+    /// When the password was last asked for again.
+    pub(super) confirmed: u64,
     claimed: bool,
     cancel: CancellationToken,
 }
@@ -77,8 +79,10 @@ pub enum End {
     Lifetime,
     /// The person ended it from another browser.
     Ended,
-    /// The member's invitation, team or access changed.
+    /// The member's team or access changed.
     AccessChanged,
+    /// The password was changed, by the person elsewhere or by an administrator.
+    PasswordChanged,
     /// The person had more sign-ins than are kept and this one was used longest ago.
     Displaced,
 }
@@ -89,7 +93,8 @@ impl End {
             End::Idle => "This browser was signed out because it was not used for a while. Sign in again.",
             End::Lifetime => "This sign-in reached the longest time one lasts. Sign in again.",
             End::Ended => "This browser was signed out from another of your browsers. Sign in again if you still use it.",
-            End::AccessChanged => "Your invitation or team access changed, so this browser was signed out. Sign in with your current invitation code, or ask your Reach operator for one.",
+            End::AccessChanged => "Your access changed, so this browser was signed out. Sign in again, or ask your administrator.",
+            End::PasswordChanged => "Your password was changed, so this browser was signed out. Sign in with the current password.",
             End::Displaced => "This browser was signed out because you signed in on many others since. Sign in again.",
         }
     }
@@ -104,6 +109,8 @@ pub enum Standing {
     Over(End),
     /// It carries one that is not known here.
     Unknown,
+    /// Signed in, and nothing is open until the person chose a password.
+    PasswordNeeded,
 }
 
 impl Standing {
@@ -112,6 +119,7 @@ impl Standing {
             Standing::Absent | Standing::SignedIn => None,
             Standing::Over(end) => Some(end.message()),
             Standing::Unknown => Some("Session expired. Sign in again."),
+            Standing::PasswordNeeded => Some("Choose a password of your own first."),
         }
     }
 }
@@ -177,6 +185,10 @@ pub(super) struct Book {
 }
 
 impl Book {
+    pub(super) fn unsave(&mut self) {
+        self.unsaved = true;
+    }
+
     /// The next write takes the times of last use along.
     pub(super) fn flush(&mut self) {
         self.unsaved |= self.touched.is_some();
@@ -185,13 +197,20 @@ impl Book {
 
 impl State {
     /// Whether the member's access is still what it was with `proof`.
-    fn holds(&self, member: &str, proof: &str) -> bool {
+    fn holds(&self, member: &str, proof: &str, since: u64) -> bool {
+        let person = self.directory.owner(member).map_or(member, |x| &x.member);
+        if self
+            .account(person)
+            .is_some_and(|account| since < account.password_at)
+        {
+            return false;
+        }
         self.scoped(member).is_some_and(|current| {
             current == proof
                 || self
                     .roster
                     .get(member)
-                    .is_some_and(|entry| fingerprint(&entry.invitation) == proof)
+                    .is_some_and(|entry| fingerprint(&entry.seed) == proof)
         })
     }
 
@@ -307,16 +326,42 @@ fn read(store: &StateStore) -> io::Result<Option<Document>> {
 
 impl MemberAuth {
     /// Signs the browser in. One that is signed in as the same person keeps the sign-in it has.
-    pub fn sign_in(&self, headers: &HeaderMap, member: &str, invitation: &str) -> SignIn {
-        let answer = self.admit(headers, member, invitation);
+    /// Takes a while when it is a password. Not for a thread that answers others.
+    pub fn sign_in(&self, headers: &HeaderMap, member: &str, secret: &str) -> SignIn {
+        let answer = self.admit(headers, member, secret);
         if matches!(answer, SignIn::Accepted(_)) {
+            if self.config.passwords && self.adopt(member).is_err() {
+                // Without the account the person could go on with the code. Nothing was opened with it yet.
+                self.drop_sign_in(&answer);
+                return SignIn::Unavailable;
+            }
             // Not being able to write it now does not keep the person out. The upkeep writes it later.
             let _ = self.save_sign_ins();
         }
         answer
     }
 
-    fn admit(&self, headers: &HeaderMap, member: &str, invitation: &str) -> SignIn {
+    fn drop_sign_in(&self, answer: &SignIn) {
+        let SignIn::Accepted(cookie) = answer else {
+            return;
+        };
+        let mut headers = HeaderMap::new();
+        if let Some(pair) = cookie.to_str().ok().and_then(|text| text.split(';').next()) {
+            if let Ok(value) = HeaderValue::from_str(pair) {
+                headers.insert(header::COOKIE, value);
+            }
+        }
+        if let Some(token) = console_token(&headers) {
+            let key = digest(token.as_bytes());
+            let now = self.clock_ms();
+            self.state
+                .lock()
+                .unwrap()
+                .end_consoles(now, None, |other, _| *other == key);
+        }
+    }
+
+    fn admit(&self, headers: &HeaderMap, member: &str, given: &str) -> SignIn {
         if !self.same_origin(headers) {
             return SignIn::Denied;
         }
@@ -326,36 +371,60 @@ impl MemberAuth {
             return SignIn::Unavailable;
         }
         state.sweep_consoles(&self.config, now);
-        let max_failures = self.config.max_failures;
-        let lockout = self.config.lockout_ms;
-        let unknown_locked = state.unknown.locked_until;
-        let candidate = state.roster.get_mut(member);
-        let locked_until = candidate
-            .as_ref()
-            .map_or(unknown_locked, |member| member.failures.locked_until);
-        if now < locked_until {
-            return SignIn::Locked {
-                retry_after_ms: locked_until - now,
+        let (max_failures, lockout) = (self.config.max_failures, self.config.lockout_ms);
+        let secret = state.roster.get(member).map(|entry| entry.secret.clone());
+        let locked = |state: &State| {
+            let until = match state.roster.get(member) {
+                Some(entry) => entry.failures.locked_until,
+                None => state.unknown.locked_until,
             };
+            (now < until).then(|| SignIn::Locked {
+                retry_after_ms: until - now,
+            })
+        };
+        if let Some(locked) = locked(&state) {
+            return locked;
         }
-        if invitation.encode_utf16().count() > 256 {
+        if given.encode_utf16().count() > 256 {
             return SignIn::Denied;
         }
-        let decoy = digest(b"not-a-member");
-        let stored = candidate
-            .as_ref()
-            .map_or(&decoy, |member| &member.invitation);
-        let matches = bool::from(stored.ct_eq(&digest(invitation.as_bytes())));
-        match (matches, candidate) {
-            (true, Some(entry)) => entry.failures.count = 0,
-            (_, Some(entry)) => {
-                entry.failures.missed(max_failures, lockout, now);
-                return SignIn::Denied;
+        // A password takes its time. Everybody else asks this state who is calling meanwhile.
+        drop(state);
+        let fits = match &secret {
+            Some(secret) => secret.fits(given),
+            None => {
+                if self.config.passwords {
+                    // As long as for a name somebody has.
+                    let _ = accounts::Secret::decoy().fits(given);
+                }
+                false
             }
-            (_, None) => {
+        };
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
+            return SignIn::Unavailable;
+        }
+        // Tries that were looked at beside this one count.
+        if let Some(locked) = locked(&state) {
+            return locked;
+        }
+        match (secret, state.roster.get_mut(member)) {
+            (Some(secret), Some(entry)) if entry.secret == secret => {
+                if !fits {
+                    entry.failures.missed(max_failures, lockout, now);
+                    return SignIn::Denied;
+                }
+                entry.failures.count = 0;
+                if entry.disabled {
+                    return SignIn::Disabled;
+                }
+            }
+            (None, None) => {
                 state.unknown.missed(max_failures * 4, lockout, now);
                 return SignIn::Denied;
             }
+            // The account changed while the password was looked at.
+            _ => return SignIn::Denied,
         }
         let Some(owner) = state.primary(member) else {
             return SignIn::Denied;
@@ -372,6 +441,7 @@ impl MemberAuth {
                 .filter(|console| console.member == owner)
             {
                 (console.since, console.used, console.claimed) = (now, now, true);
+                console.confirmed = now;
                 (console.proof, console.device) = (proof, device);
                 state.book.unsaved = true;
                 return SignIn::Accepted(cookie(token, self.config.idle_ms));
@@ -408,6 +478,7 @@ impl MemberAuth {
                 device,
                 since: now,
                 used: now,
+                confirmed: now,
                 claimed: false,
                 cancel: CancellationToken::new(),
             },
@@ -416,7 +487,18 @@ impl MemberAuth {
         SignIn::Accepted(cookie(&token, self.config.idle_ms))
     }
 
+    /// Who this browser is signed in as. Nobody, as long as the person has to choose a password first.
     pub(super) fn session(
+        &self,
+        headers: &HeaderMap,
+        renew: bool,
+    ) -> Option<(String, String, HeaderValue)> {
+        self.session_any(headers, renew)
+            .filter(|(member, _, _)| !self.must_change(member))
+    }
+
+    /// As `session`, for the one page that is open before a password was chosen.
+    pub(super) fn session_any(
         &self,
         headers: &HeaderMap,
         renew: bool,
@@ -431,7 +513,7 @@ impl MemberAuth {
         state.sweep_consoles(&self.config, now);
         let console = state.consoles.get(&key)?;
         let member = console.member.clone();
-        if !state.holds(&member, &console.proof) {
+        if !state.holds(&member, &console.proof, console.since) {
             state.end_consoles(now, Some(End::AccessChanged), |other, _| *other == key);
             return None;
         }
@@ -464,8 +546,12 @@ impl MemberAuth {
         let Some(token) = console_token(headers) else {
             return Standing::Absent;
         };
-        if self.session(headers, false).is_some() {
-            return Standing::SignedIn;
+        if let Some((member, _, _)) = self.session_any(headers, false) {
+            return if self.must_change(&member) {
+                Standing::PasswordNeeded
+            } else {
+                Standing::SignedIn
+            };
         }
         let key = digest(token.as_bytes());
         let state = self.state.lock().unwrap();
@@ -499,6 +585,44 @@ impl MemberAuth {
             .collect::<Vec<_>>();
         rows.sort_by_key(|row| (!row.current, std::cmp::Reverse(row.used), row.id));
         Some(rows)
+    }
+
+    /// The sign-ins under these keys, for the person or for who administers them. The caller decides who may ask.
+    pub(crate) fn sign_ins_of(&self, headers: &HeaderMap, keys: &[String]) -> Vec<SignInView> {
+        let this = console_token(headers).map(|token| digest(token.as_bytes()));
+        let now = self.clock_ms();
+        let mut state = self.state.lock().unwrap();
+        state.sweep_consoles(&self.config, now);
+        let mut rows = state
+            .consoles
+            .iter()
+            .filter(|(_, console)| keys.contains(&console.member))
+            .map(|(key, console)| SignInView {
+                id: console.id,
+                device: console.device.clone(),
+                since: console.since,
+                used: console.used,
+                expires: console.expires(&self.config),
+                current: Some(*key) == this,
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|row| (!row.current, std::cmp::Reverse(row.since), row.id));
+        rows
+    }
+
+    /// Ends one sign-in under these keys. False: there is no such one.
+    pub(crate) fn end_sign_in_of(&self, keys: &[String], id: Uuid) -> Result<bool, &'static str> {
+        let now = self.clock_ms();
+        let ended = self
+            .state
+            .lock()
+            .unwrap()
+            .end_consoles(now, Some(End::Ended), |_, console| {
+                console.id == id && keys.contains(&console.member)
+            })
+            > 0;
+        self.save_sign_ins().map_err(|_| NOT_RECORDED)?;
+        Ok(ended)
     }
 
     /// Ends one sign-in of the same person. False: there is no such one.
@@ -646,6 +770,7 @@ impl MemberAuth {
                     // A clock that was set back must not make one last longer.
                     since: kept.since.min(now),
                     used: kept.used.min(now),
+                    confirmed: 0,
                     claimed: true,
                     cancel: CancellationToken::new(),
                 },
@@ -655,7 +780,7 @@ impl MemberAuth {
         let changed = state
             .consoles
             .iter()
-            .filter(|(_, console)| !state.holds(&console.member, &console.proof))
+            .filter(|(_, console)| !state.holds(&console.member, &console.proof, console.since))
             .map(|(key, _)| *key)
             .collect::<HashSet<_>>();
         state.end_consoles(now, Some(End::AccessChanged), |key, _| {

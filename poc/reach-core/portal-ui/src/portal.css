@@ -195,10 +195,6 @@ body {
   text-decoration: none;
 }
 @media (min-width: 768px) {
-  .dr-auth-layout {
-    grid-template-columns: minmax(0, 520px) minmax(320px, 420px);
-    justify-content: center;
-  }
   .reach-grid {
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
   }
@@ -456,23 +452,6 @@ body {
 .dr-shell__brand-copy .dr-shell__product-subtitle {
   grid-column: 1 / -1;
 }
-.dr-auth-layout__identity {
-  grid-template-columns: max-content minmax(0, 1fr);
-  column-gap: var(--dr-space-2);
-  align-items: baseline;
-}
-.dr-auth-layout__identity > * {
-  grid-column: 1 / -1;
-}
-.dr-auth-layout__identity > .dr-auth-layout__wordmark {
-  grid-column: 1;
-}
-.dr-auth-layout__identity > .dr-auth-layout__product {
-  grid-column: 2;
-  font-size: var(--dr-font-size-2xl);
-  letter-spacing: -0.03em;
-}
-
 .reach-line.reach-steps {
   padding: 0;
   margin: 0;
@@ -481,5 +460,50 @@ body {
 }
 .reach-line.reach-steps > li {
   flex: 1 1 8rem;
+  overflow-wrap: anywhere;
+}
+
+/* Administration: Reach's own pages beside the shared ones. */
+.reach-dialog {
+  width: min(28rem, calc(100vw - 2 * var(--dr-space-4)));
+  box-sizing: border-box;
+  padding: var(--dr-space-5);
+  border: 1px solid var(--dr-border-default);
+  border-radius: var(--dr-radius-card);
+  background: var(--dr-surface-card);
+  color: var(--dr-text-primary);
+}
+.reach-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+.reach-dialog :is(h2, p) {
+  margin: 0;
+}
+.reach-dialog [role="alert"],
+.reach-width p[role="alert"] {
+  color: var(--dr-status-critical);
+}
+.reach-stack > p,
+.reach-stack > div > p {
+  margin: 0;
+}
+.reach-width fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+}
+.reach-width fieldset.reach-field > legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  font-weight: var(--dr-font-weight-strong);
+}
+.reach-stack .dr-field {
+  width: min(100%, 32rem);
+}
+.reach-stack > .dr-button {
+  justify-self: start;
+}
+.reach-stack code {
   overflow-wrap: anywhere;
 }

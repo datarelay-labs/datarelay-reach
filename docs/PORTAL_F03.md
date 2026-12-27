@@ -1,5 +1,7 @@
 # Reach portal implementation boundary
 
+> Sign-in and Administration changed on 2026-12-27: accounts have a password, invitation codes are gone, and Administration works. [ADMINISTRATION.md](ADMINISTRATION.md) is current where this page differs.
+
 F03 extends the existing server-rendered member console. This branch is unqualified. The console remains the sign-in and viewer entry point. No second shell, client authentication authority or browser token store was added.
 
 ## G1 development consumer

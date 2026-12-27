@@ -44,28 +44,20 @@
       "icon": "download"
     },
     {
-      "id": "sign-ins",
-      "label": "Sign-ins",
-      "path": "/native-login/member/portal/sign-ins",
-      "current": true,
-      "group": "SYSTEM",
-      "icon": "key"
-    },
-    {
-      "id": "administration",
-      "label": "Administration",
-      "path": "/native-login/member/portal/administration",
-      "current": false,
-      "group": "SYSTEM",
-      "icon": "audit"
-    },
-    {
       "id": "target",
       "label": "Target login",
       "path": "/native-login/member/portal/target",
       "current": false,
-      "group": "SCREENS",
+      "group": "WORKSPACE",
       "icon": "info"
+    },
+    {
+      "id": "admin",
+      "label": "Administration",
+      "path": "/native-login/member/portal/administration",
+      "current": true,
+      "group": "SYSTEM",
+      "icon": "settings"
     }
   ],
   "principal": {
