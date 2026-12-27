@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "@datarelay-labs/foundation";
 import type { Admin } from "../model";
 import { read, write } from "./api";
-import { Check, Facts, Panel, submitted, Sure, Text, Told, useArea, useWork } from "./parts";
+import { Check, Facts, Field, Panel, save, submitted, Sure, Text, Told, useArea, useWork } from "./parts";
 import { clock, size } from "./time";
 
 type Backups = {
@@ -15,6 +15,7 @@ export function Backup({ admin }: { admin: Admin }) {
   const { state, error, load } = useArea<Backups>("backup");
   const { busy, said, setSaid, work } = useWork();
   const [restarting, setRestarting] = useState(false);
+  const [leaving, setLeaving] = useState("");
   const time = clock(admin.timezone);
   // After a restore the server starts again; the page asks until it answers.
   useEffect(() => {
@@ -54,13 +55,23 @@ export function Backup({ admin }: { admin: Admin }) {
                 <li className="reach-line" key={backup.id}>
                   <div className="reach-grow">
                     <div className="reach-label">{time(backup.created)}</div>
-                    <div className="reach-meta">{backup.kind === "before_restore" ? "Made by itself before a restore" : `Made by ${backup.actor}`} · {backup.files} files · {size(backup.bytes)}</div>
+                    <div className="reach-meta">{backup.kind === "before_restore" ? "Made by itself before a restore" : `Made by ${backup.actor}${backup.kind === "imported" ? ", brought in as a file" : ""}`} · {backup.files} files · {size(backup.bytes)}</div>
                   </div>
+                  <Button variant="secondary" disabled={busy} aria-expanded={leaving === backup.id} onClick={() => setLeaving(leaving === backup.id ? "" : backup.id)}>Download</Button>
                   <Sure label="Restore" disabled={busy}
                     question="Registered applications and settings go back to how they were then. Accounts, teams, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back. Reach starts again, and open browsers and desktops end. The present state is backed up first."
                     run={() => void work(async () => { await write("backup/restore", { id: backup.id }); setRestarting(true); })} />
                   <Sure label="Delete" question="This backup cannot be brought back." disabled={busy}
                     run={() => void work(async () => { await write("backup/delete", { id: backup.id }); await load(); return { tone: "success", text: "The backup was deleted." }; })} />
+                  {leaving === backup.id && (
+                    <Passphrase again label="Download file" busy={busy} hint="12 to 128 characters. Without it the file cannot be opened, and nobody can tell you what it was."
+                      run={(passphrase) => void work(async () => {
+                        const file = await write<{ name: string; data: string }>("backup/export", { id: backup.id, passphrase });
+                        save(file.name, file.data);
+                        setLeaving("");
+                        return { tone: "success", text: `${file.name} was downloaded. Keep the file and the passphrase in different places.` };
+                      })} />
+                  )}
                 </li>
               ))}
             </ul>
@@ -68,7 +79,69 @@ export function Backup({ admin }: { admin: Admin }) {
           </>
         )}
       </Panel>
+      <BringIn loaded={load} time={time} full={Boolean(state && state.backups.length >= state.limit)} />
     </>
+  );
+}
+
+/** Asks for the passphrase of a file, twice when it is a new one. */
+function Passphrase({ label, hint, again, busy, run }: { label: string; hint: string; again?: boolean; busy: boolean; run: (passphrase: string) => void }) {
+  const [typed, setTyped] = useState(""), [second, setSecond] = useState("");
+  const differs = Boolean(again && second && second !== typed);
+  return (
+    <form className="reach-stack" onSubmit={submitted(() => { setTyped(""); setSecond(""); run(typed); })}>
+      <Field label="Passphrase of the file" hint={hint}>
+        {(id, described) => <input id={id} aria-describedby={described} className="dr-input" type="password" autoComplete="off" minLength={12} maxLength={128} required value={typed} disabled={busy} onChange={(e) => setTyped(e.target.value)} />}
+      </Field>
+      {again && (
+        <Field label="Passphrase again">
+          {(id) => <input id={id} className="dr-input" type="password" autoComplete="off" maxLength={128} required value={second} disabled={busy} onChange={(e) => setSecond(e.target.value)} />}
+        </Field>
+      )}
+      {differs && <p role="alert">The two passphrases differ.</p>}
+      <div><Button type="submit" disabled={busy || typed.length < 12 || (again && typed !== second)}>{label}</Button></div>
+    </form>
+  );
+}
+
+/** What goes to the server in one call. The address in front of Reach takes no larger ones. */
+const PART = 120_000;
+
+function encoded(bytes: Uint8Array) {
+  let text = "";
+  for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192));
+  return btoa(text);
+}
+
+function BringIn({ loaded, time, full }: { loaded: () => Promise<unknown>; time: (at: string) => string; full: boolean }) {
+  const { busy, said, work } = useWork();
+  const [file, setFile] = useState<File | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const bring = (passphrase: string) => work(async () => {
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let upload: string | null = null;
+    for (let at = 0; at < bytes.length || at === 0; at += PART) {
+      const done: { upload: string } = await write("backup/upload", { upload, at, data: encoded(bytes.subarray(at, at + PART)) });
+      upload = done.upload;
+    }
+    const { imported } = await write<{ imported: { created: string; fits: boolean } }>("backup/import", { upload, passphrase });
+    setFile(null);
+    if (field.current) field.current.value = "";
+    await loaded();
+    return imported.fits
+      ? { tone: "success", text: `The backup of ${time(imported.created)} is in the list now. Nothing else was changed. Restore puts it back.` }
+      : { tone: "warning", text: `The backup of ${time(imported.created)} is in the list, but it cannot be restored here now: the record of changes sent to products is not the one of this Reach.` };
+  });
+  return (
+    <Panel title="Bring in a backup file" intro="A file that was downloaded from this Reach. It is checked and added to the list above; nothing is restored by that.">
+      <Told said={said} />
+      <Field label="Backup file" hint="Ends in .reachbackup">
+        {(id, described) => <input ref={field} id={id} aria-describedby={described} className="dr-input" type="file" accept=".reachbackup" disabled={busy || full} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />}
+      </Field>
+      {full && <p>The server keeps no more backups. Delete one first.</p>}
+      {file && <Passphrase label="Check and add" busy={busy} hint="The one that was chosen when the file was downloaded." run={(passphrase) => void bring(passphrase)} />}
+    </Panel>
   );
 }
 
@@ -88,7 +161,7 @@ export function Retention({ admin }: { admin: Admin }) {
     if (state) setDraft({ audit: { ...state.policy.audit, days: String(state.policy.audit.days) }, backups: { ...state.policy.backups, days: String(state.policy.backups.days) } });
   }, [state]);
   const time = clock(admin.timezone);
-  const save = () => work(async () => {
+  const keep = () => work(async () => {
     if (!state || !draft) return;
     const rule = (kind: "audit" | "backups"): Rule => {
       const days = Number(draft[kind].days);
@@ -107,7 +180,7 @@ export function Retention({ admin }: { admin: Admin }) {
       {state && draft && (
         <>
           <Panel title="How long things are kept" intro="What is older is deleted for good. Files of Work have times of their own, shown in Evidence.">
-            <form className="reach-stack" onSubmit={submitted(() => void save())}>
+            <form className="reach-stack" onSubmit={submitted(() => void keep())}>
               {KINDS.map(([kind, label]) => (
                 <fieldset key={kind} className="reach-field reach-stack" disabled={busy}>
                   <legend>{label}</legend>

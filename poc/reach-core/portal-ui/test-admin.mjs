@@ -12,7 +12,7 @@ const json = (file) => JSON.parse(read(file));
 const validate = new Ajv().compile(json("model.schema.json"));
 const { nav, logout, principal } = json("fixtures/overview.json");
 const PORTAL = "/native-login/member/portal/", API = "/native-login/member/api/";
-const ALL = ["network", "retention", "backup", "health"];
+const ALL = ["network", "retention", "backup", "health", "support", "alerts"];
 const model = (task, admin = {}) => ({
   version: 1, page: "admin", title: "Administration", nav, logout, principal,
   admin: { task, authority: "server", role: "Platform Administrator", timezone: "Asia/Seoul", offers: ALL, ...admin },
@@ -181,6 +181,74 @@ test("sign-in and Administration", async (t) => {
     await p.getByRole("button", { name: "Reset authenticator" }).click();
     await p.getByText("The authenticator app of uat1 was removed.").waitFor();
     assert.deepEqual(calls.filter(([m]) => m === "POST").map(([, path, value]) => [path, value]), [["mfa/reset", { username: "uat1" }]]);
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
+  await t.test("a backup leaves as a sealed file and comes back in parts, and nothing is restored by that", async () => {
+    const rows = [{ id: "b1", created: "2026-12-27T08:00:00Z", actor: "root", kind: "manual", bytes: 5, files: 1 }];
+    const list = () => ({ backups: rows, limit: 50, waiting: false, directory: "/state/backups", lastRestore: null });
+    let got = "";
+    start(model("backup"), {
+      "GET backup": () => [200, list()], "GET network": () => [200, edge()],
+      "POST backup/export": () => [200, { name: "reach-backup-2026-12-27-b1.reachbackup", bytes: 5, data: btoa("bytes") }],
+      "POST backup/upload": (v) => { if (v.at === 0) got = ""; assert.equal(v.at, got.length); got += atob(v.data); return [200, { upload: "u1", received: got.length }]; },
+      "POST backup/import": (v) => v.passphrase === "the right passphrase" ? (rows.push({ ...rows[0], id: "b2", kind: "imported" }), [200, { ...list(), imported: { id: "b2", created: rows[0].created, fits: true } }]) : [409, { error: "REFUSED", message: "The file does not open." }],
+    });
+    const p = await open(PORTAL + "administration/backup", { width: 390 });
+    await p.getByRole("button", { name: "Download", exact: true }).click();
+    const fields = p.locator("form input[type=password]:visible");
+    await fields.first().fill("the right passphrase"); await fields.last().fill("the wrong passphrase");
+    await p.getByText("The two passphrases differ.").waitFor();
+    assert.ok(await p.getByRole("button", { name: "Download file" }).isDisabled());
+    await fields.last().fill("the right passphrase");
+    const [file] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: "Download file" }).click()]);
+    assert.equal(file.suggestedFilename(), "reach-backup-2026-12-27-b1.reachbackup");
+    assert.equal(readFileSync(await file.path(), "utf8"), "bytes");
+    const content = Buffer.alloc(260_000, "0123456789");
+    await p.getByLabel("Backup file").setInputFiles({ name: "kept.reachbackup", mimeType: "application/octet-stream", buffer: content });
+    await p.getByLabel("Passphrase of the file").fill("not the passphrase"); await p.getByRole("button", { name: "Check and add" }).click();
+    await p.getByText("The file does not open.").waitFor();
+    assert.equal(got, content.toString());
+    await p.getByLabel("Passphrase of the file").fill("the right passphrase"); await p.getByRole("button", { name: "Check and add" }).click();
+    await p.getByText(/is in the list now\. Nothing else was changed/).waitFor();
+    await p.getByText(/brought in as a file/).waitFor();
+    assert.ok(calls.every(([, path]) => path !== "backup/restore"));
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
+  await t.test("alerts are set, tested and listed, the webhook is not shown again, and the support bundle is a file", async () => {
+    let revision = 1, hook = false; const history = [];
+    const alerts = () => ({ revision: `alerts-${revision}`, effective: { monitorEnabled: true, cooldownSeconds: 3600, history,
+      rules: ["disk_low", "address_down", "certificate_expiring", "product_record_filling", "backup_overdue"].map((id) => ({ id, enabled: true, severity: "WARNING", lastTriggeredAt: null })),
+      channels: [{ kind: "webhook", configured: hook, supported: true, revision: `webhook-${revision}`, label: hook ? "Webhook to hooks.example" : "Webhook" }] } });
+    start(model("health"), {
+      "GET alerts": () => [200, alerts()], "GET network": () => [200, edge()],
+      "GET health": () => [200, { summary: { windowSeconds: 60, metrics: [{ id: "disk", label: "Free space", available: true, value: "9 GB", status: "good" }] }, info: { facts: [] } }],
+      "POST alerts/save": () => (revision++, hook = true, [200, alerts()]),
+      "POST alerts/test": (v) => { const r = { id: "t1", ruleId: v.ruleId, channel: "webhook", status: "delivered", timestamp: "2026-12-27T08:00:00Z", detail: "Test." }; history.unshift(r); return [200, r]; },
+      "POST support/make": () => [200, { name: "reach-support-20261227T080000.zip", files: ["health.json"], bytes: 3, sha256: "0", data: btoa("zip") }],
+    });
+    const p = await open(PORTAL + "administration/health", { width: 390 });
+    const text = () => p.locator("body").innerText();
+    await p.getByText("There is no webhook yet, so nothing is sent.").waitFor();
+    assert.doesNotMatch(await text(), /alerting is not connected/);
+    assert.equal(await p.getByRole("button", { name: "Test disk low" }).count(), 0);
+    await p.getByLabel("Webhook address").fill("https://hooks.example/s3cret");
+    await p.getByRole("group", { name: "No backup for 30 days" }).getByLabel("Send a message").uncheck();
+    await p.getByRole("button", { name: "Save alert settings" }).click();
+    await p.getByText("Webhook to hooks.example. Its full address is not shown again.").waitFor();
+    const [saved] = sent(API + "alerts/save").length ? sent(API + "alerts/save") : calls.filter(([, path]) => path === "alerts/save").map(([, , v]) => v);
+    assert.equal(saved.webhook, "https://hooks.example/s3cret"); assert.equal(saved.expectedRevision, "alerts-1");
+    assert.deepEqual(saved.rules.filter((r) => !r.enabled).map((r) => r.id), ["backup_overdue"]);
+    assert.doesNotMatch(await p.content(), /s3cret/);
+    await p.getByRole("button", { name: "Test disk low" }).click();
+    await p.getByLabel("I confirm sending a test through configured channels").check();
+    await p.getByRole("button", { name: "Send alert test" }).click();
+    await p.getByText(/Test delivery recorded: delivered/).waitFor();
+    const [file] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: "Make support bundle" }).click()]);
+    assert.equal(file.suggestedFilename(), "reach-support-20261227T080000.zip");
     assert.ok(await fits(p));
     await close(p);
   });

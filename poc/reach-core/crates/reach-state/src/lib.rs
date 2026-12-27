@@ -886,6 +886,23 @@ impl StateStore {
         self.backup(dir.as_ref(), &txn.tree)
     }
 
+    /// Whether the backup, which has to be whole, could be put back now: the record of changes sent to products has to be
+    /// the one of this state (see `restore_backup_carrying`).
+    pub fn backup_fits(&self, dir: impl AsRef<Path>) -> io::Result<bool> {
+        let restored = verified_backup(dir.as_ref())?;
+        validate(&restored)?;
+        let now = self.begin_read()?;
+        let namespace = Path::new("native-intents");
+        let same = now
+            .tree
+            .iter()
+            .filter(|(path, _)| path.starts_with(namespace))
+            .eq(restored
+                .iter()
+                .filter(|(path, _)| path.starts_with(namespace)));
+        Ok(same)
+    }
+
     pub fn restore_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
         self.restore_backup_checked(dir, |_| Ok(()))
     }

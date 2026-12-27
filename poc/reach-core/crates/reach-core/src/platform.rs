@@ -3,8 +3,14 @@
 //!
 //! The gateway let only a platform administrator through, and only with the password given again for a change. What was done
 //! is written to the journal here.
-use crate::{config::EdgeLink, desktop, migrate, workers::Workers};
+use crate::{
+    config::EdgeLink,
+    desktop, migrate,
+    parcel::{self, Unfit},
+    workers::Workers,
+};
 use axum::http::StatusCode;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::BoxFuture;
 use reach_edge::service::{ask, WENT_BACK};
 use reach_gateway::member::{
@@ -24,7 +30,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-type Answer = Result<Value, Refused>;
+pub(crate) type Answer = Result<Value, Refused>;
 
 const DAY: u64 = 86_400_000;
 /// How many backups are kept on the server at most.
@@ -39,31 +45,47 @@ pub(crate) struct Server {
     pub desktops: Option<Arc<desktop::Manager>>,
     pub store: StateStore,
     pub edge: Option<EdgeLink>,
+    /// What messages are sent with.
+    pub curl: Option<PathBuf>,
     pub state_dir: PathBuf,
     /// Checks a snapshot of the state before it is kept or taken back.
     pub key: Arc<reach_state::native_intent::NativeIntentKey>,
     pub mode: crate::config::StateStartup,
     /// Ends the Core so that the service manager starts it again.
     pub restart: CancellationToken,
+    /// A backup file that is on its way in, in parts.
+    pub upload: Arc<reach_sync::Mutex<Option<Upload>>>,
     pub started: Instant,
     pub engines: Vec<(&'static str, bool)>,
 }
 
-fn unavailable(text: &str) -> Refused {
+pub(crate) struct Upload {
+    id: String,
+    owner: String,
+    bytes: Vec<u8>,
+    at: Instant,
+}
+
+/// An upload nobody goes on with is dropped.
+const UPLOAD_TIME: Duration = Duration::from_secs(600);
+
+pub(crate) fn unavailable(text: &str) -> Refused {
     Refused::unavailable(text)
 }
 
-fn parsed<T: for<'de> Deserialize<'de>>(input: Value) -> Result<T, Refused> {
+pub(crate) fn parsed<T: for<'de> Deserialize<'de>>(input: Value) -> Result<T, Refused> {
     serde_json::from_value(input).map_err(|_| Refused::invalid("Invalid request."))
 }
 
-async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, Refused> {
+pub(crate) async fn apart<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Refused> {
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|_| unavailable("The server could not do this. Try again in a moment."))
 }
 
-fn iso(ms: u64) -> String {
+pub(crate) fn iso(ms: u64) -> String {
     reach_gateway::sites::iso_date(ms)
 }
 
@@ -86,7 +108,7 @@ impl Server {
         }
     }
 
-    async fn network(&self) -> Answer {
+    pub(crate) async fn network(&self) -> Answer {
         let mut state = self.edge("state", json!({})).await?;
         self.told(&state);
         let open = self.workers.session_counts().await;
@@ -95,7 +117,15 @@ impl Server {
         Ok(state)
     }
 
-    fn note(&self, asker: &str, action: &str, kind: &str, target: &str, good: bool, text: String) {
+    pub(crate) fn note(
+        &self,
+        asker: &str,
+        action: &str,
+        kind: &str,
+        target: &str,
+        good: bool,
+        text: String,
+    ) {
         let written = self.auth.note(Entry {
             actor: asker,
             action,
@@ -213,7 +243,7 @@ struct Backup {
     id: String,
     created: u64,
     actor: String,
-    /// `manual` or `before_restore`.
+    /// `manual`, `before_restore` or `imported`.
     kind: String,
     bytes: u64,
     files: u64,
@@ -370,7 +400,7 @@ impl Server {
         move |txn| migrate::verify_startup_history(&mode, &key, txn)
     }
 
-    async fn backups(&self) -> Answer {
+    pub(crate) async fn backups(&self) -> Answer {
         let (directory, state) = (backups_dir(&self.state_dir), self.state_dir.clone());
         apart(move || {
             let rows: Vec<_> = list(&directory)
@@ -473,9 +503,229 @@ impl Server {
                 });
                 Ok(json!({"restarting": true}))
             }
+            "export" => self.export(asker, parsed(input)?).await,
+            "upload" => self.receive(asker, parsed(input)?),
+            "import" => self.import(asker, parsed(input)?).await,
             _ => Err(Refused::invalid("Invalid request.")),
         }
     }
+
+    /// A backup as one sealed file.
+    async fn export(&self, asker: &Asker, input: Export) -> Answer {
+        passphrase_fits(&input.passphrase)?;
+        let directory = backups_dir(&self.state_dir);
+        let backup = list(&directory)
+            .into_iter()
+            .find(|b| valid_backup(&input.id) && b.id == input.id)
+            .ok_or_else(|| Refused::conflict("This backup is not there any more."))?;
+        let (created, id) = (backup.created, backup.id.clone());
+        let made = apart(move || {
+            parcel::pack(
+                &directory.join(&backup.id),
+                backup.created,
+                &backup.actor,
+                &input.passphrase,
+            )
+        })
+        .await?;
+        let text = match &made {
+            Ok(file) => format!("Downloaded as a sealed file of {} bytes", file.len()),
+            Err(_) => "The file could not be made".into(),
+        };
+        self.note(
+            &asker.id,
+            "backup_exported",
+            "backup",
+            &id,
+            made.is_ok(),
+            text,
+        );
+        let file = made.map_err(|why| match why {
+            Unfit::TooLarge => Refused::conflict(
+                "This backup is too large for one file. Copy its folder on the server.",
+            ),
+            _ => unavailable("The file could not be made. Try again in a moment."),
+        })?;
+        let day = iso(created)[..10].to_owned();
+        Ok(
+            json!({"name": format!("reach-backup-{day}-{id}.reachbackup"), "bytes": file.len(),
+            "data": STANDARD.encode(file)}),
+        )
+    }
+
+    /// One part of a file. They come in their order, and what somebody began nobody else goes on with.
+    fn receive(&self, asker: &Asker, input: Part) -> Answer {
+        let part = STANDARD
+            .decode(&input.data)
+            .map_err(|_| Refused::invalid("Invalid request."))?;
+        let mut slot = self.upload.lock().unwrap();
+        if slot
+            .as_ref()
+            .is_some_and(|up| up.at.elapsed() > UPLOAD_TIME)
+        {
+            *slot = None;
+        }
+        match &input.upload {
+            None => {
+                if slot.as_ref().is_some_and(|up| up.owner != asker.id) {
+                    return Err(Refused::conflict(
+                        "Another administrator is bringing a file in. Try again in a few minutes.",
+                    ));
+                }
+                *slot = Some(Upload {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    owner: asker.id.clone(),
+                    bytes: Vec::new(),
+                    at: Instant::now(),
+                });
+            }
+            Some(id) => {
+                if !slot
+                    .as_ref()
+                    .is_some_and(|up| up.id == *id && up.owner == asker.id)
+                {
+                    return Err(Refused::conflict("Choose the file again."));
+                }
+            }
+        }
+        let Some(upload) = slot.as_mut() else {
+            return Err(Refused::conflict("Choose the file again."));
+        };
+        if upload.bytes.len() != input.at {
+            *slot = None;
+            return Err(Refused::conflict(
+                "A part of the file is missing. Choose it again.",
+            ));
+        }
+        if upload.bytes.len() + part.len() > parcel::LIMIT {
+            *slot = None;
+            return Err(Refused::conflict(
+                "This file is larger than a backup of Reach can be.",
+            ));
+        }
+        upload.bytes.extend_from_slice(&part);
+        upload.at = Instant::now();
+        Ok(json!({"upload": upload.id, "received": upload.bytes.len()}))
+    }
+
+    /// Makes the file that came in a backup of this server. Nothing of the state changes: putting it back is the next step.
+    async fn import(&self, asker: &Asker, input: Import) -> Answer {
+        let bytes = {
+            let slot = self.upload.lock().unwrap();
+            slot.as_ref()
+                .filter(|up| up.id == input.upload && up.owner == asker.id)
+                .map(|up| up.bytes.clone())
+        };
+        let bytes = bytes.ok_or_else(|| Refused::conflict("Choose the file again."))?;
+        let (directory, store) = (backups_dir(&self.state_dir), self.store.clone());
+        let made = apart(move || bring_in(&store, &directory, &bytes, &input.passphrase)).await?;
+        let (good, target, text) = match &made {
+            Ok((backup, fits)) => (
+                true,
+                backup.id.clone(),
+                format!(
+                    "Brought in, made on {}{}",
+                    &iso(backup.created)[..10],
+                    if *fits {
+                        ""
+                    } else {
+                        ", cannot be restored here now"
+                    }
+                ),
+            ),
+            Err(why) => (false, "backup".to_owned(), (*why).to_owned()),
+        };
+        self.note(&asker.id, "backup_imported", "backup", &target, good, text);
+        let (backup, fits) = made.map_err(Refused::conflict)?;
+        *self.upload.lock().unwrap() = None;
+        let mut answer = self.backups().await?;
+        answer["imported"] = json!({"id": backup.id, "created": iso(backup.created), "fits": fits});
+        Ok(answer)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Export {
+    id: String,
+    passphrase: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Part {
+    upload: Option<String>,
+    /// How much came before it.
+    at: usize,
+    data: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Import {
+    upload: String,
+    passphrase: String,
+}
+
+fn passphrase_fits(passphrase: &str) -> Result<(), Refused> {
+    let least = parcel::PASSPHRASE.start();
+    let most = parcel::PASSPHRASE.end();
+    if parcel::PASSPHRASE.contains(&passphrase.chars().count()) {
+        Ok(())
+    } else {
+        Err(Refused::invalid(format!(
+            "Use {least} to {most} characters for the passphrase."
+        )))
+    }
+}
+
+fn bring_in(
+    store: &StateStore,
+    directory: &Path,
+    bytes: &[u8],
+    passphrase: &str,
+) -> Result<(Backup, bool), &'static str> {
+    const IO: &str = "The file could not be written. Look at the free space of the server.";
+    if list(directory).len() >= BACKUPS {
+        return Err("The server keeps no more backups. Delete one first.");
+    }
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)
+        .map_err(|_| IO)?;
+    let id = format!("b{}", crate::now());
+    let place = directory.join(&id);
+    let found = parcel::unpack(bytes, passphrase, &place)
+        .map_err(|why| match why {
+            Unfit::Foreign => "This is not a backup file of Reach.",
+            Unfit::Sealed => {
+                "The file does not open. The passphrase is another one, or the file is damaged."
+            }
+            Unfit::TooLarge => "This file is larger than a backup of Reach can be.",
+            Unfit::Io => IO,
+        })
+        .and_then(|(created, actor)| {
+            let fits = store
+                .backup_fits(&place)
+                .map_err(|_| "What is in the file is not a whole backup of Reach.")?;
+            let (bytes, files) = size(&place).map_err(|_| IO)?;
+            let backup = Backup {
+                id: id.clone(),
+                created: created.min(crate::now()),
+                actor,
+                kind: "imported".into(),
+                bytes,
+                files,
+            };
+            let text = serde_json::to_vec(&backup).map_err(|_| IO)?;
+            fs::write(directory.join(format!("{id}.json")), text).map_err(|_| IO)?;
+            Ok((backup, fits))
+        });
+    if found.is_err() {
+        let _ = fs::remove_dir_all(&place);
+    }
+    found
 }
 
 // ---- how long records are kept
@@ -581,7 +831,7 @@ fn sweep(store: &StateStore, directory: &Path, actor: &str) -> io::Result<(usize
 }
 
 impl Server {
-    async fn retention(&self) -> Answer {
+    pub(crate) async fn retention(&self) -> Answer {
         let (store, directory) = (self.store.clone(), backups_dir(&self.state_dir));
         apart(move || {
             let policy = policy(&store)?;
@@ -740,7 +990,7 @@ fn grade(bad: bool, medium: bool) -> &'static str {
 }
 
 impl Server {
-    async fn health(&self) -> Answer {
+    pub(crate) async fn health(&self) -> Answer {
         let mut metrics = Vec::new();
         let counts = json!(self.workers.session_counts().await);
         let browsers: u64 = counts
@@ -874,7 +1124,10 @@ impl Server {
 
 impl Platform for Server {
     fn offers(&self) -> Vec<&'static str> {
-        let mut areas = vec!["retention", "backup", "health"];
+        let mut areas = vec!["retention", "backup", "health", "support"];
+        if self.curl.is_some() {
+            areas.push("alerts");
+        }
         if self.edge.is_some() {
             areas.insert(0, "network");
         }
@@ -887,6 +1140,8 @@ impl Platform for Server {
                 "network" => self.network().await,
                 "retention" => self.retention().await,
                 "backup" => self.backups().await,
+                "alerts" => self.alerts().await,
+                "support" => Err(Refused::invalid("Invalid request.")),
                 _ => self.health().await,
             }
         })
@@ -904,6 +1159,8 @@ impl Platform for Server {
                 "network" => self.change_network(asker, action, input).await,
                 "retention" => self.change_retention(asker, action, input).await,
                 "backup" => self.change_backups(asker, action, input).await,
+                "alerts" => self.change_alerts(asker, action, input).await,
+                "support" if action == "make" => self.support_bundle(asker).await,
                 _ => Err(Refused::invalid("Invalid request.")),
             }
         })
@@ -1034,6 +1291,36 @@ mod tests {
                 ("backup_restored", false)
             );
         }
+    }
+
+    #[test]
+    fn a_file_that_comes_in_is_a_backup_or_leaves_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let directory = backups_dir(root.path());
+        event(&store, 1, "old");
+        let made = take(&store, &directory, "rick", "manual", |_| Ok(())).unwrap();
+        let pass = "a passphrase of mine";
+        let file = parcel::pack(&directory.join(&made.id), made.created, "rick", pass).unwrap();
+        remove(&directory, &made.id).unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+        assert!(bring_in(&store, &directory, &file, "not the passphrase").is_err());
+        assert!(bring_in(&store, &directory, b"something else", pass).is_err());
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        let (backup, fits) = bring_in(&store, &directory, &file, pass).unwrap();
+        assert!(fits);
+        assert_eq!(
+            (backup.created, backup.kind.as_str(), list(&directory).len()),
+            (made.created, "imported", 1)
+        );
+        store.restore_backup(directory.join(&backup.id)).unwrap();
+        // Something was sent to a product since: it is taken in, and said to be of no use here now.
+        let mut txn = store.begin().unwrap();
+        txn.put("native-intents", "fixture.json", b"{}".to_vec())
+            .unwrap();
+        txn.commit().unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+        assert!(!bring_in(&store, &directory, &file, pass).unwrap().1);
     }
 
     #[test]

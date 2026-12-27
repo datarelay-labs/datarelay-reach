@@ -36,8 +36,20 @@ or key is.
 ## Signing in, and the accounts of before
 
 Passwords have 10 to 128 characters, are not among the common ones and do not contain the username. They are kept as Argon2id
-hashes. The one an administrator gives (typed or generated, shown once) opens a single page: the one to choose an own password.
+hashes. The rules stand on the page before anything is typed. The one an administrator gives (typed or generated, shown once) opens a single page: the one to choose an own password.
 Five wrong ones pause signing in with that name for 60 seconds. There is no self-registration and no e-mail.
+
+**Authenticator app.** Each person can turn a second factor on for the own account (Administration > Multi-Factor
+Authentication; `member/mfa.rs`). It is off until then. The person gives the password, scans a key into an app (RFC 6238, six
+digits, 30 seconds) within five minutes and enters a code; eight recovery codes are shown once. From then on a right password
+opens nothing but a page that asks for the code, for three minutes and in that browser. A code and a recovery code are good
+once, also over a restart; eight wrong ones pause the factor for five minutes. Turning it on signs the person's other browsers
+out; AI connections and Work go on. The key is sealed under a key derived from the key of the state; of the recovery codes only
+digests are kept. Whoever lost the app is reset by an administrator (*Sign-in details* in User Management, with the own password
+again) or on the server with `reach-core account reset-mfa`. A release from before this one does not ask for the code: going
+back to it turns the second factor off until the next upgrade.
+
+*Sign-in details* also shows when each account was made and last signed in.
 
 The invitation codes are not used for new people, and there is no page to join a team with a code. A person of before
 becomes an account at the start of the new version, with the same ID and the same key everything is stored under. So nothing
@@ -89,10 +101,24 @@ themselves.
   back. Accounts, teams, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back.
   The present state is copied first, and Reach starts again. Captured files, the key of the state, the address and its
   certificates are not in a backup ([REACH_OPERATIONS](REACH_OPERATIONS.md#7-artifact-backup-and-recovery)).
+- **Backup files.** A backup can be downloaded as one file and brought in again. The file is sealed with a passphrase of 12 to
+  128 characters that nobody else knows (Argon2id, AES-256-GCM; `parcel.rs`), because a backup holds what opens saved sign-ins.
+  Bringing one in checks it and adds it to the list; restoring stays a step of its own. A backup can be restored only while the
+  record of changes sent to products is the one it was made with. So one from before the last such change, and one of another
+  Reach, is taken in and said to be of no use here now. The key of the state is in no backup: keep it apart, as
+  [REACH_OPERATIONS](REACH_OPERATIONS.md) says.
 - **Retention** deletes audit entries and backups after a number of days. Both are off until somebody turns them on.
   Files of Work have fixed times of their own.
 - **Audit** can be searched by action, kind and result. A Team Administrator sees what concerns the own team.
 - **System Health** shows the engines, room on the disk and for browsers, the certificate, the newest backup and the address.
+- **Alerts** (on the page System Health; `alerts.rs`). Every minute Reach looks at free space, the public address, the
+  certificate, the record of product changes and the age of the newest backup, and sends a message to one webhook, with three
+  tries. The same kind of message is sent once in the pause that is set (one hour unless changed). Until a webhook is saved
+  nothing is sent. Its address is never shown again. Messages are sent with the `curl` of `client_metadata.curl`; without one
+  the page has no alerts. Slack and e-mail are not channels of their own: Control has only names for them too. The message has a
+  `text` field that chat services show.
+- **Support bundle** (same page; `support.rs`). A ZIP file with health, address, retention, accounts, alerts and the last 100
+  audit entries. It holds no password, key, token or webhook address, no registered application and nothing of Work.
 - **Display timezone** is a default of the server and a choice of each person. Records are kept in UTC.
 
 ## Compared with Control and the Foundation
@@ -112,12 +138,16 @@ component of the Foundation, with an adapter to Reach's own server.
 | Network (`/network-settings`, `/apply`) | `NetworkSettingsPage` | none | Reach's page: Control saves and applies two ports, Reach also the name, and a trial that is confirmed at the new address |
 | Display timezone | `DisplayTimezoneSettings` | none | shared page |
 | Retention (`/retention-policy`, `/run`) | `RetentionSettingsPage`, bound to Control's categories of delivery data | none | Reach's page with audit entries and backups |
-| Backup & Import: workspace as JSON | `BackupImportPage`, bound to connectors and streams | on the server only | Reach's page: copies of the state on the server |
+| Backup & Import: workspace as JSON | `BackupImportPage`, bound to connectors and streams | on the server only | Reach's page: copies of the state on the server, downloaded and brought in as sealed files |
 | Audit log | `AuditExplorerPage` | a list per team | shared page |
-| System health, maintenance, alerts | `SystemHealthPage` | five lines | shared page. Reach has no alerting, and the page says so |
+| System health, maintenance, alerts | `SystemHealthPage` | five lines | shared page, with alerts to a webhook and a support bundle |
 | Sessions | `SessionManagementPage` | a list of the own browsers | shared page, and an administrator sees those of others |
-| MFA, access lists, roles editor | shared pages | none | not offered: Reach has no server side for them, so they are not listed |
-| Configuration versions, support bundle, connectors, streams, delivery | - | - | Control's own; not taken over |
+| MFA (`/auth/mfa`, `/users/{id}/mfa/reset`) | `MfaChallengeForm`, `MfaEnrollmentPanel`, `RecoveryCodesPanel` | none | shared forms, with the steps and limits of Control |
+| Alert settings, test and history | `OperationalAlerts` | none | shared list and test; the settings are Reach's form, because the shared one wants a second factor of everybody who changes them |
+| Support bundle | `SupportBundleWorkflow` | none | Reach's button, for the same reason |
+| Management access list | `ManagementAccessPage` | none | not offered: in Control it is a preview that limits nothing |
+| Roles editor | `RoleManagementPage` | none | not offered: the three roles are fixed |
+| Configuration versions, connectors, streams, delivery | - | - | Control's own; not taken over |
 
 What was missing in the Foundation itself was added there (version `0.1.0-rc.51`): the parts of User Management named above, a
 way for a product to say that it refused something and changed nothing, a session that is gone from the list after it was
@@ -132,6 +162,7 @@ reach-core account list CONFIG
 reach-core account create CONFIG USERNAME TEAM --server-admin   # the first administrator of a new server
 reach-core account grant-admin CONFIG USERNAME                  # one of the accounts of before
 reach-core account reset-password CONFIG USERNAME               # nobody can sign in any more
+reach-core account reset-mfa CONFIG USERNAME                    # the authenticator app and its codes are lost
 ```
 
 As root, with everything running: `reach-edge status /etc/reach-edge/edge.json`, and `restore` to end a trial.

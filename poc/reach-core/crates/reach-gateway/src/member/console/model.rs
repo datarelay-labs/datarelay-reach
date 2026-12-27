@@ -1324,7 +1324,7 @@ fn administration_pages_fit_the_schema() {
         let mut m = Model::member("admin", "root");
         m.team_menu(false);
         m.administer("Administration", json!({"task": task, "authority": "server", "role": "Platform Administrator",
-            "team": "lab", "timezone": "UTC", "offers": ["network", "retention", "backup", "health"]}));
+            "team": "lab", "timezone": "UTC", "offers": ["network", "retention", "backup", "health", "support", "alerts"]}));
         let m: Value = serde_json::from_str(&m.encoded()).unwrap();
         assert!(conforms(&schema, &schema, &m), "{m}");
     }

@@ -21,7 +21,7 @@ const WORDS: Record<string, Partial<Pick<AdministrationCoreTask, "label" | "desc
   "core.sessions": { description: "Browsers that are signed in to Reach, and signing them out." },
   "core.network": { description: "Service domain, HTTP and HTTPS ports, and a reverse proxy in front." },
   "core.retention": { description: "How long audit entries and backups are kept." },
-  "core.backup-import": { label: "Backup & Restore", description: "Back up this Reach on the server and restore it." },
+  "core.backup-import": { label: "Backup & Restore", description: "Back up this Reach, download and bring in backup files, and restore." },
   "core.audit": { description: "Who changed what, and what was refused." },
 };
 

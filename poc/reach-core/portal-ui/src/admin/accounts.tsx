@@ -8,6 +8,7 @@ import type { Admin } from "../model";
 import { read, write } from "./api";
 import { Choice, Panel, submitted, Sure, Text, Told, useArea, useWork } from "./parts";
 import { SignInFacts, type Seen } from "./mfa";
+import { AlertSettings, SupportBundle, useAlerts } from "./operations";
 import { clock } from "./time";
 
 type Directory = Omit<UserDirectory, "accounts"> & { canManageTeams: boolean; accounts: (UserDirectory["accounts"][number] & Seen)[] };
@@ -151,7 +152,9 @@ export function Audit({ admin }: { admin: Admin }) {
 
 type Health = { summary: SystemHealthSummary; info: { facts: { id: string; label: string; value: string }[] } };
 
-export function HealthPage() {
+export function HealthPage({ admin }: { admin: Admin }) {
+  const [turn, setTurn] = useState(0);
+  const alerts = useAlerts(admin.offers.includes("alerts"), turn);
   const adapter = useMemo((): SystemHealthAdapter => {
     // Both parts come with one answer, so the page asks once for the two.
     let asked: Promise<Health> | null = null;
@@ -165,5 +168,11 @@ export function HealthPage() {
     };
     return { readSummary: async () => (await once()).summary, readInfo: async () => (await once()).info };
   }, []);
-  return <SystemHealthPage adapter={adapter} canRead />;
+  return (
+    <>
+      <SystemHealthPage adapter={adapter} canRead {...(alerts ? { alerts } : {})} />
+      {alerts && <AlertSettings changed={() => setTurn((n) => n + 1)} />}
+      {admin.offers.includes("support") && <SupportBundle />}
+    </>
+  );
 }

@@ -1447,7 +1447,9 @@
                   "network",
                   "retention",
                   "backup",
-                  "health"
+                  "health",
+                  "support",
+                  "alerts"
                 ]
               }
             }

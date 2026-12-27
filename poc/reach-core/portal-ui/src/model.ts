@@ -97,7 +97,7 @@ export type Admin = {
   role: string;
   team?: string;
   timezone?: string;
-  offers: ("network" | "retention" | "backup" | "health")[];
+  offers: ("network" | "retention" | "backup" | "health" | "support" | "alerts")[];
 };
 export type Model = {
   version: 1;

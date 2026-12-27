@@ -1,0 +1,685 @@
+//! Telling somebody outside Reach that this server needs a look: a message to one webhook, with the rules, the pause between
+//! two messages of the same kind, the tries and the record of DataRelay Control.
+//!
+//! What is looked at is what System Health shows. The address of the webhook usually is a secret; it is never shown again,
+//! neither to an administrator nor in the record or a log.
+use crate::platform::{apart, iso, parsed, unavailable, Answer, Server};
+use axum::http::StatusCode;
+use reach_gateway::member::{
+    console::api::{Asker, Refused},
+    journal::{self, Entry},
+};
+use reach_state::{StateStore, Txn};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+const KEY: &str = "alerts.json";
+const HISTORY: usize = 200;
+/// Tries of one message, with the pause before each.
+const TRIES: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(3),
+];
+const TIMEOUT_SECONDS: &str = "8";
+/// What is asked over a connection has to be wrong twice in a row, a minute apart.
+const PATIENT: &str = "address_down";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum Severity {
+    Warning,
+    Critical,
+}
+
+/// A rule: its name, its severity unless somebody changed it, the line of System Health it looks at and from which state on.
+struct Kind {
+    id: &'static str,
+    severity: Severity,
+    metric: &'static str,
+    states: &'static [&'static str],
+}
+
+const KINDS: [Kind; 5] = [
+    Kind {
+        id: "disk_low",
+        severity: Severity::Critical,
+        metric: "disk",
+        states: &["bad"],
+    },
+    Kind {
+        id: "address_down",
+        severity: Severity::Critical,
+        metric: "address",
+        states: &["bad", "unknown"],
+    },
+    Kind {
+        id: "certificate_expiring",
+        severity: Severity::Warning,
+        metric: "certificate",
+        states: &["medium", "bad"],
+    },
+    Kind {
+        id: "product_record_filling",
+        severity: Severity::Warning,
+        metric: "native",
+        states: &["medium", "bad"],
+    },
+    Kind {
+        id: "backup_overdue",
+        severity: Severity::Warning,
+        metric: "backup",
+        states: &["medium", "bad"],
+    },
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    id: String,
+    enabled: bool,
+    severity: Severity,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Sent {
+    id: String,
+    rule: String,
+    time: u64,
+    delivered: bool,
+    detail: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Book {
+    monitor: bool,
+    cooldown: u32,
+    rules: Vec<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    webhook: Option<String>,
+    /// Counts the changes of the webhook and of everything else that was set.
+    webhook_revision: u64,
+    revision: u64,
+    history: Vec<Sent>,
+    /// When each rule told somebody last, by a message that arrived.
+    last: BTreeMap<String, u64>,
+    /// What a later version wrote and this one does not know; kept as it is.
+    #[serde(flatten)]
+    later: BTreeMap<String, Value>,
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Self {
+            monitor: true,
+            cooldown: 3600,
+            rules: vec![],
+            webhook: None,
+            webhook_revision: 1,
+            revision: 1,
+            history: vec![],
+            last: BTreeMap::new(),
+            later: BTreeMap::new(),
+        }
+    }
+}
+
+impl Book {
+    fn load(txn: &Txn) -> io::Result<Self> {
+        match txn.get(journal::NAMESPACE, KEY)? {
+            None => Ok(Self::default()),
+            Some(bytes) => {
+                serde_json::from_slice(bytes).map_err(|_| io::Error::other("invalid alerts"))
+            }
+        }
+    }
+
+    fn save(&self, txn: &mut Txn) -> io::Result<()> {
+        txn.put(journal::NAMESPACE, KEY, serde_json::to_vec(self)?)
+    }
+
+    /// Every rule there is, as it was set or as it comes.
+    fn all(&self) -> Vec<Rule> {
+        KINDS
+            .iter()
+            .map(|kind| {
+                self.rules
+                    .iter()
+                    .find(|rule| rule.id == kind.id)
+                    .cloned()
+                    .unwrap_or(Rule {
+                        id: kind.id.into(),
+                        enabled: true,
+                        severity: kind.severity,
+                    })
+            })
+            .collect()
+    }
+
+    /// As the shared page reads it. Where the messages go to is told by the host only.
+    fn shown(&self) -> Value {
+        let history: Vec<_> = self.history.iter().rev().map(receipt).collect();
+        let rules: Vec<_> = self
+            .all()
+            .into_iter()
+            .map(|rule| {
+                let last = self.last.get(&rule.id).map(|time| iso(*time));
+                json!({"id": rule.id, "enabled": rule.enabled, "severity": rule.severity, "lastTriggeredAt": last})
+            })
+            .collect();
+        let label = self
+            .webhook
+            .as_deref()
+            .map_or("Webhook".into(), |url| format!("Webhook to {}", host(url)));
+        json!({"revision": format!("alerts-{}", self.revision), "effective": {
+            "monitorEnabled": self.monitor, "cooldownSeconds": self.cooldown, "rules": rules, "history": history,
+            "channels": [{"kind": "webhook", "configured": self.webhook.is_some(), "supported": true,
+                "revision": format!("webhook-{}", self.webhook_revision), "label": label}]}})
+    }
+
+    fn record(&mut self, sent: Sent) {
+        if sent.delivered {
+            self.last.insert(sent.rule.clone(), sent.time);
+        }
+        self.history.push(sent);
+        let extra = self.history.len().saturating_sub(HISTORY);
+        self.history.drain(..extra);
+    }
+}
+
+fn receipt(sent: &Sent) -> Value {
+    json!({"id": sent.id, "ruleId": sent.rule, "channel": "webhook", "timestamp": iso(sent.time),
+        "status": if sent.delivered { "delivered" } else { "failed" }, "detail": sent.detail})
+}
+
+fn host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "another address".into())
+}
+
+/// The address as it is used, or why it cannot be.
+fn webhook(text: &str) -> Result<String, &'static str> {
+    const WHY: &str = "Enter the full http or https address of the webhook, without a username or password in it.";
+    let url = url::Url::parse(text.trim()).map_err(|_| WHY)?;
+    let good = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && url.as_str().len() <= 2048;
+    good.then(|| url.to_string()).ok_or(WHY)
+}
+
+/// The names of the rules that hold now, with what to say.
+fn holding(rules: &[Rule], health: &Value) -> Vec<(Rule, String)> {
+    let metrics = health["summary"]["metrics"].as_array();
+    let metric = |id: &str| metrics?.iter().find(|metric| metric["id"] == id);
+    KINDS
+        .iter()
+        .filter_map(|kind| {
+            let rule = rules.iter().find(|r| r.id == kind.id && r.enabled)?;
+            let found = metric(kind.metric)?;
+            let state = found["status"].as_str()?;
+            kind.states.contains(&state).then(|| {
+                let text = |key: &str| found[key].as_str().unwrap_or("not known").to_owned();
+                (
+                    rule.clone(),
+                    format!("{}: {}", text("label"), text("value")),
+                )
+            })
+        })
+        .collect()
+}
+
+fn message(rule: &Rule, text: &str, source: &str, origin: &Value) -> Value {
+    json!({"schema": "reach.platform.alert/v1", "alert_type": rule.id, "severity": rule.severity, "message": text,
+        // Chat services show this field of a message.
+        "text": format!("DataRelay Reach · {text}"),
+        "timestamp": iso(crate::now()), "trigger_source": source, "server": origin})
+}
+
+/// Sends the message with curl, which gets the address by its input: an argument could be read by everybody on the server.
+fn post(curl: &Path, url: &str, body: &Value) -> Result<u16, &'static str> {
+    let quoted = |text: &str| format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""));
+    let input = format!(
+        "url = {}\ndata-raw = {}\n",
+        quoted(url),
+        quoted(&body.to_string())
+    );
+    let mut child = Command::new(curl)
+        .env_clear()
+        .args([
+            "--disable",
+            "--silent",
+            "--globoff",
+            "--noproxy",
+            "*",
+            "--proto",
+            "=http,https",
+            "--connect-timeout",
+            "4",
+            "--max-time",
+            TIMEOUT_SECONDS,
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{http_code}",
+            "--header",
+            "Content-Type: application/json",
+            "--user-agent",
+            "DataRelay-Reach",
+            "--config",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "This server cannot send messages.")?;
+    let written = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(input.as_bytes()).is_ok());
+    let output = child
+        .wait_with_output()
+        .map_err(|_| "This server cannot send messages.")?;
+    let status = std::str::from_utf8(&output.stdout)
+        .ok()
+        .and_then(|text| text.trim().parse::<u16>().ok())
+        .filter(|status| *status > 0);
+    match status {
+        Some(status) if written && output.status.success() => Ok(status),
+        _ => Err("The webhook did not answer."),
+    }
+}
+
+/// One message with its tries. What went wrong is told without the address.
+fn deliver(curl: &Path, url: &str, body: &Value) -> (bool, String) {
+    let mut why = String::new();
+    for pause in TRIES {
+        std::thread::sleep(pause);
+        match post(curl, url, body) {
+            Ok(status) if (200..300).contains(&status) => {
+                return (true, format!("The webhook answered with status {status}."))
+            }
+            Ok(status) => why = format!("The webhook answered with status {status}."),
+            Err(text) => why = text.into(),
+        }
+    }
+    (false, why)
+}
+
+/// What came of the rounds before, for rules that are patient.
+#[derive(Default)]
+pub(crate) struct Watch {
+    seen: HashMap<String, u32>,
+}
+
+impl Watch {
+    /// Those that are to be told now: long enough true, and not told within the pause.
+    fn due(&mut self, book: &Book, health: &Value, now: u64) -> Vec<(Rule, String)> {
+        let holding = holding(&book.all(), health);
+        self.seen
+            .retain(|id, _| holding.iter().any(|(rule, _)| rule.id == *id));
+        holding
+            .into_iter()
+            .filter(|(rule, _)| {
+                let times = self.seen.entry(rule.id.clone()).or_default();
+                *times += 1;
+                *times > u32::from(rule.id == PATIENT)
+            })
+            .filter(|(rule, _)| {
+                // A message that did not arrive waits as long, so that a webhook that is gone is not asked every minute.
+                let tried = book.history.iter().rev().find(|s| s.rule == rule.id);
+                let last = tried.map_or(0, |s| s.time);
+                now.saturating_sub(last) >= u64::from(book.cooldown) * 1000
+            })
+            .collect()
+    }
+}
+
+fn load(store: &StateStore) -> io::Result<Book> {
+    Book::load(&*store.begin_read()?)
+}
+
+fn keep(store: &StateStore, sent: Sent) -> io::Result<()> {
+    let mut txn = store.begin()?;
+    let mut book = Book::load(&txn)?;
+    book.record(sent);
+    book.save(&mut txn)?;
+    txn.commit()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Save {
+    expected_revision: String,
+    monitor_enabled: bool,
+    cooldown_seconds: u32,
+    rules: Vec<Rule>,
+    /// Absent: as it is. Null: none any more.
+    #[serde(default, deserialize_with = "given")]
+    webhook: Option<Option<String>>,
+}
+
+fn given<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(input).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Test {
+    rule_id: String,
+    expected_revision: String,
+}
+
+fn stale() -> Refused {
+    Refused::new(
+        StatusCode::CONFLICT,
+        "STALE",
+        "Somebody changed the alerts meanwhile. Look at them again.",
+    )
+}
+
+impl Server {
+    pub(crate) async fn alerts(&self) -> Answer {
+        let store = self.store.clone();
+        apart(move || load(&store))
+            .await?
+            .map(|book| book.shown())
+            .map_err(|_| unavailable("The alerts cannot be read right now."))
+    }
+
+    pub(crate) async fn change_alerts(&self, asker: &Asker, action: &str, input: Value) -> Answer {
+        match action {
+            "save" => self.save_alerts(asker, parsed(input)?).await,
+            "test" => self.test_alert(asker, parsed(input)?).await,
+            _ => Err(Refused::invalid("Invalid request.")),
+        }
+    }
+
+    async fn save_alerts(&self, asker: &Asker, input: Save) -> Answer {
+        if !(10..=86_400).contains(&input.cooldown_seconds) {
+            return Err(Refused::invalid(
+                "The pause between two messages is 10 to 86400 seconds.",
+            ));
+        }
+        let known = |rule: &Rule| KINDS.iter().any(|kind| kind.id == rule.id);
+        if input.rules.len() != KINDS.len() || !input.rules.iter().all(known) {
+            return Err(Refused::invalid("Invalid request."));
+        }
+        let address = match &input.webhook {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(text)) => Some(Some(webhook(text).map_err(Refused::invalid)?)),
+        };
+        let (store, actor) = (self.store.clone(), asker.id.clone());
+        let saved = apart(move || {
+            let mut txn = store.begin()?;
+            let mut book = Book::load(&txn)?;
+            if format!("alerts-{}", book.revision) != input.expected_revision {
+                return Ok(None);
+            }
+            let mut told = vec![format!(
+                "Watching is {}, {} of {} rules on, one message in {} seconds",
+                if input.monitor_enabled { "on" } else { "off" },
+                input.rules.iter().filter(|rule| rule.enabled).count(),
+                KINDS.len(),
+                input.cooldown_seconds
+            )];
+            if let Some(address) = address {
+                told.push(match &address {
+                    Some(url) => format!("messages go to {}", host(url)),
+                    None => "the webhook was removed".into(),
+                });
+                book.webhook = address;
+                book.webhook_revision += 1;
+            }
+            book.monitor = input.monitor_enabled;
+            book.cooldown = input.cooldown_seconds;
+            book.rules = input.rules;
+            book.revision += 1;
+            book.save(&mut txn)?;
+            let entry = Entry {
+                actor: &actor,
+                action: "alerts_changed",
+                kind: "alerts",
+                target: "alerts",
+                team: None,
+                success: true,
+                summary: told.join(", "),
+            };
+            journal::append(&mut txn, crate::now(), entry)?;
+            txn.commit()?;
+            io::Result::Ok(Some(book.shown()))
+        })
+        .await?
+        .map_err(|_| unavailable("The alerts could not be written."))?;
+        saved.ok_or_else(stale)
+    }
+
+    async fn test_alert(&self, asker: &Asker, input: Test) -> Answer {
+        let (store, curl) = (self.store.clone(), self.sender()?);
+        let origin = json!(self.auth.origin());
+        let found = apart({
+            let store = store.clone();
+            move || load(&store)
+        })
+        .await?
+        .map_err(|_| unavailable("The alerts cannot be read right now."))?;
+        if format!("alerts-{}", found.revision) != input.expected_revision {
+            return Err(stale());
+        }
+        let rule = found
+            .all()
+            .into_iter()
+            .find(|rule| rule.id == input.rule_id)
+            .ok_or_else(|| Refused::invalid("Invalid request."))?;
+        let url = found
+            .webhook
+            .ok_or_else(|| Refused::conflict("There is no webhook yet. Save one first."))?;
+        let sent = apart(move || {
+            let body = message(&rule, "This is a test. Nothing is wrong.", "test", &origin);
+            let (delivered, detail) = deliver(&curl, &url, &body);
+            // A test does not start the pause of the real one.
+            let sent = Sent {
+                id: uuid::Uuid::new_v4().to_string(),
+                rule: rule.id,
+                time: crate::now(),
+                delivered,
+                detail: format!("Test. {detail}"),
+            };
+            let mut txn = store.begin()?;
+            let mut book = Book::load(&txn)?;
+            let last = book.last.clone();
+            book.record(sent.clone());
+            book.last = last;
+            book.save(&mut txn)?;
+            txn.commit()?;
+            io::Result::Ok(sent)
+        })
+        .await?
+        .map_err(|_| unavailable("The test could not be written down."))?;
+        self.note(
+            &asker.id,
+            "alert_tested",
+            "alerts",
+            &sent.rule,
+            sent.delivered,
+            sent.detail.clone(),
+        );
+        Ok(receipt(&sent))
+    }
+
+    fn sender(&self) -> Result<PathBuf, Refused> {
+        self.curl.clone().ok_or_else(|| {
+            unavailable(
+                "This server has no curl set (client_metadata.curl), so it cannot send messages.",
+            )
+        })
+    }
+
+    /// The round of every minute. It costs nothing until there is somewhere to send to.
+    pub(crate) async fn watch(&self, watch: &mut Watch) {
+        let store = self.store.clone();
+        let Ok(Ok(book)) = apart(move || load(&store)).await else {
+            return;
+        };
+        let (true, Some(url), Some(curl)) = (book.monitor, book.webhook.clone(), &self.curl) else {
+            return;
+        };
+        let Ok(health) = self.health().await else {
+            return;
+        };
+        let origin = json!(self.auth.origin());
+        for (rule, text) in watch.due(&book, &health, crate::now()) {
+            let (store, curl, url) = (self.store.clone(), curl.clone(), url.clone());
+            let body = message(&rule, &text, "monitor", &origin);
+            let done = apart(move || {
+                let (delivered, detail) = deliver(&curl, &url, &body);
+                let sent = Sent {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    rule: rule.id,
+                    time: crate::now(),
+                    delivered,
+                    detail,
+                };
+                let told = (sent.rule.clone(), sent.delivered);
+                keep(&store, sent).map(|()| told)
+            })
+            .await;
+            match done {
+                Ok(Ok((rule, delivered))) => crate::observe::event(
+                    "alert_sent",
+                    &[("rule", &rule), ("delivered", &delivered)],
+                ),
+                _ => crate::observe::event("alert_not_written", &[]),
+            }
+        }
+    }
+
+    /// For the support bundle: what is set, without where it goes.
+    pub(crate) fn alerts_told(store: &StateStore) -> Value {
+        load(store).map_or(Value::Null, |book| book.shown())
+    }
+}
+
+/// A name for a set of bytes.
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+
+    fn health(rows: &[(&str, &str)]) -> Value {
+        let metrics: Vec<_> = rows
+            .iter()
+            .map(|(id, status)| json!({"id": id, "label": id, "value": "shown", "status": status}))
+            .collect();
+        json!({"summary": {"metrics": metrics}})
+    }
+
+    #[test]
+    fn a_rule_tells_once_in_its_pause_and_a_connection_has_to_fail_twice() {
+        let mut book = Book {
+            cooldown: 60,
+            ..Book::default()
+        };
+        let mut watch = Watch::default();
+        let bad = health(&[("disk", "bad"), ("address", "bad"), ("certificate", "good")]);
+        let names = |due: Vec<(Rule, String)>| due.into_iter().map(|d| d.0.id).collect::<Vec<_>>();
+        assert_eq!(names(watch.due(&book, &bad, 100_000)), ["disk_low"]);
+        book.record(Sent {
+            id: "1".into(),
+            rule: "disk_low".into(),
+            time: 100_000,
+            delivered: false,
+            detail: String::new(),
+        });
+        assert_eq!(names(watch.due(&book, &bad, 130_000)), ["address_down"]);
+        // It worked in between: the count starts again.
+        watch.due(&book, &health(&[("address", "good")]), 140_000);
+        assert_eq!(names(watch.due(&book, &bad, 160_000)), ["disk_low"]);
+        book.rules = vec![Rule {
+            id: "disk_low".into(),
+            enabled: false,
+            severity: Severity::Critical,
+        }];
+        assert_eq!(names(watch.due(&book, &bad, 900_000)), ["address_down"]);
+    }
+
+    #[test]
+    fn a_message_arrives_whole_and_the_address_is_in_no_argument_and_no_record() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut got = vec![];
+            for status in ["500 No", "204 Yes"] {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let (mut head, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let answer =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                got.push((head, body));
+            }
+            got
+        });
+        let url = webhook(&format!("http://127.0.0.1:{port}/hook/s3cret?token=\"x\"")).unwrap();
+        let rule = Book::default().all().remove(0);
+        let text = "quotes \" and \\ and\nlines 한글";
+        let body = message(&rule, text, "test", &json!("https://reach.example"));
+        let (delivered, detail) = deliver(Path::new("/usr/bin/curl"), &url, &body);
+        assert!(delivered, "{detail}");
+        assert!(!detail.contains("s3cret"));
+        let got = server.join().unwrap();
+        assert!(got[1].0.starts_with("POST /hook/s3cret?token=%22x%22 HTTP"));
+        assert_eq!(serde_json::from_slice::<Value>(&got[1].1).unwrap(), body);
+        let book = Book {
+            webhook: Some(url),
+            ..Book::default()
+        };
+        let shown = book.shown().to_string();
+        assert!(shown.contains("Webhook to 127.0.0.1") && !shown.contains("s3cret"));
+    }
+
+    #[test]
+    fn only_a_web_address_without_a_sign_in_is_taken() {
+        for bad in [
+            "",
+            "example.com/hook",
+            "file:///etc/passwd",
+            "https://user:pass@example.com/",
+            "https://example.com/#part",
+        ] {
+            assert!(webhook(bad).is_err(), "{bad}");
+        }
+        assert!(webhook(" https://hooks.example.com/a?b=c ").is_ok());
+    }
+}

@@ -83,7 +83,7 @@ pub struct Asker {
 /// What administers the machine around the accounts: the public address, certificates, backups, retention, health.
 /// Only calls of a platform administrator reach it, and the changing ones only with the password given again.
 pub trait Platform: Send + Sync {
-    /// The areas this deployment really has: `network`, `retention`, `backup`, `health`.
+    /// The areas this deployment really has: `network`, `retention`, `backup`, `health`, `support`, `alerts`.
     fn offers(&self) -> Vec<&'static str>;
     fn read<'a>(&'a self, area: &'a str) -> BoxFuture<'a, Answer>;
     fn write<'a>(

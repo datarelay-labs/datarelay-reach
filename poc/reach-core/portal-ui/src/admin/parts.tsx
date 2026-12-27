@@ -173,3 +173,15 @@ export function Sure({ label, question, disabled, danger = true, run }: { label:
 }
 
 export const submitted = (run: () => void) => (event: FormEvent) => { event.preventDefault(); run(); };
+
+/** Gives the person a file the server sent as text. */
+export function save(name: string, data: string) {
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
+}
