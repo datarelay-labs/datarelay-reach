@@ -215,7 +215,10 @@ EOF
   cat >"$T/release-good" <<'EOF'
 #!/bin/bash
 case $1 in
-  check-config) [[ -e $T/fail_check ]] && { echo refused >&2; exit 1; }; echo "Configuration OK" ;;
+  check-config)
+    [[ $2 == *.json ]] || { echo "configuration requires a .json or .toml extension" >&2; exit 1; }
+    [[ -e $T/fail_check ]] && { echo refused >&2; exit 1; }
+    echo "Configuration OK" ;;
   check-native-history)
     echo "$0" >>"$T/strict-calls"
     state=$(jq -er .state_dir "$2") || exit 1
@@ -988,6 +991,13 @@ touch "$S/start_fails.reach-edge.service"
 run_edge install $SHA1
 ok "a service that does not start: exit 4, and everything is as before" bash -c "$(declare -f as_before); T=$T S=$S; [[ $RC == 4 ]] && as_before"
 ok "the configuration is the known one" config_known
+edge_setup
+touch "$T/roomy" "$T/fail_check"
+run_edge install $SHA1
+rm "$T/fail_check"
+ok "a configuration the Core refuses: exit 4, and everything is as before" bash -c "$(declare -f as_before); T=$T S=$S; [[ $RC == 4 && ! -e $T/etc/core.edge.json ]] && as_before"
+ok "and the Core that was not restarted takes calls again" bash -c "[[ ! -e $S/draining ]]"
+ok "the configuration is still the known one" config_known
 edge_setup
 touch "$T/edge_silent"
 run_edge install $SHA1

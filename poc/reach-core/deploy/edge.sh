@@ -28,6 +28,8 @@ BUILD_TARGET=${BUILD_TARGET:-/home/aella/cargo-target-core}
 LIVE=$CONFIG_DIR/core.json
 KEPT=$EDGE_DIR/before
 BIN=$RELEASE_DIR/reach-edge
+# The Core goes by the ending of a configuration, so the changed one has it too.
+DRAFT=$CONFIG_DIR/core.edge.json
 
 usage() { sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 running_sha() { cat "$RELEASE_DIR/current-sha"; }
@@ -40,6 +42,7 @@ put_config() { # FILE: checked by the Core that will read it, then in place as a
 }
 restart_core() {
   "$SYSTEMCTL" restart "$CORE_UNIT"
+  DRAINED=0
   wait_ready "$CORE_UNIT" core_ready
 }
 free_to_restart() {
@@ -60,11 +63,19 @@ put_back() {
   fi
   "$NGINX" -t 2>/dev/null && "$SYSTEMCTL" reload nginx || log "nginx has to be looked at: $NGINX -t"
   if [[ -f $LIVE ]] && jq -e .edge "$LIVE" >/dev/null; then
-    install_owned -m 0600 /dev/null "$LIVE.edge"
-    jq 'del(.edge)' "$LIVE" >"$LIVE.edge"
-    put_config "$LIVE.edge"
+    install_owned -m 0600 /dev/null "$DRAFT"
+    jq 'del(.edge)' "$LIVE" >"$DRAFT"
+    put_config "$DRAFT"
     restart_core || die "the Core does not answer: $READY_WHY" 5
   fi
+  resume_core
+}
+
+undo() {
+  trap - EXIT
+  put_back
+  rm -f -- "$EDGE_DIR/edge.json" "$DRAFT"
+  die "the service was not put in place; everything is as before" 4
 }
 
 install_edge() {
@@ -104,7 +115,8 @@ install_edge() {
                  certbot_name: (if $name == "" then null else $name end)}}' >"$EDGE_DIR/edge.json.new"
     chmod 0600 "$EDGE_DIR/edge.json.new"
     mv -f "$EDGE_DIR/edge.json.new" "$EDGE_DIR/edge.json"
-    trap 'trap - ERR; put_back; rm -f -- "$EDGE_DIR/edge.json"; die "the service was not put in place; everything is as before" 4' ERR
+    # However this ends before it is done, also by a refusal of its own: what was there before comes back.
+    trap undo EXIT
   fi
   ln -sfn "$BIN.$sha" "$BIN"
   # The places it may write in are those of its own settings.
@@ -119,19 +131,21 @@ install_edge() {
   for _ in $(seq 40); do "$BIN" status "$EDGE_DIR/edge.json" >/dev/null 2>&1 && break; sleep 0.5; done
   "$BIN" status "$EDGE_DIR/edge.json" >/dev/null
   if [[ $first == 1 ]]; then
-    install_owned -m 0600 /dev/null "$LIVE.edge"
-    jq --arg run "$EDGE_RUN" '.edge = {socket: ($run + "/edge.sock"), origin_file: ($run + "/origin.json")}' "$LIVE" >"$LIVE.edge"
-    put_config "$LIVE.edge"
+    install_owned -m 0600 /dev/null "$DRAFT"
+    jq --arg run "$EDGE_RUN" '.edge = {socket: ($run + "/edge.sock"), origin_file: ($run + "/origin.json")}' "$LIVE" >"$DRAFT"
+    put_config "$DRAFT"
     restart_core
     for _ in $(seq 40); do [[ $("$BIN" status "$EDGE_DIR/edge.json" | jq -r .working) == true ]] && break; sleep 0.5; done
     [[ $("$BIN" status "$EDGE_DIR/edge.json" | jq -r .working) == true ]]
-    trap - ERR
+    trap resume_core EXIT
   fi
   log "reach-edge $sha is in place; Administration > Network and HTTPS are there for platform administrators"
 }
 
 [[ ${ALLOW_UNPRIVILEGED:-0} == 1 || $(id -u) == 0 ]] || die "run this as root" 2
 take_lock
+# A Core that was asked to make room and is not restarted after all takes calls again.
+trap resume_core EXIT
 case ${1:-} in
   install) [[ $# == 2 ]] || usage; install_edge "$2" ;;
   remove)
