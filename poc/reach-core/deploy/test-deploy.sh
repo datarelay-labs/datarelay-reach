@@ -972,6 +972,7 @@ ok "it is put in place" is "$RC" 0
 ok "the site of before is set aside and the Core knows the service" bash -c "[[ ! -e $T/sites/reach && -e $S/active.reach-edge.service && -e $S/enabled.reach-edge.service && -e $S/active.reach-core-dev.service && \$(jq -r .edge.socket $T/etc/core.json) == $T/edge-run/edge.sock ]]"
 ok "the changed configuration is the one the next upgrade expects" config_known
 ok "its own configuration names what serves now, for root only" is "$(jq -r '[.initial.host,.initial.https_port,.core,.core_restart[2],.certbot]|join(" ")' "$T/edge/edge.json") $(stat -c %a "$T/edge/edge.json")" "reach.example 443 127.0.0.1:18999 reach-core-dev.service /usr/bin/certbot 600"
+ok "root there writes for this Reach only" bash -c "grep -qx ProtectSystem=strict $T/units/reach-edge.service && grep -qx ReadWritePaths=$T/conf.d $T/units/reach-edge.service && grep -qx ReadWritePaths=-$T/acme $T/units/reach-edge.service && ! grep -q '/etc/nginx/conf.d\|/var/www/reach-acme' $T/units/reach-edge.service"
 run_edge install $SHA1
 ok "the program is replaced without touching the rest" bash -c "[[ $RC == 0 && ! -e $T/sites/reach ]]"
 run_deploy $SHA2

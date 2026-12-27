@@ -59,7 +59,9 @@ away with `edge.sh remove`: the release before reads its address from its own co
 ## Address, ports and certificate
 
 A service of its own, `reach-edge`, writes the nginx file of this Reach and keeps its certificates. It runs as root and answers
-only the Core and root, over a local socket. The Core cannot name a command or a file to it. Without the service the portal has
+only the Core and root, over a local socket. The Core cannot name a command or a file to it. It writes one
+file in the folder nginx includes; its unit lets root write there, in its own state, in the folders of certbot and in the webroot,
+and takes the other rights of root away: `nginx.conf`, the sites of others, units and programs cannot be changed from there. Without the service the portal has
 no pages Network and HTTPS.
 
 1. **Check** says what stands against the change (a port of another program, a certificate that is for another name or has

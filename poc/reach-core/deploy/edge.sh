@@ -107,7 +107,11 @@ install_edge() {
     trap 'trap - ERR; put_back; rm -f -- "$EDGE_DIR/edge.json"; die "the service was not put in place; everything is as before" 4' ERR
   fi
   ln -sfn "$BIN.$sha" "$BIN"
-  sed -e "s#/home/aella/reach-core-release/reach-edge#$BIN#" -e "s#/etc/reach-edge/#$EDGE_DIR/#" "$HERE/reach-edge.service.example" >"$UNIT_DIR/$EDGE_UNIT"
+  # The places it may write in are those of its own settings.
+  sed -e "s#/home/aella/reach-core-release/reach-edge#$BIN#" -e "s#/etc/reach-edge/#$EDGE_DIR/#" \
+    -e "s#^ReadWritePaths=/etc/nginx/conf.d\$#ReadWritePaths=$(dirname "$(jq -r .nginx_file "$EDGE_DIR/edge.json")")#" \
+    -e "s#^ReadWritePaths=-/var/www/reach-acme\$#ReadWritePaths=-$(jq -r .acme_webroot "$EDGE_DIR/edge.json")#" \
+    "$HERE/reach-edge.service.example" >"$UNIT_DIR/$EDGE_UNIT"
   "$SYSTEMCTL" daemon-reload
   if [[ $first == 1 ]]; then rm -f -- "$EDGE_SITE"; fi
   "$SYSTEMCTL" enable "$EDGE_UNIT"

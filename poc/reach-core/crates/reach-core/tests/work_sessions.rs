@@ -181,6 +181,16 @@ fn sign_in(address: SocketAddr, member: &str) -> String {
     cookie
 }
 
+fn sign_in_with_code(address: SocketAddr, member: &str) -> String {
+    let body = format!("member={member}&code={}", invitation(member));
+    let reply = send(address, "POST", "/native-login/member/session", "", &body);
+    status(&reply, "303");
+    let cookie = reply
+        .lines()
+        .find_map(|line| line.strip_prefix("set-cookie: "));
+    cookie.unwrap().split(';').next().unwrap().to_owned()
+}
+
 /// A member's invitation: every member has one of their own.
 fn invitation(member: &str) -> String {
     if member == "alice" {
@@ -702,7 +712,12 @@ fn an_upgrade_from_the_previous_core_keeps_connections_works_and_target_sign_ins
         }
         fs::write(&world.config, config.to_string()).unwrap();
         world.restart_with(program);
-        world.cookie = sign_in(world.address, &member_name(0));
+        // The build before knows no passwords: the code of before is good there, also after the way back.
+        world.cookie = if program == previous {
+            sign_in_with_code(world.address, &member_name(0))
+        } else {
+            sign_in(world.address, &member_name(0))
+        };
         let result = world.driver(scenario, &more);
         if !result.success() {
             journal(&world);

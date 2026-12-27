@@ -2,6 +2,8 @@
 # Writes the nginx file of this Reach, keeps its certificates and puts a new address on trial. It runs as root, because
 # nginx, certbot and the restart of the Core need it. It answers root and the account of the Core only, over a socket that
 # nobody reaches from the network, and takes no command, path or address of a program from there.
+# What root may do here is what that work needs and no more: it writes in the places named below, and nothing else of the
+# machine, of nginx or of other services. edge.sh puts the real places in.
 [Unit]
 Description=DataRelay Reach address service (reach-edge)
 After=network-online.target nginx.service
@@ -21,11 +23,32 @@ RuntimeDirectoryPreserve=yes
 StateDirectory=reach-edge
 StateDirectoryMode=0700
 UMask=0077
-PrivateTmp=true
-ProtectHome=read-only
 NoNewPrivileges=true
 LockPersonality=true
 RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=read-only
+ProtectSystem=strict
+ProtectClock=true
+ProtectHostname=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+# The file of this Reach among those nginx includes, the files certbot keeps, and what `nginx -t` opens.
+ReadWritePaths=/etc/nginx/conf.d
+ReadWritePaths=-/var/www/reach-acme
+ReadWritePaths=-/etc/letsencrypt -/var/lib/letsencrypt -/var/log/letsencrypt
+ReadWritePaths=/var/log/nginx /var/lib/nginx /run
+# Reads keys and logs of other accounts, asks for a port below 1024, and sees whether nginx is the one that has a port.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_NET_BIND_SERVICE CAP_SYS_PTRACE
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 MemoryMax=512M
 TasksMax=128
 
