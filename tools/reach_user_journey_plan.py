@@ -111,13 +111,13 @@ def surface():
     console, admin, signs = text(GATE + "member/console.rs"), text(GATE + "member/console/admin.rs"), text(GATE + "member/console/sign_ins.rs")
     pages = set(re.findall(r'\("([a-z-]+)", "', cut(model, "const NAV:", "];", "Portal menu")))
     routes = set(re.findall(r'\.route\(\s*"([^"]+)"', console + portal))
-    pages |= {n for n, r in {"team": "/native-login/member/portal/team", "password": "/native-login/member/password", "login": "/native-login/member/session", "public": "/reach", "docs": "/reach/docs"}.items() if r in routes}
+    pages |= {n for n, r in {"team": "/native-login/member/portal/team", "password": "/native-login/member/password", "login": "/native-login/member/session", "factor": "/native-login/member/session/code", "public": "/reach", "docs": "/reach/docs"}.items() if r in routes}
     # Two pages that Administration leads to, which the menu does not name.
     pages |= {n for n, there in {"workspace-status": 'page == "workspace-status"' in portal, "sign-ins": 'const PAGE: &str = "sign-ins"' in signs}.items() if there}
     # A page of its own for each task of Administration, with what an administrator can change there.
     pages |= {f"administration/{n}" for n in re.findall(r'\("([a-z]+)", "[^"]+", "(?:all|admin|server)"\)', cut(portal, "const TASKS:", "];", "administration tasks"))}
     known_routes = {"/native-login/member/password", "/native-login/member/portal/password", "/native-login/member/portal/administration/{task}",
-                    "/native-login/member/portal/team", "/native-login/member/join", "/native-login/member/session", "/reach", "/reach/docs", "/native-login/member/", "/native-login/member/pending", "/native-login/member/pending.js",
+                    "/native-login/member/portal/team", "/native-login/member/join", "/native-login/member/session", "/native-login/member/session/code", "/reach", "/reach/docs", "/native-login/member/", "/native-login/member/pending", "/native-login/member/pending.js",
                     "/native-login/member/copy.js", "/native-login/member/logout", "/native-login/member/target", "/native-login/member/sites", "/native-login/member/batch", "/native-login/member/portal/{page}", "/native-login/member/portal",
                     "/native-login/member/reach.css", "/native-login/member/assets/portal.js", "/native-login/member/assets/portal.css", "/native-login/member/assets/reach-favicon.svg"}
     if routes - known_routes:

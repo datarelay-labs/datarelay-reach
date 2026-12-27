@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "7ecfba8773261cdb3b9d59aaa9f133afdeb36ccbbfbb6f273437319bf9698f10",
+ "plan_sha256": "b9c66785a92075da77e7ae0ae2e2ba03001bfa691e4b7d595696b6db1051a897",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -339,6 +339,8 @@
   {"cell": "J08-07-C_PERSON_DEV", "assertion": "J08.07-c", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J08-07-D_PERSON_DEV", "assertion": "J08.07-d", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J08-07-E_ANY_DEV", "assertion": "J08.07-e", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J08-07-F_PERSON_DEV", "assertion": "J08.07-f", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J08-07-G_PERSON_DEV", "assertion": "J08.07-g", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J08-02-A_PERSON_DEV", "assertion": "J08.02-a", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "TEAM", "MEMBER2", "AIO"], "status": "NOT_RUN"},
   {"cell": "J08-02-B_ANY_DEV", "assertion": "J08.02-b", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "TEAM", "MEMBER2", "AIO"], "status": "NOT_RUN"},
   {"cell": "J08-02-C_ANY_DEV", "assertion": "J08.02-c", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "TEAM", "MEMBER2", "AIO"], "status": "NOT_RUN"},
@@ -443,6 +445,8 @@
   {"cell": "J09-11-A_PERSON_DEV", "assertion": "J09.11-a", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET", "RESTORE"], "status": "NOT_RUN"},
   {"cell": "J09-11-B_PERSON_DEV", "assertion": "J09.11-b", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET", "RESTORE"], "status": "NOT_RUN"},
   {"cell": "J09-11-C_PERSON_DEV", "assertion": "J09.11-c", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET", "RESTORE"], "status": "NOT_RUN"},
+  {"cell": "J09-11-D_PERSON_DEV", "assertion": "J09.11-d", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET", "RESTORE"], "status": "NOT_RUN"},
+  {"cell": "J09-11-E_PERSON_DEV", "assertion": "J09.11-e", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET", "RESTORE"], "status": "NOT_RUN"},
   {"cell": "J09-05-A_ANY_AIO", "assertion": "J09.05-a", "client": "ANY", "target": "AIO", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},
   {"cell": "J09-05-A_ANY_APAC", "assertion": "J09.05-a", "client": "ANY", "target": "APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},
   {"cell": "J09-05-B_ANY_AIO-OR-APAC", "assertion": "J09.05-b", "client": "ANY", "target": "AIO/APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},

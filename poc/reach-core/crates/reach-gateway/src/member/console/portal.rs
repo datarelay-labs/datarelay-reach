@@ -1,5 +1,6 @@
 //! Reach-owned views in the existing trusted console. Foundation mounts over the server fallback.
 use super::*;
+use crate::member::accounts::RULES;
 use crate::oauth::PortalGrant;
 use axum::extract::Path;
 use futures_util::stream;
@@ -697,10 +698,11 @@ pub(super) fn session_attention(names: &HashMap<String, String>, data: &Summary)
 }
 
 /// The pages under Administration. Who may do what is asked again by every call they make.
-const TASKS: [(&str, &str, &str); 10] = [
+const TASKS: [(&str, &str, &str); 11] = [
     ("https", "HTTPS", "server"),
     ("users", "User Management", "admin"),
     ("password", "Password Management", "all"),
+    ("mfa", "Multi-Factor Authentication", "all"),
     ("sessions", "Sessions", "all"),
     ("timezone", "Display timezone", "all"),
     ("network", "Network", "server"),
@@ -809,7 +811,7 @@ fn choose_password(
         model.render(
             code,
             format!(
-                r#"<h1>Choose your password</h1>{told}<p>You signed in as <strong>{}</strong> with a password that somebody gave you. Choose one that only you know. It has 10 to 128 characters.</p><form method="post" action="{PREFIX}/password">{hidden}<label>Current password <input name="current" type="password" autocomplete="current-password" required></label> <label>New password <input name="new" type="password" autocomplete="new-password" required></label> <label>New password again <input name="again" type="password" autocomplete="new-password" required></label> <button>Save password</button></form><form method="post" action="{PREFIX}/logout"><button>Sign out</button></form>"#,
+                r#"<h1>Choose your password</h1>{told}<p>You signed in as <strong>{}</strong> with a password that somebody gave you. Choose one that only you know. {RULES}</p><form method="post" action="{PREFIX}/password">{hidden}<label>Current password <input name="current" type="password" autocomplete="current-password" required></label> <label>New password <input name="new" type="password" autocomplete="new-password" required></label> <label>New password again <input name="again" type="password" autocomplete="new-password" required></label> <button>Save password</button></form><form method="post" action="{PREFIX}/logout"><button>Sign out</button></form>"#,
                 escape(&person)
             ),
         ),

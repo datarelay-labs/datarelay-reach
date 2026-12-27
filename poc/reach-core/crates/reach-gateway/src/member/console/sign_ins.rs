@@ -286,6 +286,11 @@ mod tests {
             assert_eq!(reply.status(), StatusCode::OK);
             model::check_page(reply, PAGE, "alice").await
         }
+        async fn model_of(&mut self, who: &str) -> serde_json::Value {
+            let reply = self.send("GET", "/portal/sign-ins", "").await;
+            assert_eq!(reply.status(), StatusCode::OK);
+            model::check_page(reply, PAGE, who).await
+        }
     }
     fn body(op: &str, id: &str) -> String {
         format!("id={id}&generation=0&work=&site=&action={op}&confirm=yes")
@@ -414,5 +419,111 @@ mod tests {
         assert!(page.contains("Sign-in paused") && page.contains(&format!("{wait} seconds")));
         assert!(page.contains(&format!("name=\"resume\" value=\"{}\"", "r".repeat(43))));
         assert!(!page.contains("Too many attempts") && !page.contains(&code));
+    }
+
+    /// The whole way through the pages: the app is set up, the next browser is asked for a code, and where the person was
+    /// going is kept until the code is right.
+    #[tokio::test]
+    async fn a_browser_is_signed_in_after_the_password_and_the_code_and_goes_where_it_was_going() {
+        use crate::member::accounts::{Change, Draft, Grade};
+        let root = std::env::temp_dir().join(format!("reach-factor-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = Config::new(ORIGIN.into());
+        config.passwords = true;
+        let auth = MemberAuth::new(config, &[]).unwrap();
+        auth.seal_factors_with(&[7; 32]);
+        auth.attach(reach_state::StateStore::open(root.join("metadata")).unwrap())
+            .unwrap();
+        auth.operate_account(&Change::CreateTeam("lab".into()), None)
+            .unwrap();
+        let draft = Draft {
+            id: "uma".into(),
+            team: Some("lab".into()),
+            grade: Grade::Member,
+            disabled: false,
+            engines_off: vec![],
+            desktops: None,
+        };
+        auth.operate_account(&Change::Create(draft), Some("given-by-somebody"))
+            .unwrap();
+        let fixture = Arc::new(Fixture::default());
+        let app = Console::new(auth.clone(), fixture.clone(), 1000, 1, 1)
+            .unwrap()
+            .with_portal(fixture)
+            .router();
+        let mut desk = Person {
+            app: &app,
+            agent: "desk",
+            cookie: None,
+        };
+        let given = "member=uma&password=given-by-somebody";
+        assert_eq!(
+            desk.send("POST", "/session", given).await.status(),
+            StatusCode::SEE_OTHER
+        );
+        let choice = "current=given-by-somebody&new=only-they-know-it&again=only-they-know-it";
+        assert_eq!(
+            desk.send("POST", "/password", choice).await.status(),
+            StatusCode::SEE_OTHER
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, HeaderValue::from_static(ORIGIN));
+        let cookie = desk.cookie.clone().unwrap();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+        let shown = auth.start_factor(&headers, "only-they-know-it").unwrap();
+        let now = auth.clock_ms();
+        let code = crate::member::mfa::code_of(&shown.secret, now);
+        let (codes, _) = auth.confirm_factor(&headers, &code).unwrap();
+
+        let mut phone = Person {
+            app: &app,
+            agent: "phone",
+            cookie: None,
+        };
+        let resume = "r".repeat(43);
+        let reply = phone
+            .send(
+                "POST",
+                "/session",
+                &format!("resume={resume}&member=uma&password=only-they-know-it"),
+            )
+            .await;
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert!(phone.cookie.is_none());
+        let page = to_bytes(reply.into_body(), 1 << 20).await.unwrap();
+        let page = String::from_utf8(page.to_vec()).unwrap();
+        let attempt = page.split("name=\"attempt\" value=\"").nth(1).unwrap()[..43].to_owned();
+        let data = page.split("id=\"reach-model\">").nth(1).unwrap();
+        assert!(!data.contains(&attempt) && data.contains("\"page\":\"factor\""));
+        assert!(page.contains(&format!("name=\"resume\" value=\"{resume}\"")));
+        let send = |method: &str, code: &str| {
+            format!("resume={resume}&attempt={attempt}&member=uma&method={method}&code={code}")
+        };
+        let reply = phone
+            .send("POST", "/session/code", &send("totp", &code))
+            .await;
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+        let page = to_bytes(reply.into_body(), 1 << 20).await.unwrap();
+        let page = String::from_utf8(page.to_vec()).unwrap();
+        assert!(page.contains("Not signed in") && page.contains(&attempt));
+        let reply = phone
+            .send("POST", "/session/code", &send("sms", &codes[0]))
+            .await;
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+        let right = send("recovery_code", &codes[0]);
+        let reply = phone.send("POST", "/session/code", &right).await;
+        assert_eq!(reply.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            reply.headers()[header::LOCATION],
+            format!("{PREFIX}/?resume={resume}")
+        );
+        assert!(phone.cookie.is_some());
+        phone.model_of("uma").await;
+        // Going back in the browser and sending it again starts from the password.
+        phone.cookie = None;
+        let reply = phone.send("POST", "/session/code", &right).await;
+        assert_eq!(reply.status(), StatusCode::FORBIDDEN);
+        assert!(phone.cookie.is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

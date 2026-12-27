@@ -7,17 +7,25 @@ import {
 import type { Admin } from "../model";
 import { read, write } from "./api";
 import { Choice, Panel, submitted, Sure, Text, Told, useArea, useWork } from "./parts";
+import { SignInFacts, type Seen } from "./mfa";
+import { AlertSettings, SupportBundle, useAlerts } from "./operations";
 import { clock } from "./time";
 
-type Directory = UserDirectory & { canManageTeams: boolean };
+type Directory = Omit<UserDirectory, "accounts"> & { canManageTeams: boolean; accounts: (UserDirectory["accounts"][number] & Seen)[] };
+
+/** As the shared page knows it. */
+async function directory(): Promise<UserDirectory> {
+  const { accounts, ...rest } = await read<Directory>("users");
+  return { ...rest, accounts: accounts.map(({ createdAt, lastSignInAt, ...account }) => account) };
+}
 
 const users = (): UserManagementAdapter => ({
-  read: () => read<Directory>("users"),
+  read: directory,
   preview: (draft) => write("users/preview", { draft }),
   apply: (request) => write("users/apply", request),
 });
 
-export function Users() {
+export function Users({ admin }: { admin: Admin }) {
   // A new adapter makes the shared page read again, after the teams changed.
   const [turn, setTurn] = useState(0);
   const adapter = useMemo(users, [turn]);
@@ -25,9 +33,15 @@ export function Users() {
   return (
     <>
       <UserManagementPage adapter={adapter} canRead canManage {...(asked ? { openAccountId: asked } : {})} />
+      <Details key={turn} timezone={admin.timezone} />
       <Teams changed={() => setTurn((n) => n + 1)} />
     </>
   );
+}
+
+function Details({ timezone }: { timezone?: string }) {
+  const { state, load } = useArea<Directory>("users");
+  return state && <SignInFacts accounts={state.accounts} timezone={timezone} changed={load} />;
 }
 
 function Teams({ changed }: { changed: () => void }) {
@@ -138,7 +152,9 @@ export function Audit({ admin }: { admin: Admin }) {
 
 type Health = { summary: SystemHealthSummary; info: { facts: { id: string; label: string; value: string }[] } };
 
-export function HealthPage() {
+export function HealthPage({ admin }: { admin: Admin }) {
+  const [turn, setTurn] = useState(0);
+  const alerts = useAlerts(admin.offers.includes("alerts"), turn);
   const adapter = useMemo((): SystemHealthAdapter => {
     // Both parts come with one answer, so the page asks once for the two.
     let asked: Promise<Health> | null = null;
@@ -152,5 +168,11 @@ export function HealthPage() {
     };
     return { readSummary: async () => (await once()).summary, readInfo: async () => (await once()).info };
   }, []);
-  return <SystemHealthPage adapter={adapter} canRead />;
+  return (
+    <>
+      <SystemHealthPage adapter={adapter} canRead {...(alerts ? { alerts } : {})} />
+      {alerts && <AlertSettings changed={() => setTurn((n) => n + 1)} />}
+      {admin.offers.includes("support") && <SupportBundle />}
+    </>
+  );
 }

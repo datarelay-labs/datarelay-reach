@@ -397,6 +397,8 @@ b NEG PO P DEV AM | PH-T01 PH-T02 S06 | A Team Administrator and a Member are of
 c POS PO P DEV M | PH-T01 PH-FR-02 | Own password, sign-ins and timezone: changing the password ends the other browsers of this person, keeps this one and the AI connections, and touches nobody else
 d POS PO P DEV A | PH-FR-05 U08 | Audit and System Health tell what happened and what stands badly, filtered and in the chosen timezone, without a secret in them
 e REC MC 1 DEV M | PH-T03 PH-FR-03 | Browser, RDP and Native API are taken from one account and given back: its AI client is refused that part at the next call and has it again without connecting anew
+f POS PO P DEV M | PH-T01 PH-T02 PH-FR-05 | The person turns an authenticator app on: the next browser is asked for its code after the password, a code and a recovery code are good once, and AI connections go on
+g REC PO P DEV A | PH-T01 PH-FR-05 | Somebody who lost the app is helped: an administrator resets it, the person is signed out and signs in with the password alone; nobody resets it for an account they do not administer
 """)
 step("J08.02","LIVE","team","J08.01","SERVED TEAM MEMBER2 AIO","dev-core:S","work","calls=20 human=8","""
 a POS PO P DEV A | PH-T03 PH-FR-03 S05 | Browser, RDP and Native API are switched off and on one at a time for one team
@@ -487,6 +489,8 @@ step("J09.11","LIVE","ops","J09.10","SERVED QUIET RESTORE","dev-core:X","","call
 a POS PO P DEV O | PH-FR-05 ID-05 | A backup made in the Portal is checked and listed; restoring it brings applications back as they were, keeps accounts and teams as they are now, and the page comes back by itself
 b NEG PO P DEV O | PH-T01 PH-T02 | Without the own password again, for a damaged backup and for a time under the limit nothing is restored, deleted or kept shorter
 c REC PO P DEV O | ID-05 | The state from before the restore was kept and can be restored in turn
+d POS PO P DEV O | PH-FR-05 ID-05 PH-T02 | A backup leaves as a file that opens with its passphrase only, comes back in as a backup, and nothing is restored by that; another file, a wrong passphrase and a damaged one are refused
+e POS PO P DEV O | PH-FR-05 PH-T02 | An alert reaches the webhook that was set, a test too, and the record says what came of it; the address of the webhook is not shown again, and the support bundle holds no secret
 """)
 step("J09.05","TECH+LIVE","ops","J05.01","SERVED AIO APAC","dev-core:S","work","calls=16","""
 a POS NA 1 AIO+APAC M | API-T06 S03 | The build of each product and its standing are shown through the public tools
@@ -631,8 +635,8 @@ CHANGE_ROUTE = {
 }
 PORTAL_PAGES = {
 "overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b", "target": "J07.01-a",
-"team": "J08.02-a", "password": "J08.01-a", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
-"administration/users": "J08.01-a J08.01-b", "administration/password": "J08.07-c", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/health": "J08.07-d",
+"team": "J08.02-a", "password": "J08.01-a", "factor": "J08.07-f", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
+"administration/users": "J08.01-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/health": "J08.07-d",
 "administration/network": "J09.10-a J09.10-c", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
 }
 PORTAL_ACTIONS = {
@@ -643,7 +647,7 @@ PORTAL_ACTIONS = {
 }
 OPERATOR_COMMANDS = {
 "check-config": "J00.01-a J00.01-c", "backup-state": "J09.04-e", "restore-state": "J09.06-d", "migrate-state": "J09.09-a", "provision-native-history": "J04.05-b", "check-native-history": "J04.05-b",
-"native-builds list": "J09.05-a", "native-builds candidate": "J09.05-c", "native-builds approve": "J09.05-c", "native-builds withdraw": "J09.05-b", "team list": "J08.01-b", "account list": "J08.01-b", "account create": "J08.01-a", "account grant-admin": "J08.07-b", "account reset-password": "J08.01-b", "edge.sh": "J09.10-a", "team bootstrap": "J08.01-a",
+"native-builds list": "J09.05-a", "native-builds candidate": "J09.05-c", "native-builds approve": "J09.05-c", "native-builds withdraw": "J09.05-b", "team list": "J08.01-b", "account list": "J08.01-b", "account create": "J08.01-a", "account grant-admin": "J08.07-b", "account reset-password": "J08.01-b", "account reset-mfa": "J08.07-g", "edge.sh": "J09.10-a", "team bootstrap": "J08.01-a",
 "native-writes": "J04.05-g J04.05-h", "deploy.sh": "J09.04-b", "deploy-core.sh": "J09.04-b J09.04-c", "rollback-core.sh": "J09.04-b", "provision-native-history.sh": "J04.05-b",
 }
 CONFIG_KEYS = {

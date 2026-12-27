@@ -1,5 +1,5 @@
 //! Trusted Member Console routes. Mount the router at the gateway root.
-use super::{digest, sign_in::Standing, MemberAuth, MemberRecord, MemberReload, SignIn};
+use super::{digest, mfa, sign_in::Standing, MemberAuth, MemberRecord, MemberReload, SignIn};
 use axum::{
     body::{to_bytes, Body},
     extract::{OriginalUri, Request, State},
@@ -258,6 +258,7 @@ impl Console {
                 get(|| async { script(COPY_SCRIPT) }),
             )
             .route("/native-login/member/session", post(sign_in))
+            .route("/native-login/member/session/code", post(second_factor))
             .route("/native-login/member/logout", post(logout))
             .route("/native-login/member/target", post(target));
         if self.sites.is_some() {
@@ -843,50 +844,180 @@ async fn sign_in(State(console): State<Console>, request: Request) -> Response {
     if form.len() != 2 + usize::from(resume.is_some()) + usize::from(next.is_some()) {
         return status(StatusCode::FORBIDDEN);
     }
+    let answer = {
+        let (auth, member, code) = (console.auth.clone(), member.clone(), code.clone());
+        sign_ins::apart(move || auth.sign_in(&headers, &member, &code)).await
+    };
+    let going = Going {
+        resume: resume.map(String::as_str),
+        next: next.map(String::as_str),
+    };
+    answered(&console, member, going, answer, None)
+}
+
+/// Where the person was on the way to.
+#[derive(Clone, Copy)]
+struct Going<'a> {
+    resume: Option<&'a str>,
+    next: Option<&'a str>,
+}
+
+/// The code that belongs to a right password.
+async fn second_factor(State(console): State<Console>, request: Request) -> Response {
+    if let Some(reply) = check_post(&console, request.headers()) {
+        return reply;
+    }
+    let headers = request.headers().clone();
+    let Some(form) = form(request, 2048, 6).await else {
+        return status(StatusCode::BAD_REQUEST);
+    };
+    let going = Going {
+        resume: form.get("resume").map(String::as_str).filter(|v| opaque(v)),
+        next: form
+            .get("next")
+            .map(String::as_str)
+            .filter(|v| site_next(v) || (console.desktop && desktop_next(v))),
+    };
+    let (Some(attempt), Some(member), Some(method), Some(code)) = (
+        form.get("attempt").filter(|v| opaque(v)),
+        form.get("member"),
+        form.get("method"),
+        form.get("code"),
+    ) else {
+        return status(StatusCode::FORBIDDEN);
+    };
+    if console.portal.is_none() || !matches!(method.as_str(), "totp" | "recovery_code") {
+        return status(StatusCode::FORBIDDEN);
+    }
+    let answer = {
+        let (auth, attempt, code) = (console.auth.clone(), attempt.clone(), code.clone());
+        let recovery = method == "recovery_code";
+        sign_ins::apart(move || {
+            let given = if recovery {
+                mfa::Given::Recovery(&code)
+            } else {
+                mfa::Given::Code(&code)
+            };
+            auth.second_factor(&headers, &attempt, given)
+        })
+        .await
+    };
+    answered(&console, member, going, answer, Some(attempt))
+}
+
+/// Asks for the code of the attempt.
+fn factor_page(
+    console: &Console,
+    code: StatusCode,
+    member: &str,
+    attempt: &str,
+    going: Going<'_>,
+    notice: Option<(&str, &str)>,
+) -> Response {
+    let mut hidden = resume_field(going.resume);
+    for (name, value) in [
+        ("next", going.next),
+        ("attempt", Some(attempt)),
+        ("member", Some(member)),
+    ] {
+        if let Some(value) = value {
+            hidden.push_str(&format!(
+                "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
+                escape(value)
+            ));
+        }
+    }
+    let mut model = Model::second_factor(member);
+    let mut told = String::new();
+    if let Some((title, text)) = notice {
+        told = format!(
+            "<p role=\"alert\"><strong>{}</strong> {}</p>",
+            escape(title),
+            escape(text)
+        );
+        model = model.notice("critical", title, text);
+    }
+    portal::styled(
+        console,
+        code,
+        format!("<h1>Enter your code</h1>{told}<p>The password of <strong>{}</strong> is right. Enter the code your authenticator app shows for DataRelay Reach, or one of your recovery codes.</p><form method=\"post\" action=\"{PREFIX}/session/code\">{hidden}<fieldset><legend>Verification method</legend><label><input type=\"radio\" name=\"method\" value=\"totp\" checked> Authenticator code</label> <label><input type=\"radio\" name=\"method\" value=\"recovery_code\"> Recovery code</label></fieldset><label>Code <input name=\"code\" autocomplete=\"one-time-code\" required></label> <button>Verify</button></form><p><a href=\"{PREFIX}/\">Start again</a></p>", escape(member)),
+        false,
+        model,
+    )
+}
+
+/// The page that follows what came of a sign-in. `attempt` names the one a code was given for.
+fn answered(
+    console: &Console,
+    member: &str,
+    going: Going<'_>,
+    answer: Option<SignIn>,
+    attempt: Option<&String>,
+) -> Response {
     let refused = |code: StatusCode, title: &str, message: &str| {
         if console.portal.is_none() {
             return status(code);
         }
         sign_in_page(
-            &console,
+            console,
             code,
             Some(("critical", title, message)),
-            resume.map(String::as_str),
-            next.map(String::as_str),
+            going.resume,
+            going.next,
         )
     };
-    let answer = {
-        let (auth, member, code) = (console.auth.clone(), member.clone(), code.clone());
-        sign_ins::apart(move || auth.sign_in(&headers, &member, &code)).await
-    };
     match answer.unwrap_or(SignIn::Unavailable) {
-        SignIn::Accepted(cookie) if console.auth.person_must_change(member) => set_cookie(
-            password_page(resume.map(String::as_str), next.map(String::as_str)),
-            cookie,
+        SignIn::Accepted(cookie) if console.auth.person_must_change(member) => {
+            set_cookie(password_page(going.resume, going.next), cookie)
+        }
+        SignIn::Accepted(cookie) => {
+            let location = going.next.map(str::to_owned).unwrap_or_else(|| {
+                going
+                    .resume
+                    .map_or_else(|| format!("{PREFIX}/"), |v| format!("{PREFIX}/?resume={v}"))
+            });
+            set_cookie(redirect(&location, true), cookie)
+        }
+        SignIn::SecondFactor(attempt) if console.portal.is_some() => {
+            factor_page(console, StatusCode::OK, member, &attempt, going, None)
+        }
+        SignIn::SecondFactor(_) => status(StatusCode::FORBIDDEN),
+        SignIn::Expired => refused(
+            StatusCode::FORBIDDEN,
+            "Start again",
+            "The time to enter a code was over, or your account changed meanwhile. Sign in with your password again.",
         ),
         SignIn::Disabled => refused(
             StatusCode::FORBIDDEN,
             "Account disabled",
             "An administrator disabled this account. Ask your administrator to enable it.",
         ),
-        SignIn::Accepted(cookie) => {
-            let location = next.cloned().unwrap_or_else(|| {
-                resume.map_or_else(|| format!("{PREFIX}/"), |v| format!("{PREFIX}/?resume={v}"))
-            });
-            set_cookie(redirect(&location, true), cookie)
-        }
-        SignIn::Denied => refused(
-            StatusCode::FORBIDDEN,
-            "Not signed in",
-            "The username and the password do not go together. Check both. After several failed tries, signing in with that name pauses for a short time.",
-        ),
+        SignIn::Denied => match attempt {
+            Some(attempt) => factor_page(
+                console,
+                StatusCode::FORBIDDEN,
+                member,
+                attempt,
+                going,
+                Some((
+                    "Not signed in",
+                    "This code is not right, or it was used before. Wait for the next one in your app and enter it.",
+                )),
+            ),
+            None => refused(
+                StatusCode::FORBIDDEN,
+                "Not signed in",
+                "The username and the password do not go together. Check both. After several failed tries, signing in with that name pauses for a short time.",
+            ),
+        },
         SignIn::Locked { retry_after_ms } => {
             let seconds = retry_after_ms.div_ceil(1000).max(1);
-            let mut reply = refused(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Sign-in paused",
-                &format!("Several wrong passwords were entered for this username. Signing in with it is paused for {seconds} seconds. Browsers that are signed in, AI connections and open Work go on. Try again after that. If you do not know your password, ask your administrator to reset it."),
-            );
+            let what = if attempt.is_some() || retry_after_ms > console.auth.config.lockout_ms {
+                format!("Several wrong codes were entered for this username. Signing in with it is paused for {seconds} seconds. Browsers that are signed in, AI connections and open Work go on. If you lost your authenticator app and your recovery codes, ask your administrator to reset them.")
+            } else {
+                format!("Several wrong passwords were entered for this username. Signing in with it is paused for {seconds} seconds. Browsers that are signed in, AI connections and open Work go on. Try again after that. If you do not know your password, ask your administrator to reset it.")
+            };
+            let mut reply = refused(StatusCode::TOO_MANY_REQUESTS, "Sign-in paused", &what);
             reply
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from(seconds));

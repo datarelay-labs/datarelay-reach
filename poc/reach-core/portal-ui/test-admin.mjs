@@ -12,7 +12,7 @@ const json = (file) => JSON.parse(read(file));
 const validate = new Ajv().compile(json("model.schema.json"));
 const { nav, logout, principal } = json("fixtures/overview.json");
 const PORTAL = "/native-login/member/portal/", API = "/native-login/member/api/";
-const ALL = ["network", "retention", "backup", "health"];
+const ALL = ["network", "retention", "backup", "health", "support", "alerts"];
 const model = (task, admin = {}) => ({
   version: 1, page: "admin", title: "Administration", nav, logout, principal,
   admin: { task, authority: "server", role: "Platform Administrator", timezone: "Asia/Seoul", offers: ALL, ...admin },
@@ -106,7 +106,11 @@ test("sign-in and Administration", async (t) => {
   await t.test("the first password is replaced on a page of its own", async () => {
     start({ version: 1, page: "password", title: "Choose your password", nav: [], logout, principal: { displayName: "uat1" }, notice: { tone: "critical", title: "Nothing was changed", text: "This password is too common." } });
     const p = await open("/", { width: 390 });
-    assert.match(await p.locator("body").innerText(), /You signed in as uat1[^]*This password is too common\./);
+    const shown = await p.locator("body").innerText();
+    assert.match(shown, /You signed in as uat1[^]*Check the entered information[^]*This password is too common\./);
+    // What is asked for stands above the fields, and a refused password is not told as a failed sign-in.
+    assert.match(shown, /10 to 128 characters[^]*username[^]*Current password/);
+    assert.doesNotMatch(shown, /Authentication failed/);
     await p.getByLabel("Current password").fill("given"); await p.getByLabel("New password", { exact: true }).fill("a new one of mine"); await p.getByLabel("Confirm new password").fill("a different one");
     await p.getByRole("button", { name: "Update password" }).click();
     assert.match(await p.locator("body").innerText(), /do not match/);
@@ -117,13 +121,145 @@ test("sign-in and Administration", async (t) => {
     await p.close();
   });
 
+  await t.test("the code after the password goes with its attempt, which is not in the model", async () => {
+    for (const width of [360, 1280]) {
+      start({ version: 1, page: "factor", title: "Enter your code", nav: [], principal: { displayName: "uat1" }, notice: { tone: "critical", title: "Not signed in", text: "This code is not right." } });
+      going = `<form action="/native-login/member/session/code"><input type="hidden" name="attempt" value="fixture-attempt"><input type="hidden" name="member" value="uat1"><input type="hidden" name="resume" value="fixture"></form>`;
+      const p = await open("/", { width });
+      assert.ok(await fits(p));
+      const shown = await p.locator("body").innerText();
+      assert.match(shown, /password of uat1 is right[^]*This code is not right/);
+      assert.doesNotMatch(await p.locator("#reach-model").textContent(), /fixture-attempt/);
+      await p.getByLabel("Recovery code", { exact: true }).first().check();
+      await p.getByRole("textbox").fill(" ABCD-EFGH-JKLM-NPQR ");
+      await p.getByRole("button", { name: "Verify" }).click();
+      await p.locator("#sent").waitFor();
+      assert.deepEqual(sent("/native-login/member/session/code"), [{ attempt: "fixture-attempt", member: "uat1", resume: "fixture", method: "recovery_code", code: "ABCD-EFGH-JKLM-NPQR" }]);
+      await p.close();
+    }
+  });
+
+  await t.test("a person turns the authenticator app on, and sees key and recovery codes once", async () => {
+    let on = false;
+    const codes = Array.from({ length: 8 }, (_, i) => `AAAA-BBBB-CCCC-DDD${i + 2}`);
+    start(model("mfa", { authority: "none", role: "Member", offers: [] }), {
+      "GET mfa": () => [200, { on, since: on ? "2026-12-27T08:00:00Z" : null, recoveryLeft: on ? 8 : 0, account: "uat1" }],
+      "POST mfa/start": (v) => v.password === "mine" ? [200, { account: "uat1", issuer: "DataRelay Reach", secret: "GEZDGNBVGY3TQOJQ", uri: "otpauth://totp/DataRelay%20Reach:uat1?secret=GEZDGNBVGY3TQOJQ&issuer=DataRelay%20Reach", until: "2026-12-27T08:05:00Z" }] : [403, { error: "WRONG_PASSWORD", message: "This is not your current password." }],
+      "POST mfa/confirm": (v) => v.code === "123456" ? (on = true, [200, { codes, auditRef: "audit-1" }]) : [422, { error: "INVALID", message: "This code is not right." }],
+    });
+    const p = await open(PORTAL + "administration/mfa", { width: 390 });
+    const text = () => p.locator("body").innerText();
+    const field = p.locator("form input[type=password]:visible");
+    await field.fill("wrong"); await p.getByRole("button", { name: "Set up an authenticator app" }).click();
+    await p.getByText("This is not your current password.").waitFor();
+    await field.fill("mine"); await p.getByRole("button", { name: "Set up an authenticator app" }).click();
+    await p.getByAltText("QR code for the authenticator app").waitFor();
+    assert.ok(await p.getByAltText("QR code for the authenticator app").evaluate((i) => i.naturalWidth >= 192));
+    assert.match(await text(), /GEZDGNBVGY3TQOJQ/);
+    assert.ok(await fits(p));
+    await p.getByLabel("Confirm authentication code").fill("000000"); await p.getByRole("button", { name: "Confirm MFA" }).click();
+    await p.getByText("This code is not right.").waitFor();
+    await p.getByLabel("Confirm authentication code").fill("123456"); await p.getByRole("button", { name: "Confirm MFA" }).click();
+    await p.getByText(codes[7]).waitFor();
+    assert.doesNotMatch(await text(), /GEZDGNBVGY3TQOJQ/);
+    await p.getByRole("button", { name: "I stored the codes" }).click();
+    await p.getByText("Recovery codes left").waitFor();
+    assert.doesNotMatch(await text(), /AAAA-BBBB/);
+    await close(p);
+  });
+
+  await t.test("administrators see when accounts were used and reset a lost authenticator after asking", async () => {
+    let lost = true;
+    const people = () => { const d = directory(); d.accounts[0] = { ...d.accounts[0], createdAt: null, lastSignInAt: "2026-12-27T08:00:00Z" }; d.accounts.push({ id: "uat1", username: "uat1", roleRef: "member", status: "active", mfaRequired: lost, teamRef: "lab", featureRefs: [], credentialRevision: "password-1", createdAt: "2026-12-26T00:00:00Z", lastSignInAt: null }); return d; };
+    start(model("users"), { "GET users": () => [200, people()], "GET network": () => [200, edge()], "POST mfa/reset": () => (lost = false, [200, { auditRef: "audit-2" }]) });
+    const p = await open(PORTAL + "administration/users", { width: 390 });
+    await p.getByText(/Created before there were accounts · Last sign-in 2026/).waitFor();
+    await p.getByText(/Created 2026[^·]*· Last sign-in not recorded yet · Authenticator app on/).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Reset authenticator" }).count(), 1);
+    await p.getByRole("button", { name: "Reset authenticator" }).click();
+    assert.equal(sent(API + "mfa/reset").length, 0);
+    await p.getByRole("button", { name: "Reset authenticator" }).click();
+    await p.getByText("The authenticator app of uat1 was removed.").waitFor();
+    assert.deepEqual(calls.filter(([m]) => m === "POST").map(([, path, value]) => [path, value]), [["mfa/reset", { username: "uat1" }]]);
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
+  await t.test("a backup leaves as a sealed file and comes back in parts, and nothing is restored by that", async () => {
+    const rows = [{ id: "b1", created: "2026-12-27T08:00:00Z", actor: "root", kind: "manual", bytes: 5, files: 1 }];
+    const list = () => ({ backups: rows, limit: 50, waiting: false, directory: "/state/backups", lastRestore: null });
+    let got = "";
+    start(model("backup"), {
+      "GET backup": () => [200, list()], "GET network": () => [200, edge()],
+      "POST backup/export": () => [200, { name: "reach-backup-2026-12-27-b1.reachbackup", bytes: 5, data: btoa("bytes") }],
+      "POST backup/upload": (v) => { if (v.at === 0) got = ""; assert.equal(v.at, got.length); got += atob(v.data); return [200, { upload: "u1", received: got.length }]; },
+      "POST backup/import": (v) => v.passphrase === "the right passphrase" ? (rows.push({ ...rows[0], id: "b2", kind: "imported" }), [200, { ...list(), imported: { id: "b2", created: rows[0].created, fits: true } }]) : [409, { error: "REFUSED", message: "The file does not open." }],
+    });
+    const p = await open(PORTAL + "administration/backup", { width: 390 });
+    await p.getByRole("button", { name: "Download", exact: true }).click();
+    const fields = p.locator("form input[type=password]:visible");
+    await fields.first().fill("the right passphrase"); await fields.last().fill("the wrong passphrase");
+    await p.getByText("The two passphrases differ.").waitFor();
+    assert.ok(await p.getByRole("button", { name: "Download file" }).isDisabled());
+    await fields.last().fill("the right passphrase");
+    const [file] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: "Download file" }).click()]);
+    assert.equal(file.suggestedFilename(), "reach-backup-2026-12-27-b1.reachbackup");
+    assert.equal(readFileSync(await file.path(), "utf8"), "bytes");
+    const content = Buffer.alloc(260_000, "0123456789");
+    await p.getByLabel("Backup file").setInputFiles({ name: "kept.reachbackup", mimeType: "application/octet-stream", buffer: content });
+    await p.getByLabel("Passphrase of the file").fill("not the passphrase"); await p.getByRole("button", { name: "Check and add" }).click();
+    await p.getByText("The file does not open.").waitFor();
+    assert.equal(got, content.toString());
+    await p.getByLabel("Passphrase of the file").fill("the right passphrase"); await p.getByRole("button", { name: "Check and add" }).click();
+    await p.getByText(/is in the list now\. Nothing else was changed/).waitFor();
+    await p.getByText(/brought in as a file/).waitFor();
+    assert.ok(calls.every(([, path]) => path !== "backup/restore"));
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
+  await t.test("alerts are set, tested and listed, the webhook is not shown again, and the support bundle is a file", async () => {
+    let revision = 1, hook = false; const history = [];
+    const alerts = () => ({ revision: `alerts-${revision}`, effective: { monitorEnabled: true, cooldownSeconds: 3600, history,
+      rules: ["disk_low", "address_down", "certificate_expiring", "product_record_filling", "backup_overdue"].map((id) => ({ id, enabled: true, severity: "WARNING", lastTriggeredAt: null })),
+      channels: [{ kind: "webhook", configured: hook, supported: true, revision: `webhook-${revision}`, label: hook ? "Webhook to hooks.example" : "Webhook" }] } });
+    start(model("health"), {
+      "GET alerts": () => [200, alerts()], "GET network": () => [200, edge()],
+      "GET health": () => [200, { summary: { windowSeconds: 60, metrics: [{ id: "disk", label: "Free space", available: true, value: "9 GB", status: "good" }] }, info: { facts: [] } }],
+      "POST alerts/save": () => (revision++, hook = true, [200, alerts()]),
+      "POST alerts/test": (v) => { const r = { id: "t1", ruleId: v.ruleId, channel: "webhook", status: "delivered", timestamp: "2026-12-27T08:00:00Z", detail: "Test." }; history.unshift(r); return [200, r]; },
+      "POST support/make": () => [200, { name: "reach-support-20261227T080000.zip", files: ["health.json"], bytes: 3, sha256: "0", data: btoa("zip") }],
+    });
+    const p = await open(PORTAL + "administration/health", { width: 390 });
+    const text = () => p.locator("body").innerText();
+    await p.getByText("There is no webhook yet, so nothing is sent.").waitFor();
+    assert.doesNotMatch(await text(), /alerting is not connected/);
+    assert.equal(await p.getByRole("button", { name: "Test disk low" }).count(), 0);
+    await p.getByLabel("Webhook address").fill("https://hooks.example/s3cret");
+    await p.getByRole("group", { name: "No backup for 30 days" }).getByLabel("Send a message").uncheck();
+    await p.getByRole("button", { name: "Save alert settings" }).click();
+    await p.getByText("Webhook to hooks.example. Its full address is not shown again.").waitFor();
+    const [saved] = sent(API + "alerts/save").length ? sent(API + "alerts/save") : calls.filter(([, path]) => path === "alerts/save").map(([, , v]) => v);
+    assert.equal(saved.webhook, "https://hooks.example/s3cret"); assert.equal(saved.expectedRevision, "alerts-1");
+    assert.deepEqual(saved.rules.filter((r) => !r.enabled).map((r) => r.id), ["backup_overdue"]);
+    assert.doesNotMatch(await p.content(), /s3cret/);
+    await p.getByRole("button", { name: "Test disk low" }).click();
+    await p.getByLabel("I confirm sending a test through configured channels").check();
+    await p.getByRole("button", { name: "Send alert test" }).click();
+    await p.getByText(/Test delivery recorded: delivered/).waitFor();
+    const [file] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: "Make support bundle" }).click()]);
+    assert.equal(file.suggestedFilename(), "reach-support-20261227T080000.zip");
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
   await t.test("the hub shows what a person can really use, in the four shared groups", async () => {
     const titles = ["Access & security", "Platform & network", "Lifecycle & recovery", "Operations & audit"];
     const cases = [
-      [{}, ["HTTPS", "User Management", "Password Management", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
-      [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
-      [{ authority: "team", team: "lab", offers: [] }, ["User Management", "Password Management", "Sessions", "Display timezone", "Audit", "Teams", "Workspace status"]],
-      [{ authority: "none", offers: [] }, ["Password Management", "Sessions", "Display timezone", "Workspace status"]],
+      [{}, ["HTTPS", "User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
+      [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
+      [{ authority: "team", team: "lab", offers: [] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Audit", "Teams", "Workspace status"]],
+      [{ authority: "none", offers: [] }, ["Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Workspace status"]],
     ];
     for (const [admin, tasks] of cases) for (const width of [360, 1280]) {
       start(model("hub", admin), { "GET network": () => [200, edge()] });

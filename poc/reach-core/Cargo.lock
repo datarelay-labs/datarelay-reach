@@ -827,9 +827,12 @@ dependencies = [
 name = "reach-core"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
+ "argon2",
  "axum",
  "base64",
  "futures-util",
+ "getrandom",
  "libc",
  "reach-artifact",
  "reach-compose",
@@ -869,11 +872,13 @@ dependencies = [
 name = "reach-gateway"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "argon2",
  "axum",
  "base64",
  "futures-util",
  "getrandom",
+ "hmac",
  "reach-lease",
  "reach-netproxy",
  "reach-state",
@@ -888,6 +893,7 @@ dependencies = [
  "tower",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

@@ -20,7 +20,7 @@ import { Overview } from "./pages/overview";
 
 import { Activity } from "./pages/activity";
 import { Team } from "./pages/team";
-import { ChoosePassword, SignIn } from "./ui/entry";
+import { ChoosePassword, SecondFactor, SignIn } from "./ui/entry";
 import { ReachMark } from "./brand";
 
 const descriptions = {
@@ -40,6 +40,7 @@ const purposes: Record<Admin["task"], string> = {
   https: "Which certificate Reach uses, and what plain HTTP does.",
   users: "Who may use Reach, in which team, and what each person may use.",
   password: "Your own password.",
+  mfa: "A code from your phone besides the password.",
   sessions: "Browsers that are signed in to Reach.",
   timezone: "In which timezone times are shown.",
   network: "Where people and AI clients reach this Reach.",
@@ -70,6 +71,7 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
   );
   if (m.page === "login")
     return <SignIn m={m} />;
+  if (m.page === "factor") return <SecondFactor m={m} />;
   if (m.page === "password") return <ChoosePassword m={m} />;
   if (m.page === "public" || m.page === "docs")
     return (
@@ -146,10 +148,10 @@ function mount() {
   }
   const continuations: Continuation[] = [];
   for (const { form, name, value } of root.querySelectorAll<HTMLInputElement>(
-    'input[name="resume"][type="hidden"], input[name="next"][type="hidden"]',
+    'input[name="resume"][type="hidden"], input[name="next"][type="hidden"], input[name="attempt"][type="hidden"], input[name="member"][type="hidden"]',
   )) {
     const action = form?.getAttribute("action");
-    if (action === "/native-login/member/session" || action === "/native-login/member/password" || action === "/native-login/member/target")
+    if (action === "/native-login/member/session" || action === "/native-login/member/session/code" || action === "/native-login/member/password" || action === "/native-login/member/target")
       continuations.push({ action, name, value });
   }
   createRoot(root).render(

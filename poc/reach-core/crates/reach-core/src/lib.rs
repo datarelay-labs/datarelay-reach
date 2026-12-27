@@ -1,4 +1,5 @@
 //! Single-process Reach Core assembly.
+mod alerts;
 mod artifacts;
 mod capacity;
 mod check;
@@ -12,10 +13,12 @@ mod native_writes;
 mod observe;
 mod owner_projection;
 mod pages;
+mod parcel;
 mod platform;
 mod publicweb;
 mod restart;
 mod runtime;
+mod support;
 #[cfg(test)]
 mod team_tests;
 mod tools;
@@ -229,6 +232,7 @@ fn assemble_with(
 ) -> io::Result<Application> {
     let browser_cwd = config.bundle_root();
     let metadata = client_metadata(&config, outbound)?;
+    let curl = config.client_metadata.as_ref().map(|m| m.curl.clone());
     let members_file = config.members_file.clone();
     let roster = config.roster()?;
     let auth = MemberAuth::new(
@@ -316,6 +320,7 @@ fn assemble_with(
     let native_builds = Arc::new(native_builds::NativeBuilds::load(
         config.native_builds_file.clone(),
     )?);
+    auth.seal_factors_with(&state_key);
     let sign_ins = auth.attach(store.clone())?;
     observe::event(
         "portal_sign_ins_restored",
@@ -567,10 +572,12 @@ fn assemble_with(
         desktops: desktop_manager.clone(),
         store: store.clone(),
         edge: config.edge,
+        curl: curl.clone(),
         state_dir: config.state_dir.clone(),
         key: platform_key,
         mode: config.state_startup,
         restart: restart.clone(),
+        upload: Default::default(),
         started: Instant::now(),
         engines: vec![
             ("Browser", true),
@@ -885,13 +892,15 @@ pub async fn run(
                 round.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 round
             };
-            let (mut daily, mut often) = (every(86_400), every(600));
+            let (mut daily, mut often, mut minutes) = (every(86_400), every(600), every(60));
+            let mut watch = alerts::Watch::default();
             loop {
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
                     _ = daily.tick() => platform.tidy().await,
                     _ = often.tick() => platform.catch_up().await,
+                    _ = minutes.tick() => platform.watch(&mut watch).await,
                 }
             }
         })
@@ -1099,6 +1108,10 @@ pub enum AccountRequest<'a> {
     Reset {
         id: &'a str,
     },
+    /// Takes the authenticator app away from an account whose person lost it.
+    ResetMfa {
+        id: &'a str,
+    },
 }
 
 /// The way in that needs nobody signed in: the first administrator, and one who lost the password. `password` is asked for
@@ -1185,6 +1198,13 @@ pub fn account_command(
                 desktops: None,
             });
             auth.operate_account(&change, Some(&password))
+        }
+        AccountRequest::ResetMfa { id } => {
+            auth.reset_factor(None, id).map_err(refused)?;
+            println!(
+                "{id} signs in with the password alone until an authenticator app is set up again"
+            );
+            return Ok(());
         }
         AccountRequest::GrantAdmin { id } => {
             let mut wanted = draft(&find(id)?);

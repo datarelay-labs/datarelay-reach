@@ -10,6 +10,7 @@ use crate::member::{
         Proof, View, MAX_PASSWORD, MIN_PASSWORD,
     },
     journal,
+    mfa::FactorRefused,
     team::{Engine, Refusal, Role},
 };
 use axum::extract::Path;
@@ -82,7 +83,7 @@ pub struct Asker {
 /// What administers the machine around the accounts: the public address, certificates, backups, retention, health.
 /// Only calls of a platform administrator reach it, and the changing ones only with the password given again.
 pub trait Platform: Send + Sync {
-    /// The areas this deployment really has: `network`, `retention`, `backup`, `health`.
+    /// The areas this deployment really has: `network`, `retention`, `backup`, `health`, `support`, `alerts`.
     fn offers(&self) -> Vec<&'static str>;
     fn read<'a>(&'a self, area: &'a str) -> BoxFuture<'a, Answer>;
     fn write<'a>(
@@ -161,6 +162,7 @@ async fn read(
         ),
         "audit" => audit(&c, &actor, &query),
         "timezone" => Ok(timezone(&c, &actor)),
+        "mfa" => Ok(factor(&c, &actor)),
         area => match platform(&c, &actor, area) {
             Ok(platform) => platform.read(area).await,
             Err(why) => Err(why),
@@ -232,6 +234,9 @@ async fn write(
         }
         ("sessions", "revoke") => revoke(&c, &headers, &actor, input).await,
         ("timezone", "") => set_timezone(&c, &actor, input).await,
+        ("mfa", "start") => start_factor(&c, &headers, input).await,
+        ("mfa", "confirm") => confirm_factor(&c, &headers, input).await,
+        ("mfa", "reset") => reset_factor(&c, &headers, &actor, input).await,
         (area, action) => match platform(&c, &actor, area) {
             Err(why) => Err(why),
             Ok(_) if !c.auth.password_confirmed(&headers) => Err(ask_password()),
@@ -353,6 +358,96 @@ pub(super) async fn password_changed(
     }
 }
 
+// ---- the second factor
+
+fn factor(c: &Console, actor: &portal::Actor) -> Value {
+    let status = c.auth.factor_status(&actor.member);
+    json!({"on": status.on, "since": status.on.then(|| iso(status.since)), "recoveryLeft": status.recovery_left,
+        "account": c.auth.display_member(&actor.member)})
+}
+
+fn factor_refused(why: FactorRefused) -> Refused {
+    match why {
+        FactorRefused::Proof(why) => proof(why),
+        FactorRefused::Already => Refused::invalid("It is on already. Look at the page again."),
+        FactorRefused::NoSetup => {
+            Refused::invalid("The time to confirm it was over. Start again with your password.")
+        }
+        FactorRefused::Wrong => Refused::invalid(
+            "This code is not right. Enter the one the app shows now, and check that the clock of your phone is right.",
+        ),
+        FactorRefused::Paused { retry_after_ms } => Refused::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "PAUSED",
+            format!(
+                "Several wrong codes were entered. Try again in {} seconds.",
+                retry_after_ms.div_ceil(1000).max(1)
+            ),
+        ),
+        FactorRefused::Unavailable => Refused::unavailable(Refusal::Unavailable.text()),
+    }
+}
+
+async fn start_factor(c: &Console, headers: &HeaderMap, input: Value) -> Answer {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        password: String,
+    }
+    let input: Input = parsed(input)?;
+    let (auth, headers) = (c.auth.clone(), headers.clone());
+    let made = sign_ins::apart(move || auth.start_factor(&headers, &input.password))
+        .await
+        .unwrap_or(Err(FactorRefused::Unavailable))
+        .map_err(factor_refused)?;
+    Ok(
+        json!({"account": made.account, "issuer": crate::member::mfa::ISSUER, "secret": made.secret,
+        "uri": made.uri, "until": iso(made.until)}),
+    )
+}
+
+async fn confirm_factor(c: &Console, headers: &HeaderMap, input: Value) -> Answer {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        code: String,
+    }
+    let input: Input = parsed(input)?;
+    let (auth, headers) = (c.auth.clone(), headers.clone());
+    let (codes, audit) = sign_ins::apart(move || auth.confirm_factor(&headers, &input.code))
+        .await
+        .unwrap_or(Err(FactorRefused::Unavailable))
+        .map_err(factor_refused)?;
+    Ok(json!({"codes": codes, "auditRef": audit}))
+}
+
+async fn reset_factor(
+    c: &Console,
+    headers: &HeaderMap,
+    actor: &portal::Actor,
+    input: Value,
+) -> Answer {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Input {
+        username: String,
+    }
+    let input: Input = parsed(input)?;
+    if c.auth.authority(&actor.member).is_none() {
+        return Err(Refused::forbidden());
+    }
+    if !c.auth.password_confirmed(headers) {
+        return Err(ask_password());
+    }
+    let (auth, asker) = (c.auth.clone(), actor.member.clone());
+    match sign_ins::apart(move || auth.reset_factor(Some(&asker), &input.username)).await {
+        Some(Ok(audit)) => Ok(json!({"auditRef": audit})),
+        Some(Err(Refusal::Forbidden)) => Err(Refused::forbidden()),
+        Some(Err(why)) => Err(why.into()),
+        None => Err(Refused::unavailable(Refusal::Unavailable.text())),
+    }
+}
+
 // ---- accounts
 
 const ROLES: [(&str, Grade); 3] = [
@@ -428,7 +523,8 @@ fn account(c: &Console, view: &View) -> Value {
         note.push_str(&format!("Also in {}", more.join(", ")));
     }
     json!({"id": view.id, "username": view.id, "roleRef": role_ref(view.grade),
-        "status": if view.disabled { "disabled" } else { "active" }, "mfaRequired": false,
+        "status": if view.disabled { "disabled" } else { "active" }, "mfaRequired": view.mfa,
+        "createdAt": (view.created > 0).then(|| iso(view.created)), "lastSignInAt": view.signed_in.map(iso),
         "credentialRevision": format!("password-{}", view.revision),
         "teamRef": view.teams.first().map(|(team, _)| team), "featureRefs": features, "note": note})
 }
