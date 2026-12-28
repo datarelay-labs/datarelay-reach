@@ -3,6 +3,7 @@
 //! Every call names nobody it acts as: that is the sign-in of the browser. What it may do is decided here and again where
 //! the change is made, never by what the page showed. A change needs the page's own origin, and one that could lock people
 //! out of this server needs the password again.
+use super::desktops as desktops_page;
 use super::*;
 use crate::member::{
     accounts::{
@@ -164,6 +165,7 @@ async fn read(
         "audit" => audit(&c, &actor, &query),
         "timezone" => Ok(timezone(&c, &actor)),
         "mfa" => Ok(factor(&c, &actor)),
+        "desktops" => desktops_page::read(&c, &actor),
         area => match platform(&c, &actor, area) {
             Ok(platform) => platform.read(area).await,
             Err(why) => Err(why),
@@ -236,6 +238,7 @@ async fn write(
         ("applications", action) => {
             applications::write(&c, &headers, &actor.member, action, input).await
         }
+        ("desktops", action) => desktops_page::write(&c, &actor, action, input).await,
         ("groups", action) => groups::write(&c, &actor, action, input).await,
         ("sessions", "revoke") => revoke(&c, &headers, &actor, input).await,
         ("timezone", "") => set_timezone(&c, &actor, input).await,
@@ -489,10 +492,18 @@ fn role_ref(grade: Grade) -> &'static str {
         .map_or("member", |(name, _)| name)
 }
 
-/// The desktops the person may use now, by the target's id.
-fn desktops(c: &Console, view: &View) -> Vec<String> {
+/// The desktops the person may use now, by the target's id. One that was deleted since is none.
+pub(super) fn desktops(c: &Console, view: &View) -> Vec<String> {
     match (&view.desktops, &c.portal) {
-        (Some(chosen), _) => chosen.clone(),
+        (Some(chosen), Some(api)) => {
+            let known = api.desktop_catalog();
+            chosen
+                .iter()
+                .filter(|id| known.iter().any(|target| target.id == **id))
+                .cloned()
+                .collect()
+        }
+        (Some(chosen), None) => chosen.clone(),
         (None, Some(api)) => api.default_desktops(&view.id),
         (None, None) => vec![],
     }
@@ -833,7 +844,7 @@ async fn apply(c: &Console, headers: &HeaderMap, actor: &portal::Actor, input: V
     Ok(done)
 }
 
-async fn changed(
+pub(super) async fn changed(
     c: &Console,
     actor: &portal::Actor,
     expected: String,

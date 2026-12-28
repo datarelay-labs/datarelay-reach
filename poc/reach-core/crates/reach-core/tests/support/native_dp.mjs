@@ -153,7 +153,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      try{asked=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
    }
-   if(asked&&isDeepStrictEqual(asked.data_source,["aella-ser-*"])&&asked.limit>1){
+   if(asked&&isDeepStrictEqual(asked.data_source,["aella-ser-*"])&&Object.hasOwn(asked,"sort")){
      // The Alerts of one tenant in a window, newest first.
      const q=asked,lte=Math.round(q.time_range?.to*1000);
      if(!lte||q.cust_id!=="tenant-a"||q.sort!=="timestamp"||q.order!=="desc")return json({},400);

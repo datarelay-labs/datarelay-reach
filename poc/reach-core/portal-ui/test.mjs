@@ -512,7 +512,13 @@ test("Chromium", async (t) => {
       res.setHeader("Content-Type", "text/html");
       return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><div id="pending-logins">Original pending link</div><script defer src="/native-login/member/pending.js"></script></div><script type="application/json" id="reach-model">${read("fixtures/target.json")}</script><script defer src="/assets/portal.js"></script>`);
     }
-    res.setHeader("Content-Security-Policy", policy);
+    if (req.url === "/native-login/member/api/desktops") {
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({offered:true,allowed:true,mine:[],mayRegister:false}));
+    }
+    const responseModel = req.url.startsWith("/native-login/member/?app=") ? applications : model;
+    // The Core lets the page of the applications, and that one, ask the server.
+    res.setHeader("Content-Security-Policy", responseModel?.page === "applications" ? policy.replace("connect-src 'none'", "connect-src 'self'") : policy);
     if (req.url === "/favicon.ico") {
       res.writeHead(204);
       return res.end();
@@ -525,7 +531,6 @@ test("Chromium", async (t) => {
       return res.end(read("dist/" + req.url.split("/").pop()));
     }
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    const responseModel = req.url.startsWith("/native-login/member/?app=") ? applications : model;
     res.end(
       `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p>${pendingRegion()}</div><script type="application/json" id="reach-model">${JSON.stringify(responseModel).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`,
     );
@@ -714,7 +719,7 @@ test("Chromium", async (t) => {
             assert.ok(!("sessions" in row) && !("work" in row));
             if (row.auth) assert.ok(await rows.nth(i).getByText(pills[row.auth],{exact:true}).isVisible());
             const text = await rows.nth(i).textContent();
-            assert.ok(text.includes(row.title) && text.includes(row.kind));
+            assert.ok(text.includes(row.title) && text.includes(row.kind === "Desktop target" ? "Remote Desktop (RDP)" : row.kind));
             assert.equal(await rows.nth(i).locator("a").getAttribute("href"), row.links[0].path);
           }
           if (m.stats && !m.readiness.length) assert.ok(await p.getByText("No registered applications.").isVisible());

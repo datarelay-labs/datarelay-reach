@@ -1624,6 +1624,12 @@
               ]
             }
           ]
+        },
+        {
+          "title": "Remote Desktop",
+          "lines": [
+            "A Platform Administrator registers a desktop and gives it to you. What you were given is listed here."
+          ]
         }
       ]
     },

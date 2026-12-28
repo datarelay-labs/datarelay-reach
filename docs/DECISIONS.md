@@ -254,3 +254,17 @@ No row touches another member.
   raises nothing.
 - **What an ATH would have found is counted by event time,** while the product runs it by the time it stored the event. The
   answer says so (`time_basis`), because the two can differ for events that arrive late.
+
+## Remote desktops are registered in the portal (2026-12-29)
+
+- **What was missing.** *Add application* offered a web application and a DP only. A desktop could be registered by nobody but the
+  operator, in a file, with a restart, although RDP is one of the three things Reach does.
+- **One kind of desktop.** A desktop registered in the portal is the same `Row` as one of the members file: the same address policy,
+  pin, choice of people in the accounts, sign-in, sessions and limits. Only the place it is written in differs, because the file is
+  the operator's and the service does not write it.
+- **Who.** Registering opens a way into the network of the server, so it takes a Platform Administrator, inside the networks the
+  operator allows. Everybody else chooses among what they were given and is never shown an address.
+- **The certificate is looked at by the worker** that makes the connection later (`--certificate`), so what is accepted is exactly
+  what is held against the desktop at every sign-in. Nothing is trusted silently: a new certificate is accepted by an administrator.
+- **An id of its own.** A desktop of the file has the digest of its name for an id. One of the portal has a random one, so that it can
+  be renamed, and a new desktop under the name of a deleted one is not anybody's by accident.

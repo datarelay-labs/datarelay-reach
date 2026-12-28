@@ -454,11 +454,37 @@ fn capacity_sample() -> Option<[u8; 32]> {
     Some(sample)
 }
 
+/// `--certificate ADDRESS PORT`: prints, as one line of JSON, the certificate the desktop there shows, for the administrator
+/// who registers it. No session, no credential and no file is involved.
+fn show_certificate(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
+    let mut text = || args.next().and_then(|arg| arg.into_string().ok());
+    let (address, port, rest) = (text(), text(), text());
+    let (Some(address), Some(port), None) =
+        (address, port.and_then(|p| p.parse::<u16>().ok()), rest)
+    else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let step = std::time::Duration::from_secs(5);
+    let answer = match runtime.block_on(connect::show_certificate(&address, port, step)) {
+        Ok(shown) => serde_json::json!({"status": "OK", "sha256": shown.sha256,
+            "subject": shown.subject, "not_after_ms": shown.not_after_ms}),
+        Err(why) => serde_json::json!({"status": why.code()}),
+    };
+    println!("{answer}");
+    Ok(())
+}
+
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
     let socket_path = args
         .next()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    if socket_path == "--certificate" {
+        return show_certificate(args);
+    }
 
     if args.next().is_some() {
         return Err(io::ErrorKind::InvalidInput.into());

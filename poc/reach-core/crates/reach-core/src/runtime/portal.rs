@@ -3,7 +3,8 @@ use super::*;
 use crate::{evidence::EvidenceVault, workers::Workers};
 use reach_artifact::{ArtifactStore, Env, ReadOptions, ReadOutcome, FILE_CHUNK};
 use reach_gateway::member::console::portal::{
-    Action, Actor, Chunk, Desktop, DesktopTarget, File, Portal, ResultOf, Scope, Summary, Work,
+    Action, Actor, Chunk, Desktop, DesktopCertificate, DesktopRefusal, DesktopSetting,
+    DesktopTarget, File, Portal, ResultOf, Scope, Summary, Work,
 };
 use reach_lease::work::{Record, Scope as WorkScope};
 
@@ -412,6 +413,63 @@ impl Portal for MemberPortal {
                     alias: row.alias.clone(),
                 })
                 .collect()
+        })
+    }
+    fn desktop_settings(&self) -> Option<Vec<DesktopSetting>> {
+        Some(self.runtime.desktop.as_ref()?.targets.settings())
+    }
+    fn desktop_networks(&self) -> Vec<String> {
+        self.runtime
+            .desktop
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.targets.networks())
+    }
+    fn desktop_certificate<'a>(
+        &'a self,
+        host: &'a str,
+        port: u16,
+    ) -> BoxFuture<'a, Result<DesktopCertificate, DesktopRefusal>> {
+        Box::pin(async move {
+            let desktop = self.runtime.desktop.as_ref();
+            let manager = desktop.ok_or(DesktopRefusal::Unavailable)?.manager.clone();
+            let host = host.to_owned();
+            tokio::task::spawn_blocking(move || manager.certificate(&host, port))
+                .await
+                .unwrap_or(Err(DesktopRefusal::Unavailable))
+        })
+    }
+    fn keep_desktop<'a>(
+        &'a self,
+        actor: &'a str,
+        now: u64,
+        wanted: DesktopSetting,
+    ) -> BoxFuture<'a, Result<(String, bool), DesktopRefusal>> {
+        Box::pin(async move {
+            let desktop = self.runtime.desktop.as_ref();
+            let desktop = desktop.ok_or(DesktopRefusal::Unavailable)?;
+            let (targets, actor) = (desktop.targets.clone(), actor.to_owned());
+            let fresh = wanted.id.is_empty();
+            let id = tokio::task::spawn_blocking(move || targets.keep(&actor, now, &wanted))
+                .await
+                .unwrap_or(Err(DesktopRefusal::Storage))?;
+            let clean = fresh || desktop.manager.end_desktop(&id).await;
+            Ok((id, clean))
+        })
+    }
+    fn forget_desktop<'a>(
+        &'a self,
+        actor: &'a str,
+        now: u64,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, DesktopRefusal>> {
+        Box::pin(async move {
+            let desktop = self.runtime.desktop.as_ref();
+            let desktop = desktop.ok_or(DesktopRefusal::Unavailable)?;
+            let (targets, actor, gone) = (desktop.targets.clone(), actor.to_owned(), id.to_owned());
+            tokio::task::spawn_blocking(move || targets.forget(&actor, now, &gone))
+                .await
+                .unwrap_or(Err(DesktopRefusal::Storage))?;
+            Ok(desktop.manager.end_desktop(id).await)
         })
     }
     fn default_desktops(&self, person: &str) -> Vec<String> {

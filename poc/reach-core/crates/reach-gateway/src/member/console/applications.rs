@@ -58,10 +58,10 @@ fn refused(status: Status) -> Refused {
 fn address_refused(why: Refusal, address: &str) -> Refused {
     Refused::conflict(match why {
         Refusal::AddressInvalid => format!("“{address}” is not an address Reach can open. Enter it as https://app.example.com, with a port when it needs one."),
-        Refusal::AddressForbidden => format!("{address} is outside what this Reach may open. Its administrator decides which addresses are allowed."),
+        Refusal::AddressForbidden => format!("{address} is outside what this Reach may open. The operator of the server sets which addresses are allowed (dp.allowCidrs)."),
         Refusal::AddressUnresolved => format!("No server was found under {address}. Check the spelling, and whether the name is known where Reach runs."),
         Refusal::TlsUnreachable => format!("{address} does not answer over HTTPS. Check the address and the port, and whether it can be reached from where Reach runs."),
-        Refusal::TlsUntrusted => format!("The certificate of {address} is not trusted. The administrator of Reach can approve it."),
+        Refusal::TlsUntrusted => format!("The certificate of {address} is not trusted. The operator of the server can approve it (dp.approvedPins)."),
     })
 }
 

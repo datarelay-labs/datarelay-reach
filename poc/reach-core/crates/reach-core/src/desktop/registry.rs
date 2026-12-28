@@ -1,0 +1,668 @@
+//! Desktops a Platform Administrator registered in the portal, beside those the roster file names.
+//!
+//! They are the same thing: one `Row` with an address, a port and a pinned certificate, given to people by the same choice in
+//! their accounts, and opened by the same sign-in and sessions. Only where they are written differs. The file is the
+//! operator's and is read once at start; these are kept in the state, are part of its backups, and hold at once.
+//! The file's `allowCidrs` bounds both: an administrator registers inside what the operator lets this server reach.
+use super::*;
+use reach_gateway::member::{
+    console::portal::{DesktopCertificate, DesktopRefusal, DesktopSetting},
+    journal::{self, Entry},
+};
+use reach_netproxy::Resolver;
+use reach_state::{StateStore, Txn};
+use serde::{Deserialize, Serialize};
+
+const NAMESPACE: &str = "desktops";
+const KEY: &str = "registered.json";
+const LIMIT: usize = 64;
+/// How long the worker may take to show the certificate of a desktop: three steps of five seconds, and its start.
+const PROBE: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Kept {
+    id: String,
+    alias: String,
+    host: String,
+    port: u16,
+    #[serde(rename = "certificateSha256")]
+    certificate_sha256: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Book {
+    desktops: Vec<Kept>,
+    /// What a later version wrote and this one does not know; kept as it is.
+    #[serde(flatten)]
+    later: BTreeMap<String, Value>,
+}
+
+impl Book {
+    fn read(txn: &Txn) -> io::Result<Self> {
+        match txn.get(NAMESPACE, KEY)? {
+            None => Ok(Self::default()),
+            Some(bytes) => serde_json::from_slice(bytes)
+                .map_err(|_| io::Error::other("invalid registered desktops")),
+        }
+    }
+}
+
+/// What the registry needs beside the roster. Set once, when the state is open.
+pub(super) struct Shelf {
+    store: StateStore,
+    resolver: Arc<dyn Resolver + Send + Sync>,
+}
+
+/// A name or an address as it is kept: lower case, without the brackets of an IPv6 address.
+fn host_of(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let host = typed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(typed)
+        .to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host).to_owned();
+    let name = (1..=253).contains(&host.len())
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+    (Ip::parse(&host).is_some() || name).then_some(host)
+}
+
+fn alias_of(typed: &str) -> Option<String> {
+    let alias = typed.trim();
+    (!alias.is_empty()
+        && alias.encode_utf16().count() <= 64
+        && !alias.chars().any(char::is_control))
+    .then(|| alias.to_owned())
+}
+
+fn random_id() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("no randomness"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn row_of(kept: &Kept) -> Option<Arc<Row>> {
+    let well = is_sha256(&kept.id)
+        && is_sha256(&kept.certificate_sha256)
+        && kept.port != 0
+        && host_of(&kept.host).as_ref() == Some(&kept.host)
+        && alias_of(&kept.alias).as_ref() == Some(&kept.alias);
+    well.then(|| {
+        Arc::new(Row {
+            binding: None,
+            id: kept.id.clone(),
+            alias: kept.alias.clone(),
+            host: kept.host.clone(),
+            port: kept.port,
+            certificate_sha256: kept.certificate_sha256.clone(),
+        })
+    })
+}
+
+impl Targets {
+    /// Adds what administrators registered to what the file names. An entry that cannot be used is left out and said so;
+    /// it does not keep the server from starting.
+    pub(crate) fn attach(
+        &self,
+        store: StateStore,
+        resolver: Arc<dyn Resolver + Send + Sync>,
+    ) -> io::Result<()> {
+        let book = Book::read(&*store.begin_read()?)?;
+        let rows: Vec<_> = book.desktops.iter().filter_map(row_of).collect();
+        if rows.len() != book.desktops.len() {
+            observe::event(
+                "desktops_unreadable",
+                &[("count", &(book.desktops.len() - rows.len()))],
+            );
+        }
+        *self.kept.write().unwrap() = rows;
+        let _ = self.shelf.set(Shelf { store, resolver });
+        Ok(())
+    }
+
+    /// Every desktop as whoever administers the server sees it.
+    pub(crate) fn settings(&self) -> Vec<DesktopSetting> {
+        let kept = self.kept.read().unwrap();
+        let setting = |row: &Arc<Row>, managed| DesktopSetting {
+            id: row.id.clone(),
+            alias: row.alias.clone(),
+            host: row.host.clone(),
+            port: row.port,
+            certificate: row.certificate_sha256.clone(),
+            managed,
+        };
+        self.rows
+            .iter()
+            .map(|row| setting(row, false))
+            .chain(kept.iter().map(|row| setting(row, true)))
+            .collect()
+    }
+
+    /// The address to connect to: the one that is written, or what the name means now. Every address a name has must be one
+    /// this server may reach, so that a name cannot lead somewhere else than what was allowed. Blocks on the name service.
+    pub(crate) fn dial(&self, host: &str) -> Result<String, DesktopRefusal> {
+        if Ip::parse(host).is_some() {
+            return if self.address_allowed(host) {
+                Ok(host.to_owned())
+            } else {
+                Err(DesktopRefusal::Outside)
+            };
+        }
+        let shelf = self.shelf.get().ok_or(DesktopRefusal::Unresolved)?;
+        let found = shelf
+            .resolver
+            .resolve(host)
+            .map_err(|_| DesktopRefusal::Unresolved)?;
+        let first = found.first().ok_or(DesktopRefusal::Unresolved)?.clone();
+        if found.iter().all(|address| self.address_allowed(address)) {
+            Ok(first)
+        } else {
+            Err(DesktopRefusal::Outside)
+        }
+    }
+
+    fn write<T>(
+        &self,
+        change: impl FnOnce(&mut Book, &mut Txn) -> Result<T, DesktopRefusal>,
+    ) -> Result<T, DesktopRefusal> {
+        let shelf = self.shelf.get().ok_or(DesktopRefusal::Storage)?;
+        let storage = |_| DesktopRefusal::Storage;
+        let _one_at_a_time = self.changing.lock().unwrap();
+        let mut txn = shelf.store.begin().map_err(storage)?;
+        let mut book = Book::read(&txn).map_err(storage)?;
+        let done = change(&mut book, &mut txn)?;
+        let bytes = serde_json::to_vec(&book).map_err(|_| DesktopRefusal::Storage)?;
+        txn.put(NAMESPACE, KEY, bytes).map_err(storage)?;
+        txn.commit().map_err(storage)?;
+        // A session and a sign-in link hold on to the very row they were made for: one that did not change stays that row.
+        let mut kept = self.kept.write().unwrap();
+        *kept = book
+            .desktops
+            .iter()
+            .filter_map(row_of)
+            .map(|row| {
+                let same = |old: &&Arc<Row>| {
+                    (
+                        &old.id,
+                        &old.alias,
+                        &old.host,
+                        old.port,
+                        &old.certificate_sha256,
+                    ) == (
+                        &row.id,
+                        &row.alias,
+                        &row.host,
+                        row.port,
+                        &row.certificate_sha256,
+                    )
+                };
+                kept.iter().find(same).cloned().unwrap_or(row)
+            })
+            .collect();
+        Ok(done)
+    }
+
+    /// Registers a desktop, or changes the one `wanted.id` names. Returns its id.
+    pub(crate) fn keep(
+        &self,
+        actor: &str,
+        now: u64,
+        wanted: &DesktopSetting,
+    ) -> Result<String, DesktopRefusal> {
+        let alias = alias_of(&wanted.alias).ok_or(DesktopRefusal::Name)?;
+        let host = host_of(&wanted.host).ok_or(DesktopRefusal::Address)?;
+        if wanted.port == 0 {
+            return Err(DesktopRefusal::Address);
+        }
+        if !is_sha256(&wanted.certificate) {
+            return Err(DesktopRefusal::Certificate);
+        }
+        if self.rows.iter().any(|row| row.id == wanted.id) {
+            return Err(DesktopRefusal::Fixed);
+        }
+        self.dial(&host)?;
+        let lowered = alias.to_lowercase();
+        // An AI client may name a desktop by its alias, so no two have the same.
+        if self
+            .rows
+            .iter()
+            .any(|row| row.alias.to_lowercase() == lowered)
+        {
+            return Err(DesktopRefusal::Taken);
+        }
+        self.write(|book, txn| {
+            if book
+                .desktops
+                .iter()
+                .any(|d| d.id != wanted.id && d.alias.to_lowercase() == lowered)
+            {
+                return Err(DesktopRefusal::Taken);
+            }
+            let fresh = wanted.id.is_empty();
+            let id = if fresh {
+                if book.desktops.len() >= LIMIT {
+                    return Err(DesktopRefusal::Full);
+                }
+                random_id().map_err(|_| DesktopRefusal::Storage)?
+            } else {
+                wanted.id.clone()
+            };
+            let next = Kept {
+                id: id.clone(),
+                alias: alias.clone(),
+                host: host.clone(),
+                port: wanted.port,
+                certificate_sha256: wanted.certificate.clone(),
+            };
+            let place = format!("{host} port {}", wanted.port);
+            let summary = if fresh {
+                book.desktops.push(next);
+                format!("Registered {place}")
+            } else {
+                let old = book
+                    .desktops
+                    .iter_mut()
+                    .find(|d| d.id == id)
+                    .ok_or(DesktopRefusal::Gone)?;
+                let mut told = Vec::new();
+                if old.alias != next.alias {
+                    told.push(format!("renamed from {}", old.alias));
+                }
+                if (&old.host, old.port) != (&next.host, next.port) {
+                    told.push(format!("moved to {place}"));
+                }
+                if old.certificate_sha256 != next.certificate_sha256 {
+                    told.push("another certificate accepted".into());
+                }
+                if told.is_empty() {
+                    return Err(DesktopRefusal::Same);
+                }
+                *old = next;
+                let mut text = told.join(", ");
+                text[..1].make_ascii_uppercase();
+                text
+            };
+            let action = if fresh {
+                "desktop_registered"
+            } else {
+                "desktop_changed"
+            };
+            Self::told(txn, now, actor, action, &alias, summary)?;
+            Ok(id)
+        })
+    }
+
+    pub(crate) fn forget(&self, actor: &str, now: u64, id: &str) -> Result<(), DesktopRefusal> {
+        if self.rows.iter().any(|row| row.id == id) {
+            return Err(DesktopRefusal::Fixed);
+        }
+        self.write(|book, txn| {
+            let at = book
+                .desktops
+                .iter()
+                .position(|d| d.id == id)
+                .ok_or(DesktopRefusal::Gone)?;
+            let gone = book.desktops.remove(at);
+            let summary = format!("Deleted {} port {}", gone.host, gone.port);
+            Self::told(txn, now, actor, "desktop_deleted", &gone.alias, summary)
+        })
+    }
+
+    fn told(
+        txn: &mut Txn,
+        now: u64,
+        actor: &str,
+        action: &str,
+        target: &str,
+        summary: String,
+    ) -> Result<(), DesktopRefusal> {
+        let entry = Entry {
+            actor,
+            action,
+            kind: "desktop",
+            target,
+            team: None,
+            success: true,
+            summary,
+        };
+        journal::append(txn, now, entry)
+            .map(|_| ())
+            .map_err(|_| DesktopRefusal::Storage)
+    }
+}
+
+/// What the worker says about the desktop at an address, as one line of JSON.
+#[derive(Deserialize)]
+struct Shown {
+    status: String,
+    #[serde(default)]
+    sha256: String,
+    #[serde(default)]
+    subject: String,
+    #[serde(default)]
+    not_after_ms: u64,
+}
+
+impl WorkerSpawner {
+    /// Asks the pinned worker which certificate an address shows, by the very connection a sign-in begins with. Nothing is
+    /// signed in to and nothing secret is sent. Blocks.
+    pub(super) fn show_certificate(
+        &self,
+        address: &str,
+        port: u16,
+    ) -> Result<DesktopCertificate, DesktopRefusal> {
+        use std::{io::Read, process};
+        let failed = |_| DesktopRefusal::Unavailable;
+        match sha256_file(&self.runtime.worker) {
+            Ok(digest) if digest == self.runtime.worker_sha256 => (),
+            _ => return Err(DesktopRefusal::Unavailable),
+        }
+        let mut child = process::Command::new(&self.runtime.worker)
+            .args(["--certificate", address, &port.to_string()])
+            .env_clear()
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::piped())
+            .stderr(process::Stdio::null())
+            .spawn()
+            .map_err(failed)?;
+        let deadline = Instant::now() + PROBE;
+        let ended = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                _ => break None,
+            }
+        };
+        if ended.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(DesktopRefusal::Unreachable);
+        }
+        let mut text = String::new();
+        child
+            .stdout
+            .take()
+            .ok_or(DesktopRefusal::Unavailable)?
+            .take(8192)
+            .read_to_string(&mut text)
+            .map_err(failed)?;
+        let shown: Shown = serde_json::from_str(&text).map_err(|_| DesktopRefusal::Unavailable)?;
+        match shown.status.as_str() {
+            "OK" if is_sha256(&shown.sha256) => Ok(DesktopCertificate {
+                sha256: shown.sha256,
+                subject: shown
+                    .subject
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(200)
+                    .collect(),
+                not_after: shown.not_after_ms,
+            }),
+            "CONNECT_FAILED" | "CONNECT_TIMEOUT" => Err(DesktopRefusal::Unreachable),
+            "PROTOCOL_REJECTED" => Err(DesktopRefusal::NoDesktop),
+            _ => Err(DesktopRefusal::Unavailable),
+        }
+    }
+}
+
+impl Manager {
+    /// The certificate the desktop at `host` shows now. Blocks.
+    pub(crate) fn certificate(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Result<DesktopCertificate, DesktopRefusal> {
+        let host = host_of(host).ok_or(DesktopRefusal::Address)?;
+        if port == 0 {
+            return Err(DesktopRefusal::Address);
+        }
+        let address = self.targets.dial(&host)?;
+        self.spawner.certificate(&address, port)
+    }
+
+    /// Ends every session of one desktop, whoever has it open: it is another one now, or none.
+    pub(crate) async fn end_desktop(self: &Arc<Self>, id: &str) -> bool {
+        let entries: Vec<_> = self
+            .lock()
+            .sessions
+            .iter()
+            .filter(|((_, key), _)| key.rsplit(':').next() == Some(id))
+            .map(|(key, entry)| (key.clone(), entry.clone()))
+            .collect();
+        let mut clean = true;
+        for (key, entry) in entries {
+            let done = self.end_entry(&entry).await;
+            if done {
+                self.lock().sessions.remove(&key);
+            }
+            clean &= done;
+        }
+        clean
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::tests::*;
+    use super::*;
+
+    pub(crate) struct Names(pub Vec<(&'static str, Vec<&'static str>)>);
+    impl Resolver for Names {
+        fn resolve(&self, host: &str) -> Result<Vec<String>, reach_netproxy::Unavailable> {
+            self.0
+                .iter()
+                .find(|(name, _)| *name == host)
+                .map(|(_, found)| found.iter().map(|a| (*a).to_owned()).collect())
+                .ok_or(reach_netproxy::Unavailable)
+        }
+    }
+
+    fn shelf() -> (tempfile::TempDir, StateStore) {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("state")).unwrap();
+        (root, store)
+    }
+
+    fn opened(store: &StateStore) -> Targets {
+        let targets = Targets::new(
+            &roster(
+                &["10.0.0.0/8"],
+                vec![target("File desk", "10.0.0.5", &["rick"])],
+            ),
+            &records(&["rick", "alice"]),
+        )
+        .unwrap();
+        targets
+            .attach(
+                store.clone(),
+                Arc::new(Names(vec![
+                    ("desk.lab", vec!["10.1.2.3"]),
+                    ("split.lab", vec!["10.1.2.3", "192.0.2.9"]),
+                    ("home.lab", vec!["127.0.0.1"]),
+                ])),
+            )
+            .unwrap();
+        targets
+    }
+
+    fn wanted(alias: &str, host: &str) -> DesktopSetting {
+        DesktopSetting {
+            id: String::new(),
+            alias: alias.into(),
+            host: host.into(),
+            port: 3389,
+            certificate: PIN.into(),
+            managed: true,
+        }
+    }
+
+    #[test]
+    fn a_registered_desktop_is_there_at_once_and_after_a_restart_beside_those_of_the_file() {
+        let (_root, store) = shelf();
+        let targets = opened(&store);
+        let id = targets
+            .keep("boss", 7, &wanted(" Lab desk ", "Desk.LAB."))
+            .unwrap();
+        assert!(is_sha256(&id));
+        let known = |targets: &Targets| {
+            targets
+                .settings()
+                .into_iter()
+                .map(|d| (d.alias, d.host, d.port, d.managed))
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![
+            ("File desk".to_owned(), "10.0.0.5".to_owned(), 3389, false),
+            ("Lab desk".to_owned(), "desk.lab".to_owned(), 3389, true),
+        ];
+        assert_eq!(known(&targets), expected);
+        assert_eq!(known(&opened(&store)), expected);
+        assert_eq!(targets.dial("desk.lab").unwrap(), "10.1.2.3");
+        // Being registered gives it to nobody. Who may use it is chosen in the accounts.
+        assert_eq!(targets.for_member("rick").len(), 1);
+        assert!(targets.for_member("alice").is_empty());
+        let told = journal::events(&store).unwrap();
+        assert_eq!(
+            (
+                told[0].actor.as_str(),
+                told[0].action.as_str(),
+                told[0].target.as_str()
+            ),
+            ("boss", "desktop_registered", "Lab desk")
+        );
+    }
+
+    #[test]
+    fn a_desktop_is_registered_only_inside_what_the_server_may_reach_and_under_a_name_of_its_own() {
+        let (_root, store) = shelf();
+        let targets = opened(&store);
+        let refused = |d: DesktopSetting| targets.keep("boss", 7, &d).unwrap_err();
+        for host in [
+            "192.0.2.4",
+            "127.0.0.1",
+            "home.lab",
+            "split.lab",
+            "169.254.169.254",
+        ] {
+            assert_eq!(
+                refused(wanted("a", host)),
+                DesktopRefusal::Outside,
+                "{host}"
+            );
+        }
+        assert_eq!(refused(wanted("a", "gone.lab")), DesktopRefusal::Unresolved);
+        for host in [
+            "",
+            "a b",
+            "https://desk.lab",
+            "desk.lab:3389",
+            "-desk",
+            "a..b",
+            "desk/1",
+        ] {
+            assert_eq!(
+                refused(wanted("a", host)),
+                DesktopRefusal::Address,
+                "{host}"
+            );
+        }
+        assert_eq!(refused(wanted("  ", "10.0.0.9")), DesktopRefusal::Name);
+        assert_eq!(
+            refused(wanted("file DESK", "10.0.0.9")),
+            DesktopRefusal::Taken
+        );
+        assert_eq!(
+            refused(DesktopSetting {
+                port: 0,
+                ..wanted("a", "10.0.0.9")
+            }),
+            DesktopRefusal::Address
+        );
+        assert_eq!(
+            refused(DesktopSetting {
+                certificate: "AB".into(),
+                ..wanted("a", "10.0.0.9")
+            }),
+            DesktopRefusal::Certificate
+        );
+        assert_eq!(targets.settings().len(), 1);
+        assert!(journal::events(&store).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_registration_is_changed_and_deleted_and_one_of_the_file_is_neither() {
+        let (_root, store) = shelf();
+        let targets = opened(&store);
+        let id = targets
+            .keep("boss", 7, &wanted("Desk", "10.0.0.9"))
+            .unwrap();
+        targets
+            .keep("boss", 7, &wanted("Other", "10.0.0.10"))
+            .unwrap();
+        let change = |alias: &str, host: &str| DesktopSetting {
+            id: id.clone(),
+            ..wanted(alias, host)
+        };
+        assert_eq!(
+            targets.keep("boss", 8, &change("Desk", "10.0.0.9")),
+            Err(DesktopRefusal::Same)
+        );
+        assert_eq!(
+            targets.keep("boss", 8, &change("other", "10.0.0.9")),
+            Err(DesktopRefusal::Taken)
+        );
+        assert_eq!(
+            targets.keep("boss", 8, &change("Desk 2", "10.0.0.11")),
+            Ok(id.clone())
+        );
+        let row = targets.kept.read().unwrap()[1].clone();
+        targets
+            .keep("boss", 8, &wanted("Third", "10.0.0.12"))
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&row, &targets.kept.read().unwrap()[1]),
+            "another desktop keeps its sessions"
+        );
+        let of_file = targets.settings()[0].id.clone();
+        assert_eq!(
+            targets.keep(
+                "boss",
+                9,
+                &DesktopSetting {
+                    id: of_file.clone(),
+                    ..wanted("x", "10.0.0.9")
+                }
+            ),
+            Err(DesktopRefusal::Fixed)
+        );
+        assert_eq!(
+            targets.forget("boss", 9, &of_file),
+            Err(DesktopRefusal::Fixed)
+        );
+        targets.forget("boss", 9, &id).unwrap();
+        assert_eq!(targets.forget("boss", 9, &id), Err(DesktopRefusal::Gone));
+        assert_eq!(targets.settings().len(), 3);
+        let told: Vec<_> = journal::events(&store)
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.action, e.summary))
+            .collect();
+        assert_eq!(
+            told[2],
+            (
+                "desktop_changed".to_owned(),
+                "Renamed from Desk, moved to 10.0.0.11 port 3389".to_owned()
+            )
+        );
+        assert_eq!(told[4].0, "desktop_deleted");
+    }
+}

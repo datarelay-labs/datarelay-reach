@@ -18,6 +18,7 @@ mod admin;
 pub mod api;
 mod applications;
 mod connection;
+mod desktops;
 mod groups;
 mod model;
 use model::{Block, Model, Post};
@@ -802,7 +803,12 @@ async fn home(
     } else {
         String::new()
     };
-    model.register(console.generic, dp_button, generic_button);
+    model.register(
+        console.generic,
+        dp_button,
+        generic_button,
+        console.portal.is_some(),
+    );
     let links = if console.portal.is_some() {
         portal::links(console.auth.admin(&member))
     } else {

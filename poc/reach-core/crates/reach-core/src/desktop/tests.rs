@@ -8,11 +8,11 @@ use std::{
 };
 use worker_protocol::{encode_frame, FrameDecoder, Header, Kind, HEADER_BYTES};
 
-const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const INVITATION: &str = "fixture-invitation-1234567890123456";
 const ORIGIN: &str = "https://reach.example";
 
-fn records(ids: &[&str]) -> Vec<MemberRecord> {
+pub(super) fn records(ids: &[&str]) -> Vec<MemberRecord> {
     ids.iter()
         .map(|id| MemberRecord {
             id: (*id).to_owned(),
@@ -21,11 +21,11 @@ fn records(ids: &[&str]) -> Vec<MemberRecord> {
         .collect()
 }
 
-fn target(alias: &str, host: &str, members: &[&str]) -> Value {
+pub(super) fn target(alias: &str, host: &str, members: &[&str]) -> Value {
     json!({"alias": alias, "host": host, "port": 3389, "certificateSha256": PIN, "members": members})
 }
 
-fn roster(cidrs: &[&str], targets: Vec<Value>) -> DesktopRoster {
+pub(super) fn roster(cidrs: &[&str], targets: Vec<Value>) -> DesktopRoster {
     serde_json::from_value(json!({"allowCidrs": cidrs, "targets": targets})).unwrap()
 }
 

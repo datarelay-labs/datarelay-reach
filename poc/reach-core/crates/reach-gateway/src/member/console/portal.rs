@@ -32,6 +32,49 @@ pub struct DesktopTarget {
     pub alias: String,
 }
 
+/// A desktop as whoever administers the server sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopSetting {
+    /// Empty for one that is not registered yet.
+    pub id: String,
+    pub alias: String,
+    pub host: String,
+    pub port: u16,
+    pub certificate: String,
+    /// Registered in the portal and changed there; the others are set in the file of the operator.
+    pub managed: bool,
+}
+
+/// The certificate a desktop shows before anybody signs in to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopCertificate {
+    pub sha256: String,
+    pub subject: String,
+    pub not_after: u64,
+}
+
+/// Why a desktop is not registered, changed or reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesktopRefusal {
+    Address,
+    Name,
+    /// Not in a network the operator allows.
+    Outside,
+    Unresolved,
+    Unreachable,
+    /// What answers is no Remote Desktop with TLS.
+    NoDesktop,
+    Certificate,
+    Taken,
+    Full,
+    Same,
+    Gone,
+    /// It is in the file of the operator.
+    Fixed,
+    Unavailable,
+    Storage,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(transparent)]
 pub struct ClientLabel(&'static str);
@@ -171,6 +214,38 @@ pub trait Portal: Send + Sync {
     /// Every desktop this server knows, for whoever chooses who may use them.
     fn desktop_catalog(&self) -> Vec<DesktopTarget> {
         vec![]
+    }
+    /// Every desktop with its address, for whoever administers the server. `None` where this server opens no desktops.
+    fn desktop_settings(&self) -> Option<Vec<DesktopSetting>> {
+        None
+    }
+    /// The networks a desktop may lie in, as the operator wrote them.
+    fn desktop_networks(&self) -> Vec<String> {
+        vec![]
+    }
+    fn desktop_certificate<'a>(
+        &'a self,
+        _host: &'a str,
+        _port: u16,
+    ) -> BoxFuture<'a, Result<DesktopCertificate, DesktopRefusal>> {
+        Box::pin(async { Err(DesktopRefusal::Unavailable) })
+    }
+    /// Registers a desktop or changes one. Returns its id and whether what was open on it is closed.
+    fn keep_desktop<'a>(
+        &'a self,
+        _actor: &'a str,
+        _now: u64,
+        _wanted: DesktopSetting,
+    ) -> BoxFuture<'a, Result<(String, bool), DesktopRefusal>> {
+        Box::pin(async { Err(DesktopRefusal::Unavailable) })
+    }
+    fn forget_desktop<'a>(
+        &'a self,
+        _actor: &'a str,
+        _now: u64,
+        _id: &'a str,
+    ) -> BoxFuture<'a, Result<bool, DesktopRefusal>> {
+        Box::pin(async { Err(DesktopRefusal::Unavailable) })
     }
     /// The desktops the roster file gives a person nobody chose any for.
     fn default_desktops(&self, _person: &str) -> Vec<String> {

@@ -166,6 +166,8 @@ Artifact store and target address policy. Handles are private capabilities for a
 The central launcher reads the optional `rdp` sections in the deployment and member files. The deployment section supplies
 `worker`, `workerSha256`, `directory`, `capacity` and `memberCapacity`. The member section supplies `allowCidrs` and `targets`.
 Each target has an `alias`, IP-literal `host`, `port`, leaf `certificateSha256` and a list of roster IDs in `members`.
+A Platform Administrator registers further ones in the portal (`docs/ADMINISTRATION.md`). For that the worker has one more way to be
+started: `reach-rdp-worker --certificate ADDRESS PORT` prints the leaf certificate the endpoint shows, as one line of JSON.
 See [Native RDP configuration](../../deploy/README.md#native-rdp-configuration-o-12) for build and pin rotation.
 
 `desktop_list` exposes only the member's targets and session state. `desktop_login` prepares a pinned connection and issues

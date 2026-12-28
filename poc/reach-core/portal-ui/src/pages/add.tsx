@@ -2,14 +2,16 @@ import { useId, useState } from "react";
 import { Button, Card } from "@datarelay-labs/foundation";
 import { words, write } from "../admin/api";
 import { Field, submitted, Text, Told, useWork } from "../admin/parts";
+import { AddDesktop, DESKTOP_KIND } from "./desktops";
 
-type Kind = "web" | "dp";
-type Entry = { kind: Kind; address: string; account: string; name: string };
+type Kind = "web" | "dp" | "rdp";
+type Entry = { kind: "web" | "dp"; address: string; account: string; name: string };
 type Line = { text: string; said?: string; done?: boolean };
 
 const TYPES: { kind: Kind; section: string; label: string; text: string }[] = [
   { kind: "web", section: "Web application", label: "Web application", text: "Any site or console you open at an https:// address." },
   { kind: "dp", section: "DP", label: "Stellar Cyber DP", text: "The DP you investigate in. One sign-in serves the browser and Native API." },
+  { kind: "rdp", section: "Remote Desktop", label: DESKTOP_KIND, text: "A Windows computer. You sign in to it in Reach, and hand it to your AI client when you want to." },
 ];
 const register = (entry: Entry) => write<{ id: string; name: string }>("applications/add", entry);
 const show = (id: string) => location.assign(`/native-login/member/?app=${encodeURIComponent(id)}`);
@@ -24,14 +26,13 @@ export function AddApplication({ kinds, cancel }: { kinds: string[]; cancel: () 
   const [name, setName] = useState("");
   const { busy, said, work } = useWork();
   const group = useId();
-  const add = () => work(async () => show((await register({ kind, address, account: kind === "dp" ? account : "", name })).id));
+  const add = () => work(async () => show((await register({ kind: kind === "dp" ? "dp" : "web", address, account: kind === "dp" ? account : "", name })).id));
   return (
     <Card>
       <div className="reach-stack">
         <h2>{several ? "Add several applications" : "Add application"}</h2>
         {several ? <Several back={() => setSeveral(false)} /> : (
-          <form className="reach-stack" aria-label="Add application" onSubmit={submitted(() => void add())}>
-            <Told said={said} />
+          <>
             <fieldset className="reach-choices">
               <legend>Type</legend>
               {types.map((type) => (
@@ -41,19 +42,24 @@ export function AddApplication({ kinds, cancel }: { kinds: string[]; cancel: () 
                 </label>
               ))}
             </fieldset>
-            <Text label={kind === "dp" ? "DP address" : "Address"} hint={kind === "dp" ? "Such as https://dp.example.com" : "Such as https://app.example.com. What comes after the host is left out."}
-              value={address} set={setAddress} maxLength={300} required disabled={busy} inputMode="url" />
-            {kind === "dp" && <Text label="Your account on the DP" hint="The name you sign in with there. You enter its password on the DP's own page, never here." value={account} set={setAccount} maxLength={256} required disabled={busy} />}
-            <Text label="Name (optional)" hint="How it is listed. Without one, it is its address." value={name} set={setName} maxLength={300} disabled={busy} />
-            <div className="reach-actions">
-              <Button type="submit" disabled={busy}>{busy ? "Checking the address…" : "Add application"}</Button>
-              <Button type="button" variant="secondary" disabled={busy} onClick={cancel}>Cancel</Button>
-            </div>
-            <div className="reach-line">
-              <span className="reach-meta">A list to bring in?</span>
-              <Button type="button" variant="secondary" disabled={busy} onClick={() => setSeveral(true)}>Add several at once</Button>
-            </div>
-          </form>
+            {kind === "rdp" ? <AddDesktop cancel={cancel} /> : (
+              <form className="reach-stack" aria-label="Add application" onSubmit={submitted(() => void add())}>
+                <Told said={said} />
+                <Text label={kind === "dp" ? "DP address" : "Address"} hint={kind === "dp" ? "Such as https://dp.example.com" : "Such as https://app.example.com. What comes after the host is left out."}
+                  value={address} set={setAddress} maxLength={300} required disabled={busy} inputMode="url" />
+                {kind === "dp" && <Text label="Your account on the DP" hint="The name you sign in with there. You enter its password on the DP's own page, never here." value={account} set={setAccount} maxLength={256} required disabled={busy} />}
+                <Text label="Name (optional)" hint="How it is listed. Without one, it is its address." value={name} set={setName} maxLength={300} disabled={busy} />
+                <div className="reach-actions">
+                  <Button type="submit" disabled={busy}>{busy ? "Checking the address…" : "Add application"}</Button>
+                  <Button type="button" variant="secondary" disabled={busy} onClick={cancel}>Cancel</Button>
+                </div>
+                <div className="reach-line">
+                  <span className="reach-meta">A list to bring in?</span>
+                  <Button type="button" variant="secondary" disabled={busy} onClick={() => setSeveral(true)}>Add several at once</Button>
+                </div>
+              </form>
+            )}
+          </>
         )}
       </div>
     </Card>

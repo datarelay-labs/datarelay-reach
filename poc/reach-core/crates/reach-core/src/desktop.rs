@@ -19,7 +19,10 @@ use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage};
 use reach_gateway::desktop_login::{self, Budget, Credentials, DesktopLogin, Issue, Outcome};
 use reach_gateway::desktop_viewer::DesktopViewer;
-use reach_gateway::member::MemberRecord;
+use reach_gateway::member::{
+    console::portal::{DesktopCertificate, DesktopRefusal},
+    MemberRecord,
+};
 use reach_netproxy::ip::{any_contains, Cidr, Ip};
 use reach_scheduler::{Limits, LinuxUsageReader, Scheduler};
 use reach_supervisor::{
@@ -170,6 +173,11 @@ pub(crate) struct Targets {
     by_member: HashMap<String, Vec<Arc<Row>>>,
     /// Every desktop, in the order of the roster file.
     rows: Vec<Arc<Row>>,
+    /// Those an administrator registered in the portal, and where they are kept.
+    kept: std::sync::RwLock<Vec<Arc<Row>>>,
+    shelf: std::sync::OnceLock<registry::Shelf>,
+    changing: Mutex<()>,
+    networks: Vec<String>,
     /// Who may use which one, where an administrator chose. Bound once the accounts are there.
     people: std::sync::OnceLock<reach_gateway::member::MemberAuth>,
 }
@@ -219,6 +227,10 @@ impl Targets {
             forbidden,
             by_member: HashMap::new(),
             rows: Vec::new(),
+            kept: Default::default(),
+            shelf: Default::default(),
+            changing: Mutex::new(()),
+            networks: roster.allow_cidrs.clone(),
             people: Default::default(),
         };
         let mut by_member: HashMap<String, Vec<Arc<Row>>> = members
@@ -285,8 +297,15 @@ impl Targets {
         let _ = self.people.set(people);
     }
 
-    pub(crate) fn all(&self) -> &[Arc<Row>] {
-        &self.rows
+    /// Those of the file, then those registered in the portal.
+    pub(crate) fn all(&self) -> Vec<Arc<Row>> {
+        let kept = self.kept.read().unwrap();
+        self.rows.iter().chain(kept.iter()).cloned().collect()
+    }
+
+    /// The networks the operator lets this server open desktops in.
+    pub(crate) fn networks(&self) -> Vec<String> {
+        self.networks.clone()
     }
 
     /// The desktops of the owner: those an administrator chose for the person, else those the roster file names.
@@ -296,7 +315,7 @@ impl Targets {
                 // The file may give one name to different desktops of different people: a person has one of that name,
                 // their own where the file says which that is.
                 let mut rows: Vec<Arc<Row>> = vec![];
-                for row in self.listed(member).iter().chain(&self.rows) {
+                for row in self.listed(member).iter().chain(&self.all()) {
                     if chosen.contains(&row.id) && !rows.iter().any(|known| known.id == row.id) {
                         rows.push(row.clone());
                     }
@@ -445,6 +464,14 @@ impl Live {
 
 pub(crate) trait Spawner: Send + Sync {
     fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure>;
+    /// The certificate the desktop at an address shows. Blocks.
+    fn certificate(
+        &self,
+        _address: &str,
+        _port: u16,
+    ) -> Result<DesktopCertificate, DesktopRefusal> {
+        Err(DesktopRefusal::Unavailable)
+    }
 }
 
 /// The budget grant of a worker that has not been attached yet: given back if the worker never gets that far (its process
@@ -677,6 +704,10 @@ impl WorkerSpawner {
 }
 
 impl Spawner for WorkerSpawner {
+    fn certificate(&self, address: &str, port: u16) -> Result<DesktopCertificate, DesktopRefusal> {
+        self.show_certificate(address, port)
+    }
+
     fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure> {
         // The file on disk is hashed before every start, so a replaced binary is refused instead of trusted on the
         // worker's own word.
@@ -1565,18 +1596,32 @@ impl Manager {
             let (manager, entry, live) = (self.clone(), entry.clone(), live.clone());
             std::thread::spawn(move || manager.pump(entry, live));
         }
-        // The address policy is asked again at dial time, as the Node session does.
-        if !self.targets.address_allowed(&row.host) {
-            let status = fail("CONNECT_FAILED", "address_blocked");
-            self.retire(&entry, false).await;
-            return status;
-        }
+        // The address policy is asked again at dial time, as the Node session does, and a name is looked up now.
+        let address = {
+            let (targets, host) = (self.targets.clone(), row.host.clone());
+            tokio::task::spawn_blocking(move || targets.dial(&host))
+                .await
+                .unwrap_or(Err(DesktopRefusal::Unavailable))
+        };
+        let address = match address {
+            Ok(address) => address,
+            Err(why) => {
+                let what = if why == DesktopRefusal::Outside {
+                    "address_blocked"
+                } else {
+                    "address_unresolved"
+                };
+                let status = fail("CONNECT_FAILED", what);
+                self.retire(&entry, false).await;
+                return status;
+            }
+        };
         let reply = {
             let (live, row) = (live.clone(), row.clone());
             tokio::task::spawn_blocking(move || {
                 live.handle.request(
                     "connect",
-                    json!({"host": row.host, "port": row.port, "certificateSha256": row.certificate_sha256}),
+                    json!({"host": address, "port": row.port, "certificateSha256": row.certificate_sha256}),
                     RequestOptions {
                         deadline_ms: CONNECT_DEADLINE_MS,
                         cancel: None,
@@ -1859,31 +1904,36 @@ impl Manager {
         let Some(entry) = entry else {
             return "OK";
         };
-        {
-            let mut session = entry.session();
-            session.cancelled = true;
-            end(&mut session, "closed", None);
-        }
-        entry.notify.notify_one();
-        if self.retire(&entry, true).await {
+        if self.end_entry(&entry).await {
             "OK"
         } else {
             "CLEANUP_FAILED"
         }
     }
 
+    async fn end_entry(self: &Arc<Self>, entry: &Arc<Entry>) -> bool {
+        {
+            let mut session = entry.session();
+            session.cancelled = true;
+            end(&mut session, "closed", None);
+        }
+        entry.notify.notify_one();
+        self.retire(entry, true).await
+    }
+
     /// Closes every desktop the member has open. `false` when a cleanup could not be confirmed.
     pub(crate) async fn close_member(self: &Arc<Self>, member: &str) -> bool {
-        let rows: Vec<_> = self
+        // Also one that was taken away from the member just now, which is what it is closed for.
+        let entries: Vec<_> = self
             .lock()
             .sessions
-            .keys()
-            .filter(|(m, _)| m == member)
-            .filter_map(|(_, key)| self.targets.key_row(member, key))
+            .iter()
+            .filter(|((m, _), _)| m == member)
+            .map(|(_, entry)| entry.clone())
             .collect();
         let mut clean = true;
-        for row in rows {
-            clean &= self.close(member, &row).await != "CLEANUP_FAILED";
+        for entry in entries {
+            clean &= self.end_entry(&entry).await;
         }
         clean
     }
@@ -2303,6 +2353,7 @@ mod drive;
 mod frame;
 mod mcp;
 mod policy;
+mod registry;
 #[cfg(test)]
 mod tests;
 mod view;

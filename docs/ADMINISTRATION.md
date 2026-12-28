@@ -12,7 +12,8 @@ Four things are kept apart, on the pages as well as in the server:
 - **Role:** whom somebody may manage.
 - **Function:** what somebody may work with: Browser, Native API and RDP. A function works when it is on for the user *and* for
   the group. A group can only take away.
-- **Target:** which desktops RDP may reach. RDP without a desktop is on and reaches nothing. Which web applications and DPs
+- **Target:** which desktops RDP may reach. RDP without a desktop is on and reaches nothing. A desktop is registered by a
+  Platform Administrator and given to each user, see [Remote desktops](#remote-desktops). Which web applications and DPs
   somebody works in is their own registration, inside what the server allows.
 - **Session:** what is open now: a browser signed in to Reach, the connection of an AI client, a Work, the sign-in to a target.
   Each ends by itself; none of them is a role or gives one.
@@ -26,6 +27,8 @@ Four things are kept apart, on the pages as well as in the server:
 | Action (`/native-login/member/api/…`) | User | Group Administrator | Platform Administrator |
 |---|---|---|---|
 | `applications/add`, `change`, `test` | own | own | own |
+| `desktops` (read), `desktops/test` | the desktops one was given | the desktops one was given | all |
+| `desktops/check`, `add`, `change`, `delete` | refused | refused | yes |
 | `password`, `timezone` (personal), `mfa`, `sessions` | own | own; `sessions` and `mfa/reset` of the group's users | own; of every user |
 | `users`, `users/preview`, `users/apply` | refused | the group's users, not a Platform Administrator | all |
 | `groups?group=`, `groups/capability`, `groups/end-work`, `groups/disconnect` | refused | the own group | all |
@@ -96,6 +99,26 @@ nothing of accounts: the invitation codes of before are good again, accounts mad
 signs in once more. Nothing is lost by it; after the next upgrade the accounts, their passwords and their applications
 are there as they were. Give the address of before back first (Administration > Network), and take the address service
 away with `edge.sh remove`: the release before reads its address from its own configuration.
+
+## Remote desktops
+
+*Add application* offers three types: a web application, a Stellar Cyber DP and a Remote Desktop (RDP). The first two are each
+person's own registration. A desktop is an address inside the network of this server, so it is different (since 2026-12-29):
+
+- **A Platform Administrator registers it** with a name, a host name or IP address and a port (3389 unless changed). Reach first
+  looks at the desktop and shows the certificate it answers with; it is registered with the certificate that was accepted, and
+  connects only while the desktop shows that one. It is given to whoever registered it, and holds at once, without a restart.
+- **Everybody else chooses** among the desktops they were given; nobody else can enter an address, and nobody else is shown one.
+  Who may use a desktop is chosen for each user under *Users*, as before, and needs the function RDP.
+- **Where it may lie** is the operator's: `rdp.allowCidrs` in the members file. A name must lead into these networks with every
+  address it has, and is looked up again at each connection. This server itself, link-local and multicast addresses are never
+  allowed. A server without an `rdp` section says that Remote Desktop is not set up.
+- **Under the same entry of Applications** a person signs in to Windows, sees whether it is connected and who is in control, and
+  tests whether it answers with the accepted certificate. An administrator changes it, accepts a new certificate (Windows makes a
+  new one every six months) or deletes it there. A change or a deletion ends what is open on it. Sessions lists the open Work.
+- Desktops named in the members file stay as they are: the same people have them, and they are changed in that file. Those
+  registered in the portal are kept in the state (`desktops/registered.json`) and are part of its backups. An earlier version of
+  Reach ignores them.
 
 ## Address, ports and certificate
 

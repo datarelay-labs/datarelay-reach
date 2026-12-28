@@ -523,7 +523,7 @@ test("sign-in and Administration", async (t) => {
       await form.getByRole("button", { name: "Add application" }).click();
       await p.getByText(taken).waitFor();
       assert.equal(await form.getByRole("textbox", { name: "Address" }).inputValue(), "https://a.example/");
-      await form.getByRole("radio", { name: /Stellar Cyber DP/ }).check();
+      await p.getByRole("radio", { name: /Stellar Cyber DP/ }).check();
       const heights = await form.locator("input.dr-input").evaluateAll((all) => all.map((x) => [x.tagName, x.offsetHeight, x.offsetWidth]));
       assert.equal(new Set(heights.map(String)).size, 1, "every field has one height and one width");
       await shot(p, "applications-add-" + scheme);
@@ -538,11 +538,138 @@ test("sign-in and Administration", async (t) => {
       await shot(p, "applications-several-" + scheme);
       await many.getByRole("button", { name: "Show my applications" }).click();
       await p.getByRole("button", { name: "Add application" }).click();
-      await form.getByRole("radio", { name: /Stellar Cyber DP/ }).check();
+      await p.getByRole("radio", { name: /Stellar Cyber DP/ }).check();
       await form.getByRole("textbox", { name: "DP address" }).fill("https://dp.example"); await form.getByLabel("Your account on the DP").fill("ann");
       await form.getByRole("button", { name: "Add application" }).click();
       await p.waitForURL(/\/native-login\/member\/\?app=site-new$/);
       assert.deepEqual(sent("applications/add").at(-1), { kind: "dp", address: "https://dp.example", account: "ann", name: "" });
+      await close(p);
+    }
+  });
+
+  const PIN = "ab12".repeat(16), OTHER = "cd34".repeat(16);
+  const desk = { id: "d1", name: "Lab desk", host: "10.0.0.5", port: 3389, certificate: PIN, managed: true };
+  const desktops = (more = {}) => ({ offered: true, allowed: true, mine: [], mayRegister: false, ...more });
+  const administrator = { mayRegister: true, registered: [desk, { ...desk, id: "d2", name: "File desk", managed: false }], networks: ["10.0.0.0/8"] };
+
+  await t.test("a Platform Administrator registers a desktop by looking at it first, on a phone and on a desktop", async () => {
+    const outside = "192.0.2.1 is outside the networks this Reach may open desktops in.";
+    for (const [width, scheme] of [[390, "light"], [390, "dark"], [1280, "light"], [1280, "dark"]]) {
+      let answers = 0;
+      start(json("fixtures/applications-empty.json"), {
+        "GET desktops": () => [200, desktops(administrator)],
+        "POST desktops/check": ({ host }) => host === "192.0.2.1" ? [409, { error: "REFUSED", message: outside }] : [200, { certificate: ++answers > 1 ? OTHER : PIN, subject: "CN=desk", notAfter: "2027-06-01T00:00:00Z" }],
+        "POST desktops/add": () => [200, { id: "d9", name: "Desk" }],
+      });
+      const p = await open("/native-login/member/", { width, scheme });
+      await p.getByRole("button", { name: "Add application" }).click();
+      const types = p.getByRole("group", { name: "Type" });
+      assert.deepEqual(await types.locator("strong").allInnerTexts(), ["Web application", "Stellar Cyber DP", "Remote Desktop (RDP)"]);
+      await types.getByRole("radio", { name: /Remote Desktop/ }).check();
+      const form = p.getByRole("form", { name: "Register a desktop" });
+      assert.equal(await form.getByLabel("Port").inputValue(), "3389");
+      await form.getByLabel("Name", { exact: true }).fill("Desk");
+      const host = form.getByLabel("Host name or IP address");
+      await host.fill("192.0.2.1");
+      await form.getByRole("button", { name: "Check the desktop" }).click();
+      await p.getByText(outside).waitFor();
+      assert.equal(await host.inputValue(), "192.0.2.1", "nothing typed is lost");
+      await host.fill("desk.lab");
+      await form.getByRole("button", { name: "Check the desktop" }).click();
+      await form.getByText("The desktop answers", { exact: true }).waitFor();
+      assert.match(await form.innerText(), /ab12ab12 ab12ab12/);
+      assert.equal(sent("desktops/add").length, 0, "looking registers nothing");
+      assert.ok(await fits(p));
+      await shot(p, "desktop-register-" + scheme);
+      // What was accepted belongs to the address it was read from.
+      await form.getByLabel("Port").fill("3390");
+      assert.equal(await form.getByRole("button", { name: "Accept and register" }).count(), 0);
+      await form.getByRole("button", { name: "Check the desktop" }).click();
+      await form.getByRole("button", { name: "Accept and register" }).click();
+      await p.waitForURL(/\/native-login\/member\/\?app=desktop-d9$/);
+      assert.deepEqual(sent("desktops/check").at(-1), { host: "desk.lab", port: 3390 });
+      assert.deepEqual(sent("desktops/add"), [{ name: "Desk", host: "desk.lab", port: 3390, certificate: OTHER }]);
+      await close(p);
+    }
+  });
+
+  await t.test("everybody else chooses among the desktops they were given and is offered no address to type", async () => {
+    for (const [width, scheme] of [[390, "dark"], [1280, "light"]]) {
+      start(json("fixtures/applications-empty.json"), { "GET desktops": () => [200, desktops({ mine: [{ id: "studio", name: "Studio" }] })] });
+      const p = await open("/native-login/member/", { width, scheme });
+      await p.getByRole("button", { name: "Add application" }).click();
+      await p.getByRole("radio", { name: /Remote Desktop/ }).check();
+      const given = p.getByRole("region", { name: "Desktops you were given" });
+      await given.getByText("Studio").waitFor();
+      assert.equal(await p.locator("input.dr-input").count(), 0);
+      assert.ok(await fits(p));
+      await shot(p, "desktop-choose-" + scheme);
+      await given.getByRole("button", { name: "Open Studio" }).click();
+      await p.waitForURL(/\?app=desktop-studio$/);
+      await close(p);
+    }
+    for (const [state, text] of [[desktops(), /No desktop was given to you yet\. A Platform Administrator registers/], [desktops({ allowed: false }), /RDP is off for your account/], [desktops({ offered: false }), /not set up on this server/]]) {
+      start(json("fixtures/applications-empty.json"), { "GET desktops": () => [200, state] });
+      const p = await open("/native-login/member/", { width: 390 });
+      await p.getByRole("button", { name: "Add application" }).click();
+      await p.getByRole("radio", { name: /Remote Desktop/ }).check();
+      await p.getByText(text).waitFor();
+      assert.equal(await p.locator("input.dr-input").count(), 0);
+      // The other types are as before.
+      await p.getByRole("radio", { name: /Web application/ }).check();
+      assert.equal(await p.getByRole("form", { name: "Add application" }).getByRole("textbox", { name: "Address" }).count(), 1);
+      await close(p);
+    }
+  });
+
+  await t.test("a registered desktop is listed as one, tested, renamed, given its new certificate and deleted where it stands", async () => {
+    const page = json("fixtures/applications-desktop-connected.json");
+    page.cards[0].id = "desktop-d1"; page.cards[0].title = "IronRDP · Lab desk";
+    let certificate = OTHER;
+    start(page, {
+      "GET desktops": () => [200, desktops({ ...administrator, mine: [{ id: "d1", name: "Lab desk" }] })],
+      "POST desktops/test": () => [200, { message: "10.0.0.5 answers, and its certificate is the accepted one." }],
+      "POST desktops/check": () => [200, { certificate, subject: "CN=desk", notAfter: null }],
+      "POST desktops/change": ({ id }) => [200, { id, warning: null }], "POST desktops/delete": () => [200, { deleted: true, warning: null }],
+    });
+    for (const [width, scheme] of [[390, "light"], [1280, "dark"]]) {
+      calls = [];
+      const at = "/native-login/member/?app=desktop-d1", p = await open(at, { width, scheme });
+      const row = p.locator('[id="desktop-d1"]');
+      if (width > 768) assert.match(await row.innerText(), /Lab desk[\s\S]*Remote Desktop \(RDP\)/);
+      const detail = p.locator(".reach-detail");
+      await detail.getByText("Set in", { exact: true }).waitFor();
+      assert.match(await detail.innerText(), /10\.0\.0\.5[\s\S]*3389[\s\S]*ab12ab12ab12/);
+      await detail.getByRole("button", { name: "Test the desktop" }).click();
+      await detail.getByText(/is the accepted one/).waitFor();
+      await shot(p, "desktop-detail-" + scheme);
+      const change = async () => { await detail.getByRole("button", { name: "Change registration" }).click(); return p.getByRole("form", { name: "Change desktop" }); };
+      // A name alone needs no look at the desktop, which may be off.
+      let form = await change();
+      await form.getByLabel("Name", { exact: true }).fill("Lab");
+      await Promise.all([p.waitForEvent("load"), form.getByRole("button", { name: "Save", exact: true }).click()]);
+      assert.deepEqual(sent("desktops/change"), [{ id: "d1", name: "Lab", host: "10.0.0.5", port: 3389, certificate: PIN }]);
+      assert.equal(sent("desktops/check").length, 0);
+      form = await change();
+      await form.getByRole("button", { name: "Look for a new certificate" }).click();
+      await form.getByText("The desktop answers with another certificate").waitFor();
+      assert.ok(await fits(p));
+      await Promise.all([p.waitForEvent("load"), form.getByRole("button", { name: "Accept and save" }).click()]);
+      assert.equal(sent("desktops/change").at(-1).certificate, OTHER);
+      await detail.getByRole("button", { name: "Delete desktop" }).click();
+      assert.equal(sent("desktops/delete").length, 0, "it asks first");
+      await Promise.all([p.waitForURL(/\/native-login\/member\/$/), detail.getByRole("group", { name: "Delete desktop" }).getByRole("button", { name: "Delete desktop" }).click()]);
+      assert.deepEqual(sent("desktops/delete"), [{ id: "d1" }]);
+      await close(p);
+    }
+    // Somebody it was given to sees its name and may test it, and one of the server's file is not changed here.
+    for (const [state, count] of [[desktops({ mine: [{ id: "d1", name: "Lab desk" }] }), 0], [desktops({ ...administrator, registered: [{ ...desk, managed: false }] }), 0]]) {
+      start(page, { "GET desktops": () => [200, state] });
+      const p = await open("/native-login/member/?app=desktop-d1"), detail = p.locator(".reach-detail");
+      await detail.getByRole("button", { name: "Test the desktop" }).waitFor();
+      if (state.mayRegister) await detail.getByText("The configuration file of the server").waitFor();
+      else { await p.waitForTimeout(200); assert.doesNotMatch(await detail.innerText(), /10\.0\.0\.5/); }
+      assert.equal(await detail.getByRole("button", { name: /Change registration|Delete desktop/ }).count(), count);
       await close(p);
     }
   });

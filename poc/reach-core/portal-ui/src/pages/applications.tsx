@@ -6,6 +6,7 @@ import { submitted, Text, Told, useWork, type Said } from "../admin/parts";
 import { ActionMenu, DetailPanel, ItemList, KeyValueList, ListRow, PageSection, StatePill } from "../ui";
 import { Form, Section } from "../ui/forms";
 import { AddApplication } from "./add";
+import { DESKTOP_KIND, DesktopRegistration } from "./desktops";
 
 type Entry = { id?: string; title: string; sections: Block[] };
 function application(card: Entry) {
@@ -25,7 +26,7 @@ function application(card: Entry) {
     native: work.connection,
     editable: !!op(registration, "update"),
     name: desktop ? card.title.replace(/^IronRDP · /, "") : card.title,
-    kind: desktop ? "Windows desktop" : registration.kind === "DP" ? "Stellar Cyber DP" : "Web application",
+    kind: desktop ? DESKTOP_KIND : registration.kind === "DP" ? "Stellar Cyber DP" : "Web application",
     remove: op(registration, "remove"),
     login: op(authentication, "login"),
     disconnect: op(authentication, "disconnect"),
@@ -108,7 +109,7 @@ function Registration({ app }: { app: App }) {
         </form>
       ) : (
         <>
-          <KeyValueList rows={[["Type", app.kind], ["Name", c.alias], [app.desktop ? "Target" : "Address", c.reference],
+          <KeyValueList rows={[["Type", app.kind], ["Name", c.alias], ["Address", c.reference],
             ...(account ? [["DP account", `${account} (as entered; the DP decides who signed in)`] as [string, string]] : [])]} />
           {app.editable && (
             <div className="reach-actions">
@@ -201,7 +202,7 @@ function Detail({ app, viewers }: { app: App; viewers: Map<string, string> }) {
       {app.desktop && c.works.some(w => w.status === "connected") &&
         <a href="/native-login/member/portal/sessions">Manage desktop sessions</a>}
     </section>
-    <Registration app={app} />
+    {app.desktop ? <DesktopRegistration id={app.key.replace(/^desktop-/, "")} name={app.name} /> : <Registration app={app} />}
   </DetailPanel>;
 }
 
@@ -263,7 +264,7 @@ export function Applications({ cards, viewers, pending, empty }: {
               {!apps.length && (kinds.length ? (
                 <div className="reach-stack reach-empty">
                   <strong>No registered applications.</strong>
-                  <p>Register what you sign in to and use often: a web application, or a Stellar Cyber DP with your account. Your AI client can open public pages without this.</p>
+                  <p>Register what you sign in to and use often: a web application, a Stellar Cyber DP with your account, or a Remote Desktop you were given. Your AI client can open public pages without this.</p>
                   <div>{add}</div>
                 </div>
               ) : <div>{empty}</div>)}

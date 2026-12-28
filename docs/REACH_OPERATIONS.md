@@ -109,6 +109,12 @@ program.
 
 `core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `max_grants_per_member`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity, and optionally `idle_ms` and `lifetime_ms`: how long a signed-in desktop may go unused and may last, 5 and 60 minutes when absent). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
 
+**Where a desktop may lie (`rdp.allowCidrs` in the members file).** The networks a Remote Desktop may be in, for the desktops of
+the file (`rdp.targets`) and for those a Platform Administrator registers under *Add application*. The portal shows them to the
+administrator and does not change them. Name only the networks that hold desktops: `{"rdp": {"allowCidrs": ["10.20.30.0/24"],
+"targets": []}}` offers the registration without naming a desktop. The file is read at the start, so a change takes a restart of the
+Core, which ends open desktops. When a network is taken out, a desktop in it stays registered and refuses to connect.
+
 **OAuth grants (`max_grants`, `max_grants_per_member`).** A grant is one AI client connection (one ChatGPT, Claude or other
 connector a member approved); it is not a member, a browser or a work session. The Core serves at most `max_grants` of them at
 once (1 to 200, 40 when the key is absent) and counts pending approvals and code exchanges against the same number. One member

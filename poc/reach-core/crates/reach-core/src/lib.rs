@@ -365,6 +365,7 @@ fn assemble_with(
                 }
             }
             let targets = Arc::new(desktop::Targets::new(raw, &people)?);
+            targets.attach(store.clone(), Arc::new(resolver()))?;
             targets.bind_people(auth.clone());
             let policies = desktop::Policies::from_config(
                 runtime.auth_policy.as_ref(),
@@ -2556,6 +2557,266 @@ mod tests {
             let without =
                 build(config(other.path(), &roster(&[("rick", "a")], None), false)).unwrap();
             assert!(without.desktop_roster.is_none() && without.desktop_manager.is_none());
+        }
+
+        /// UAT 2026-12-29: a desktop could only be written into a file on the server. An administrator registers one in the
+        /// portal now; everybody else chooses among those they were given and can neither add nor see an address.
+        #[tokio::test]
+        async fn an_administrator_registers_a_desktop_and_others_only_choose_what_they_were_given()
+        {
+            use axum::{
+                body::{to_bytes, Body},
+                http::StatusCode,
+            };
+            use reach_gateway::member::accounts::{Change, Draft, Grade};
+            use sha2::{Digest, Sha256};
+            use std::{fs, os::unix::fs::PermissionsExt};
+            use tower::ServiceExt;
+            const PREFIX: &str = "/native-login/member";
+            let root = tempfile::tempdir().unwrap();
+            // Stands in for the worker, which reads the certificate of the address it is given.
+            let shown = "cd".repeat(32);
+            let worker = root.path().join("worker");
+            let script = format!("#!/bin/sh\n[ \"$1 $2 $3\" = \"--certificate 10.9.9.9 3390\" ] && echo '{{\"status\":\"OK\",\"sha256\":\"{shown}\",\"subject\":\"CN=desk\",\"not_after_ms\":1800000000000}}' || echo '{{\"status\":\"CONNECT_FAILED\"}}'\n");
+            fs::write(&worker, &script).unwrap();
+            fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+            config(
+                root.path(),
+                &roster(&[("rick", "a")], Some(desktop_block())),
+                true,
+            );
+            let file = root.path().join("core.json");
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            value["rdp"]["worker"] = json!(worker);
+            value["rdp"]["worker_sha256"] = json!(format!("{:x}", Sha256::digest(&script)));
+            fs::write(&file, value.to_string()).unwrap();
+            let start = || build(Config::load(&file).unwrap()).unwrap();
+            // Everything of the first server is let go of before the second one opens its state.
+            let (cookies, id) = async {
+            let application = start();
+            let auth = application.auth.clone();
+            auth.operate_account(&Change::CreateTeam("lab".into()), None)
+                .unwrap();
+            for (id, grade) in [
+                ("boss", Grade::ServerAdmin),
+                ("lead", Grade::TeamAdmin),
+                ("uma", Grade::Member),
+            ] {
+                let draft = Draft {
+                    id: id.into(),
+                    team: Some("lab".into()),
+                    grade,
+                    disabled: false,
+                    engines_off: vec![],
+                    desktops: None,
+                };
+                auth.operate_account(&Change::Create(draft), Some("given-by-somebody"))
+                    .unwrap();
+            }
+            let app = application.router.clone();
+            let send = |method: &'static str, path: String, cookie: String, body: String| {
+                let app = app.clone();
+                async move {
+                    let kind = if body.starts_with('{') {
+                        "application/json"
+                    } else {
+                        "application/x-www-form-urlencoded"
+                    };
+                    let request = Request::builder()
+                        .method(method)
+                        .uri(format!("{PREFIX}{path}"))
+                        .header("host", "127.0.0.1:4000")
+                        .header("origin", "https://reach.example")
+                        .header("content-type", kind)
+                        .header("cookie", cookie)
+                        .body(Body::from(body))
+                        .unwrap();
+                    let reply = app.oneshot(request).await.unwrap();
+                    let (parts, body) = reply.into_parts();
+                    let text = to_bytes(body, 1 << 20).await.unwrap();
+                    (parts, String::from_utf8(text.to_vec()).unwrap())
+                }
+            };
+            let mut cookies = std::collections::HashMap::new();
+            for id in ["boss", "lead", "uma"] {
+                let given = format!("member={id}&password=given-by-somebody");
+                let (parts, _) = send("POST", "/session".into(), String::new(), given).await;
+                let cookie = parts.headers["set-cookie"].to_str().unwrap();
+                let cookie = cookie.split(';').next().unwrap().to_owned();
+                let own = "current=given-by-somebody&new=only-they-know-it&again=only-they-know-it";
+                let (parts, text) =
+                    send("POST", "/password".into(), cookie.clone(), own.into()).await;
+                assert_eq!(parts.status, StatusCode::SEE_OTHER, "{text}");
+                cookies.insert(id, cookie);
+            }
+            let api = |method: &'static str, who: &str, path: &str, body: serde_json::Value| {
+                let text = if method == "GET" {
+                    String::new()
+                } else {
+                    body.to_string()
+                };
+                let call = send(method, format!("/api/{path}"), cookies[who].clone(), text);
+                async move {
+                    let (parts, text) = call.await;
+                    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                    (parts.status, value)
+                }
+            };
+            let desktops = |who: &'static str| {
+                let call = api("GET", who, "desktops", json!(null));
+                async move { call.await.1 }
+            };
+            let desk =
+                json!({"name": "Lab desk", "host": "10.9.9.9", "port": 3390, "certificate": shown});
+
+            // Nobody but a Platform Administrator may look at an address or register one, whatever the page showed.
+            for who in ["lead", "uma"] {
+                let seen = desktops(who).await;
+                assert_eq!(
+                    seen,
+                    json!({"offered": true, "allowed": true, "mine": [], "mayRegister": false})
+                );
+                for (action, body) in [
+                    ("check", json!({"host": "10.9.9.9", "port": 3390})),
+                    ("add", desk.clone()),
+                    ("delete", json!({"id": "x"})),
+                ] {
+                    let (status, said) =
+                        api("POST", who, &format!("desktops/{action}"), body).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{who} {action} {said}");
+                }
+            }
+            let (status, said) = api(
+                "POST",
+                "boss",
+                "desktops/check",
+                json!({"host": "192.0.2.1", "port": 3389}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert!(
+                said["message"].as_str().unwrap().contains("outside"),
+                "{said}"
+            );
+            let (_, found) = api(
+                "POST",
+                "boss",
+                "desktops/check",
+                json!({"host": "10.9.9.9", "port": 3390}),
+            )
+            .await;
+            assert_eq!(
+                (found["certificate"].as_str(), found["subject"].as_str()),
+                (Some(shown.as_str()), Some("CN=desk"))
+            );
+            assert_eq!(
+                desktops("boss").await["registered"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // Registered, it is the administrator's own at once and nobody else's.
+            let (status, made) = api("POST", "boss", "desktops/add", desk.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{made}");
+            assert!(made.get("warning").is_none(), "{made}");
+            let id = made["id"].as_str().unwrap().to_owned();
+            let mine = json!([{"id": id, "name": "Lab desk"}]);
+            assert_eq!(desktops("boss").await["mine"], mine);
+            assert_eq!(desktops("uma").await["mine"], json!([]));
+            assert_eq!(
+                api("POST", "boss", "desktops/add", desk).await.0,
+                StatusCode::CONFLICT
+            );
+            let test = json!({"id": id});
+            assert_eq!(
+                api("POST", "uma", "desktops/test", test.clone()).await.0,
+                StatusCode::CONFLICT
+            );
+
+            // It is given to somebody where every permission is given.
+            let give = |features: serde_json::Value| {
+                let (looked, api) = (api("GET", "boss", "users", json!(null)), &api);
+                async move {
+                    let (_, seen) = looked.await;
+                    let draft = json!({"operation": "update", "accountId": "uma", "username": "uma", "roleRef": "member",
+                        "status": "active", "expectedRevision": seen["revision"], "passwordChange": false, "teamRef": "lab",
+                        "featureRefs": features});
+                    let (_, looked) =
+                        api("POST", "boss", "users/preview", json!({"draft": draft})).await;
+                    assert_eq!(looked["allowed"], true, "{looked}");
+                    let body = json!({"draft": draft, "previewToken": looked["token"]});
+                    let (status, done) = api("POST", "boss", "users/apply", body).await;
+                    assert_eq!(status, StatusCode::OK, "{done}");
+                }
+            };
+            give(json!(["browser", "rdp", "api", format!("desktop:{id}")])).await;
+            assert_eq!(desktops("uma").await["mine"], mine);
+            let (status, said) = api("POST", "uma", "desktops/test", test.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            assert!(said["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Lab desk answers"));
+            let page = |who: &str| send("GET", "/".into(), cookies[who].clone(), String::new());
+            let (_, listed) = page("uma").await;
+            assert!(listed.contains(&format!("desktop-{id}")) && listed.contains("Remote Desktop"));
+            assert!(!listed.contains("10.9.9.9") && !said.to_string().contains("10.9.9.9"));
+            assert!(!page("lead").await.1.contains(&id));
+
+            (cookies.clone(), id)
+            }
+            .await;
+
+            // A restart keeps the desktop and who has it. The one of the file is still changed in the file alone.
+            let (mine, test) = (json!([{"id": id, "name": "Lab desk"}]), json!({"id": id}));
+            let again = start();
+            let ask = |method: &'static str, path: &str, body: serde_json::Value, who: &str| {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("{PREFIX}/api/{path}"))
+                    .header("host", "127.0.0.1:4000")
+                    .header("origin", "https://reach.example")
+                    .header("content-type", "application/json")
+                    .header("cookie", cookies[who].clone())
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let call = again.router.clone().oneshot(request);
+                async move {
+                    let (parts, body) = call.await.unwrap().into_parts();
+                    let text = to_bytes(body, 1 << 20).await.unwrap();
+                    let value: serde_json::Value = serde_json::from_slice(&text).unwrap();
+                    (parts.status, value)
+                }
+            };
+            let (_, seen) = ask("GET", "desktops", json!(null), "boss").await;
+            let all = seen["registered"].as_array().unwrap();
+            let shown = |d: &serde_json::Value| (d["name"].clone(), d["managed"].clone());
+            assert_eq!(
+                all.iter().map(shown).collect::<Vec<_>>(),
+                [
+                    (json!("Jump"), json!(false)),
+                    (json!("Lab desk"), json!(true))
+                ]
+            );
+            let of_file = json!({"id": all[0]["id"]});
+            let (_, seen) = ask("GET", "desktops", json!(null), "uma").await;
+            assert_eq!(seen["mine"], mine);
+            let (status, said) = ask("POST", "desktops/delete", of_file, "boss").await;
+            assert_eq!(status, StatusCode::CONFLICT, "{said}");
+            // Deleted, it is gone for everybody, and whoever had it can still be changed.
+            let (status, said) = ask("POST", "desktops/delete", test.clone(), "boss").await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            let (status, _) = ask("POST", "desktops/test", test, "uma").await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let (_, seen) = ask("GET", "desktops", json!(null), "uma").await;
+            assert_eq!(seen["mine"], json!([]));
+            let (_, seen) = ask("GET", "users", json!(null), "boss").await;
+            let uma = seen["accounts"].as_array().unwrap().iter();
+            let uma = uma.into_iter().find(|a| a["id"] == "uma").unwrap();
+            assert_eq!(uma["featureRefs"], json!(["browser", "rdp", "api"]));
         }
 
         #[test]

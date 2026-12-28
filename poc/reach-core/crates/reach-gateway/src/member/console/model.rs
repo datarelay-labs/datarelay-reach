@@ -476,7 +476,7 @@ impl Model {
             vec![],
         )
     }
-    pub fn register(&mut self, generic: bool, dp: &str, web: &str) {
+    pub fn register(&mut self, generic: bool, dp: &str, web: &str, desktops: bool) {
         let mut sections = vec![];
         sections.push(Block::new(
             "DP",
@@ -495,6 +495,13 @@ impl Model {
                     None,
                     true,
                 )],
+            ))
+        }
+        if desktops {
+            sections.push(Block::new(
+                "Remote Desktop",
+                vec!["A Platform Administrator registers a desktop and gives it to you. What you were given is listed here.".into()],
+                vec![],
             ))
         }
         self.card(None, "Register applications", sections);
