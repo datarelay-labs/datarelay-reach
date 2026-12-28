@@ -19,14 +19,18 @@ use std::{
 };
 
 /// What an approval can allow, besides reading lists. The worker says what each word means.
-pub(crate) const WORDS: [&str; 6] = [
+pub(crate) const WORDS: [&str; 8] = [
     "alert.read",
     "ath.create",
     "case.comment",
     "case.tags",
     "alert.status",
     "alert.tag",
+    "query.preview",
+    "ath.history",
 ];
+/// The words that can be narrowed to named tenants.
+const FOR_TENANTS: [&str; 2] = ["query.preview", "ath.history"];
 /// The reads a candidate has to answer before it is approved. Every one is checked field by field when it is read.
 pub(crate) const TRIAL: [&str; 4] = [
     "soc.case.list",
@@ -53,6 +57,9 @@ pub struct Build {
     pub origins: Vec<String>,
     pub stage: Stage,
     pub allow: Vec<String>,
+    /// The tenants a word of `allow` is for. A word that is not named here is for every tenant of the account.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tenants: BTreeMap<String, Vec<String>>,
     /// What the approval rests on: when each read of the trial was last answered (milliseconds, UTC).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified: Option<BTreeMap<String, u64>>,
@@ -90,6 +97,18 @@ impl Build {
             && self.origins.iter().all(|value| origin(value))
             && distinct(&self.allow)
             && self.allow.iter().all(|word| WORDS.contains(&&**word))
+            && self.tenants.iter().all(|(word, ids)| {
+                FOR_TENANTS.contains(&&**word)
+                    && self.allow.contains(word)
+                    && (1..=64).contains(&ids.len())
+                    && distinct(ids)
+                    && ids.iter().all(|id| {
+                        (1..=128).contains(&id.len())
+                            && id
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    })
+            })
             && (self.stage != Stage::Candidate
                 || self.allow.iter().all(|word| word == "alert.read"))
     }
@@ -311,6 +330,7 @@ pub fn command(config: &Config, request: Request<'_>) -> io::Result<()> {
                 origins: vec![origin.to_owned()],
                 stage: Stage::Candidate,
                 allow: vec!["alert.read".to_owned()],
+                tenants: BTreeMap::new(),
                 verified: None,
             });
         }
@@ -356,6 +376,7 @@ pub fn command(config: &Config, request: Request<'_>) -> io::Result<()> {
                 origins: vec![origin.to_owned()],
                 stage: Stage::Withdrawn,
                 allow: Vec::new(),
+                tenants: BTreeMap::new(),
                 verified: None,
             });
         }

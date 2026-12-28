@@ -8825,6 +8825,19 @@ async fn public_fixture(
             .await;
     }
     let writes = |op: &str| matches!(op, "soc.case.comment.write" | "ath.create" | "change.apply");
+    // The rules of the tenant stand behind the same doors as its Cases.
+    let mut operations = Vec::from(operations);
+    operations.extend([
+        ("ath.inventory", json!({})),
+        ("ath.detail", json!({"id":"c".repeat(24)})),
+        (
+            "ath.lifecycle",
+            json!({"id":"c".repeat(24),"desired_active":false}),
+        ),
+        ("query.inventory", json!({})),
+        ("query.detail", json!({"id":"q-ath"})),
+        ("alert_type.inventory", json!({})),
+    ]);
     let registry = &workers.settings.works;
     let peer = registry.open(&scope.member, "other", "peer").unwrap();
     let closed = registry
@@ -8936,6 +8949,7 @@ async fn public_fixture(
         verified["data"]["access"], "decided_by_the_dp_on_each_request",
         "{verified}"
     );
+    assert_eq!(verified["data"]["permissions"], "not_verified");
     let before = dispatches();
     for (op, p) in &operations {
         let mut foreign = args(op, p.clone());
@@ -8968,6 +8982,66 @@ async fn public_fixture(
     let stdin = fixture.0.stdin.as_mut().unwrap();
     writeln!(stdin, "public-comment {mode}").unwrap();
     assert_eq!(read(output)["ready"], true);
+    let hour = 3_600_000;
+    let end = now() / hour * hour;
+    let count = |arguments: Value| {
+        let mut arguments = arguments;
+        for (key, value) in [
+            ("work_session", json!(scope.work)),
+            ("site_id", json!(site)),
+        ] {
+            arguments[key] = value;
+        }
+        let pending = call("native_preview_query", arguments);
+        async move {
+            let BindingReply::Status(body) = pending.await else {
+                panic!("expected status")
+            };
+            body
+        }
+    };
+    if mode == "normal" {
+        // What the tenant has to detect with, and what it finds. The other tenant's query is not told.
+        let v = execute("query.inventory", json!({})).await;
+        assert_eq!(v["status"], "OK", "{v}");
+        let listed: Vec<_> = v["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| (q["id"].clone(), q["previewable"].clone()))
+            .collect();
+        assert_eq!(
+            json!(listed),
+            json!([["q-ath", true], ["q-old", false]]),
+            "{v}"
+        );
+        assert_eq!(v["data"]["items"][0]["data_source"], json!(["aella-adr-*"]));
+        let v = execute("query.detail", json!({"id":"q-ath"})).await;
+        assert_eq!(
+            v["data"]["query"]["conditions"]["conditions"][0]["field"], "dstport",
+            "{v}"
+        );
+        let v = execute("alert_type.inventory", json!({})).await;
+        assert_eq!(v["data"]["items"][0]["name"], "custom_lab", "{v}");
+        // A whole day, in the tenant this Work reads, without naming it and without naming the page.
+        let day = json!({"kind":"saved_query","id":"q-ath","start":end-24*hour,"end":end});
+        let v = count(day.clone()).await;
+        assert_eq!(v["status"], "OK", "{v}");
+        assert_eq!(v["data"]["reported_total"], 25, "{v}");
+        assert_eq!(v["data"]["completeness"], "verified", "{v}");
+        assert_eq!(v["data"]["selected_tenant_id"], "tenant-a", "{v}");
+        let mut foreign = day.clone();
+        foreign["selected_tenant_id"] = json!("tenant-b");
+        let v = count(foreign).await;
+        assert_eq!(v["status"], "FORBIDDEN", "{v}");
+        assert_eq!(v["data"]["reason"], "work_has_another_tenant", "{v}");
+        let mut old = day.clone();
+        old["id"] = json!("q-gone");
+        assert_eq!(count(old).await["status"], "NOT_OBSERVED");
+        let mut long = day;
+        long["start"] = json!(end - 8 * 24 * hour);
+        assert_eq!(count(long).await["data"]["reason"], "invalid:window");
+    }
     if !matches!(mode, "close" | "browser") {
         // A person sees the plan first. Planning alone changes nothing.
         let plan = execute("ath.create.plan", lab_ath.clone()).await;
@@ -8976,6 +9050,20 @@ async fn public_fixture(
         assert_eq!(plan["data"]["preview"]["active"], false);
         assert_eq!(plan["data"]["preview"]["tenants"], json!(["tenant-a"]));
         assert_eq!(plan["data"]["write_enabled"], !unwritable);
+        // The rule looks where its query looks, and its Alert Type is there.
+        assert_eq!(
+            plan["data"]["preview"]["data_source"],
+            json!(["aella-adr-*"])
+        );
+        assert_eq!(plan["data"]["preview"]["alert_type"]["state"], "available");
+        let mut untyped = lab_ath.clone();
+        untyped["alert"]["type"] = json!("custom_missing");
+        let v = execute("ath.create.plan", untyped).await;
+        assert_eq!(v["status"], "NOT_OBSERVED", "{v}");
+        assert_eq!(
+            v["data"]["reason"], "alert_type_not_found_in_this_tenant",
+            "{v}"
+        );
         writeln!(stdin, "ath-create-count").unwrap();
         assert_eq!(read(output), json!({"writes":0,"rows":0}));
         let create = json!({"plan":pair(&plan["data"]["plan"])});
@@ -9047,6 +9135,17 @@ async fn public_fixture(
             let v = execute("change.apply", json!({"plan":pair(&plan["data"]["plan"])})).await;
             assert_eq!(v["status"], "UPSTREAM_REFUSED", "{v}");
             assert_eq!(v["data"]["product_message"], "lab refusal");
+            let v = execute("ath.detail", json!({"id":id})).await;
+            assert_eq!(v["status"], "OK", "{v}");
+            assert_eq!(v["data"]["items"][0]["logical_id"], "ath-created", "{v}");
+            assert_eq!(v["data"]["definition"]["interval_minutes"], 60, "{v}");
+            assert_eq!(v["data"]["definition"]["minimum_hits"], 2, "{v}");
+            assert_eq!(v["data"]["definition"]["active"], false, "{v}");
+            assert_eq!(v["data"]["queries"][0]["name"], "Lab query", "{v}");
+            assert_eq!(v["data"]["history"]["state"], "read", "{v}");
+            let v = count(json!({"kind":"ath","id":id,"start":end-24*hour,"end":end})).await;
+            assert_eq!(v["data"]["threshold_met"], true, "{v}");
+            assert_eq!(v["data"]["minimum_hits"], 2, "{v}");
             for (n, (action, more, lost)) in [
                 (
                     "edit",

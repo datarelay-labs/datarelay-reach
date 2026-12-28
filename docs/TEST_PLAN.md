@@ -1507,3 +1507,18 @@ Eighteen findings of the owner's own use on dev with `271028a`, in the portal an
 - **Large tables.** A row is found in a page of thousands with the columns of its merged and multi-level headers (`browser/big_table.fixture.test.mjs`).
 
 What is checked on the real product is in the round's own record, with what was not run.
+
+### The Native API on PoC APAC (2026-12-28)
+
+Twelve findings of a first analysis with the Native API alone, on the owner's real data, and one found while they were repaired. What each was, and the test that fails without the repair:
+
+- **A preview was `FORBIDDEN` after the tenant had been verified.** A Work that has a tenant refuses every request that names none, and `native_preview_query` had no place for one. It takes the tenant now, or the one the Work reads (`public_soc_workflow`). Behind that refusal were three more: the build's list, a query of one condition on Alerts only, and one hour at most, each written in three places. Up to seven days are counted, for Alerts, traffic and IDS alike, once as a whole and once in parts (`browser/native_lookup.test.mjs`, `native::lookup`).
+- **The original was read and thrown away.** Only the proof that it exists was told. `original_event` is the record now, or one of the reasons why not, for the indexes with and without a tenant in their name (`browser/build_approval.test.mjs`, `case_comment_apac.test.mjs`).
+- **The number of a Case was not in the list**, although the product sends it (`browser/read_catalog.test.mjs`).
+- **An ATH was a name and a state.** Its queries, conditions, schedule, minimum, actions and last runs are read (`native_lookup.test.mjs`).
+- **Queries and Alert Types could not be listed, and a plan was refused as if it wrote.** Planning only reads. It is possible on every approved build, says whether the build admits the change, and a change it does not admit ends before it is recorded (`browser/object_change.test.mjs`).
+- **A rule was planned with an Alert Type nobody had, and over Alerts even when its query is about traffic.** Both are looked up first (`public_soc_workflow`, `browser/ath_selected_create.test.mjs`).
+- **`INVALID_INPUT` did not say what was wrong.** It names the value and what it has to be (`a_refused_operation_names_what_is_wrong_with_its_arguments`).
+- **Run history was closed on PoC APAC.** It and the count are approved there for one tenant, and closed for every other (`browser/build_approval.test.mjs`, `native_lookup.test.mjs`).
+
+Three tests of the round before were wrong about the page and not the page: one read a certificate before it had been loaded, one pressed a key before the focus had moved to the detail (both waits are for what the page itself does; without the second one the failure is there on every run when the page's next frame is late), and the list of models still had the page of a team.

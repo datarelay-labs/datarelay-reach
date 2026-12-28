@@ -235,3 +235,22 @@ No row touches another member.
   states on every request. Without it the former address comes back by itself, so nobody is locked out by a typing error.
 - **A restore does not bring back who was removed.** Accounts, teams and connections stay as they are now, as before.
 - **A password reset does not end AI connections.** The review says so, and disabling the account ends them.
+
+## Detection rules and original events over the Native API — 2026-12-28 (owner instruction after the PoC APAC check)
+
+- **A plan reads, a change writes, and the two are approved apart.** Every approved product build can plan every change. Whether
+  it admits sending one is said with the plan (`build_admits_change`), and a change it does not admit ends before anything is
+  recorded. A candidate build plans nothing.
+- **Counting and run history have words of their own** (`query.preview`, `ath.history`) and can be for named tenants. On PoC
+  APAC they are for Rick Test alone.
+- **A preview goes up to seven days and proves its number.** The window is counted as a whole and again in parts that lie side
+  by side. Only when both agree is it `verified`. A part that is too much for one count is halved; one that could not be
+  counted is a named gap and never a zero.
+- **The tenant is part of the question.** A preview is for the tenant that is named or the one the Work reads. Without either,
+  only the fixed account's own preview of up to an hour is left, as before.
+- **The original comes with the Alert.** `original_event` is the record itself, or the reason it could not be read. It is taken
+  only when it names the same tenant.
+- **A new rule looks where its query looks,** and an Alert Type that is not there ends the plan instead of making a rule that
+  raises nothing.
+- **What an ATH would have found is counted by event time,** while the product runs it by the time it stored the event. The
+  answer says so (`time_basis`), because the two can differ for events that arrive late.

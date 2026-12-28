@@ -587,7 +587,7 @@ export function createReadProof(carrier,target,{allowDhcpUpdate=false,authorizeD
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,approvedBuilds,scopedAlertRead=null,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null,callWindow=null,unmarkedWrites=false}) {
+export async function browserRead({origin,op,field,expected,denial,approvedBuilds,scopedAlertRead=null,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null,callWindow=null,unmarkedWrites=false,originalEvents=false}) {
       // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
       const validSerReference=(id,index)=>{
         if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
@@ -1694,7 +1694,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         const clone=!update&&p&&Object.hasOwn(p,"clone_source")&&(nativeCreationInspection||nativeCreation!==null);
         // A Root-selected creation is private-only and always carries its one Custom Alert action.
         const chosen=!update&&!clone&&p&&Object.hasOwn(p,"selected_tenant_id")&&(nativeCreationInspection||nativeCreation!==null);
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?(nativeAthEdit?7:6):chosen?6:clone?5:4)||
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?(nativeAthEdit?7:6):chosen?6+Number(Object.hasOwn(p,"data_source")):clone?5:4)||
            !["name","query_id","interval_minutes","minimum_hits"].every(k=>Object.hasOwn(p,k))||
            typeof p.name!=="string"||!p.name.trim()||new TextEncoder().encode(p.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(p.name)||
            typeof p.query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.query_id)||
@@ -1723,7 +1723,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            !/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/.test(p.name)||p.name!==p.name.trim()||p.interval_minutes>10080||
            !alert||Object.getPrototypeOf(alert)!==Object.prototype||Reflect.ownKeys(alert).length!==3||
            !["type","fidelity","severity"].every(k=>Object.hasOwn(alert,k))||
-           typeof alert.type!=="string"||!/^[A-Za-z0-9_]{1,128}$/.test(alert.type)||!score(alert.fidelity)||!score(alert.severity)))
+           typeof alert.type!=="string"||!/^[A-Za-z0-9_]{1,128}$/.test(alert.type)||!score(alert.fidelity)||!score(alert.severity)||
+           Object.hasOwn(p,"data_source")&&(!Array.isArray(p.data_source)||!p.data_source.length||p.data_source.length>8||
+             new Set(p.data_source).size!==p.data_source.length||!p.data_source.every(v=>typeof v==="string"&&/^aella-[a-z0-9_]{2,32}-\*$/.test(v)))))
           return {status:"INVALID_INPUT"};
         const source=clone?p.clone_source:null;
         if(clone&&(!source||Object.getPrototypeOf(source)!==Object.prototype||Reflect.ownKeys(source).length!==3||
@@ -1733,7 +1735,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            new TextEncoder().encode(source.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(source.name)))return {status:"INVALID_INPUT"};
         athCreate={name:p.name.trim(),queryId:p.query_id,minutes:p.interval_minutes,hits:p.minimum_hits,
           id:update?p.id:null,expectedMinutes:update?p.expected_minutes:null,baseline,source,
-          selected:chosen?p.selected_tenant_id:null,alert:alert?{...alert}:null};
+          selected:chosen?p.selected_tenant_id:null,alert:alert?{...alert}:null,indices:chosen&&p.data_source?[...p.data_source]:["aella-ser-*"]};
       }else if(["alert.view_filter.clone","alert.view_filter.rename"].includes(op.id)){
         const p=parameters,rename=op.id==="alert.view_filter.rename";
         const name=x=>typeof x==="string"&&x.trim().length>0&&new TextEncoder().encode(x).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
@@ -1896,6 +1898,18 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         return index.startsWith(prefix)&&/^\d{4}\.\d{2}\.\d{2}-/.test(index.slice(prefix.length))&&
           index.slice(prefix.length+11)===parameters.selected_tenant_id;
       };
+      // Where the original event of an Alert is. The dated name says whose it is. A backing index of the product names no
+      // tenant: there the record itself has to say it, and nothing of a record that does not is handed on.
+      const originalPlace=index=>{
+        if(typeof index!=="string"||index.length>256)return null;
+        const dated=/^aella-(syslog|adr|maltrace|wineventlog|ade)-/.exec(index);
+        if(dated)return {family:dated[1],backing:false};
+        const backing=/^stellar-index-v1-(syslog|adr|maltrace|wineventlog|ade)-[A-Za-z0-9_-]{1,160}-\d{4}\.\d{2}\.\d{2}-\d{1,9}$/.exec(index);
+        return backing?{family:backing[1],backing:true}:null;
+      };
+      const originalRef=ref=>originalEvents&&["soc.case.evidence","soc.alert.detail"].includes(scopedAlertRead)&&parameters.include_source===true&&
+        typeof ref.id==="string"&&/^[A-Za-z0-9_=-]{1,230}$/.test(ref.id)&&originalPlace(ref.index)?.family===ref.family&&
+        (originalPlace(ref.index).backing||recordRef(ref.id,ref.index,ref.family));
       const fetch=(url,options,ref,expectedPath)=>{
         // Only a call that was planned and carries its mark changes anything, whichever branch below would send it. These
         // POSTs only search.
@@ -1937,8 +1951,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           const tenant=parameters?.selected_tenant_id;
           const detail="/api/cases/"+parameters?.id;
           const allowed=ref?
-            (ref.family==="ser"||["syslog","adr","maltrace"].includes(ref.family)&&scopedAlertRead==="soc.case.evidence"&&parameters.include_source===true)&&
-            recordRef(ref.id,ref.index,ref.family)&&url==="/api/getRecord/"+ref.index+"/"+ref.id:
+            ((ref.family==="ser"||["syslog","adr","maltrace"].includes(ref.family)&&scopedAlertRead==="soc.case.evidence"&&parameters.include_source===true)&&
+            recordRef(ref.id,ref.index,ref.family)||originalRef(ref))&&url==="/api/getRecord/"+ref.index+"/"+ref.id:
             ["/auth/is_authenticated","/auth/getcurrentuser","/auth/build_hash","/api/tenants?fields=cust_name,cust_id",
              "/api/tenants/"+tenant].includes(url)||op.id==="case.detail"&&(url===detail||url===detail+"/alerts");
           if(!allowScopedAlert||!allowed||url!==expectedPath||location.origin!==origin||
@@ -2079,9 +2093,13 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         field==="trusted_binding"&&nativeCaseCommentPlan!==null&&/^[0-9a-f]{24}$/.test(parameters?.id)&&
         Object.keys(parameters).length===2&&Object.hasOwn(parameters,"comment")&&
         !nativePlan&&!nativeCreationInspection&&!nativeCreation&&!nativeManualInspection&&!nativeManualEffect&&!nativeAthReconcile;
+      // What an ATH did in its last runs is read with GETs alone, for the tenants it is approved for.
+      // The sign-in checks around it name no tenant and tell nothing of one.
+      const history=scoped?.scoped_ath_history,historyOffered=approvedReadBuild&&history?.path==="/api/watch_status"&&history.method==="GET";
+      const historyApproved=historyOffered&&typeof parameters?.selected_tenant_id==="string"&&(history.tenants===null||history.tenants.includes(parameters.selected_tenant_id));
       const readOnly=approvedReadBuild&&
-        (!requiresAllEffects||requiresAllEffects==="case.comment"&&commentApproved)&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
-        !Object.hasOwn(parameters??{},"desired_active")&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
+        (!requiresAllEffects||requiresAllEffects==="case.comment"&&commentApproved||requiresAllEffects==="ath.history"&&(historyApproved||historyOffered&&!Object.hasOwn(parameters??{},"selected_tenant_id")))&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
+        (!Object.hasOwn(parameters??{},"desired_active")||historyApproved&&op.id==="alert.watcher.detail"&&nativeDefinitionRead)&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
         !nativeManualInspection&&!nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
       if(!unrestricted&&!approvedReadBuild)throw new Error("Unsupported product build");
       if(approvedReadBuild&&!readOnly&&!allowScopedAth&&!allowScopedComment)throw new Error("OPERATION_UNAVAILABLE_ON_BUILD");
@@ -2461,7 +2479,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                   completeness:"unverified",execution_authority:"unverified"}};
               }
               const queryInventory=async()=>{
-                const result=await read("/api/queries?cust_id="+encodeURIComponent(selected),262144);
+                const result=await read("/api/queries?cust_id="+encodeURIComponent(selected),8388608);
                 const verified=await check(result);
                 if(verified.status!=="OK")return verified;
                 const projection=await projectSelectedQueries(result.body?.data);
@@ -4142,7 +4160,51 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             return {status:"INVALID_INPUT"};
           const tenant=selectedRead?selected:scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
-          let row,original_record;
+          let row,original_record,original_event;
+          let nodes=0;
+          const bounded=(v,depth=0)=>{
+            if(++nodes>16384||depth>32)return false;
+            if(v===null||typeof v==="string"||typeof v==="boolean")return true;
+            if(typeof v==="number")return Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
+            if(Array.isArray(v))return v.every(x=>bounded(x,depth+1));
+            return v&&Object.getPrototypeOf(v)===Object.prototype&&Object.values(v).every(x=>bounded(x,depth+1));
+          };
+          const fits=v=>{
+            nodes=0;
+            return v&&Object.getPrototypeOf(v)===Object.prototype&&bounded(v)&&new TextEncoder().encode(JSON.stringify(v)).length<=131072;
+          };
+          const kinds={adr:"traffic",maltrace:"idps",syslog:"syslog",wineventlog:"windows_event",ade:"sensor"};
+          const eventOf=(index,id,family,source)=>fits(source)?
+            {state:"read",index,id,record_family:kinds[family],tenantid:tenant,source}:{state:"not_read",reason:"larger_than_one_record_may_be",index,id};
+          // The event an Alert was made from. What keeps it from being read is told by name and never refuses the Alert.
+          const readOriginalEvent=async alert=>{
+            const index=alert.orig_index,id=alert.orig_id,none=reason=>({state:"not_read",reason});
+            if(index===undefined&&id===undefined)
+              return none(Array.isArray(alert.correlation_info)&&alert.correlation_info.length?"alert_joins_several_events":"alert_names_no_original");
+            if(typeof index!=="string"||typeof id!=="string"||!index||!id)return none("alert_names_half_of_the_place");
+            const place=originalPlace(index),known=/^[A-Za-z0-9_=-]{1,230}$/.test(id);
+            if(!known||index.length>256||/[\x00-\x1f\x7f-\x9f]/u.test(index))return none("place_in_an_unknown_form");
+            const at=reason=>({state:"not_read",reason,index,id});
+            if(!place)return at("index_family_not_supported");
+            if(!place.backing&&!recordRef(id,index,place.family))return at("place_names_another_tenant");
+            let answer;
+            try{answer=await read("/api/getRecord/"+index+"/"+id,262144,null,false,{id,index,family:place.family});}
+            catch(error){
+              if(error?.message==="Response too large")return at("larger_than_one_record_may_be");
+              if(error?.name==="AbortError")return at("the_product_did_not_answer_in_time");
+              throw error;
+            }
+            if(answer.status===403)return at("the_product_refused_the_record");
+            if(answer.status===404)return at("the_product_no_longer_has_the_record");
+            const hit=answer.body?.data,source=hit?._source;
+            if(answer.status===200&&hit?.found===false)return at("the_product_no_longer_has_the_record");
+            if(answer.status!==200||hit?.found!==true||hit._id!==id||!source)return at("the_product_answered_in_another_form");
+            const logical=source.stellar_index_id;
+            if(source.tenantid!==tenant)return at("record_belongs_to_another_tenant");
+            // A backing index has the dated name inside the record. A dated name has to be the one that was asked for.
+            if(place.backing?hit._index!==index||!recordRef(id,logical,place.family):logical!==index)return at("the_product_answered_in_another_form");
+            return eventOf(index,id,place.family,source);
+          };
           if(restrictedBuild){
             if(!allowScopedAlert||!selectedRead)throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
             const getRecord=async(id,index,family)=>{
@@ -4171,8 +4233,12 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               // An original the product no longer serves (retention, access) is missing evidence for one Alert, not a reason
               // to refuse the Alerts of the page: the Alert keeps its locator and carries no proof. An original that was
               // read and belongs elsewhere, or does not match, still refuses the page.
-              if(original.status==="OK")original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
-              else if(original.unreadable!==true)return {status:original.status};
+              if(original.status==="OK"){
+                original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
+                if(originalEvents)original_event=eventOf(row.orig_index,row.orig_id,family,original.source);
+              }else if(original.unreadable!==true)return {status:original.status};
+              else if(originalEvents)original_event={state:"not_read",index:row.orig_index,id:row.orig_id,
+                reason:original.status==="FORBIDDEN"?"the_product_refused_the_record":"the_product_no_longer_has_the_record"};
             }
           }else{
             const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],
@@ -4191,6 +4257,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                !Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
             if(row.tenantid!==tenant)return {status:"FORBIDDEN"};
           }
+          if(originalEvents&&include_source&&selectedRead&&!original_event)original_event=await readOriginalEvent(row);
           // A Case page asks for session, build, roster and owner once, after its last Alert and before it answers.
           if(selectedRead&&!(selectedCase&&parameters.include_alerts===true)){
             const after=await read("/auth/is_authenticated",65536);
@@ -4208,17 +4275,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             projected[field]=n;
           }
           if(include_source){
-            let nodes=0;
-            const bounded=(v,depth=0)=>{
-              if(++nodes>16384||depth>32)return false;
-              if(v===null||typeof v==="string"||typeof v==="boolean")return true;
-              if(typeof v==="number")return Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
-              if(Array.isArray(v))return v.every(x=>bounded(x,depth+1));
-              return v&&Object.getPrototypeOf(v)===Object.prototype&&Object.values(v).every(x=>bounded(x,depth+1));
-            };
-            if(Object.getPrototypeOf(row)!==Object.prototype||!bounded(row)||
-              new TextEncoder().encode(JSON.stringify(row)).length>131072)return {status:"LIMIT_EXCEEDED"};
+            if(!fits(row))return {status:"LIMIT_EXCEEDED"};
             if(original_record)projected.original_record=original_record;
+            if(original_event)projected.original_event=original_event;
             projected.source=row;
             projected.source_fidelity="native_json";
           }
@@ -5834,7 +5893,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           };
         }
         if(athCreate?.selected){
-          const {name,queryId,minutes,hits,selected:tenant,alert}=athCreate,org=scopedOrganization;
+          const {name,queryId,minutes,hits,selected:tenant,alert,indices}=athCreate,org=scopedOrganization;
           if(nativeRole!=="root"||!explicitOrganization)return {status:"FORBIDDEN"};
           const description="Created by DataRelay Reach. Inactive until a person enables it.";
           const confirmed=async()=>{
@@ -5877,7 +5936,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               interval:{type:"m",value:minutes},query_id:queryId},
             trigger:{schedule:{interval},timezone:"UTC"},
             input:{search:{reference:queryId,time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}},
-              indices:["aella-ser-*"],aggs:{}}},
+              indices,aggs:{}}},
             condition:{always:{}},
             actions:{[actionId]:{condition:{compare:{"ctx.payload.hits.total.value":{gte:hits}}},
               event:{name:alert.type,event_combine:false,event_fidelity:alert.fidelity,event_severity:alert.severity,event_source:"playbook"},
@@ -7330,7 +7389,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isFinite(row.score)||
                 Math.abs(row.score)>Number.MAX_SAFE_INTEGER||!Number.isSafeInteger(row.created_at)||row.created_at<0)return {status:"UPSTREAM_ERROR"};
               seen.add(row._id);
-              items.push({_id:row._id,name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at,
+              // The number the product shows for a Case. One it does not give is said to be missing, never made up.
+              const number=Number.isSafeInteger(row.ticket_id)&&row.ticket_id>=0?row.ticket_id:null;
+              items.push({_id:row._id,...(selectedCase?{case_number:number}:{}),name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at,
                 ...(selectedCase?{cust_id:row.cust_id,organization_evidence:row.org_id===undefined?"not_returned":"matched"}:{})});
             }else{
               const out={name:row.name};

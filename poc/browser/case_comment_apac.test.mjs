@@ -323,7 +323,10 @@ test("the sources an analysis cites are read side by side, each with all of its 
  w.paths.length=0;
  for(const [i,ref] of refs(6).entries()){
   const one=await w.read("internal.soc.selected_alert",{selected_tenant_id:tenant,...ref,include_source:true},"soc.alert.detail");
-  assert.deepEqual(one.data,answer.data.items[i]);
+  // The reread for an analysis is about the Alert alone. The single read also tells of its original event.
+  const {original_event,...alone}=one.data;
+  assert.deepEqual(original_event,{state:"not_read",reason:"alert_names_no_original"});
+  assert.deepEqual(alone,answer.data.items[i]);
  }
  assert.deepEqual(group,{open:2,person:2,roster:2});
  assert.equal(asked("/auth/getcurrentuser"),12);

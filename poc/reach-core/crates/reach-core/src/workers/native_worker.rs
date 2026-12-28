@@ -277,6 +277,17 @@ impl PinnedNative<'_> {
                     && b.tenant != tenant
             })
     }
+    pub(super) fn tenant(&self) -> Option<String> {
+        self.control
+            .native_tenant
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|b| {
+                b.work_generation == self.scope.generation && b.worker_generation == self.generation
+            })
+            .map(|b| b.tenant.clone())
+    }
     pub(super) fn ledger(&self) -> reach_lease::NativeLedger<'_> {
         // pin_native validates the authenticated member and work ID before construction.
         let ledger = self
@@ -448,6 +459,15 @@ impl Workers {
         None
     }
 
+    /// The tenant the work session has at the site: a read that does not name one is about this one.
+    pub(crate) async fn native_tenant(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+    ) -> Option<String> {
+        self.pin_native(scope, site).await?.tenant()
+    }
+
     /// A native read never falls through to the public context. The exact
     /// registered record, live worker allocation and lease must still agree.
     pub(super) async fn native_route(
@@ -599,6 +619,7 @@ impl Workers {
                     Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
                     Some("BROWSER_BUSY") => "BROWSER_BUSY",
                     Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",
+                    Some("DEFINITION_UNSUPPORTED") => "DEFINITION_UNSUPPORTED",
                     _ => "UPSTREAM_ERROR",
                 })
             }
@@ -1909,8 +1930,27 @@ impl Workers {
         } else {
             "continuation_required"
         };
+        // What the files hold of the events the Alerts were made from, over all files of this call.
+        let mut originals =
+            json!({"read":0,"read_by_family":{},"not_read":0,"not_read_reasons":{}});
+        for file in &sources {
+            let part = &file["original_events"];
+            for total in ["read", "not_read"] {
+                originals[total] = json!(
+                    originals[total].as_u64().unwrap_or(0) + part[total].as_u64().unwrap_or(0)
+                );
+            }
+            for group in ["read_by_family", "not_read_reasons"] {
+                for (word, count) in part[group].as_object().into_iter().flatten() {
+                    originals[group][word] = json!(
+                        originals[group][word].as_u64().unwrap_or(0) + count.as_u64().unwrap_or(0)
+                    );
+                }
+            }
+        }
         let answer = crate::pages::annotate(
             json!({"status":"OK","data":{
+                "original_events":originals,
                 "case_id":id,"selected_tenant_id":tenant,"target_receipt":receipt,
                 "source_receipts":sources,"source_start_offset":start_offset,"reported_alert_count":reported,
                 "observed_alert_count":observed,"source_document_count":source_count,
@@ -2195,6 +2235,7 @@ impl Workers {
                             .as_array()
                             .map_or(0, Vec::len))
                         .sum::<usize>());
+                    data["original_events"] = crate::native::original_events_of(&evidence);
                 } else if evidence["operation"] == "internal.soc.selected_case_inventory" {
                     let inventory = &evidence["result"]["data"];
                     data["reported_alert_count"] = inventory["reported_alert_count"].clone();

@@ -12,8 +12,12 @@ const capabilities=freeze({
   operations:["soc.alert.list","soc.alert.detail","soc.case.inventory","soc.case.evidence"]}},
  "ath.create":{scoped_ath_create:{path:"/api/alert_watchers",method:"POST",operations:["ath.create.plan","ath.create"]}},
  "case.comment":{scoped_case_comment:{path:"/api/cases/{caseId}/comments",method:"POST",
-  operations:["soc.analysis.admit","soc.case.comment.plan","soc.case.comment.write"]}}
+  operations:["soc.analysis.admit","soc.case.comment.plan","soc.case.comment.write"]}},
+ // Two reads that can be approved for named tenants alone: how much a saved query matches, and what an ATH did in its last runs.
+ "query.preview":{scoped_query_preview:{path:"/api/queries/_test",method:"POST"}},
+ "ath.history":{scoped_ath_history:{path:"/api/watch_status",method:"GET"}}
 });
+const forTenants=Object.freeze(["query.preview","ath.history"]);
 const objectChanges=Object.freeze(["case.tags","alert.status","alert.tag"]);
 const words=Object.freeze([...Object.keys(capabilities),...objectChanges]);
 const stages=Object.freeze(["approved","candidate","withdrawn"]);
@@ -26,7 +30,7 @@ const exactOrigin=value=>{
 
 /** One entry as the page functions read it. Only a shipped entry may allow everything or hold for any address. */
 function compile(entry,shipped){
- if(!plain(entry)||Object.keys(entry).some(key=>!["build_sha256","label","origins","stage","allow","verified"].includes(key))||
+ if(!plain(entry)||Object.keys(entry).some(key=>!["build_sha256","label","origins","stage","allow","tenants","verified"].includes(key))||
     typeof entry.build_sha256!=="string"||!/^[a-f0-9]{64}$/u.test(entry.build_sha256)||
     typeof entry.label!=="string"||!entry.label.trim()||entry.label.length>128||/[\x00-\x1f\x7f]/u.test(entry.label)||
     !stages.includes(entry.stage)||!Array.isArray(entry.origins)||entry.origins.length>16||
@@ -36,12 +40,19 @@ function compile(entry,shipped){
  if(everything?!shipped:!entry.allow.every(word=>words.includes(word)))throw invalid();
  // A candidate is there to be tried by reading. It never writes, whatever its entry says.
  if(entry.stage==="candidate"&&entry.allow.some(word=>word!=="alert.read"))throw invalid();
+ // Tenants narrow a word that is allowed. Naming none for it leaves it to every tenant of the account.
+ const named=entry.tenants??{};
+ if(!plain(named)||Object.entries(named).some(([word,ids])=>!forTenants.includes(word)||!entry.allow.includes(word)||!Array.isArray(ids)||!ids.length||
+   ids.length>64||new Set(ids).size!==ids.length||!ids.every(id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/u.test(id))))throw invalid();
  const {build_sha256,label,origins,stage,allow}=entry;
  const base={build_sha256,label,origins:[...origins],stage};
  if(everything)return freeze({...base,effects:"all"});
  const changes=allow.filter(word=>objectChanges.includes(word));
- return freeze({...base,effects:["read"],...Object.assign({},...allow.filter(word=>Object.hasOwn(capabilities,word)).map(word=>
-  structuredClone(capabilities[word]))),...(changes.length?{scoped_object_change:changes}:{})});
+ return freeze({...base,effects:["read"],...Object.assign({},...allow.filter(word=>Object.hasOwn(capabilities,word)).map(word=>{
+  const granted=structuredClone(capabilities[word]);
+  if(forTenants.includes(word))for(const scope of Object.values(granted))scope.tenants=named[word]?[...named[word]]:null;
+  return granted;
+ })),...(changes.length?{scoped_object_change:changes}:{})});
 }
 
 const holdsFor=(left,right)=>left.build_sha256===right.build_sha256&&

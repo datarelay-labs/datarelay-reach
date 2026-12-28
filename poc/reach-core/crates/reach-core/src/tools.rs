@@ -162,6 +162,14 @@ pub(crate) trait Plane: Send + Sync {
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(async { None })
     }
+    /// The tenant this work session has at the site, once one was asked for there.
+    fn native_tenant<'a>(
+        &'a self,
+        _scope: &'a reach_lease::work::Scope,
+        _id: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
     /// Runs one page operation in the member's open browser for the site.
     fn page_call<'a>(
         &'a self,
@@ -1231,6 +1239,13 @@ impl Plane for CorePlane {
         id: &'a str,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(self.workers.native_build(scope, id))
+    }
+    fn native_tenant<'a>(
+        &'a self,
+        scope: &'a reach_lease::work::Scope,
+        id: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(self.workers.native_tenant(scope, id))
     }
     fn page_call<'a>(
         &'a self,

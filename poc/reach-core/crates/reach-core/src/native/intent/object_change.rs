@@ -124,7 +124,7 @@ fn conditions(node: &Value, depth: usize, leaves: &mut usize) -> bool {
                 })
         })
 }
-fn valid_conditions(v: &Value) -> bool {
+pub(crate) fn valid_conditions(v: &Value) -> bool {
     v.get("modifier").is_some() && conditions(v, 0, &mut 0)
 }
 fn tags(v: Option<&Value>) -> bool {
@@ -220,8 +220,12 @@ pub(crate) fn valid_input(p: &Value) -> bool {
                 && each(p.get("description"), |v| text(v, 250))
         }
         (Some("query"), Some("create")) => {
-            only(p, &with(&["name", "conditions"]), &["description"])
-                && name(&p["name"])
+            only(
+                p,
+                &with(&["name", "conditions"]),
+                &["description", "data_source"],
+            ) && name(&p["name"])
+                && each(p.get("data_source"), super::super::lookup::data_source)
                 && valid_conditions(&p["conditions"])
                 && each(p.get("description"), |v| text(v, 512))
         }
@@ -258,7 +262,11 @@ pub(crate) fn valid_input(p: &Value) -> bool {
                                         })
                                 })
                         } else {
-                            only(s, &[], &["name", "description", "conditions"])
+                            only(
+                                s,
+                                &[],
+                                &["name", "description", "conditions", "data_source"],
+                            ) && each(s.get("data_source"), super::super::lookup::data_source)
                                 && each(s.get("description"), |v| text(v, 512))
                                 && each(s.get("conditions"), valid_conditions)
                         }
@@ -485,7 +493,7 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
             });
         }
         let desired = json!({"name":p["name"],"cust_id":tenant,"conditions":p["conditions"],"description":p.get("description").cloned().unwrap_or(json!("")),
-            "data_source":["aella-ser-*"],"lookups":[],"is_expensive":false,"time_range":{"type":"relative","period":"24h"}});
+            "data_source":p.get("data_source").cloned().unwrap_or(json!(["aella-ser-*"])),"lookups":[],"is_expensive":false,"time_range":{"type":"relative","period":"24h"}});
         return Some(Derived {
             method: "POST",
             path: root.into(),
@@ -727,7 +735,8 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         || !only(d, &keys, &[])
         || !valid_scope(d, &p["selected_tenant_id"])
         || !valid_chain(p, d["context"].get("chain"))
-        || !only(&d["context"], &["in_use", "query", "run"], &["chain", "tenant_name"])
+        || !only(&d["context"], &["in_use", "query", "run", "build_admits_change"], &["chain", "tenant_name"])
+        || !d["context"]["build_admits_change"].is_boolean()
         // Only a run repeats the tenant's display name, as the product's list does.
         || (p["action"] == "run")
             != d["context"]

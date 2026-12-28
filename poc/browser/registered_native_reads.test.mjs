@@ -237,7 +237,7 @@ test("selected case evidence rejects substituted tenant and completeness claims"
    calls++;
    assert.equal(op,"case.list");
    const tenant=args.selected_tenant_id;
-   return {status:"OK",data:{selected_tenant_id:tenant,items:[{_id:"case",name:"Case",status:"New",severity:"Low",
+   return {status:"OK",data:{selected_tenant_id:tenant,items:[{_id:"case",...(mode==="unnumbered"?{}:{case_number:mode==="numberless"?null:1095}),name:"Case",status:"New",severity:"Low",
     score:10,created_at:1000,cust_id:mode==="foreign"?"other":tenant,organization_evidence:"not_returned"}],
     observed_count:1,total:2,offset:1,has_more:false,window:{from_created_at:0,to_created_at:2000,defaulted:false},
     coverage:"tenant_filtered_window",completeness:mode==="complete"?"complete":"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}};
@@ -258,6 +258,10 @@ test("selected case evidence rejects substituted tenant and completeness claims"
  assert.equal((await run()).status,"OK");
  for(const params of [{offset:100001},{from_created_at:2001},{to_created_at:31*86400000+1}])
   assert.equal((await run(params)).status,"INVALID_INPUT");
+ // The number the product shows for a Case is part of the row. A Case without one says so.
+ assert.equal((await run()).data.items[0].case_number,1095);
+ mode="numberless";assert.equal((await run()).data.items[0].case_number,null);
+ mode="unnumbered";assert.equal((await run()).status,"UPSTREAM_ERROR");
  mode="foreign";assert.deepEqual(await run(),{status:"UPSTREAM_ERROR"});
  mode="complete";assert.equal((await run()).status,"UPSTREAM_ERROR");
 });

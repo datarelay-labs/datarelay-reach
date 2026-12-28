@@ -183,7 +183,8 @@ reach-core native-builds /etc/reach-core/core.json candidate BUILD_SHA256 https:
 systemctl reload reach-core-dev        # native_builds_reloaded; a browser opened from now on knows it
 # 2. In a Work on that product: soc.case.list, soc.case.inventory, soc.case.evidence, soc.alert.detail. Every answer is
 #    checked field by field; `list` shows which of them the build has answered.
-# 3. Name what may be done there: alert.read, ath.create, case.comment, case.tags, alert.status, alert.tag.
+# 3. Name what may be done there: alert.read, ath.create, case.comment, case.tags, alert.status, alert.tag,
+#    query.preview, ath.history. The last two only read; in the file, "tenants" can narrow each to named tenants.
 reach-core native-builds /etc/reach-core/core.json approve BUILD_SHA256 https://product.example alert.read case.comment
 systemctl reload reach-core-dev
 ```
@@ -191,6 +192,18 @@ systemctl reload reach-core-dev
 `approve` refuses a build that has not answered all four reads. A write that was approved is still tried on an approved
 test tenant before anybody relies on it. `withdraw` takes a build out again, one that a release approved too. No command
 lifts the fixed list of requests a build may receive, and no approval can.
+
+A change can be planned on every approved build, because a plan only reads. Whether the build admits the change itself is
+said with the plan (`build_admits_change`), and a change it does not admit ends before anything is recorded or sent.
+
+`query.preview` and `ath.history` can be for some tenants alone. In the approvals of a release and in the file of the
+operator an entry then names them, and a word that is not named there is for every tenant of the account:
+
+```json
+"allow": ["alert.read", "query.preview"], "tenants": {"query.preview": ["TENANT_ID"]}
+```
+
+Another tenant is refused as `OPERATION_UNAVAILABLE_ON_BUILD` with the reason `not_approved_for_this_tenant`.
 
 ### Writes to a product
 

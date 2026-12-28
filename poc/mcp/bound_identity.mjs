@@ -328,11 +328,11 @@ export function bindNativeIdentity(proof,expected){
           !Array.isArray(d.items)||d.items.length>50||d.observed_count!==d.items.length)return {status:"UPSTREAM_ERROR"};
        const seen=new Set(),items=[];
        for(const row of d.items){
-         if(!row||Reflect.ownKeys(row).length!==8||!state(row)||typeof row._id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(row._id)||
+         if(!row||Reflect.ownKeys(row).length!==9||!(row.case_number===null||Number.isSafeInteger(row.case_number)&&row.case_number>=0)||!state(row)||typeof row._id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(row._id)||
             seen.has(row._id)||typeof row.name!=="string"||!row.name||Buffer.byteLength(row.name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(row.name)||
             !Number.isFinite(row.score)||Math.abs(row.score)>Number.MAX_SAFE_INTEGER||!Number.isSafeInteger(row.created_at)||row.created_at<0)
            return {status:"UPSTREAM_ERROR"};
-         seen.add(row._id);items.push({_id:row._id,name:row.name,status:row.status,severity:row.severity,score:row.score,
+         seen.add(row._id);items.push({_id:row._id,case_number:row.case_number,name:row.name,status:row.status,severity:row.severity,score:row.score,
            created_at:row.created_at,cust_id:tenant,organization_evidence:row.organization_evidence});
        }
        return {status:"OK",data:{...d,items}};
@@ -579,11 +579,11 @@ export function bindNativeIdentity(proof,expected){
        if(v?.status!=="OK"||d?.id!==search.id||d.index!==search.index||
           !Number.isSafeInteger(d.timestamp)||d.timestamp<0)return {status:"UPSTREAM_ERROR"};
        if(search.selected_tenant_id&&(d.selected_tenant_id!==search.selected_tenant_id||d.tenantid!==search.selected_tenant_id||
-          d.execution_authority!=="unverified"||Reflect.ownKeys(d).some(k=>!["id","index","timestamp","score","severity","selected_tenant_id","tenantid","execution_authority",...(search.include_source===true?["source","source_fidelity"]:[])].includes(k))||
+          d.execution_authority!=="unverified"||Reflect.ownKeys(d).some(k=>!["id","index","timestamp","score","severity","selected_tenant_id","tenantid","execution_authority",...(search.include_source===true?["source","source_fidelity","original_event"]:[])].includes(k))||
           !socReadHandlers["internal.soc.selected_alert"].checkResult(search,d)))
          return {status:"UPSTREAM_ERROR"};
        const data={id:search.id,index:search.index,timestamp:d.timestamp,...(search.selected_tenant_id?{selected_tenant_id:search.selected_tenant_id,tenantid:d.tenantid,execution_authority:"unverified"}:{}),
-         ...(search.include_source===true?{source:d.source,source_fidelity:d.source_fidelity}:{})};
+         ...(search.include_source===true?{source:d.source,source_fidelity:d.source_fidelity,...(Object.hasOwn(d,"original_event")?{original_event:d.original_event}:{})}:{})};
        for(const field of ["score","severity"]){
          if(!Object.hasOwn(d,field))continue;
          const n=d[field];

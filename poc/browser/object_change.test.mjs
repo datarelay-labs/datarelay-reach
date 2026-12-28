@@ -359,7 +359,16 @@ test("PoC APAC would read the Alert through the route its own page uses, once it
   approvedBuilds:[{...builds[0],origins:builds[0].origins??[]},{...builds[1],scoped_object_change:listed}]});
  const p=alert("status",{status:"Closed"});
  assert.deepEqual((await look(p,["alert.status"])).data.before,{cust_id:tenant,status:"New",tags:["keep","old"]});
- await assert.rejects(look(p,["alert.tag"]),/OPERATION_UNAVAILABLE_ON_BUILD/u);
+ // A look only reads. What the build does not admit is said with it and cannot be sent.
+ assert.equal((await look(p,["alert.status"])).data.context.build_admits_change,true);
+ assert.equal((await look(p,["alert.tag"])).data.context.build_admits_change,false);
+ await assert.rejects(objectChangePage({origin:apac,expected:owner,binding,change:p,needs:{name:null,query_id:null,run:false},lookup:{id:p.id,assigned:false},
+  approvedBuilds:[{...builds[1],scoped_object_change:["alert.tag"]}],effect:{path:"/api/events/update_batch",method:"POST",body_json:"{}",marker:"m",scope:{}}}),
+  /OPERATION_UNAVAILABLE_ON_BUILD/u);
+ await assert.rejects(objectChangePage({origin:apac,expected:owner,binding,change:p,needs:{name:null,query_id:null,run:false},lookup:{id:p.id,assigned:false},
+  approvedBuilds:[{...builds[1],effects:[],scoped_object_change:[]}],effect:null}),/OPERATION_UNAVAILABLE_ON_BUILD/u);
+ await assert.rejects(objectChangePage({origin:apac,expected:owner,binding,change:p,needs:{name:null,query_id:null,run:false},lookup:{id:p.id,assigned:false},
+  approvedBuilds:[{...builds[1],stage:"candidate",scoped_object_change:[]}],effect:null}),/OPERATION_UNAVAILABLE_ON_BUILD/u);
  w.alert={...w.alert,tenantid:other};
  assert.deepEqual(await look(p,["alert.status"]),{status:"FORBIDDEN"});
  assert.deepEqual(w.sent,[]);
@@ -401,7 +410,12 @@ test("PoC APAC admits the Case tag, Alert status and Alert tag changes and no ot
  for(const [label,[parameters,method,url]] of Object.entries(cases)){
   const w=await world(t,{build:"72c8920",origin:apac});
   if(!listed.has(parameters.object+"."+parameters.action)){
-   assert.deepEqual(await w.plan(parameters),{status:"OPERATION_UNAVAILABLE_ON_BUILD"},label);
+   // It can be planned, which reads and changes nothing, and says that it cannot be carried out here. Nothing is ever sent.
+   const plan=await w.plan(parameters);
+   assert.equal(plan.status,"NATIVE_PLAN",label);
+   assert.equal(plan.data.context.build_admits_change,false,label);
+   assert.deepEqual([plan.data.method,plan.data.path],[method,url],label);
+   assert.deepEqual(await w.effect(parameters,plan),{status:"NATIVE_EFFECT_QUIESCED",data:{admitted:false,evaluator_status:"OPERATION_UNAVAILABLE_ON_BUILD"}},label);
    assert.deepEqual(w.sent,[]);
    continue;
   }
@@ -409,6 +423,22 @@ test("PoC APAC admits the Case tag, Alert status and Alert tag changes and no ot
   assert.deepEqual([effect,back.status],[done,"OK"],label);
   assert.deepEqual(w.sent.map(s=>[s.method,s.url,s.body]),[[method,url,plan.data.body]]);
  }
+});
+
+test("a new query looks where it is told to look, and an older one without its later fields can be copied",async t=>{
+ const traffic=await world(t),p={...scope,object:"query",action:"create",name:"SSH from outside",conditions,data_source:["aella-adr-*"]};
+ assert.equal((await traffic.apply(p)).back.status,"OK");
+ assert.deepEqual(traffic.sent[0].body.metadata.data_source,["aella-adr-*"]);
+ const same=await world(t);
+ await same.apply({...p,data_source:undefined,name:"Alerts"}).catch(()=>{});
+ for(const bad of [[],["aella-*"],["*"],["aella-adr-*","aella-adr-*"],["aella-adr-2026.12.28-x"],"aella-adr-*",["other-*"]])
+  assert.equal(changeInput({...p,data_source:bad}),null,JSON.stringify(bad));
+ // PoC APAC keeps queries without `is_expensive` and `time_range`. They are what the product writes for them.
+ const old=await world(t);
+ const row=old.queries[0];old.queries=[{...row,metadata:{lookups:[],data_source:["aella-adr-*"],query:"{cached}"}},...old.queries.slice(1)];
+ const plan=await old.plan({...scope,object:"query",action:"clone",id:row.id,name:"Copy of it"});
+ assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+ assert.deepEqual(plan.data.body.metadata,{lookups:[],data_source:["aella-adr-*"],is_expensive:false,time_range:{type:"relative",period:"24h"}});
 });
 
 test("inputs are closed",()=>{

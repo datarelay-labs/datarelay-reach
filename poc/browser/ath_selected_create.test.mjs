@@ -85,6 +85,20 @@ test("a Root session creates one inactive ATH in the selected tenant on "+build,
  assert.equal(w.posts.length,1);
 });
 
+test("a rule over traffic looks where the caller says, in every body that is built or permitted",async t=>{
+ const w=world(t,{build:"72c8920",origin:apac}),own={...parameters,data_source:["aella-adr-*"]};
+ const plan=await w.plan({parameters:own});
+ assert.equal(plan.status,"NATIVE_PLAN",JSON.stringify(plan));
+ assert.deepEqual(JSON.parse(plan.data.body.conf).input.search.indices,["aella-adr-*"]);
+ assert.equal(selectedAthBody(plan.data.body,own,owner),true);
+ assert.equal(selectedAthBody(plan.data.body,parameters,owner),false);
+ for(const data_source of [[],null,"aella-adr-*",["*"],["aella-*"],["aella-adr-*","aella-adr-*"]]){
+  assert.deepEqual(await w.plan({parameters:{...parameters,data_source}}),{status:"INVALID_INPUT"},JSON.stringify(data_source));
+  assert.equal(selectedAthBody(plan.data.body,{...parameters,data_source},owner),false);
+ }
+ assert.deepEqual(w.posts,[]);
+});
+
 test("an accepted create without a logical ID is named by the one new row only",async t=>{
  const w=world(t);w.answerId=false;
  const plan=await w.plan();

@@ -216,8 +216,8 @@ d REC BR 1 AIO M | T07 S12 | A picture over the size limit says so and is delive
 # ------------------------------------------------------------------ J04 detection engineering
 step("J04.01","LIVE","detect","J01.06","SERVED AIO APAC","dev-core:S","work artifact","calls=45","""
 a POS BR 1 AIO+APAC M | U04 S04 SOC-T02 | Start from a detection gap: indexes, fields and sample values are found in the product's own UI. No served tool discovers fields, so this part is browser work and is not counted as Native API
-b POS NA 1 AIO+APAC M | API-T06 S08 | ath.inventory, ath.detail and ath.lifecycle give the tenant's rules, conditions and history as the UI shows them
-c POS NA 1 AIO+APAC M | S08 API-T06 T09 | native_preview_query over an exact past window: total and threshold result equal the UI for the same window, with no effect
+b POS NA 1 AIO+APAC M | API-T06 S08 | ath.inventory, ath.detail, ath.lifecycle, query.inventory, query.detail and alert_type.inventory give the tenant's rules, their queries and conditions, its Alert Types and the run history as the UI shows them
+c POS NA 1 AIO+APAC M | S08 API-T06 T09 | native_preview_query over an exact past window of a day and of seven days, for Alert and for traffic queries: total and threshold result equal the UI for the same window, the completeness is said, with no effect
 d NEG NA 1 AIO/APAC M | API-T01 | An unknown field, an unsupported shape, a window that is too long and a template that is not selectable are named, not dropped
 e NEG NA 1 AIO/APAC M | SOC-T02 U06 | There is no public event search while F-07 is open; the attempt is refused and the UI search is used and reported as UI
 """,skip="REC")
@@ -624,7 +624,7 @@ FACETS = {
 "logout.all_work_sessions": {"J08.05-b": "True"},
 }
 OPERATION_ROUTE = {
-"work.tenant.verify": "J01.06-a J05.05-c", "ath.inventory": "J04.01-b", "ath.detail": "J04.01-b", "ath.lifecycle": "J04.01-b J04.04-b", "ath.create.plan": "J04.03-a", "ath.create": "J04.03-a",
+"work.tenant.verify": "J01.06-a J05.05-c", "ath.inventory": "J04.01-b", "ath.detail": "J04.01-b", "ath.lifecycle": "J04.01-b J04.04-b", "query.inventory": "J04.01-b", "query.detail": "J04.01-b", "alert_type.inventory": "J04.01-b", "ath.create.plan": "J04.03-a", "ath.create": "J04.03-a",
 "change.plan": "J04.02-a J04.05-a", "change.apply": "J04.02-a J04.05-a", "soc.case.list": "J05.01-d", "soc.case.inventory": "J05.01-a", "soc.alert.list": "J05.01-a", "soc.alert.detail": "J05.01-a", "soc.case.evidence": "J05.02-a",
 "soc.analysis.admit": "J05.03-a", "soc.case.comment.plan": "J05.04-a J05.04-f", "soc.case.comment.write": "J05.04-a J05.05-a", "soc.original_reference": "J05.02-a",
 }

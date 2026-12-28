@@ -167,7 +167,10 @@ test("APAC scoped GET binds case membership and verified original records and re
   const result=await run(...args);
   assert.equal(result.status,"OK",JSON.stringify(result));
   assert.deepEqual(posts,[]);
-  assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
+  // An Alert that is asked for with its source comes with the event it was made from.
+  assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),args[2]?.include_source?[record,raw]:[record]);
+  assert.deepEqual(result.data.original_event,args[2]?.include_source?{state:"read",index:orig_index,id:orig_id,record_family:"syslog",tenantid:tenant,
+   source:bodies[raw].data._source}:undefined);
   gets.length=0;
   if(args[0]==="soc.case.evidence"){
    const source=await run(args[0],"internal.soc.selected_case_alerts",
@@ -175,7 +178,8 @@ test("APAC scoped GET binds case membership and verified original records and re
    assert.equal(source.status,"OK",JSON.stringify(source));
    assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record,raw]);
    assert.deepEqual(source.data.associated_alerts[0].original_record,{orig_index,orig_id,tenantid:tenant,found:true});
-   assert.ok(!JSON.stringify(source).includes("raw-body"));
+   assert.deepEqual(source.data.associated_alerts[0].original_event,{state:"read",index:orig_index,id:orig_id,record_family:"syslog",tenantid:tenant,
+    source:bodies[raw].data._source});
    const evidence=()=>run(args[0],"internal.soc.selected_case_alerts",
      {id,include_source:true,offset:0,expected_revision:result.data.relation_revision});
    // An original the product no longer serves leaves its Alert in the page, without a proof. The Alert itself is never optional.
@@ -217,7 +221,8 @@ test("APAC scoped GET binds case membership and verified original records and re
    assert.equal(network.status,"OK",JSON.stringify(network));
    assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record,adrPath]);
    assert.deepEqual(network.data.associated_alerts[0].original_record,{orig_index:adr,orig_id,tenantid:tenant,found:true});
-   assert.ok(!JSON.stringify(network).includes("raw-body"));
+   assert.deepEqual(network.data.associated_alerts[0].original_event,{state:"read",index:adr,id:orig_id,
+    record_family:adr.includes("-adr-")?"traffic":"idps",tenantid:tenant,source:{tenantid:tenant,stellar_index_id:adr,private:"raw-body"}});
    for(const [obj,key,bad] of [[bodies[adrPath].data,"found",false],[bodies[adrPath].data,"_id","other"],
      [bodies[adrPath].data._source,"tenantid","tenant-b"],[bodies[adrPath].data._source,"stellar_index_id",orig_index]]){
     const old=obj[key];obj[key]=bad;
@@ -230,8 +235,36 @@ test("APAC scoped GET binds case membership and verified original records and re
     const unproven=await evidence();
     assert.equal(unproven.status,"OK",JSON.stringify(unproven));
     assert.ok(!Object.hasOwn(unproven.data.associated_alerts[0],"original_record"));
+    assert.deepEqual(unproven.data.associated_alerts[0].original_event,other==null?{state:"not_read",reason:"alert_names_half_of_the_place"}:
+     {state:"not_read",reason:"index_family_not_supported",index:other,id:orig_id});
     assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record]);
    }
+   // A backing index of the product names no tenant. The record in it does, and only one of this tenant is handed on.
+   const backing="stellar-index-v1-adr-org-a-6483248fc6c606c10cc6706f-2026.12.21-000979",place="/api/getRecord/"+backing+"/"+orig_id;
+   const logical="aella-adr-2026.12.22-tenant-a",held={data:{_id:orig_id,_index:backing,found:true,_source:{tenantid:tenant,stellar_index_id:logical,dstport:3389}}};
+   bodies[place]=held;bodies[record].data._source.orig_index=backing;gets.length=0;
+   const backed=await evidence();
+   assert.equal(backed.status,"OK",JSON.stringify(backed));
+   assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record,place]);
+   assert.deepEqual(backed.data.associated_alerts[0].original_event,{state:"read",index:backing,id:orig_id,record_family:"traffic",tenantid:tenant,source:held.data._source});
+   const told=async()=>{const answer=await evidence();assert.equal(answer.status,"OK",JSON.stringify(answer));return answer.data.associated_alerts[0].original_event;};
+   for(const [change,reason] of [[d=>{d._source.tenantid="tenant-b";},"record_belongs_to_another_tenant"],[d=>{delete d._source.tenantid;},"record_belongs_to_another_tenant"],
+     [d=>{d._source.stellar_index_id="aella-adr-2026.12.22-tenant-b";},"the_product_answered_in_another_form"],[d=>{d._id="other";},"the_product_answered_in_another_form"],
+     [d=>{d.found=false;},"the_product_no_longer_has_the_record"],[d=>{d._source.long="x".repeat(140000);},"larger_than_one_record_may_be"]]){
+    const other=structuredClone(held);change(other.data);bodies[place]=other;
+    const event=await told();
+    assert.deepEqual(event,{state:"not_read",reason,index:backing,id:orig_id});
+   }
+   bodies[place]=held;
+   for(const [code,reason] of [[403,"the_product_refused_the_record"],[404,"the_product_no_longer_has_the_record"]]){
+    refused[place]=code;assert.deepEqual(await told(),{state:"not_read",reason,index:backing,id:orig_id});
+   }
+   delete refused[place];
+   delete bodies[record].data._source.orig_index;delete bodies[record].data._source.orig_id;
+   assert.deepEqual(await told(),{state:"not_read",reason:"alert_names_no_original"});
+   bodies[record].data._source.correlation_info=[{index:logical,_id:"x"}];
+   assert.deepEqual(await told(),{state:"not_read",reason:"alert_joins_several_events"});
+   delete bodies[record].data._source.correlation_info;bodies[record].data._source.orig_id=orig_id;
    for(const bad of ["aella-adr-2026.12.22-tenant-b","aella-maltrace-2026.12.22-tenant-b","aella-syslog-2026.12.22-tenant-b","aella-adr-1619481633025-"]){
     bodies[record].data._source.orig_index=bad;gets.length=0;
     assert.notEqual((await evidence()).status,"OK");
@@ -314,8 +347,17 @@ test("a build is approved by data alone, for its own addresses and with nothing 
  for(const bad of [added({allow:["everything"]}),added({allow:["ath.delete"]}),added({allow:["alert.read","alert.read"]}),added({origins:[]}),
   added({origins:[other+"/"]}),added({origins:["http://dp.example.com"]}),added({origins:[other,other]}),added({build_sha256:"C".repeat(64)}),
   added({build_sha256:"c".repeat(63)}),added({label:" "}),added({stage:"trusted"}),added({scoped_alert_get:{paths:["/api/cases"]}}),
-  added({stage:"candidate",allow:["ath.create"]}),null,[],"x"])
+  added({stage:"candidate",allow:["ath.create"]}),added({stage:"candidate",allow:["query.preview"]}),
+  added({tenants:{"query.preview":["t"]}}),added({allow:["query.preview"],tenants:{"query.preview":[]}}),added({allow:["query.preview"],tenants:{"query.preview":["a/b"]}}),
+  added({allow:["query.preview"],tenants:{"query.preview":["t","t"]}}),added({tenants:{"ath.create":["t"]}}),added({tenants:[]}),null,[],"x"])
   assert.throws(()=>buildApprovals(shippedBuilds,[bad]),/Invalid product build approvals/u,JSON.stringify(bad));
+ // What ships for PoC APAC counts and tells runs for one tenant alone. An entry that names none leaves the word to every tenant.
+ assert.equal(apacEntry.scoped_query_preview.tenants.length,1);
+ assert.deepEqual(apacEntry.scoped_ath_history.tenants,apacEntry.scoped_query_preview.tenants);
+ assert.ok(Object.isFrozen(apacEntry.scoped_ath_history.tenants));
+ assert.deepEqual([mine.scoped_query_preview,mine.scoped_ath_history],[undefined,undefined]);
+ const [,,both]=buildApprovals(shippedBuilds,[added({allow:["query.preview","ath.history"],tenants:{"query.preview":["t"]}})]);
+ assert.deepEqual([both.scoped_query_preview.tenants,both.scoped_ath_history.tenants],[["t"],null]);
  // One build has one entry at one address.
  assert.throws(()=>buildApprovals(shippedBuilds,[added(),added({label:"again"})]));
  assert.throws(()=>buildApprovals(shippedBuilds,[added({build_sha256:sha("1d34e22e")})]));

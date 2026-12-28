@@ -12,6 +12,7 @@ import {socReadRegistry,reportWindows,splitReportWindow,summarizeEventWindows,re
 import {athReadRegistry} from "../native-api/ath_reads.mjs";
 import {inactiveAthBody,savedQueryCreateBody,selectedAthAlert,selectedAthBody} from "./planned_body_permit.mjs";
 import {changeInput,changeNeeds,changeOperation,changePlan,changeReconcile,changeRecovery,changeWitnessed,deriveChange,objectChangePage} from "./object_change.mjs";
+import {lookupInput,lookupOperation,lookupPage,lookupValid} from "./native_lookup.mjs";
 import {compileCreationQuery,verifyCreationQuery,compileHistoricalQuery} from "../native-api/query_creation_profiles.mjs";
 
 const {createAthReadEngine,createQueryReadEngine,createSocReadEngine}=composeReadEngines(Ajv);
@@ -49,7 +50,7 @@ function creationInput(id,value){
  const clone=ath&&plain(value)&&Object.hasOwn(value,"clone_source");
  // A Root-selected tenant and its one Custom Alert action are admitted only together.
  const selected=ath&&!clone&&plain(value)&&(Object.hasOwn(value,"selected_tenant_id")||Object.hasOwn(value,"alert"));
- const keys=ath?["name","query_id","interval_minutes","minimum_hits",...(clone?["clone_source"]:selected?["selected_tenant_id","alert"]:[])]:["name","event_type"];
+ const keys=ath?["name","query_id","interval_minutes","minimum_hits",...(clone?["clone_source"]:selected?["selected_tenant_id","alert",...(Object.hasOwn(value,"data_source")?["data_source"]:[])]:[])]:["name","event_type"];
  if(!plain(value)||Reflect.ownKeys(value).length!==keys.length||!keys.every(k=>Object.hasOwn(value,k))||
     typeof value.name!=="string"||!value.name.trim()||value.name!==value.name.trim()||
     Buffer.byteLength(value.name)>256||/[\x00-\x1f\x7f-\x9f]/u.test(value.name))return null;
@@ -432,7 +433,7 @@ function manualInput(m){
 // What the tools of the Core lead to. Everything else in this file is configuration automation that is put off: it is kept for
 // its fixtures, and a deployed worker does not run it, whoever asks (`dormant` is never set there).
 const servedOperations=new Set(["internal.work.tenant.verify","internal.ath.selected_inventory","internal.ath.selected_detail",
- "internal.ath.selected_lifecycle","internal.ath.create.plan","internal.ath.create.reconcile","internal.object.change.plan",
+ "internal.ath.selected_lifecycle","internal.ath.create.plan","internal.ath.create.reconcile",lookupOperation,"internal.object.change.plan",
  "internal.object.change.reconcile","internal.soc.selected_cases","internal.soc.selected_case","internal.soc.selected_case_inventory",
  "internal.soc.selected_case_alerts","internal.soc.selected_alerts","internal.soc.selected_alert","internal.soc.selected_alert_sources","internal.soc.admission.verify",
  "internal.soc.case_comment.plan","internal.soc.case_comment.reconcile","query.saved.test","ath.query.preview",
@@ -672,7 +673,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     const request=current?.live===live?current.request:null;
     const callWindow=request&&!args.nativeEffect?await windowOf(page,request):null;
     try{result=await page.evaluate(fn,{...args,...(callWindow?{callWindow}:{}),...(request?.requiresAllEffects?{requiresAllEffects:request.requiresAllEffects}:{}),
-      ...(request?.scopedAlertRead?{scopedAlertRead:request.scopedAlertRead}:{})});}
+      ...(request?.scopedAlertRead?{scopedAlertRead:request.scopedAlertRead}:{}),...(request?.originalEvents?{originalEvents:true}:{})});}
     catch(error){
      // Playwright prefixes evaluator errors with the API name and Error type.
      const denial=buildDenial(error);
@@ -1167,6 +1168,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const change=input.operation===changePlan?changeInput(input.parameters):null;
   const changed=input.operation===changeReconcile?changeRecovery(input.parameters):null;
   if([changePlan,changeReconcile].includes(input.operation)&&!change&&!changed)return fail("INVALID_INPUT");
+  const lookup=input.operation===lookupOperation?lookupInput(input.parameters):null;
+  if(input.operation===lookupOperation&&!lookup)return fail("INVALID_INPUT");
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const admission=input.operation==="internal.soc.admission.verify";
   const workTenant=admission||input.operation==="internal.work.tenant.verify";
@@ -1201,7 +1204,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!change&&!changed&&!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!ingestion&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!lookup&&!change&&!changed&&!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!ingestion&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -1216,8 +1219,11 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     reconcile==="ath.definition.create"&&Object.hasOwn(reconciliation.parameters,"selected_tenant_id");
   // The analysis and its comment need a build that admits the comment, not one that admits every effect.
   const request=active.request=admission||commentPlan||commentRecovery?commentRequest():{denied:null,scopedAlertRead,requiresAllEffects:
-    !(workTenant||athRead||socRead||selectedAth||change||changed||input.operation===profileInspect)||
-    ["internal.ath.lifecycle","internal.ath.selected_lifecycle"].includes(input.operation)};
+    input.operation==="internal.ath.selected_lifecycle"?"ath.history":
+    !(workTenant||athRead||socRead||selectedAth||change||changed||lookup||input.operation===profileInspect)||
+    input.operation==="internal.ath.lifecycle"};
+  // What an analysis cites is read again only to see that the Alert is the same, so that read leaves the originals out.
+  request.originalEvents=["internal.soc.selected_alert","internal.soc.selected_case_alerts"].includes(input.operation)&&input.parameters?.include_source===true;
   request.signal=signal;
   request.until=until;
   // The reads of a plan share the window of the call with the reads around them.
@@ -1225,7 +1231,20 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   if(change||input.operation===planOperation||creation||manual||commentPlan||rename&&!renameRecovery||input.operation===watchlistPlan||input.operation===sensorPlan||input.operation===logSourcePlan||input.operation===profilePlan||input.operation===connectorPlan||input.operation===receiverPlan||input.operation===detectionPlan||input.operation===enrichmentPlan||input.operation===trafficPlan)active.plan=null;
   try{
    let result;
-   if(change||changed){
+   if(lookup){
+    if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
+    // It ends by itself in time to say how far it came.
+    const budget=Math.floor(Math.min(45000,until===null?45000:until-performance.now()-2500));
+    if(budget<3000)return fail("DEADLINE_REACHED");
+    const value=await page.evaluate(lookupPage,{origin,expected:account,binding:active.pin,approvedBuilds,lookup,budget});
+    if(value?.status!=="OK"){
+     const status=changeFailure.has(value?.status)?value.status:"UPSTREAM_ERROR",reason=value?.data?.reason;
+     return typeof reason==="string"&&/^[a-z0-9_]{1,80}$/u.test(reason)?{status,data:{reason}}:fail(status);
+    }
+    if(!lookupValid(lookup,value.data))return fail("UPSTREAM_ERROR");
+    result={status:"OK",data:value.data};
+   }
+   else if(change||changed){
     if(changed&&(changed.scope.identity_binding!==active.pin||changed.scope.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const p=change??changed.change,id=changed?.assigned_id??p.id;
@@ -1725,6 +1744,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    if((await active.bound.status()).authenticated!==true||!live()||signal?.aborted)return unsent("AUTH_REQUIRED");
    const data=planned.data,parameters=planned.parameters;
    if(change){
+    // What the build does not admit was planned to be looked at. Nothing leaves, and the caller is told so.
+    if(data.context?.build_admits_change!==true)return unsent("OPERATION_UNAVAILABLE_ON_BUILD");
     const {method,path,definition_revision,desired_revision,build_revision,tenant_id,organization_id}=data,body_json=data.body===null?null:data.body_json;
     return await runExactEffect(page,{url:origin+path,method,bodyJson:body_json,live,signal,
       run:marker=>page.evaluate(objectChangePage,{origin,expected:account,binding:active.pin,approvedBuilds,change:parameters,needs:changeNeeds(parameters),

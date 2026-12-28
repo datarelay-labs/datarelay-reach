@@ -9,11 +9,11 @@ pub(crate) use analysis::{
     load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
     load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
     load_period_source_followup, load_selected_report_period, load_soc_handoff,
-    load_source_followup, original_evidence, original_input, package_from_receipts,
-    public_analysis_fault, read_admitted_analysis, valid_public_analysis, valid_ser_source_batch,
-    valid_source_bundle, verify_soc_handoff, writeback_capabilities, AlertCommentObservation,
-    AnalysisSource, NativeSourceWitness, SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT,
-    INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH,
+    load_source_followup, original_events_of, original_evidence, original_input,
+    package_from_receipts, public_analysis_fault, read_admitted_analysis, valid_public_analysis,
+    valid_ser_source_batch, valid_source_bundle, verify_soc_handoff, writeback_capabilities,
+    AlertCommentObservation, AnalysisSource, NativeSourceWitness, SourceFollowup,
+    DURABLE_ANALYSIS_REVIEW_LIMIT, INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH,
 };
 #[allow(dead_code)]
 pub(crate) enum SocRead<'a> {
@@ -785,6 +785,107 @@ fn alert(p: &Value, d: &Value) -> bool {
             .iter()
             .all(|k| d.get(*k).is_none_or(num))
 }
+/// What can keep the event an Alert was made from from being read, in the words the page tells it with.
+pub(super) const ORIGINAL_REASONS: [&str; 12] = [
+    "alert_names_no_original",
+    "alert_joins_several_events",
+    "alert_names_half_of_the_place",
+    "place_in_an_unknown_form",
+    "index_family_not_supported",
+    "place_names_another_tenant",
+    "the_product_refused_the_record",
+    "the_product_no_longer_has_the_record",
+    "the_product_did_not_answer_in_time",
+    "the_product_answered_in_another_form",
+    "record_belongs_to_another_tenant",
+    "larger_than_one_record_may_be",
+];
+
+/// The original event beside an Alert's own source. Its place is the one the Alert names, and a body is of the tenant that
+/// was asked for; where the index names no tenant, the record itself has to name the dated index of that tenant.
+fn valid_original_event(p: &Value, d: &Value) -> bool {
+    let Some(event) = d.get("original_event") else {
+        return true;
+    };
+    let (source, tenant) = (&d["source"], &p["selected_tenant_id"]);
+    let named = event.get("index").is_some() || event.get("id").is_some();
+    if p["include_source"] != true
+        || named && (event["index"] != source["orig_index"] || event["id"] != source["orig_id"])
+    {
+        return false;
+    }
+    if event["state"] == "not_read" {
+        return fields(event, &["state", "reason"], &["index", "id"])
+            && event["reason"]
+                .as_str()
+                .is_some_and(|reason| ORIGINAL_REASONS.contains(&reason));
+    }
+    let body = &event["source"];
+    let Some((family, dated)) = event["index"].as_str().and_then(original_family) else {
+        return false;
+    };
+    let own = |index: &Value| {
+        index
+            .as_str()
+            .and_then(|s| s.strip_prefix(&format!("aella-{family}-")))
+            .and_then(|s| s.split_at_checked(11))
+            .is_some_and(|(date, scope)| {
+                *tenant == *scope
+                    && date.bytes().enumerate().all(|(i, b)| match i {
+                        4 | 7 => b == b'.',
+                        10 => b == b'-',
+                        _ => b.is_ascii_digit(),
+                    })
+            })
+    };
+    fields(
+        event,
+        &[
+            "state",
+            "index",
+            "id",
+            "record_family",
+            "tenantid",
+            "source",
+        ],
+        &[],
+    ) && event["state"] == "read"
+        && event["record_family"] == record_family(family)
+        && event["tenantid"] == *tenant
+        && body["tenantid"] == *tenant
+        && own(if dated {
+            &event["index"]
+        } else {
+            &body["stellar_index_id"]
+        })
+        && bounded_record(body)
+}
+
+/// The family of the index an original event lies in, and whether it is a dated name or a backing index of the product.
+pub(super) fn original_family(index: &str) -> Option<(&'static str, bool)> {
+    let of = |rest: &str| {
+        ["syslog", "adr", "maltrace", "wineventlog", "ade"]
+            .into_iter()
+            .find(|family| {
+                rest.strip_prefix(family)
+                    .is_some_and(|tail| tail.starts_with('-'))
+            })
+    };
+    match index.strip_prefix("aella-") {
+        Some(rest) => of(rest).map(|family| (family, true)),
+        None => of(index.strip_prefix("stellar-index-v1-")?).map(|family| (family, false)),
+    }
+}
+pub(super) fn record_family(family: &str) -> &'static str {
+    match family {
+        "adr" => "traffic",
+        "maltrace" => "idps",
+        "wineventlog" => "windows_event",
+        "ade" => "sensor",
+        _ => "syslog",
+    }
+}
+
 // Only case source pages may carry a verified original. Keep the native
 // source byte-for-byte separate from the browser's verification projection.
 fn valid_original_record(row: &Value, tenant: &str) -> bool {
@@ -840,6 +941,9 @@ fn selected_alert_source(p: &Value, d: &Value) -> bool {
     {
         return false;
     }
+    bounded_record(s)
+}
+fn bounded_record(s: &Value) -> bool {
     fn bounded(v: &Value, depth: usize, nodes: &mut usize) -> bool {
         *nodes += 1;
         if depth > 32 || *nodes > 16384 {
@@ -854,7 +958,7 @@ fn selected_alert_source(p: &Value, d: &Value) -> bool {
             _ => true,
         }
     }
-    bounded(s, 0, &mut 0) && serde_json::to_vec(s).is_ok_and(|b| b.len() <= 131072)
+    s.is_object() && bounded(s, 0, &mut 0) && serde_json::to_vec(s).is_ok_and(|b| b.len() <= 131072)
 }
 fn event_rows(p: &Value, rows: &[Value]) -> bool {
     let (Some(start), Some(mut prev)) = (p["start"].as_u64(), p["end"].as_u64()) else {
@@ -1229,8 +1333,10 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                                     "cust_id",
                                     "organization_evidence",
                                 ],
-                                &[],
+                                &["case_number"],
                             ) && id(&r["_id"])
+                                && r.get("case_number")
+                                    .is_none_or(|n| n.is_null() || n.as_u64().is_some())
                                 && ids.insert(r["_id"].as_str().unwrap())
                                 && text(&r["name"])
                                 && state(&r["status"])
@@ -1495,10 +1601,11 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                 "execution_authority",
                 "source",
                 "source_fidelity",
+                "original_event",
             ] {
                 object.remove(k);
             }
-            alert(p, &projected) && selected_alert_source(p, d)
+            alert(p, &projected) && selected_alert_source(p, d) && valid_original_event(p, d)
         }
         "internal.soc.selected_alert_sources" => {
             let (Some(asked), Some(rows)) = (p["alerts"].as_array(), d["items"].as_array()) else {

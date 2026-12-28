@@ -6608,15 +6608,15 @@ test("root selected SOC list and event pages require exact organization ownershi
    assert.equal(reads,before);
   });
   await t.test("explicit historical window and skip page through older cases",async()=>{
-   const rows=Array.from({length:50},(_,i)=>({...own,_id:"id-"+i,created_at:2000-i}));
+   const rows=Array.from({length:50},(_,i)=>({...own,_id:"id-"+i,ticket_id:1000+i,created_at:2000-i}));
    const first=await list({cases:rows,total:51},bounds);
    assert.equal(lastPath,expectedPath(bounds,0));
-   assert.deepEqual(first,{status:"OK",data:{selected_tenant_id:tenant,items:rows.map(row=>({...row,organization_evidence:"not_returned"})),
+   assert.deepEqual(first,{status:"OK",data:{selected_tenant_id:tenant,items:rows.map(({ticket_id,...row})=>({...row,case_number:ticket_id,organization_evidence:"not_returned"})),
     observed_count:50,total:51,offset:0,has_more:true,next_offset:50,window:{...bounds,defaulted:false},
     coverage:"tenant_filtered_window",completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}});
    const last=await list({cases:[own],total:51},{...bounds,offset:first.data.next_offset});
    assert.equal(lastPath,expectedPath(bounds,50));
-   assert.deepEqual(last,{status:"OK",data:{selected_tenant_id:tenant,items:[{...own,organization_evidence:"not_returned"}],
+   assert.deepEqual(last,{status:"OK",data:{selected_tenant_id:tenant,items:[{...own,case_number:null,organization_evidence:"not_returned"}],
     observed_count:1,total:51,offset:50,has_more:false,window:{...bounds,defaulted:false},
     coverage:"tenant_filtered_window",completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",execution_authority:"unverified"}});
   });

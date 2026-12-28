@@ -234,9 +234,22 @@ const server=https.createServer({key,cert},async(req,res)=>{
        ...(isAlert&&alertReadbackComments!==undefined?{comments:alertReadbackComments}:{})}};
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
    }
-   if(commentFixture&&req.method==="GET"&&req.url==="/api/queries/q-ath")
-     return json({data:{id:"q-ath",type:"query",name:"Lab query",cust_id:"tenant-a",conditions:{modifier:"and",conditions:[]},
-       in_use_ath:athRows.map(row=>({name:row.name})),in_use_chart:[],in_use_correlation:[],in_use_report:[]}});
+   // The query of the lab ATH looks at traffic. What it matches lies an hour apart over the last days.
+   const labQuery=()=>({id:"q-ath",type:"query",name:"Lab query",cust_id:"tenant-a",
+     conditions:{modifier:"and",conditions:[{field:"dstport",type:"number",op:"==",value:[22]}]},metadata:{lookups:[],data_source:["aella-adr-*"]},
+     in_use_ath:athRows.map(row=>({name:row.name})),in_use_chart:[],in_use_correlation:[],in_use_report:[]});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/queries/q-ath")return json({data:labQuery()});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/queries?cust_id=tenant-a")return json({data:[labQuery(),
+     {...labQuery(),id:"q-theirs",cust_id:"tenant-b"},{...labQuery(),id:"q-old",name:"Old query",metadata:{legacy:true}}]});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/custom_security_events?cust_id=tenant-a")
+     return json({data:[{name:"custom_lab",display_name:"Lab type",cust_id:"tenant-a",tenants:["tenant-a"]},{name:"built_in_type",built_in:true,cust_id:"all-tenants"}]});
+   if(commentFixture&&req.method==="POST"&&req.url==="/api/queries/_test"){
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     const b=JSON.parse(Buffer.concat(chunks)),hour=3600000;
+     if(b.cust_id!=="tenant-a"||b.limit!==1||!isDeepStrictEqual(b.data_source,["aella-adr-*"])||!isDeepStrictEqual(b.conditions,labQuery().conditions))return json({},400);
+     const from=Math.ceil(Math.round(b.time_range.from*1000)/hour),to=Math.floor(Math.round(b.time_range.to*1000)/hour),total=Math.max(0,to-from+1);
+     return json({data:{total,results:total?[{_id:"hit",_index:"aella-adr-fixture",_source:{tenantid:"tenant-a",timestamp:to*hour}}]:[]}});
+   }
    if(commentFixture&&req.method==="GET"&&req.url==="/api/alert_watchers?cust_id=tenant-a")
      return json({data:[{id:"Shared ATH definition",name:"Shared ATH definition",cust_id:"all-tenants",tenants:["all-tenants"]},...athRows]});
    if(commentFixture&&req.method==="GET"&&["ath-created","ath-clone"].some(id=>req.url==="/api/alert_watchers/"+id)){
@@ -398,7 +411,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    }
    if(req.url==="/api/alert_watchers"){
      selectedWatcherPaths.push("list");
-     return json({data:[shared,own,grouped]});
+     return json({data:commentFixture&&athRows.length?[shared,own,...athRows]:[shared,own,grouped]});
    }
    if(req.url==="/api/alert_watchers/Shared%20ATH%20definition"){
      selectedWatcherPaths.push("logical");

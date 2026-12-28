@@ -44,6 +44,8 @@ export function changeConditions(root){
  };
  return visit(root,0);
 }
+// The indexes a query looks in, by the names the product has for them: Alerts, traffic, IDS and so on.
+const sources=v=>v===undefined||Array.isArray(v)&&v.length>0&&v.length<=8&&v.every(s=>typeof s==="string"&&/^aella-[a-z0-9_]{2,32}-\*$/u.test(s))&&new Set(v).size===v.length;
 const tagList=v=>Array.isArray(v)&&v.length>0&&v.length<=16&&v.every(t=>text(t,64)&&t.length>0&&t===t.trim())&&new Set(v).size===v.length;
 export function changeInput(p){
  if(!plain(p)||!tenantId(p.selected_tenant_id)||!Object.hasOwn(changeActions,p.object)||!changeActions[p.object].includes(p.action))return null;
@@ -57,7 +59,7 @@ export function changeInput(p){
  else if(p.object==="alert_type")valid=p.action==="delete"?only(p,[...base,"id"])&&typeof p.id==="string"&&/^custom_[A-Za-z0-9_-]{1,121}$/u.test(p.id):
   only(p,[...base,"name","stage","tactic","technique"],["description"])&&typeof p.name==="string"&&/^[A-Za-z0-9][A-Za-z0-9 ]{0,74}$/u.test(p.name)&&p.name===p.name.trim()&&
   [p.stage,p.tactic,p.technique].every(v=>text(v,128)&&v&&v===v.trim())&&(p.description===undefined||text(p.description,250));
- else if(p.action==="create")valid=only(p,[...base,"name","conditions"],["description"])&&name(p.name)&&changeConditions(p.conditions)&&
+ else if(p.action==="create")valid=only(p,[...base,"name","conditions"],["description","data_source"])&&name(p.name)&&changeConditions(p.conditions)&&sources(p.data_source)&&
   (p.description===undefined||text(p.description,512));
  else{
   const id=p.object==="ath"?storageId(p.id):identifier(p.id);
@@ -70,7 +72,7 @@ export function changeInput(p){
     (s.minimum_hits===undefined||count(s.minimum_hits))&&(s.query_id===undefined||identifier(s.query_id))&&
     (s.alert===undefined||only(s.alert,["type","fidelity","severity"])&&typeof s.alert.type==="string"&&/^[A-Za-z0-9_]{1,128}$/u.test(s.alert.type)&&
      count(s.alert.fidelity,100)&&count(s.alert.severity,100)):
-    only(s,[],["name","description","conditions"])&&(s.description===undefined||text(s.description,512))&&(s.conditions===undefined||changeConditions(s.conditions)))&&
+    only(s,[],["name","description","conditions","data_source"])&&sources(s.data_source)&&(s.description===undefined||text(s.description,512))&&(s.conditions===undefined||changeConditions(s.conditions)))&&
     Object.values(s).every(v=>v!==undefined);
   }else valid=id&&only(p,[...base,"id"]);
  }
@@ -177,7 +179,7 @@ export function deriveChange(p,snapshot,account){
   }else if(p.object==="query"){
    if(p.action==="create"){
     method="POST";path=root;
-    desired={name:p.name,cust_id:tenant,conditions:p.conditions,description:p.description??"",data_source:["aella-ser-*"],lookups:[],is_expensive:false,
+    desired={name:p.name,cust_id:tenant,conditions:p.conditions,description:p.description??"",data_source:p.data_source??["aella-ser-*"],lookups:[],is_expensive:false,
      time_range:{type:"relative",period:"24h"}};
     body=queryBody(desired,tenant);
    }else if(p.action==="clone"){method="POST";path=root;desired={...before,name:p.name,cust_id:tenant};body=queryBody(desired,tenant);}
@@ -280,8 +282,10 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const approval=(Array.isArray(approvedBuilds)?approvedBuilds:[]).find(entry=>entry?.build_sha256===revision&&
   Array.isArray(entry.origins)&&(entry.origins.length===0||entry.origins.includes(origin)));
  if(!approval)deny("Unsupported product build");
- if(approval.effects!=="all"&&!(Array.isArray(approval.scoped_object_change)&&approval.scoped_object_change.includes(change.object+"."+change.action)))
-  deny("OPERATION_UNAVAILABLE_ON_BUILD");
+ // A plan and a look at what became of one only read, which every approved build allows. Sending needs the change to be
+ // admitted. A candidate is there to be tried by the reads of its trial and plans nothing.
+ const admitted=approval.effects==="all"||Array.isArray(approval.scoped_object_change)&&approval.scoped_object_change.includes(change.object+"."+change.action);
+ if(!admitted&&(effect!==null||approval.stage==="candidate"||!(Array.isArray(approval.effects)&&approval.effects.includes("read"))))deny("OPERATION_UNAVAILABLE_ON_BUILD");
  let organization=null,tenantName=null;
  const identity=async()=>{
   const signed=await request("/auth/is_authenticated"),r=await request("/auth/getcurrentuser"),d=r.body?.data;
@@ -312,9 +316,10 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const queryView=q=>{
   const m=q.metadata,ok=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
   if(q.type!=="query"||typeof q.name!=="string"||!ok(q.conditions)||!ok(m)||m.legacy===true||m.expressions!=null||q.expressions!=null||q.aggregations!=null&&Object.keys(q.aggregations).length||
-     !strings(m.data_source)||!Array.isArray(m.lookups)||typeof m.is_expensive!=="boolean"||!ok(m.time_range))return null;
+     !strings(m.data_source)||!Array.isArray(m.lookups)||m.is_expensive!==undefined&&typeof m.is_expensive!=="boolean"||m.time_range!==undefined&&!ok(m.time_range))return null;
   return {name:q.name,cust_id:q.cust_id,conditions:q.conditions,description:typeof q.data?.description==="string"?q.data.description:"",data_source:m.data_source,lookups:m.lookups,
-   is_expensive:m.is_expensive,time_range:m.time_range};
+   // The product leaves both out of older queries, and writes these when it saves one again.
+   is_expensive:m.is_expensive??false,time_range:m.time_range??{type:"relative",period:"24h"}};
  };
  const athView=w=>{
   let conf;
@@ -461,7 +466,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   }
   const end=await identity();
   if(end!=="OK")return answer(end);
-  return answer("OK",{before:seen.before,aux:seen.aux,context:seen.context,build_revision:revision,tenant_id:tenant,organization_id:organization});
+  return answer("OK",{before:seen.before,aux:seen.aux,context:{...seen.context,build_admits_change:admitted},build_revision:revision,tenant_id:tenant,organization_id:organization});
  }
  // The exact object of the plan, checked again immediately before the one request.
  const {scope}=effect;
