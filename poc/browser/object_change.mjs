@@ -27,18 +27,21 @@ const alertReference=(id,index,tenant)=>{
 const canonical=v=>Array.isArray(v)?v.map(canonical):plain(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 export const changeDigest=v=>createHash("sha256").update(JSON.stringify(canonical(v))).digest("hex");
 
-// Operators the product's own query builder offers for a value list. Presence, range and watchlist tests are left out:
-// how they store their value has not been witnessed.
+// Operators the product's own query builder offers for a value list, and those that ask whether a field is there at all: the
+// product keeps the latter as {field,type,op} alone (read back on PoC APAC, 2026-12-28). Range and watchlist tests are left
+// out: how they store their value has not been witnessed.
 const operators=Object.freeze({string:["==","!=","contains","does not contain","matches","does not match","starts with","ends with"],
  number:["==","!=",">",">=","<","<="],ip:["matches","does not match"],boolean:["==","!="]});
+const presence=new Set(["exists","does not exist"]),present=new Set(["string","number","ip"]);
 export function changeConditions(root){
  let leaves=0;
  const value=(type,v)=>type==="number"?Number.isSafeInteger(v):type==="boolean"?typeof v==="boolean":text(v,256)&&v.trim().length>0;
  const visit=(node,depth)=>{
   if(only(node,["modifier","conditions"]))return depth<3&&["and","or"].includes(node.modifier)&&Array.isArray(node.conditions)&&
    node.conditions.length>0&&node.conditions.length<=16&&node.conditions.every(n=>visit(n,depth+1));
-  return depth>0&&++leaves<=16&&only(node,["field","type","op","value","caseSensitive"])&&
-   typeof node.field==="string"&&/^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u.test(node.field)&&Object.hasOwn(operators,node.type)&&operators[node.type].includes(node.op)&&
+  const field=()=>typeof node.field==="string"&&/^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u.test(node.field);
+  if(plain(node)&&presence.has(node.op))return depth>0&&++leaves<=16&&only(node,["field","type","op"])&&field()&&present.has(node.type);
+  return depth>0&&++leaves<=16&&only(node,["field","type","op","value","caseSensitive"])&&field()&&Object.hasOwn(operators,node.type)&&operators[node.type].includes(node.op)&&
    typeof node.caseSensitive==="boolean"&&Array.isArray(node.value)&&node.value.length>0&&node.value.length<=16&&node.value.every(v=>value(node.type,v))&&
    new Set(node.value).size===node.value.length;
  };
@@ -80,8 +83,8 @@ export function changeInput(p){
 }
 
 // ---- Derivation. Every refusal is a status, so an unsupported definition never turns into a guessed request.
-class Refused extends Error{constructor(status){super(status);this.status=status;}}
-const refuse=status=>{throw new Refused(status);};
+class Refused extends Error{constructor(status,reason){super(status);this.status=status;this.reason=reason;}}
+const refuse=(status,reason)=>{throw new Refused(status,reason);};
 const single=v=>plain(v)&&Object.keys(v).length===1?Object.keys(v)[0]:refuse("DEFINITION_UNSUPPORTED");
 const scheduled="{{ctx.trigger.scheduled_time}}",hitsPath="ctx.payload.hits.total.value";
 // Only Create Alert actions. An ATH that mails, blocks or calls out is never enabled, copied or run from here.
@@ -143,7 +146,9 @@ export function deriveChange(p,snapshot,account){
   const own=before&&before.cust_id===tenant&&(!ath||isDeepStrictEqual(before.tenants,[tenant])&&!before.tenant_grps.length);
   if(p.action!=="create"&&!before)refuse("NOT_OBSERVED");
   // A shared definition can be copied into the tenant. Every other change needs the tenant's own object.
-  if(before&&!own&&!(p.action==="clone"&&before.cust_id==="all-tenants"))refuse("FORBIDDEN");
+  if(before&&!own&&!(p.action==="clone"&&before.cust_id==="all-tenants"))refuse("FORBIDDEN",before.cust_id==="all-tenants"?
+   changeActions[p.object].includes("clone")?"shared_by_all_tenants_clone_it_to_change_a_copy":"shared_by_all_tenants":
+   before.cust_id===tenant?"runs_for_more_than_this_tenant":"belongs_to_another_tenant");
   const id=ath?aux?.logical_id:p.id,route=root+"/"+encodeURIComponent(id),scoped=route+"?cust_id="+encodeURIComponent(tenant);
   const revision=p.action==="create"?changeDigest({absent:p.name}):changeDigest(before);
   let method="PUT",path=route,body=null,desired;
@@ -223,7 +228,7 @@ export function deriveChange(p,snapshot,account){
    desired={run_after:context.run};
   }
   return {status:"OK",method,path,body,definition_revision:revision,desired_revision:changeDigest(desired)};
- }catch(error){if(error instanceof Refused)return {status:error.status};throw error;}
+ }catch(error){if(error instanceof Refused)return error.reason===undefined?{status:error.status}:{status:error.status,data:{reason:error.reason}};throw error;}
 }
 // What the page has to look up besides the object itself.
 export const changeNeeds=p=>({name:p.object==="alert_type"?null:p.name??p.set?.name??null,query_id:p.set?.query_id??null,run:p.action==="run",
@@ -392,7 +397,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   const path=root+"/"+encodeURIComponent(lookup.id),r=await request(path),d=r.body?.data;
   if(r.status===404||r.status===200&&d===null){context.absent=true;return {status:"OK",before:null};}
   if(r.status!==200||d?.name!==lookup.id)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
-  if(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN"};
+  if(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN",reason:"belongs_to_another_tenant"};
   const before=typeView(d);
   if(!before)return {status:"DEFINITION_UNSUPPORTED"};
   if(change.action==="delete"){
@@ -419,12 +424,12 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
     if(r.status!==200||!d)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
     if(kase){
      if(d._id!==lookup.id)return {status:"UPSTREAM_ERROR"};
-     if(d.cust_id!==tenant||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN"};
+     if(d.cust_id!==tenant||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN",reason:"belongs_to_another_tenant"};
      if(!strings(d.tags??[])||typeof d.name!=="string")return {status:"DEFINITION_UNSUPPORTED"};
      before={cust_id:d.cust_id,name:d.name,tags:d.tags??[]};
     }else{
      if(d.id!==row.id||d.name!==row.name)return {status:"UPSTREAM_ERROR"};
-     if(!own(d))return {status:"FORBIDDEN"};
+     if(!own(d))return {status:"FORBIDDEN",reason:"belongs_to_another_tenant"};
      before=ath?athView(d):queryView(d);
      if(before===null)return {status:"DEFINITION_UNSUPPORTED"};
      if(ath)aux={logical_id:d.id,conf:d.conf,last_modified_user:typeof d.last_modified_user==="string"?d.last_modified_user:null};
@@ -437,7 +442,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    const r=await request("/api/queries/"+encodeURIComponent(queryId)),q=r.body?.data;
    if(r.status===404)return {status:"NOT_OBSERVED"};
    if(r.status!==200||q?.id!==queryId||q.type!=="query"||typeof q.name!=="string")return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
-   if(!own(q))return {status:"FORBIDDEN"};
+   if(!own(q))return {status:"FORBIDDEN",reason:"query_belongs_to_another_tenant"};
    context.query={id:q.id,name:q.name};
   }
   // An ATH may only raise a type that exists for this tenant. The one it raises already needs no second look.
@@ -445,7 +450,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    const r=await request("/api/custom_security_events/"+encodeURIComponent(needs.alert_type)),d=r.body?.data;
    if(r.status===404||r.status===200&&d===null)return {status:"NOT_OBSERVED"};
    if(r.status!==200||d?.name!==needs.alert_type)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
-   if(d.built_in!==true&&(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization))return {status:"FORBIDDEN"};
+   if(d.built_in!==true&&(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization))return {status:"FORBIDDEN",reason:"alert_type_belongs_to_another_tenant"};
   }
   if(needs.run&&aux){const r=await latestRun(aux.logical_id,before.name);if(r.status!=="OK")return r;context.run=r.run;
    if(typeof tenantName!=="string"||!tenantName)return {status:"UPSTREAM_ERROR"};
@@ -455,7 +460,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const start=await identity();
  if(start!=="OK")return answer(start);
  let seen=await observe();
- if(seen.status!=="OK")return answer(seen.status);
+ if(seen.status!=="OK")return seen.reason?answer(seen.status,{reason:seen.reason}):answer(seen.status);
  if(effect===null){
   // A manual run is recorded, and a changed Alert becomes searchable, shortly after it is accepted.
   // Look again for a few seconds, never send again.

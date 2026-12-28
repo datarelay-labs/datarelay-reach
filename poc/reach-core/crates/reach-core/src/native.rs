@@ -582,7 +582,7 @@ fn expected(operation: &str, name: &str) -> Option<(&'static str, Check)> {
             |v| v.as_object().is_some_and(|o| !o.is_empty()),
         ),
         (_, "conditions") => (
-            "{modifier: and|or, conditions: [...]} with leaves {field, type: string|number|ip|boolean, op, value: [...], caseSensitive}",
+            "{modifier: and|or, conditions: [...]} with leaves {field, type: string|number|ip|boolean, op, value: [...], caseSensitive}. To ask whether a field is there, the leaf is {field, type: string|number|ip, op: exists or does not exist} and nothing else",
             intent::object_change::valid_conditions,
         ),
         (_, "data_source") => (

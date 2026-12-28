@@ -1253,14 +1253,18 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       lookup:id===undefined?null:{id,assigned:changed?.assigned_id!=null}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
-    if(value?.status!=="OK")return fail(changeFailure.has(value?.status)?value.status:"UPSTREAM_ERROR");
+    const refused=answer=>{
+     const status=changeFailure.has(answer?.status)?answer.status:"UPSTREAM_ERROR",reason=answer?.data?.reason;
+     return typeof reason==="string"&&/^[a-z0-9_]{1,80}$/u.test(reason)?{status,data:{reason}}:fail(status);
+    };
+    if(value?.status!=="OK")return refused(value);
     if(!nativeScope(d)||d.tenant_id!==p.selected_tenant_id||changed&&(d.build_revision!==changed.scope.build_revision||d.organization_id!==changed.scope.organization_id))
      return fail("REVISION_CHANGED");
     // The run is named beside the confirmed change, never inside it: a later manual run must not alter what was confirmed.
     if(changed)result=changeWitnessed(changed,d)?{status:"OK",data:structuredClone(input.parameters),...(p.action==="run"?{observed_run:d.context.run}:{})}:fail("NOT_OBSERVED");
     else{
      const derived=deriveChange(p,d,account);
-     if(derived.status!=="OK")return fail(changeFailure.has(derived.status)?derived.status:"UPSTREAM_ERROR");
+     if(derived.status!=="OK")return refused(derived);
      const {status:_,...plan}=derived,{absent:__,...context}=d.context;
      const data={...plan,body_json:JSON.stringify(plan.body),before:d.before,aux:d.aux,context,build_revision:d.build_revision,tenant_id:d.tenant_id,
       organization_id:d.organization_id,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};

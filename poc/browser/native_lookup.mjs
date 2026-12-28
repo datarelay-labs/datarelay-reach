@@ -154,10 +154,21 @@ export async function lookupPage({origin,expected,binding,approvedBuilds,lookup,
  // Why a query cannot be counted from here, or null.
  const queryFault=q=>q.metadata?.legacy===true?"query_was_saved_in_the_old_form":q.metadata?.expressions!=null||q.expressions!=null?"query_uses_expressions":
   object(q.aggregations)&&Object.keys(q.aggregations).length||Array.isArray(q.aggregations)&&q.aggregations.length?"query_uses_aggregations":conditionsFault(q.conditions);
+ // The product names every playbook that uses a query, of whatever tenant. Only those this tenant sees itself are named here, the
+ // others are a number. `visible` is null where the tenant's own list could not be read.
+ let visible=new Set();
+ const usersOf=q=>(Array.isArray(q.in_use_ath)?q.in_use_ath:[]).map(u=>words(u?.name)??"");
+ const seen=rows=>{visible=new Set(rows.filter(w=>object(w)&&scopeOf(w)).map(w=>words(w.name)).filter(Boolean));};
+ const watch=async queries=>{
+  if(!queries.some(q=>usersOf(q).length))return;
+  const r=await request("/api/alert_watchers?cust_id="+encodeURIComponent(tenant),{max:16777216,timeout:20000}),rows=r.body?.data;
+  if(r.status===200&&Array.isArray(rows))seen(rows);else visible=null;
+ };
  const describe=q=>{
-  const fault=queryFault(q)??(sourcesOf(q).length?null:"query_names_no_data_source"),users=Array.isArray(q.in_use_ath)?q.in_use_ath:[];
+  const fault=queryFault(q)??(sourcesOf(q).length?null:"query_names_no_data_source"),users=usersOf(q),mine=users.filter(name=>visible?.has(name));
   return {id:q.id,name:words(q.name)??q.id,scope:scopeOf(q),data_source:sourcesOf(q),description:words(q.data?.description,512),
-   previewable:fault===null,...(fault===null?{}:{not_previewable_reason:fault}),used_by_ath:users.map(u=>words(u?.name)).filter(Boolean).slice(0,16)};
+   previewable:fault===null,...(fault===null?{}:{not_previewable_reason:fault}),used_by_ath:visible===null&&users.length?null:mine.slice(0,16),
+   ...(users.length>mine.length?{used_by_ath_not_shown:users.length-mine.length}:{})};
  };
  const queryOf=async id=>{
   const r=await request("/api/queries/"+encodeURIComponent(id)),q=r.body?.data;
@@ -174,6 +185,7 @@ export async function lookupPage({origin,expected,binding,approvedBuilds,lookup,
  const playbook=async id=>{
   const r=await request("/api/alert_watchers?cust_id="+encodeURIComponent(tenant),{max:16777216,timeout:20000}),rows=r.body?.data;
   if(r.status!==200||!Array.isArray(rows))return {refusal:failed(r)};
+  seen(rows);
   const row=rows.find(w=>w?._id===id);
   if(!row||typeof row.id!=="string"||!row.id||row.id.length>128)return {refusal:answer("NOT_OBSERVED")};
   if(!scopeOf(row))return {refusal:because("FORBIDDEN","playbook_belongs_to_another_tenant")};
@@ -242,11 +254,14 @@ export async function lookupPage({origin,expected,binding,approvedBuilds,lookup,
   const r=await request("/api/queries?cust_id="+encodeURIComponent(tenant),{max:8388608,timeout:20000}),rows=r.body?.data;
   if(r.status!==200||!Array.isArray(rows))return failed(r);
   const mine=rows.filter(q=>object(q)&&q.type==="query"&&typeof q.id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(q.id)&&scopeOf(q));
+  await watch(mine);
   return done(page(mine.map(describe).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:a.id<b.id?-1:1),lookup.offset??0));
  }
  if(view==="query"){
   const {q,refusal}=await queryOf(lookup.id);
-  return refusal??done({query:await detailed(q)});
+  if(refusal)return refusal;
+  await watch([q]);
+  return done({query:await detailed(q)});
  }
  if(view==="alert_types"){
   const {rows,refusal}=await alertTypes();
@@ -258,6 +273,7 @@ export async function lookupPage({origin,expected,binding,approvedBuilds,lookup,
   const [found,types]=await Promise.all([queryOf(lookup.query_id),alertTypes()]);
   if(found.refusal)return found.refusal;
   if(types.refusal)return types.refusal;
+  await watch([found.q]);
   const same=types.rows.filter(t=>t.name===lookup.alert_type),type=same.find(t=>t.built_in!==true&&typeScope(t));
   return done({query:describe(found.q),alert_type:{name:lookup.alert_type,state:type?"available":same.some(t=>t.built_in===true)?"built_in":"not_found",
    ...(type?{display_name:typeOf(type).display_name,scope:typeScope(type)}:{})}});

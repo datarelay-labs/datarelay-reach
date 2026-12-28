@@ -681,6 +681,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   // An explicit Select All chord permits replacement only on its same observed target.
   let selectAllTarget=null;
+  // Whether the last thing done to the page put the caret somewhere: a key pressed in an editor, or a click at a point.
+  let caretPlaced=false;
   // Recheck focus after native focus events and between keystrokes. A handler may move focus
   // away from the pinned node or turn it into a protected field.
   const hasKeyboardFocus=element=>element.evaluate((node,selector)=>
@@ -708,10 +710,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(releaseError)throw releaseError;
     }
   }
-  async function typeAtCaret(input,element,stillCurrent,replaceSelection,expires=Infinity){
+  // Where a text goes in a rich-text editor. Its end is the rule, but a person who moves in it with a key or clicks into it has
+  // said where they are, and the next text belongs there: before a signature, between two paragraphs, in the middle of a line.
+  async function typeAtCaret(input,element,stillCurrent,replaceSelection,expires=Infinity,placed=false){
+    const holds=placed&&await element.evaluate(node=>{
+      const selection=node.ownerDocument.getSelection();
+      return node.isContentEditable&&node.getRootNode().activeElement===node&&selection.rangeCount>0&&
+        node.contains(selection.anchorNode)&&node.contains(selection.focusNode);
+    }).catch(()=>false)===true;
     await element.focus();
     if(!await stillCurrent())return null;
-    const before=await element.evaluate((node,{selector,replaceSelection})=>{
+    const before=await element.evaluate((node,{selector,replaceSelection,holds})=>{
       if(node.closest(selector)||node.getRootNode().activeElement!==node)return null;
       if(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement){
         if(node.selectionStart===null)return null;
@@ -721,14 +730,19 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return value;
       }
       if(!node.isContentEditable)return null;
+      const selection=node.ownerDocument.getSelection();
+      if(holds&&selection.rangeCount>0){
+        // Typing never takes away what is marked: it goes on behind it.
+        if(!selection.isCollapsed)selection.collapseToEnd();
+        return false;
+      }
       const range=node.ownerDocument.createRange();
       range.selectNodeContents(node);
       range.collapse(false);
-      const selection=node.ownerDocument.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
       return false;
-    },{selector:credentialFields,replaceSelection});
+    },{selector:credentialFields,replaceSelection,holds});
     if(before===null)return null;
     // Every character is a key press of its own, and a page can move the focus with any of them (a code field that jumps to the
     // next box) or turn the field into a protected one. Asking before each one took longer than the typing, and a text of the
@@ -825,6 +839,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       };
       return leased(async()=>{
         selectAllTarget=null;
+        if(kind!=="hover")caretPlaced=kind==="click"||kind==="dblclick";
         let menus,frame,before=[];
         try{
           if(kind==="contextclick"){
@@ -1118,6 +1133,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const role=data.role,kind=input.kind;
     const replaceSelection=selectAllTarget?.revision===input.revision&&selectAllTarget.ref===input.ref;
     selectAllTarget=null;
+    const placed=caretPlaced;
+    if(!["hover","scroll","type"].includes(kind))caretPlaced=false;
     const applicable=["hover","scroll"].includes(kind)||(
       ["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||fillable.has(role)||data.clickable===true:
       kind==="slide"?role==="slider":kind==="fill"?fillable.has(role):
@@ -1184,12 +1201,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         else if(kind==="scroll")await element.scrollIntoViewIfNeeded(whileCallLives({timeout:actionTimeout()}));
         else if(kind==="fill")await element.fill(input.text,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="type"){
-          typed=await typeAtCaret(input,element,stillCurrent,replaceSelection,reservation?.expires);
+          typed=await typeAtCaret(input,element,stillCurrent,replaceSelection,reservation?.expires,placed);
           if(!typed)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
         }else if(kind==="check")await element.setChecked(input.checked,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="choose")chosen=await element.selectOption({label:input.text},whileCallLives({timeout:actionTimeout()}));
         else if(kind==="press"&&input.modifiers?.length)await pressChord(input,element,stillCurrent,actionTimeout);
         else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,whileCallLives({timeout:actionTimeout()}));
+        if(kind==="press")caretPlaced=true;
         dispatched=true;
         tracker?.dispatched(mark);
         let facts;

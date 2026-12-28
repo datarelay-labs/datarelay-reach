@@ -147,16 +147,20 @@ const server=https.createServer({key,cert},async(req,res)=>{
  }
  if(selectedMode){
    if(reviewMode&&req.method!=="GET"){reviewPosts++;return json({},403);}
-   if(req.method==="POST"&&req.url==="/aella-es/aella-ser-*/_search?ignore_unavailable=true"){
-     // The search behind the product's own Alert screens: one tenant, a window, newest first.
+   // The call behind the product's own search table, one body read once: of the Alerts here, of a query's events below.
+   let asked;
+   if(req.method==="POST"&&req.url==="/api/queries/_test"){
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
-     let q;try{q=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
-     const must=q?.query?.constant_score?.filter?.bool?.must,lte=must?.[0]?.range?.timestamp?.lte;
-     if(!lte||!isDeepStrictEqual(must[1],{term:{"tenantid.keyword":"tenant-a"}})||!isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}]))return json({},400);
+     try{asked=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+   }
+   if(asked&&isDeepStrictEqual(asked.data_source,["aella-ser-*"])&&asked.limit>1){
+     // The Alerts of one tenant in a window, newest first.
+     const q=asked,lte=Math.round(q.time_range?.to*1000);
+     if(!lte||q.cust_id!=="tenant-a"||q.sort!=="timestamp"||q.order!=="desc")return json({},400);
      const row=(id,timestamp)=>({_id:id,_index:"stellar-index-v1-ser-000001",_source:{timestamp,tenantid:"tenant-a",stellar_index_id:labAlert._index,
        event_name:"fixture_alert",event_score:80,event_status:"New",severity:60,fidelity:70,xdr_event:{display_name:"Fixture Alert"}}});
      const rows=[row("lab-newer",lte-1000),row("lab-older",lte-2000)];
-     return json({timed_out:false,_shards:{failed:0},hits:{total:{value:rows.length,relation:"eq"},hits:rows.slice(q.from,q.from+q.size)}});
+     return json({data:{total:rows.length,results:rows.slice(q.skip,q.skip+q.limit)}});
    }
    if(req.method==="POST"&&req.url==="/api/asset_events"){
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
@@ -243,9 +247,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
      {...labQuery(),id:"q-theirs",cust_id:"tenant-b"},{...labQuery(),id:"q-old",name:"Old query",metadata:{legacy:true}}]});
    if(commentFixture&&req.method==="GET"&&req.url==="/api/custom_security_events?cust_id=tenant-a")
      return json({data:[{name:"custom_lab",display_name:"Lab type",cust_id:"tenant-a",tenants:["tenant-a"]},{name:"built_in_type",built_in:true,cust_id:"all-tenants"}]});
-   if(commentFixture&&req.method==="POST"&&req.url==="/api/queries/_test"){
-     const chunks=[];for await(const chunk of req)chunks.push(chunk);
-     const b=JSON.parse(Buffer.concat(chunks)),hour=3600000;
+   if(commentFixture&&asked){
+     const b=asked,hour=3600000;
      if(b.cust_id!=="tenant-a"||b.limit!==1||!isDeepStrictEqual(b.data_source,["aella-adr-*"])||!isDeepStrictEqual(b.conditions,labQuery().conditions))return json({},400);
      const from=Math.ceil(Math.round(b.time_range.from*1000)/hour),to=Math.floor(Math.round(b.time_range.to*1000)/hour),total=Math.max(0,to-from+1);
      return json({data:{total,results:total?[{_id:"hit",_index:"aella-adr-fixture",_source:{tenantid:"tenant-a",timestamp:to*hour}}]:[]}});

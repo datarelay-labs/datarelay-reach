@@ -310,16 +310,20 @@ pub(crate) fn refusal(body: &Value) -> Value {
             )
         })
         .unwrap_or("UPSTREAM_ERROR");
-    let reason = body["data"]["reason"].as_str().filter(|reason| {
+    match told(body) {
+        Some(reason) => json!({"status": code, "data": {"reason": reason, "effect": "none"}}),
+        None => crate::tools::status(code),
+    }
+}
+
+/// Why something was refused, where the page said it in one of its own words.
+pub(super) fn told(body: &Value) -> Option<&str> {
+    body["data"]["reason"].as_str().filter(|reason| {
         (1..=80).contains(&reason.len())
             && reason
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    });
-    match reason {
-        Some(reason) => json!({"status": code, "data": {"reason": reason, "effect": "none"}}),
-        None => crate::tools::status(code),
-    }
+    })
 }
 
 #[cfg(test)]

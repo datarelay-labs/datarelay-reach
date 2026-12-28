@@ -317,8 +317,10 @@ fn alert_list(p: &Value, d: &Value) -> bool {
                         "score",
                         "severity",
                         "fidelity",
+                        "hidden_by_verdict",
                     ],
                 )
+                && r.get("hidden_by_verdict").is_none_or(|v| v == true)
                 && r["tenantid"] == p["selected_tenant_id"]
                 && ["name", "event_name", "status"]
                     .iter()

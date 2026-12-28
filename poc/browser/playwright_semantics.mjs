@@ -174,6 +174,8 @@ function readControlInPage(element,{selector,limit,candidate,options=false}){
  const expected=candidate?.replace(/\s+/gu," ").trim();
  const current=typeof element.value==="string"?element.value.trim():element.isContentEditable?element.innerText.trim():"";
  return {name:!!expected&&(!current||!expected.includes(current))&&explicit.includes(expected),
+   // A combobox that shows its choice in its tooltip as well has that choice for a name. It says what is chosen, not what it is.
+   ...(combobox&&expected&&expected===current.replace(/\s+/gu," ")&&!explicit.length?{named_by_value:true}:{}),
    value,...(secret&&rendered?{secret:true}:{}),
    ...(combobox?{fallback:fallback||(isSelect?"Unlabelled select":"Unlabelled combobox")}:fallback?{hint:fallback}:{}),...optionData};
 }
@@ -1147,6 +1149,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    const iconCandidates=iconRole.and(base.getByRole(role,{name:new RegExp(iconText,"u")}));
    if(iconsPossible)locator=locator.or(iconCandidates);
    if(["combobox","listbox","textbox","slider"].includes(role))locator=locator.or(base.getByRole(role,{name:"",exact:true}));
+   if(role==="combobox")locator=locator.or(base.getByRole(role).and(base.locator("[title]")));
    const countCandidates=await search(locator);
    if(countCandidates===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    if(countCandidates>128)return refuse("TARGET_AMBIGUOUS","candidate_limit",countCandidates);
@@ -1201,8 +1204,8 @@ export function createSemanticObserver(page,fileTransfer=false,
        const field=formFields.has(role)||role==="listbox"&&identity.tag==="select"?
          await bounded(handle.evaluate(readControl,fieldArgs(rawName))).catch(()=>null):null;
        const icons=pattern.test(rawName)?[]:await bounded(handle.evaluate(iconLigatures));
-       const fallback=!rawName&&(field?.fallback||field?.hint);
-       if(!sameName(normalizeTargetName(fallback||rawName,icons),name))continue;
+       const fallback=(!rawName||field?.named_by_value)&&(field?.fallback||field?.hint);
+       if(!sameName(normalizeTargetName(fallback||rawName,icons),name)&&!(field?.named_by_value&&sameName(normalizeTargetName(rawName,icons),name)))continue;
        total++;
        if(items.length>=candidateLimit)continue;
        const shownName=!formFields.has(role)||field?.name?clean(rawName):"";
@@ -1551,7 +1554,7 @@ export function createSemanticObserver(page,fileTransfer=false,
            const item={role,depth,...frameField(path),...(name?{name}:{}),...(text?{text}:{}),
              ...(actionable&&shownBox?{box:shownBox}:{}),...(generic?{clickable:true}:{}),
              ...(actionable&&shownBox&&outsideViewport(shownBox)?{offscreen:true}:{}),
-             ...(unnamed&&(field?.fallback||field?.hint||detail?.label)?{label_hint:clean(field?.fallback||field?.hint||detail.label).slice(0,120)}:{}),
+             ...((unnamed||field?.named_by_value)&&(field?.fallback||field?.hint||detail?.label)?{label_hint:clean(field?.fallback||field?.hint||detail.label).slice(0,120)}:{}),
              ...(name?cutName(rawName):{}),
              ...(role==="link"&&!name&&!text&&pathHint(node.url)?{path_hint:pathHint(node.url)}:{}),
              ...fieldValue(field)};

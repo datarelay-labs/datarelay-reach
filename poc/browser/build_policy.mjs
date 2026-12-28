@@ -8,7 +8,7 @@ import {readFileSync} from "node:fs";
 const freeze=value=>{for(const inner of Object.values(value))if(inner&&typeof inner==="object")freeze(inner);return Object.freeze(value);};
 const capabilities=freeze({
  "alert.read":{scoped_alert_get:{paths:["/api/cases/{caseId}/alerts","/api/getRecord/{index}/{id}"],
-  search:"/aella-es/aella-ser-*/_search?ignore_unavailable=true",
+  search:"/api/queries/_test",
   operations:["soc.alert.list","soc.alert.detail","soc.case.inventory","soc.case.evidence"]}},
  "ath.create":{scoped_ath_create:{path:"/api/alert_watchers",method:"POST",operations:["ath.create.plan","ath.create"]}},
  "case.comment":{scoped_case_comment:{path:"/api/cases/{caseId}/comments",method:"POST",

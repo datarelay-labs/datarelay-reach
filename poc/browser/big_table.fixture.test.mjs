@@ -104,9 +104,11 @@ test("a field is known by the words that stand before it",{timeout:60000},async(
 <div class="f"><div class="t">Time Type</div><div><div><input role="combobox" value="relative"></div><i></i></div></div>
 <div class="f"><div class="t">Time Interval</div><div><div><input role="combobox" value="last 24 hours"></div></div></div>
 <div><span>RANGE</span><div><label>From:</label><div><input readonly value="2026-12-27 09:00"></div><span>To:</span><div><input readonly value="2026-12-27 12:00"></div></div></div>
+<div class="f"><div class="t">Auto Refresh (Min)</div><div><div><input role="combobox" value="None" title="None"></div></div></div>
+<div class="f"><div class="t">Assignee</div><div><div><input role="combobox" value="None" title="None"></div></div></div>
 <p>${"A paragraph that is no label. ".repeat(5)}</p><div><input role="combobox" value="alone"></div>`;
  await withPage(async({ui})=>{
-  for(const [role,name,value] of [["combobox","Time Type","relative"],["combobox","Time Interval","last 24 hours"],
+  for(const [role,name,value] of [["combobox","Time Type","relative"],["combobox","Time Interval","last 24 hours"],["combobox","Auto Refresh (Min)","None"],
     ["textbox","From:","2026-12-27 09:00"],["textbox","To:","2026-12-27 12:00"]]){
    const found=await ui.observe({view:"target",target:{role,name}});
    assert.equal(found.status,"OK",name+": "+JSON.stringify(found).slice(0,300));
@@ -119,7 +121,11 @@ test("a field is known by the words that stand before it",{timeout:60000},async(
    }
   }
   const all=await ui.observe({view:"interactive"});
-  assert.deepEqual(all.data.items.map(item=>item.label_hint),["Time Type","Time Interval","From:","To:","Unlabelled combobox"]);
+  assert.deepEqual(all.data.items.map(item=>item.label_hint),["Time Type","Time Interval","From:","To:","Auto Refresh (Min)","Assignee","Unlabelled combobox"]);
+  // The one that is named by its choice in the tooltip is acted on like any other, also beside one of the same choice.
+  const refresh=await ui.observe({view:"target",target:{role:"combobox",name:"Auto Refresh (Min)"}});
+  const typed=await ui.act_ref({kind:"fill",revision:refresh.data.revision,ref:refresh.data.items[0].ref,text:"5"});
+  assert.equal(typed.status,"OK",JSON.stringify(typed));
  },source);
 });
 

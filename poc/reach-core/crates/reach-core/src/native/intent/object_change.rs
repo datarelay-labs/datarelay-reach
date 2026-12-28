@@ -81,6 +81,22 @@ fn conditions(node: &Value, depth: usize, leaves: &mut usize) -> bool {
     }
     *leaves += 1;
     let kind = node["type"].as_str().unwrap_or_default();
+    let field = || {
+        node["field"].as_str().is_some_and(|s| {
+            (1..=128).contains(&s.len())
+                && s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        })
+    };
+    // Whether a field is there at all. The product keeps no value and no case for it.
+    if matches!(node["op"].as_str(), Some("exists" | "does not exist")) {
+        return depth > 0
+            && *leaves <= 16
+            && only(node, &["field", "type", "op"], &[])
+            && matches!(kind, "string" | "number" | "ip")
+            && field();
+    }
     let operators: &[&str] = match kind {
         "string" => &[
             "==",
@@ -104,12 +120,7 @@ fn conditions(node: &Value, depth: usize, leaves: &mut usize) -> bool {
             &["field", "type", "op", "value", "caseSensitive"],
             &[],
         )
-        && node["field"].as_str().is_some_and(|s| {
-            (1..=128).contains(&s.len())
-                && s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        })
+        && field()
         && node["op"]
             .as_str()
             .is_some_and(|op| operators.contains(&op))
@@ -995,12 +1006,18 @@ mod tests {
         };
         for good in [
             json!({"object":"ath","action":"disable","id":id}),
+            json!({"object":"query","action":"create","name":"q","conditions":{"modifier":"and","conditions":[
+                {"field":"a","type":"string","op":"exists"},{"field":"b","type":"number","op":"does not exist"},
+                {"field":"c","type":"ip","op":"exists"}]}}),
             json!({"object":"alert","action":"status","id":"a","index":"aella-ser-2026.12.22-tenant-a","status":"In Progress"}),
             json!({"object":"alert","action":"tag","id":"a","index":"aella-ser-2026.12.22-tenant-a","remove":"x"}),
         ] {
             assert!(valid_input(&base(good.clone())), "{good}");
         }
         for bad in [
+            json!({"object":"query","action":"create","name":"q","conditions":{"modifier":"and","conditions":[{"field":"a","type":"boolean","op":"exists"}]}}),
+            json!({"object":"query","action":"create","name":"q","conditions":{"modifier":"and","conditions":[{"field":"a","type":"string","op":"exists","value":["x"],"caseSensitive":false}]}}),
+            json!({"object":"query","action":"create","name":"q","conditions":{"field":"a","type":"string","op":"exists"}}),
             json!({"object":"ath","action":"enable","id":"logical"}),
             json!({"object":"ath","action":"enable","id":id,"extra":1}),
             json!({"object":"ath","action":"create","name":"x"}),

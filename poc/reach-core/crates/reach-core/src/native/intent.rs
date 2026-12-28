@@ -1765,7 +1765,12 @@ impl ScheduleExecution<'_> {
         };
         match body["status"].as_str() {
             Some("NATIVE_PLAN") => json!({"status":"OK","data":body["data"]}),
-            Some(code) if code != "OK" => tools::status(code),
+            Some(code) if code != "OK" => match super::lookup::told(&body) {
+                Some(reason) => {
+                    json!({"status": code, "data": {"reason": reason, "effect": "none"}})
+                }
+                None => tools::status(code),
+            },
             _ => tools::status("UPSTREAM_ERROR"),
         }
     }

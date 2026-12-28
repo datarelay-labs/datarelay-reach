@@ -57,7 +57,7 @@ const caseListFields={selected_tenant_id:id,items:{type:"array",maxItems:50,item
 const selectedCaseList=obj({...caseListFields,next_offset:time},Object.keys(caseListFields));
 // One page of a tenant's Alerts, newest first.
 export const alertSpan=31*86400000;
-const alertRow=obj({timestamp:time,tenantid:id,alert:ref,name,event_name:name,status:name,score:number,severity:number,fidelity:number},["timestamp","tenantid"]);
+const alertRow=obj({timestamp:time,tenantid:id,alert:ref,name,event_name:name,status:name,score:number,severity:number,fidelity:number,hidden_by_verdict:{const:true}},["timestamp","tenantid"]);
 const alertListInput=obj({selected_tenant_id:id,start:time,end:time,limit:page.limit,offset:{type:"integer",minimum:0,maximum:9999},min_score:window.min_score},
  ["selected_tenant_id","start","end","limit","offset"]);
 const alertListFields={selected_tenant_id:id,items:{type:"array",maxItems:50,items:alertRow},window:obj({start:time,end:time}),

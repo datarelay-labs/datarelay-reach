@@ -21,7 +21,7 @@ async function world(t,{build="72c8920",origin=apac,user={user_id:"u1",name:owne
  const run=(id,start,hits,alerts)=>({track_rule_id:id,track_rule_name:"SSH rule",run_id:id+start,config_hash:"c",run_type:"scheduled",schedule_ts:start,start_ts:start,end_ts:start+900,duration_ms:900,metrics:{hits,emitted_events:alerts},
   stages:{schedule:{summary:{status:"success"}},condition:{summary:{status:hits>=5?"success":"skipped"}},action:{summary:{status:"success",successful_actions:alerts,failed_actions:0}},post:{overall_state:"success"}}});
  const w={gets:[],tests:[],events:[],slow:()=>false,stray:null,change:null,user,
-  queries:[q("traffic",{in_use_ath:[{name:"SSH rule"}]}),q("alerts",{conditions:{modifier:"and",conditions:[{field:"xdr_event.name",type:"string",op:"exists"}]}},{data_source:["aella-ser-*"]}),
+  queries:[q("traffic",{in_use_ath:[{name:"SSH rule"},{name:"theirs"}]}),q("alerts",{conditions:{modifier:"and",conditions:[{field:"xdr_event.name",type:"string",op:"exists"}]}},{data_source:["aella-ser-*"]}),
    q("old",{},{legacy:true}),q("bare",{},{data_source:[]}),q("open",{conditions:{modifier:"and",conditions:[]}}),q("shared",{cust_id:"all-tenants"}),q("theirs",{cust_id:other}),q("elsewhere",{org_id:"org-2"})],
   rows:[{_id:athId,id:"rule-1",name:"SSH rule",active:true,cust_id:tenant,org_id:org,tenants:[tenant],tenant_grps:[],recipients:[],custom_sec_events:["custom_ssh"],query_ids:["traffic"],per_tenant:false,
     conf:conf("traffic",["aella-adr-*"],{A:{condition:{compare:{"ctx.payload.hits.total.value":{gte:5}}},event:{name:"custom_ssh",event_severity:50,event_fidelity:60}}})},
@@ -55,7 +55,7 @@ async function world(t,{build="72c8920",origin=apac,user={user_id:"u1",name:owne
   if(url==="/api/tenants/"+tenant||url==="/api/tenants/"+other)return data({cust_id:url.split("/").at(-1),org_id:org});
   if(path==="/api/queries")return data(w.queries.filter(x=>x.cust_id===new URLSearchParams(url.split("?")[1]).get("cust_id")||x.cust_id==="all-tenants"||x.id==="theirs"));
   if(path==="/api/custom_security_events")return data(w.types);
-  if(path==="/api/alert_watchers")return data(w.rows);
+  if(path==="/api/alert_watchers")return w.noRules?Response.json({},{status:500}):data(w.rows);
   const rule=w.rows.find(x=>url==="/api/alert_watchers/"+x.id);
   if(rule)return data(rule);
   if(path==="/api/watch_status"&&scoped)return data({watch_status:[],run_history:w.history});
@@ -155,7 +155,11 @@ test("saved queries are listed with where they look, whose they are and whether 
  assert.deepEqual(d.items.map(q=>[q.id,q.scope,q.previewable,q.not_previewable_reason??null]),[
   ["alerts","selected",true,null],["bare","selected",false,"query_names_no_data_source"],["old","selected",false,"query_was_saved_in_the_old_form"],
   ["open","selected",false,"query_has_no_conditions"],["shared","shared",true,null],["traffic","selected",true,null]]);
- assert.deepEqual(d.items.at(-1).used_by_ath,["SSH rule"]);
+ // Who else uses it is a number: the name of another tenant's playbook is not told, in the list or in the detail.
+ for(const row of [d.items.at(-1),(await w.look("query",{id:"traffic"})).data.query,(await w.look("ath",{id:athId})).data.queries[0],
+   (await w.look("plan",{query_id:"traffic",alert_type:"custom_ssh"})).data.query])
+  assert.deepEqual([row.used_by_ath,row.used_by_ath_not_shown],[["SSH rule"],1],JSON.stringify(row));
+ assert.ok(!JSON.stringify(d).includes("theirs"));
  assert.deepEqual((await w.look("query",{id:"traffic"})).data.query.conditions,traffic);
  assert.deepEqual(await w.look("query",{id:"theirs"}),{status:"FORBIDDEN",data:{reason:"query_belongs_to_another_tenant"}});
  assert.deepEqual(await w.look("query",{id:"nothing"}),{status:"NOT_OBSERVED"});
@@ -240,4 +244,10 @@ test("an answer whose numbers do not agree with each other is no answer",()=>{
   {segments:[d.segments[0],{start:51,end:99,count:2}]},{gaps:[{start:50,end:99,reason:"x"}]},{next_start:50},{selected_tenant_id:other}])
   assert.equal(lookupValid(p,{...d,...wrong}),false,JSON.stringify(wrong));
  assert.equal(lookupValid(p,{...d,segments:[d.segments[0]],reported_total:1,next_start:50,whole_window_count:null,completeness:"partial"}),true);
+});
+
+test("where the tenant's own playbooks cannot be read, who uses a query is a number and no name",async t=>{
+ const w=await world(t);w.noRules=true;
+ const {used_by_ath,used_by_ath_not_shown}=(await w.look("query",{id:"traffic"})).data.query;
+ assert.deepEqual([used_by_ath,used_by_ath_not_shown],[null,2]);
 });
