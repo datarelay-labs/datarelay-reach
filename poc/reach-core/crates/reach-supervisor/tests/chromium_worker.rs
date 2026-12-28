@@ -226,22 +226,28 @@ fn the_rust_supervisor_drives_the_real_browser_worker() {
         "the refused destination was not dialled"
     );
 
-    // A public page has no artifact store: captures, previews and file transfer are not routes of
-    // a public worker, and no artifact can be read back from it.
-    for (operation, args) in [
-        (
-            "capture",
-            json!({ "pageId": page, "input": { "kind": "viewport", "resolution": "fhd" } }),
-        ),
-        ("preview", json!({ "pageId": page, "input": {} })),
-        ("artifact_list", json!({ "pageId": page, "input": {} })),
-        ("file_put", json!({ "pageId": page, "input": {} })),
-        (
-            "read_artifact",
-            json!({ "id": "00000000-0000-4000-8000-000000000000" }),
-        ),
-    ] {
-        let refused = handle.request(operation, args, opts(10_000));
+    // A public page is looked at like any other: what is captured there is kept, and read back by its ID alone.
+    let captured = handle.request(
+        "capture",
+        json!({ "pageId": page, "input": { "kind": "viewport", "resolution": "fhd" } }),
+        opts(30_000),
+    );
+    let captured = captured.result.expect("capture result");
+    assert_eq!(status(&captured), "OK", "{captured}");
+    let read = |id: &Value| {
+        let reply = handle.request("read_artifact", json!({ "id": id }), opts(10_000));
+        handle.read_result(&reply).expect("artifact result")
+    };
+    assert_eq!(status(&read(&captured["body"]["data"]["id"])), "OK");
+    let unknown = read(&json!("00000000-0000-4000-8000-000000000000"));
+    assert_ne!(status(&unknown), "OK", "{unknown}");
+    // It takes no file from the member and has no list of its own.
+    for operation in ["artifact_list", "file_put"] {
+        let refused = handle.request(
+            operation,
+            json!({ "pageId": page, "input": {} }),
+            opts(10_000),
+        );
         let refused = refused.result.expect("refusal result");
         assert_eq!(
             refused["status"], "ROUTE_UNAVAILABLE",
