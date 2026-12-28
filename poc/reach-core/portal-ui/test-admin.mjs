@@ -18,11 +18,12 @@ const model = (task, admin = {}) => ({
   admin: { task, authority: "server", role: "Platform Administrator", timezone: "Asia/Seoul", offers: ALL, ...admin },
 });
 const policy = { minimumLength: 10, maximumLength: 128 };
+const DESKTOPS = Array.from({ length: 9 }, (_, i) => ({ ref: `desktop:d${i}`, label: `Desktop · jump-${i}`, description: "May sign in to this desktop." }));
 const directory = () => ({
   revision: "u1", currentUserId: "root", complete: true, canManageTeams: true, mfaManaged: false, passwordPolicy: policy,
-  roles: [{ ref: "member", label: "Member", administrator: false }, { ref: "team_admin", label: "Team Administrator", administrator: false }, { ref: "server_admin", label: "Platform Administrator", administrator: true }],
-  teams: [{ ref: "lab", label: "lab" }], features: [{ ref: "browser", label: "Browser", description: "Work in a browser" }, { ref: "rdp", label: "RDP" }, { ref: "api", label: "Native API" }],
-  accounts: [{ id: "root", username: "root", roleRef: "server_admin", status: "active", mfaRequired: false, teamRef: null, featureRefs: ["browser"], credentialRevision: "password-1" }],
+  roles: [{ ref: "member", label: "User", administrator: false }, { ref: "team_admin", label: "Group Administrator", administrator: false }, { ref: "server_admin", label: "Platform Administrator", administrator: true }],
+  teams: [{ ref: "lab", label: "lab" }], features: [{ ref: "browser", label: "Browser", description: "Work in a browser" }, { ref: "rdp", label: "RDP", description: "Windows desktops" }, { ref: "api", label: "Native API", description: "Product API calls" }, ...DESKTOPS],
+  accounts: [{ id: "root", username: "root", roleRef: "server_admin", status: "active", mfaRequired: false, teamRef: null, featureRefs: ["browser"], credentialRevision: "password-1", createdAt: null, lastSignInAt: "2026-12-27T08:00:00Z", note: "" }],
 });
 const certificate = (id, name) => ({ id, source: "self_signed", names: [name], issuer: "CN=Fixture", notBefore: "Dec 26 17:27:13 2026 GMT", notAfter: "Dec 26 17:27:13 2027 GMT", daysLeft: 364, expired: false, trusted: false, fingerprint: "AB:CD", renewable: false });
 const settings = { host: "old.example", httpsPort: 443, httpPort: 80, http: "redirect", trustedProxies: [], publicPort: null, certificate: "c1" };
@@ -57,7 +58,7 @@ test("sign-in and Administration", async (t) => {
       return res.end("<p id=sent>sent</p>");
     }
     if (req.url === "/favicon.ico") return res.writeHead(204).end();
-    const open = page.page === "admin" ? csp.replace("connect-src 'none'", "connect-src 'self'") : csp;
+    const open = ["admin", "applications"].includes(page.page) ? csp.replace("connect-src 'none'", "connect-src 'self'") : csp;
     res.setHeader("content-security-policy", open);
     res.setHeader("content-type", "text/html; charset=utf-8");
     res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p>${going}</div><script type="application/json" id="reach-model">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`);
@@ -76,6 +77,10 @@ test("sign-in and Administration", async (t) => {
     await p.goto(base + path);
     await p.locator(".dr-theme").waitFor();
     return p;
+  }
+  // A person looks at these; set REACH_SHOTS to a directory to get them.
+  async function shot(p, name) {
+    if (process.env.REACH_SHOTS) await p.screenshot({ path: `${process.env.REACH_SHOTS}/${name}-${p.viewportSize().width}.png`, fullPage: true });
   }
   async function close(p) {
     assert.deepEqual(p.errors, []);
@@ -142,7 +147,7 @@ test("sign-in and Administration", async (t) => {
   await t.test("a person turns the authenticator app on, and sees key and recovery codes once", async () => {
     let on = false;
     const codes = Array.from({ length: 8 }, (_, i) => `AAAA-BBBB-CCCC-DDD${i + 2}`);
-    start(model("mfa", { authority: "none", role: "Member", offers: [] }), {
+    start(model("mfa", { authority: "none", role: "User", offers: [] }), {
       "GET mfa": () => [200, { on, since: on ? "2026-12-27T08:00:00Z" : null, recoveryLeft: on ? 8 : 0, account: "uat1" }],
       "POST mfa/start": (v) => v.password === "mine" ? [200, { account: "uat1", issuer: "DataRelay Reach", secret: "GEZDGNBVGY3TQOJQ", uri: "otpauth://totp/DataRelay%20Reach:uat1?secret=GEZDGNBVGY3TQOJQ&issuer=DataRelay%20Reach", until: "2026-12-27T08:05:00Z" }] : [403, { error: "WRONG_PASSWORD", message: "This is not your current password." }],
       "POST mfa/confirm": (v) => v.code === "123456" ? (on = true, [200, { codes, auditRef: "audit-1" }]) : [422, { error: "INVALID", message: "This code is not right." }],
@@ -165,23 +170,6 @@ test("sign-in and Administration", async (t) => {
     await p.getByRole("button", { name: "I stored the codes" }).click();
     await p.getByText("Recovery codes left").waitFor();
     assert.doesNotMatch(await text(), /AAAA-BBBB/);
-    await close(p);
-  });
-
-  await t.test("administrators see when accounts were used and reset a lost authenticator after asking", async () => {
-    let lost = true;
-    const people = () => { const d = directory(); d.accounts[0] = { ...d.accounts[0], createdAt: null, lastSignInAt: "2026-12-27T08:00:00Z" }; d.accounts.push({ id: "uat1", username: "uat1", roleRef: "member", status: "active", mfaRequired: lost, teamRef: "lab", featureRefs: [], credentialRevision: "password-1", createdAt: "2026-12-26T00:00:00Z", lastSignInAt: null }); return d; };
-    start(model("users"), { "GET users": () => [200, people()], "GET network": () => [200, edge()], "POST mfa/reset": () => (lost = false, [200, { auditRef: "audit-2" }]) });
-    const p = await open(PORTAL + "administration/users", { width: 390 });
-    await p.getByText(/Created before there were accounts · Last sign-in 2026/).waitFor();
-    await p.getByText(/Created 2026[^·]*· Last sign-in not recorded yet · Authenticator app on/).waitFor();
-    assert.equal(await p.getByRole("button", { name: "Reset authenticator" }).count(), 1);
-    await p.getByRole("button", { name: "Reset authenticator" }).click();
-    assert.equal(sent(API + "mfa/reset").length, 0);
-    await p.getByRole("button", { name: "Reset authenticator" }).click();
-    await p.getByText("The authenticator app of uat1 was removed.").waitFor();
-    assert.deepEqual(calls.filter(([m]) => m === "POST").map(([, path, value]) => [path, value]), [["mfa/reset", { username: "uat1" }]]);
-    assert.ok(await fits(p));
     await close(p);
   });
 
@@ -256,9 +244,9 @@ test("sign-in and Administration", async (t) => {
   await t.test("the hub shows what a person can really use, in the four shared groups", async () => {
     const titles = ["Access & security", "Platform & network", "Lifecycle & recovery", "Operations & audit"];
     const cases = [
-      [{}, ["HTTPS", "User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
-      [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Teams", "Workspace status"]],
-      [{ authority: "team", team: "lab", offers: [] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Audit", "Teams", "Workspace status"]],
+      [{}, ["HTTPS", "User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Groups", "Workspace status"]],
+      [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Groups", "Workspace status"]],
+      [{ authority: "team", team: "lab", offers: [] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Audit", "Groups", "Workspace status"]],
       [{ authority: "none", offers: [] }, ["Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Workspace status"]],
     ];
     for (const [admin, tasks] of cases) for (const width of [360, 1280]) {
@@ -273,64 +261,326 @@ test("sign-in and Administration", async (t) => {
     }
   });
 
-  await t.test("a refusal is shown in the server's words, a lost answer as not known, and the password is asked once", async () => {
-    let known = false, tries = 0;
+  // A stand-in that decides like the server: a change needs the revision that is the current one, and what was previewed.
+  function accounts() {
     const now = directory();
-    start(model("users"), {
-      "GET users": () => [200, now],
-      "POST users/preview": ({ draft }) => [200, { allowed: true, blockers: [], consequences: ["The person chooses an own password at the first sign-in."], expectedRevision: now.revision, draft, token: "t" + ++tries, expiresAt: Date.now() + 60000 }],
-      "POST confirm": ({ password }) => (known = password === "right") ? [200, { confirmed: true }] : [403, { error: "WRONG_PASSWORD", message: "This is not your password." }],
-      "POST users/apply": ({ draft }) => {
-        if (!known) return [428, { error: "CONFIRM_PASSWORD", message: "Confirm with your password." }];
-        if (draft.username === "taken") return [409, { error: "REFUSED", message: "This name was used before." }];
-        now.accounts.push({ id: draft.username, username: draft.username, roleRef: draft.roleRef, status: "active", mfaRequired: false, teamRef: draft.teamRef, featureRefs: draft.featureRefs });
-        now.revision = "u2";
-        return [200, { applied: true, revision: "u2", auditRef: "audit-9", accountId: draft.username, credentialRevision: "password-1" }];
+    let n = 1, tokens = 0;
+    const bump = () => { now.revision = "u" + ++n; };
+    const stale = [409, { error: "STALE", message: "Somebody changed the accounts meanwhile. Look at them again." }];
+    const previews = new Map();
+    const api = {
+      "GET users": () => [200, structuredClone(now)], "GET network": () => [200, edge()],
+      "POST users/preview": ({ draft }) => {
+        if (draft.expectedRevision !== now.revision) return stale;
+        const token = "t" + ++tokens;
+        previews.set(token, JSON.stringify(draft));
+        return [200, { allowed: true, blockers: [], consequences: ["The person signs in with this password and has to choose another one first."], expectedRevision: now.revision, draft, token, expiresAt: Date.now() + 60000 }];
       },
-    });
-    const p = await open(PORTAL + "administration/users");
-    await p.getByRole("button", { name: "Create user" }).click();
-    const editor = p.getByRole("region", { name: "Account editor" });
-    assert.doesNotMatch(await editor.innerText(), /MFA/);
-    const apply = async () => {
-      await editor.getByRole("button", { name: "Preview user change" }).click();
-      await editor.getByRole("checkbox", { name: "I confirm this account change" }).check();
-      await editor.getByRole("button", { name: "Apply user change" }).click();
+      "POST users/apply": ({ draft, previewToken }) => {
+        if (draft.expectedRevision !== now.revision || previews.get(previewToken) !== JSON.stringify(draft)) return stale;
+        if (draft.username === "taken") return [409, { error: "REFUSED", message: "This name was used before." }];
+        const row = { id: draft.username, username: draft.username, roleRef: draft.roleRef, status: draft.status, mfaRequired: false, teamRef: draft.teamRef ?? null, featureRefs: draft.featureRefs, credentialRevision: "password-1", createdAt: "2026-12-28T03:38:00Z", lastSignInAt: null, note: "Has to change the initial password" };
+        now.accounts = now.accounts.filter((a) => a.id !== draft.username);
+        if (draft.operation !== "delete") now.accounts.push(row);
+        bump();
+        return [200, { applied: true, revision: now.revision, auditRef: "audit-9", accountId: draft.username, credentialRevision: "password-1" }];
+      },
     };
-    await editor.getByLabel("Username").fill("taken");
-    await editor.getByLabel("Team", { exact: true }).selectOption("lab");
-    await editor.getByRole("checkbox", { name: /^Browser/ }).check();
-    await editor.getByRole("button", { name: "Generate password" }).click();
-    const made = await editor.getByLabel("Initial password").inputValue();
-    await apply();
+    return { now, bump, api };
+  }
+
+  await t.test("users are added one after the other, whatever else was changed meanwhile, and nothing typed is lost", async () => {
+    const { now, bump, api } = accounts();
+    start(model("users"), api);
+    const p = await open(PORTAL + "administration/users?new=lab");
+    const form = () => p.getByRole("form", { name: "Add user" });
+    const fill = async (name) => {
+      await form().getByLabel("Username").fill(name);
+      await form().getByLabel("First password").fill("given by an administrator");
+      await form().getByLabel("Role").selectOption("team_admin");
+      await form().getByLabel("Group", { exact: true }).selectOption("lab");
+    };
+    // Somebody made a group after this page was opened: the list is read again by itself, and the review comes at once.
+    bump();
+    await fill("test333");
+    await form().getByRole("button", { name: "Review", exact: true }).click();
+    await form().getByRole("heading", { name: "What happens" }).waitFor();
+    assert.equal(sent("users/preview").length, 2);
+    await shot(p, "users-review");
+    // And again between the review and the last click: nothing is applied that was not looked at once more.
+    bump();
+    await form().getByRole("button", { name: "Create user" }).click();
+    await p.getByText(/was changed just before\. Nothing of yours was saved yet/).waitFor();
+    assert.ok(!now.accounts.some((a) => a.id === "test333"));
+    assert.equal(await form().getByLabel("Username").inputValue(), "test333");
+    await form().getByRole("button", { name: "Create user" }).click();
+    await p.getByText(/test333 can sign in now/).waitFor();
+    // The next one, in the same browser, right after one's own change.
+    await p.getByRole("button", { name: "Add user" }).click();
+    await fill("test334");
+    await form().getByRole("button", { name: "Review", exact: true }).click();
+    await form().getByRole("button", { name: "Create user" }).click();
+    await p.getByText(/test334 can sign in now/).waitFor();
+    assert.equal(sent("users/preview").at(-1).draft.expectedRevision, "u4");
+    assert.ok(sent("users/preview").every((x) => !JSON.stringify(x).includes("given by")));
+    // A name that is taken stays in the field, with the server's reason.
+    await p.getByRole("button", { name: "Add user" }).click();
+    await fill("taken");
+    await form().getByRole("button", { name: "Review", exact: true }).click();
+    await form().getByRole("button", { name: "Create user" }).click();
+    await p.getByText("This name was used before.").waitFor();
+    assert.equal(await form().getByLabel("Username").inputValue(), "taken");
+    await close(p);
+  });
+
+  await t.test("a change somebody else made to the same user has to be looked at first, and nobody's change is lost", async () => {
+    const { now, bump, api } = accounts();
+    now.accounts.push({ id: "uat1", username: "uat1", roleRef: "member", status: "active", mfaRequired: true, teamRef: "lab", featureRefs: ["browser"], credentialRevision: "password-1", createdAt: "2026-12-26T00:00:00Z", lastSignInAt: null, note: "" });
+    api["POST mfa/reset"] = () => { now.accounts.at(-1).mfaRequired = false; return [200, {}]; };
+    start(model("users"), api);
+    const p = await open(PORTAL + "administration/users?user=uat1", { width: 390 });
+    const form = p.getByRole("form", { name: "Change uat1" });
+    assert.match(await form.innerText(), /Created\s+2026-12-26 09:00:00 GMT\+9\s+Last sign-in\s+Not yet/);
+    // The desktops are asked for with RDP only, and never as an endless list.
+    assert.equal(await form.getByRole("group", { name: "Desktops for RDP" }).count(), 0);
+    await form.getByRole("checkbox", { name: "RDP" }).check();
+    const desktops = form.getByRole("group", { name: "Desktops for RDP" });
+    await desktops.getByText("None chosen: RDP is on, and there is nothing it may open yet.").waitFor();
+    await desktops.getByLabel("Find a desktop").fill("jump-7");
+    assert.equal(await desktops.getByRole("checkbox").count(), 1);
+    await desktops.getByRole("checkbox").check();
+    await shot(p, "users-edit");
+    now.accounts.at(-1).roleRef = "team_admin"; bump();
+    await form.getByRole("button", { name: "Review changes" }).click();
+    await p.getByText(/Somebody changed uat1 meanwhile: role\. Nothing of yours was saved/).waitFor();
+    assert.equal(sent("users/preview").length, 1);
+    assert.match(await form.innerText(), /Now\s+Group Administrator · lab · Active/);
+    assert.ok(await form.getByRole("checkbox", { name: "RDP" }).isChecked());
+    await form.getByLabel("Role").selectOption("team_admin");
+    await form.getByRole("button", { name: "Review changes" }).click();
+    await form.getByRole("button", { name: "Save changes" }).click();
+    await p.getByText("The changes of uat1 are saved.").waitFor();
+    assert.deepEqual(now.accounts.at(-1).featureRefs, ["browser", "rdp", "desktop:d7"]);
+    // No answer to a change is not taken for a refusal, and not for a success.
+    answers["POST users/apply"] = "lost";
+    await form.getByLabel("Status").selectOption("disabled");
+    await form.getByRole("button", { name: "Review changes" }).click();
+    await form.getByRole("button", { name: "Save changes" }).click();
+    await p.getByText(/it is not known whether this was done/).waitFor();
+    assert.doesNotMatch(await p.locator("body").innerText(), /Not done/);
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
+  await t.test("a lost authenticator is taken away after asking, and the password is asked once for what weighs", async () => {
+    let known = false;
+    const { now, api } = accounts();
+    now.accounts[0].mfaRequired = true;
+    api["POST mfa/reset"] = () => known ? (now.accounts[0].mfaRequired = false, [200, {}]) : [428, { error: "CONFIRM_PASSWORD", message: "Confirm with your password." }];
+    api["POST confirm"] = ({ password }) => (known = password === "right") ? [200, { confirmed: true }] : [403, { error: "WRONG_PASSWORD", message: "This is not your password." }];
+    start(model("users"), api);
+    const p = await open(PORTAL + "administration/users?user=root");
+    const form = p.getByRole("form", { name: "Change root" });
+    assert.match(await form.innerText(), /Created\s+Unknown/);
+    assert.equal(await form.getByRole("button", { name: /^Delete/ }).count(), 0, "nobody deletes the account they are signed in with");
+    const twice = async () => { await form.getByRole("button", { name: "Reset authenticator" }).click(); await form.getByRole("button", { name: "Reset authenticator" }).click(); };
+    await twice();
     const box = p.locator("dialog[open]");
+    await box.getByRole("button", { name: "Cancel" }).click();
+    await p.getByText("Nothing was changed, because you did not confirm it with your password.").waitFor();
+    await twice();
     await box.getByLabel("Your password").fill("wrong"); await box.getByRole("button", { name: "Confirm" }).click();
     await box.getByText("This is not your password.").waitFor();
     await box.getByLabel("Your password").fill("right"); await box.getByRole("button", { name: "Confirm" }).click();
-    await p.getByText("This name was used before.").waitFor();
-    assert.equal(await box.count(), 0);
-    await editor.getByLabel("Username").fill("uat1");
-    await apply();
-    await p.getByText("User change applied and verified.").waitFor();
-    assert.match(await p.locator("body").innerText(), /uat1[^]*lab · Browser/);
+    await p.getByText("The authenticator app of root was removed.").waitFor();
     assert.equal(sent("confirm").length, 2);
-    const last = sent("users/apply").at(-1);
-    assert.equal(last.password, made);
-    assert.equal(last.draft.teamRef, "lab"); assert.deepEqual(last.draft.featureRefs, ["browser"]);
-    assert.ok(sent("users/preview").every((x) => !JSON.stringify(x).includes(made)));
     assert.ok(calls.filter(([m]) => m === "POST").every(([, , , type]) => type === "application/json"));
-    // Not wanting to give the password changes nothing.
-    known = false;
-    answers["POST teams/create"] = () => known ? [200, {}] : [428, { error: "CONFIRM_PASSWORD", message: "" }];
-    await p.getByLabel("Name of a new team").fill("ops"); await p.getByRole("button", { name: "Create team" }).click();
-    await box.getByRole("button", { name: "Cancel" }).click();
-    await p.getByText("Nothing was changed, because you did not confirm it with your password.").waitFor();
-    assert.equal(sent("teams/create").length, 1);
-    // No answer to an apply is not taken for a refusal.
-    await p.getByRole("button", { name: "Edit uat1" }).click(); answers["POST users/apply"] = "lost";
-    await editor.getByLabel("Account status").selectOption("disabled"); await apply();
-    await p.getByText(/Account change status unknown/).waitFor();
-    assert.ok(await p.getByRole("button", { name: "Create user" }).isDisabled());
+    await p.getByText("What each role may do").click();
+    assert.match(await p.locator("body").innerText(), /User[^]*Group Administrator[^]*Platform Administrator[^]*never gets? a user's sign-ins/i);
+    assert.doesNotMatch(await p.locator(".reach-width").innerText(), /\bteam|\bmember\b/i);
+    await shot(p, "users");
+    await close(p);
+  });
+
+  const group = () => ({
+    canManageGroups: true, name: "lab", created: "2026-12-26T00:00:00Z",
+    capabilities: [{ ref: "browser", label: "Browser", description: "Web applications", on: true }, { ref: "rdp", label: "RDP", description: "Windows desktops", on: false }],
+    people: [
+      { id: "uat1", role: "User", status: "active", lastSignIn: "2026-12-28T03:00:00Z", desktops: ["at-secu-jumphost"],
+        capabilities: [{ ref: "browser", label: "Browser", allowed: true, why: null }, { ref: "rdp", label: "RDP", allowed: false, why: "Off for the group" }],
+        applications: [{ id: "s1", name: "example.com", address: "https://example.com", kind: "Web application", works: ["w1"] }],
+        works: [{ id: "w1", label: "Research", generation: "18446744073709551615", client: "ChatGPT", started: "2026-12-28T03:38:00Z", lastUsed: "2026-12-28T03:40:00Z", browsers: [{ application: "example.com", control: "AI" }], desktops: [] }],
+        clients: [{ id: "c1", label: "ChatGPT", host: "chatgpt.com", connected: "2026-12-28T03:30:00Z", lastUsed: null }] },
+      { id: "uat2", role: "Group Administrator", status: "disabled", lastSignIn: null, desktops: [], capabilities: [], applications: [], works: [], clients: [] },
+    ],
+    history: [{ time: "2026-12-28T03:38:00Z", text: "uat1 was added", result: "Done" }],
+  });
+
+  await t.test("a group holds its users, and under each user what is theirs", async () => {
+    for (const [width, scheme] of [[390, "light"], [1280, "dark"]]) {
+      const now = group();
+      start(model("groups"), {
+        "GET groups": (_, query) => { assert.equal(query.get("group"), "lab"); return [200, now]; }, "GET network": () => [200, edge()],
+        "POST groups/capability": (v) => { now.capabilities.find((c) => c.ref === v.capability).on = v.on; return [200, { changed: true }]; },
+        "POST groups/end-work": () => { now.people[0].works = []; return [200, { changed: true }]; },
+        "POST groups/disconnect": () => [409, { error: "REFUSED", message: "This is not there any more. The page shows how it is now." }],
+      });
+      const p = await open(PORTAL + "administration/groups?group=lab", { width, scheme });
+      const person = p.locator('[data-person="uat1"]');
+      await person.locator("summary").click();
+      const text = await person.innerText();
+      for (const part of [/RDP: no · Off for the group/, /example\.com · Web application · https:\/\/example\.com\s+Open in Research/, /ChatGPT · started 2026-12-28 12:38:00 GMT\+9/, /connected 2026-12-28 12:30:00 GMT\+9 · last used not yet/, /They are not users/]) assert.match(text, part);
+      const all = await p.locator(".reach-width").innerText();
+      assert.match(all, /History[^]*2026-12-28 12:38:00 GMT\+9/);
+      assert.doesNotMatch(all, /1970|\bUTC\b|\bteam|\bmember\b/i);
+      assert.ok(await fits(p));
+      await shot(p, "group-" + scheme);
+      await p.getByRole("button", { name: "Turn RDP on" }).click();
+      await p.getByText("RDP is on for lab.").waitFor();
+      await person.getByRole("button", { name: "Disconnect" }).click(); await person.getByRole("button", { name: "Disconnect" }).click();
+      await p.getByText("This is not there any more. The page shows how it is now.").waitFor();
+      await person.getByRole("button", { name: "End Work" }).click(); await person.getByRole("button", { name: "End Work" }).click();
+      await p.getByText("The Work “Research” of uat1 has ended.").waitFor();
+      assert.deepEqual(sent("groups/end-work"), [{ group: "lab", person: "uat1", work: "w1", generation: "18446744073709551615" }]);
+      assert.ok(await fits(p));
+      await close(p);
+    }
+  });
+
+  await t.test("groups are made and, when nobody is in them, deleted with the list as it is now", async () => {
+    const { now, bump, api } = accounts();
+    const list = [{ name: "lab", people: 2 }];
+    start(model("groups"), { ...api, "GET groups": () => [200, { canManageGroups: true, groups: list }],
+      "POST groups/create": (v) => { if (v.expectedRevision !== now.revision) return [409, { error: "STALE", message: "" }]; list.push({ name: v.name, people: 0 }); bump(); return [200, {}]; },
+      "POST groups/delete": (v) => { if (v.expectedRevision !== now.revision) return [409, { error: "STALE", message: "" }]; list.pop(); bump(); return [200, {}]; } });
+    const p = await open(PORTAL + "administration/groups", { width: 390 });
+    bump();
+    await p.getByLabel("Name").fill("ops"); await p.getByRole("button", { name: "Create group" }).click();
+    await p.getByText(/The group ops exists now/).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Delete group" }).count(), 1);
+    await shot(p, "groups");
+    await p.getByRole("button", { name: "Delete group" }).click(); await p.getByRole("button", { name: "Delete group" }).click();
+    await p.getByText("The group ops was deleted.").waitFor();
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
+  await t.test("a timezone is found by city, country and ID, and what is chosen is never taken for a result", async () => {
+    const zones = { userTimezone: null, platformDefaultTimezone: "Asia/Seoul" };
+    const state = () => [200, { revision: "z" + JSON.stringify(zones).length, value: { ...zones, resolvedTimezone: zones.userTimezone ?? zones.platformDefaultTimezone } }];
+    start(model("timezone"), { "GET network": () => [200, edge()], "GET timezone": state, "POST timezone": (v) => { zones[v.scope === "personal" ? "userTimezone" : "platformDefaultTimezone"] = v.timezone; return state(); } });
+    const p = await open(PORTAL + "administration/timezone", { width: 390, scheme: "light" });
+    const results = p.getByRole("option");
+    for (const label of ["Your timezone", "Timezone of this Reach"]) {
+      const field = p.getByRole("combobox", { name: label });
+      const chosen = p.locator(".reach-zone").filter({ has: field }).getByTestId("chosen-zone");
+      for (const [typed, first] of [["japan", "Asia/Tokyo"], ["JAPAN", "Asia/Tokyo"], ["tokyo", "Asia/Tokyo"], ["일본", "Asia/Tokyo"], ["도쿄", "Asia/Tokyo"], ["Osaka", "Asia/Tokyo"], ["asia/tokyo", "Asia/Tokyo"], ["한국", "Asia/Seoul"], ["서울", "Asia/Seoul"], ["new york", "America/New_York"], ["뉴욕", "America/New_York"], ["san francisco", "America/Los_Angeles"], ["utc", "UTC"]]) {
+        await field.fill(typed);
+        assert.match(await results.first().innerText(), new RegExp("^" + first), typed);
+        assert.match(await chosen.innerText(), /Asia\/Seoul/, "searching changes no choice");
+        if (first === "Asia/Tokyo") assert.equal(await results.filter({ hasText: "Asia/Seoul" }).count(), 0, "the kept choice is not a result");
+      }
+      await field.fill("nowhere at all");
+      await p.getByText(/No timezone matches “nowhere at all”/).waitFor();
+      assert.equal(await results.count(), 0);
+      await field.fill("");
+      assert.ok(await results.count() > 30);
+      await field.press("Escape");
+      assert.equal(await results.count(), 0);
+    }
+    const mine = p.getByRole("combobox", { name: "Your timezone" });
+    await mine.fill("japan");
+    await shot(p, "timezone-search");
+    await mine.press("Enter");
+    assert.match(await p.getByTestId("chosen-zone").first().innerText(), /Asia\/Tokyo\s+Japan · GMT\+09:00/);
+    await p.getByRole("button", { name: "Save your timezone" }).click();
+    await p.getByText(/Your times are shown in Asia\/Tokyo now/).waitFor();
+    assert.match(await p.getByTestId("chosen-zone").last().innerText(), /Asia\/Seoul/);
+    await p.getByRole("button", { name: "Use the one of this Reach" }).click();
+    await p.getByRole("button", { name: "Save your timezone" }).click();
+    await p.getByText(/Your times are shown in Asia\/Seoul now/).waitFor();
+    assert.deepEqual(sent("timezone").map(({ scope, timezone }) => [scope, timezone]), [["personal", "Asia/Tokyo"], ["personal", null]]);
+    assert.ok(await fits(p));
+    await close(p);
+  });
+
+  await t.test("an application is added in one place, by its type, and an address that is not accepted says why", async () => {
+    const page = json("fixtures/applications-empty.json");
+    const taken = "https://a.example is registered already as “a.example”.";
+    start(page, {
+      "POST applications/add": (v) => v.address.includes("a.example") ? [409, { error: "REFUSED", message: taken }] : v.kind === "dp" && !v.account ? [400, { error: "INVALID", message: "Enter the name of your account on the DP, without spaces." }] : [200, { id: "site-new", name: v.address.replace("https://", "") }],
+    });
+    for (const [width, scheme] of [[390, "light"], [1280, "dark"]]) {
+      calls = [];
+      const p = await open("/native-login/member/", { width, scheme });
+      await shot(p, "applications-empty-" + scheme);
+      assert.equal(await p.getByRole("button", { name: "Add application" }).count(), 1);
+      assert.equal(await p.locator("textarea").count(), 0);
+      await p.getByRole("button", { name: "Add application" }).click();
+      const form = p.getByRole("form", { name: "Add application" });
+      assert.equal(await form.getByLabel("Your account on the DP").count(), 0);
+      await form.getByRole("textbox", { name: "Address" }).fill("https://a.example/");
+      await form.getByRole("button", { name: "Add application" }).click();
+      await p.getByText(taken).waitFor();
+      assert.equal(await form.getByRole("textbox", { name: "Address" }).inputValue(), "https://a.example/");
+      await form.getByRole("radio", { name: /Stellar Cyber DP/ }).check();
+      const heights = await form.locator("input.dr-input").evaluateAll((all) => all.map((x) => [x.tagName, x.offsetHeight, x.offsetWidth]));
+      assert.equal(new Set(heights.map(String)).size, 1, "every field has one height and one width");
+      await shot(p, "applications-add-" + scheme);
+      await form.getByRole("button", { name: "Add several at once" }).click();
+      const many = p.getByRole("form", { name: "Add several applications" });
+      await many.getByRole("textbox").fill("https://b.example\nhttps://a.example\nhttps://dp.example ann\nhttps://c.example one two");
+      await many.getByRole("button", { name: "Add all" }).click();
+      await p.getByText("2 of 4 were added.", { exact: false }).waitFor();
+      assert.equal(await many.getByRole("textbox").inputValue(), "https://a.example\nhttps://c.example one two");
+      assert.match(await many.innerText(), /https:\/\/dp\.example ann · Added as dp\.example/);
+      assert.ok(await fits(p));
+      await shot(p, "applications-several-" + scheme);
+      await many.getByRole("button", { name: "Show my applications" }).click();
+      await p.getByRole("button", { name: "Add application" }).click();
+      await form.getByRole("radio", { name: /Stellar Cyber DP/ }).check();
+      await form.getByRole("textbox", { name: "DP address" }).fill("https://dp.example"); await form.getByLabel("Your account on the DP").fill("ann");
+      await form.getByRole("button", { name: "Add application" }).click();
+      await p.waitForURL(/\/native-login\/member\/\?app=site-new$/);
+      assert.deepEqual(sent("applications/add").at(-1), { kind: "dp", address: "https://dp.example", account: "ann", name: "" });
+      await close(p);
+    }
+  });
+
+  await t.test("a registration is changed and tested where it stands", async () => {
+    start(json("fixtures/applications.json"), {
+      "POST applications/change": ({ id }) => [200, { id }], "POST applications/test": () => [200, { message: "https://sales.example.invalid answers, and its certificate is trusted." }],
+    });
+    const p = await open("/native-login/member/?app=site2", { width: 390 });
+    const detail = p.locator(".reach-detail");
+    await detail.getByRole("button", { name: "Test the address" }).click();
+    await detail.getByText(/answers, and its certificate is trusted/).waitFor();
+    await detail.getByRole("button", { name: "Change name or address" }).click();
+    await detail.getByLabel("Name").fill("Sales");
+    await detail.getByRole("button", { name: "Cancel" }).click();
+    assert.equal(sent("applications/change").length, 0);
+    await detail.getByRole("button", { name: "Change name or address" }).click();
+    assert.equal(await detail.getByLabel("Name").inputValue(), "Sales analytics");
+    await detail.getByLabel("Name").fill("Sales");
+    await Promise.all([p.waitForEvent("load"), detail.getByRole("button", { name: "Save", exact: true }).click()]);
+    assert.deepEqual(sent("applications/change"), [{ id: "site2", name: "Sales", address: "https://sales.example.invalid" }]);
+    await close(p);
+  });
+
+  await t.test("signed-in browsers are listed with the person's times, and one is signed out whatever else changed", async () => {
+    let rows = [{ id: "a", createdAt: "2026-12-28T03:38:00Z", lastSeenAt: "2026-12-28T03:39:00Z", current: true }, { id: "b", createdAt: "2026-12-27T03:38:00Z", deviceLabel: "Safari on iPhone", revocable: true }], n = 0;
+    start(model("sessions", { authority: "none", offers: [] }), {
+      "GET sessions": () => [200, { revision: "s" + ++n, subject: "uat1", complete: true, sessions: rows }],
+      "POST sessions/revoke": (v) => v.expectedRevision === "s" + n ? (rows = rows.slice(0, 1), [200, {}]) : [409, { error: "STALE", message: "" }],
+    });
+    const p = await open(PORTAL + "administration/sessions", { width: 390 });
+    await p.getByText("Signed in 2026-12-28 12:38:00 GMT+9 · last used 2026-12-28 12:39:00 GMT+9").waitFor();
+    await p.getByText(/Signed in 2026-12-27 12:38:00 GMT\+9 · last used not recorded/).waitFor();
+    assert.equal(await p.getByRole("button", { name: "Sign out", exact: true }).count(), 1, "not the browser this is read in");
+    await p.getByRole("button", { name: "Sign out", exact: true }).click(); await p.getByRole("button", { name: "Sign out", exact: true }).click();
+    await p.getByText("That browser is signed out of Reach.").waitFor();
+    assert.equal(sent("sessions/revoke")[0].sessionId, "b");
+    assert.ok(await fits(p));
     await close(p);
   });
 

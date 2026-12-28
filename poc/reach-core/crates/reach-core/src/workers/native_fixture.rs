@@ -8897,27 +8897,46 @@ async fn public_fixture(
             execute(&format!("internal.{op}"), p.clone()).await["status"],
             "INVALID_INPUT"
         );
-        let denied = execute(op, p.clone()).await;
+        if unwritable && writes(op) {
+            let denied = execute(op, p.clone()).await;
+            assert_eq!(denied["status"], "WRITE_NOT_ENABLED", "{op} {denied}");
+        }
+        assert_eq!(dispatches(), before, "{op} reached the Worker");
+    }
+    // Whether the account has a tenant is asked before the first read of it. One it does not have stays refused, by name.
+    for op in ["soc.case.list", "soc.alert.list"] {
+        let mut absent = args(op, json!({}));
+        absent["parameters"]["selected_tenant_id"] = json!("tenant-absent");
+        let BindingReply::Status(v) = call("execute_operation", absent).await else {
+            panic!()
+        };
+        assert_eq!(v["status"], "FORBIDDEN", "{op} {v}");
         assert_eq!(
-            denied["status"],
-            if unwritable && writes(op) {
-                "WRITE_NOT_ENABLED"
-            } else {
-                "FORBIDDEN"
-            },
-            "{op} {denied}"
-        );
-        assert_eq!(
-            dispatches(),
-            before,
-            "{op} reached the Worker before verification"
+            v["data"]["reason"], "tenant_not_available_to_this_dp_account",
+            "{v}"
         );
     }
+    assert_eq!(dispatches(), before + 2, "only the tenant was asked about");
+    // The first read of a Work needs no separate verification, and no page to be named.
+    let mut first = args("soc.case.list", json!({}));
+    first.as_object_mut().unwrap().remove("page_id");
+    let BindingReply::Status(v) = call("execute_operation", first).await else {
+        panic!()
+    };
+    assert_eq!(v["status"], "OK", "{v}");
+    assert_eq!(v["page_id"], page, "{v}");
+    let v = execute("soc.alert.list", json!({"limit":1})).await;
+    assert_eq!(v["status"], "OK", "{v}");
+    assert_eq!(v["data"]["total"], 2, "{v}");
+    assert_eq!(v["data"]["items"][0]["alert"]["id"], "lab-newer", "{v}");
+    assert_eq!(v["data"]["next_offset"], 1, "{v}");
+    let verified = execute("work.tenant.verify", json!({})).await;
+    assert_eq!(verified["status"], "OK", "{verified}");
     assert_eq!(
-        execute("work.tenant.verify", json!({})).await["status"],
-        "OK"
+        verified["data"]["access"], "decided_by_the_dp_on_each_request",
+        "{verified}"
     );
-    assert_eq!(dispatches(), before + 1);
+    let before = dispatches();
     for (op, p) in &operations {
         let mut foreign = args(op, p.clone());
         foreign["parameters"]["selected_tenant_id"] = json!("tenant-b");
@@ -8936,11 +8955,10 @@ async fn public_fixture(
             },
             "{op} {v}"
         );
-        assert_eq!(
-            dispatches(),
-            before + 1,
-            "{op} dispatched for a foreign tenant"
-        );
+        if !writes(op) {
+            assert_eq!(v["data"]["reason"], "work_has_another_tenant", "{op} {v}");
+        }
+        assert_eq!(dispatches(), before, "{op} dispatched for a foreign tenant");
     }
     let read = |out: &mut BufReader<std::process::ChildStdout>| {
         let mut line = String::new();

@@ -33,7 +33,12 @@ export function createDownloadResponses(){
  };
 }
 
-export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
+// A site may prepare a file for minutes after the click that asked for it, and send it slowly.
+const receiveLimitMs=600_000;
+
+// `onDownload` hears of every download by its number: `started`, then `ready` with the artifact, or `failed` with the reason.
+// The call that caused it may have been answered long before; the Core takes a finished file over from this, not from a call.
+export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,onDownload=()=>{}){
  let serial=0, generation=0,poll,arrivals=[],expectations=[];
  const pending=new Map(),completed=new Map();
  // The browser announces a download on its own session, so it can arrive after the navigation that started it has
@@ -93,6 +98,8 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
          completed.set(sequence,result);
          if(completed.size>64)completed.delete(completed.keys().next().value);
        }
+       onDownload(epoch===generation&&result.status==="OK"?{sequence,phase:"ready",id:result.data.id}:
+         {sequence,phase:"failed",status:result.status==="OK"?"DOWNLOAD_CANCELED":result.status});
      }).finally(()=>{
        pending.delete(sequence);
        // A finished or canceled download no longer occupies temporary space. Do not wait for the next
@@ -101,6 +108,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
      });
      state.work=work;
      pending.set(sequence,state);
+     onDownload({sequence,phase:"started"});
      startMonitor();
      announce();
    });
@@ -111,7 +119,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive){
    try{
      if(pending.size>=fileLimits.items)return {status:"ARTIFACT_LIMIT"};
      const timeout=new Promise(resolve=>{
-       timer=setTimeout(()=>resolve(null),60000);
+       timer=setTimeout(()=>resolve(null),receiveLimitMs);
        timer.unref();
      });
      const path=await Promise.race([download.path(),timeout]);

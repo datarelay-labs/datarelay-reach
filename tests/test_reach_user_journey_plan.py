@@ -104,7 +104,8 @@ class Plan(unittest.TestCase):
 
     def test_a_new_portal_action_is_noticed(self):
         self.swap(plan.GATE + "member/console/portal.rs", '        "acquire" => (None, "files"),', '        "acquire" => (None, "files"),\n        "share" => (None, "files"),', "Portal action without a check: share")
-        self.swap(plan.GATE + "member/console/admin.rs", '"team_end" => Action::EndWork,', '"team_end" => Action::EndWork,\n        "team_audit" => Action::Read,', "Portal action without a check: team_audit")
+        self.swap(plan.GATE + "member/console/groups.rs", '        "capability" => capability(c, actor, input).await,', '        "capability" => capability(c, actor, input).await,\n        "audit" => capability(c, actor, input).await,', "Portal action without a check: groups/audit")
+        self.swap(plan.GATE + "member/console/applications.rs", '        "add" => {', '        "share" => {}\n        "add" => {', "Portal action without a check: applications/share")
 
     def test_a_new_portal_route_is_noticed(self):
         self.swap(plan.GATE + "member/console.rs", '.route("/native-login/member/logout", post(logout))', '.route("/native-login/member/logout", post(logout)).route("/native-login/member/export", get(home))', "Portal route without a check")

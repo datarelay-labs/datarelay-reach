@@ -66,6 +66,13 @@ pub fn adopt_artifact<E: Env>(
     store: &mut ArtifactStore<E>,
     id: &str,
 ) -> Adopted {
+    // The browser announces a finished file, and the call that waited for it names it too: it is taken over once.
+    if let Some(reply) = store.taken_over(id) {
+        return Adopted {
+            reply,
+            released: true,
+        };
+    }
     let mut taken = match source.take(id) {
         Ok(taken) => taken,
         Err(status) => {
@@ -79,6 +86,14 @@ pub fn adopt_artifact<E: Env>(
     let reply = store.adopt(&taken.metadata, &mut taken.export, size, &sha256);
     // The exported file is deleted with `taken`, whatever the outcome.
     drop(taken);
+    if let Some(own) = reply
+        .data
+        .as_ref()
+        .filter(|_| reply.status == "OK")
+        .and_then(|data| data["id"].as_str())
+    {
+        store.note_taken(id, own);
+    }
     let released = reply.status == "OK" && source.release(id).is_ok();
     Adopted { reply, released }
 }

@@ -10,6 +10,7 @@ pub mod member;
 pub mod oauth;
 pub mod owner;
 mod private_body;
+mod shell;
 pub mod site_ticket;
 pub mod sites;
 pub mod tls_probe;

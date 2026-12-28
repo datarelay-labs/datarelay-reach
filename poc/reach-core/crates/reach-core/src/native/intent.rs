@@ -4690,6 +4690,7 @@ pub(crate) fn validate_inspection(
                 | "internal.ath.selected_detail"
                 | "internal.soc.selected_cases"
                 | "internal.soc.selected_case_inventory"
+                | "internal.soc.selected_alerts"
                 | "internal.soc.selected_alert"
                 | "internal.soc.selected_alert_sources"
                 | "internal.ath.selected_lifecycle"

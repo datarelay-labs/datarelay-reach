@@ -10,10 +10,10 @@ const setting=(key,fallback)=>{
 };
 // Lifetime defaults come from the workflow in artifact_lifetime_measurement.test.mjs.
 export const fileLimits=Object.freeze({
- file:setting("MAX_BYTES",64*MiB),binding:setting("BINDING_BYTES",128*MiB),
+ file:setting("MAX_BYTES",320*MiB),binding:setting("BINDING_BYTES",384*MiB),
  global:setting("GLOBAL_BYTES",1024*MiB),items:setting("ITEMS",16),
  ttl:setting("TTL_MS",3600000),maxLifetime:setting("MAX_LIFETIME_MS",3600000),
- relay:setting("RELAY_BYTES",512*MiB),
+ relay:setting("RELAY_BYTES",1024*MiB),
  // How long a fully delivered file stays readable for a client retry; capped by ttl and maxLifetime.
  redelivery:setting("REDELIVERY_MS",600000)
 });

@@ -1,15 +1,14 @@
 import type { DesktopSession, Work } from "../model";
+import { clock, zone } from "../admin/time";
 
 export type Identity = { line: string; full: string; short?: string };
 
 export function localDateTime(ms: number, timeZone?: string) {
-  return new Intl.DateTimeFormat("en-GB", {
-    dateStyle: "medium", timeStyle: "medium", hourCycle: "h23", timeZone,
-  }).format(ms);
+  return clock(timeZone)(ms);
 }
 
 // Count distinct Works, even when one Work appears under several targets.
-export function workIdentity(items: (Work | DesktopSession)[], now = Date.now(), timeZone?: string) {
+export function workIdentity(items: (Work | DesktopSession)[], now = Date.now(), timeZone = zone()) {
   const identities = new Map<string, Identity>();
   if (!items.length) return identities;
   const date = new Intl.DateTimeFormat("en-GB", {dateStyle: "medium", timeZone});

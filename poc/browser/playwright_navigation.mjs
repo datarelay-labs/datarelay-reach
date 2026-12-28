@@ -148,7 +148,8 @@ const observeFields={
   compact:{since:opaque,cursor:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
   text:{offset:index,revision:opaque,page_size:value=>index(value)&&value>=1&&value<=textDocumentLimits.max},
   content:{offset:index,revision:opaque,links:value=>typeof value==="boolean"},
-  rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max},
+  rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max,
+    table_name:value=>text(value)&&!!value.trim(),match:value=>exact(value,["column","value"])&&text(value.column)&&text(value.value)&&!!value.value.trim()},
   region:{revision:opaque,ref:opaque},
   target:{target:validBoundTarget}
 };
@@ -160,6 +161,9 @@ const validUniversalObserve=input=>{
   if(input.view==="interactive"||input.view==="compact")return supplied.length<2;
   if(input.view==="content"||input.view==="text")return !Object.hasOwn(input,"offset")||Object.hasOwn(input,"revision");
   if(input.view==="target")return supplied.length===1;
+  // A table is meant by its number or by its name, and a lookup by value has no pages.
+  if(input.view==="rows"&&(Object.hasOwn(input,"table_name")||Object.hasOwn(input,"match")))
+    return !Object.hasOwn(input,"row_cursor")&&!(Object.hasOwn(input,"table_name")&&Object.hasOwn(input,"table"));
   return input.view!=="region"||supplied.length===2;
 };
 // The longest single wait a caller can ask of `ready`; a page that computes for minutes is waited for with a few calls, not dozens.
@@ -1143,7 +1147,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(selection&&await readSelection())
           return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED",
             outcome_facts:{selected_confirmed:true,...unobservedExpectation(input.expect)}}}:staleReference();
-        if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_editable"}};
+        if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_editable",
+          // A date or time that can only be picked is shown in a field that takes no typing.
+          ...(await element.evaluate(node=>node.readOnly===true&&node.disabled!==true).catch(()=>false)?
+            {read_only:true,hint:"This field takes no typing. Click it: it usually opens a picker (a calendar, sliders, a list). Set the value there, confirm it, and read the field again."}:{})}};
         const slider=kind==="slide"?await readSlider(element):null;
         if(kind==="slide"){
           if(!slider)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
@@ -1409,7 +1416,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return leased(()=>settleExpected(input.expect,reservation,()=>
           transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null)),data,reservation);
       }
-      if(data.capture_only||data.role==="file")return unsupportedAction();
+      // What is only read and captured can still be brought into view.
+      if((data.capture_only&&input.kind!=="scroll")||data.role==="file")return unsupportedAction();
       if(input.kind==="wait"){
         return settleExpected(input.expect,reservation,async()=>{
           try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_stable"}};}

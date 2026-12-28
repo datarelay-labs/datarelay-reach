@@ -694,10 +694,12 @@ mod tests {
                 );
             }
             assert_eq!(schema["additionalProperties"], false);
+            // The page may be left out: a Work that starts with a read has none to name yet.
             assert_eq!(
                 schema["required"],
-                json!(["site_id", "page_id", "operation_id", "parameters"])
+                json!(["site_id", "operation_id", "parameters"])
             );
+            assert_eq!(schema["properties"]["page_id"]["type"], "string");
             assert_eq!(
                 schema["properties"]["parameters"],
                 json!({"type":"object","additionalProperties":true})
@@ -716,6 +718,7 @@ mod tests {
                     "soc.original_reference",
                     "soc.case.list",
                     "soc.case.inventory",
+                    "soc.alert.list",
                     "soc.alert.detail",
                     "soc.case.evidence",
                     "soc.analysis.admit",

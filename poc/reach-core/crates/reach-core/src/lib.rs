@@ -1759,11 +1759,15 @@ mod tests {
                 );
                 let cookie = signed.cookie("__Host-isoc_member=");
                 // Nothing else is open yet: every page leads to the one for a password.
-                for page in ["/native-login/member/", "/native-login/member/portal/team"] {
+                for page in [
+                    "/native-login/member/",
+                    "/native-login/member/portal/administration/groups",
+                ] {
                     let shut =
                         send("GET", page.to_owned(), form_headers(&cookie), String::new()).await;
+                    let to = shut.headers["location"].to_str().unwrap();
                     assert_eq!(
-                        shut.headers["location"],
+                        to.split('?').next().unwrap(),
                         "/native-login/member/portal/password"
                     );
                 }
@@ -1814,44 +1818,32 @@ mod tests {
                 "username": id, "roleRef": role, "status": "active", "expectedRevision": revision,
                 "passwordChange": operation == "create", "teamRef": "red", "featureRefs": ["browser", "rdp", "api"]})
         };
-        let admin_page = |cookie: &str| {
-            send(
-                "GET",
-                "/native-login/member/portal/team".into(),
-                form_headers(cookie),
-                String::new(),
-            )
-        };
-        let manage = |cookie: &str, op: &str, id: &str| {
-            send(
+        let group = |cookie: &str| api("GET", cookie, "groups?group=red", Value::Null);
+        let shut_browser = |cookie: &str| {
+            api(
                 "POST",
-                "/native-login/member/portal".into(),
-                form_headers(cookie),
-                form(&[
-                    ("action", op),
-                    ("surface", "red"),
-                    ("site", "alice"),
-                    ("id", id),
-                    ("confirm", "yes"),
-                ]),
+                cookie,
+                "groups/capability",
+                json!({"group": "red", "capability": "browser", "on": false}),
             )
         };
         let mut admin = String::new();
         let code = if team {
             admin = login("admin", INVITATION).await;
             let other = login("other", &"other".repeat(10)).await;
-            assert_eq!(admin_page(&admin).await.status, StatusCode::OK);
-            assert!(!admin_page(&other).await.text().contains("People of red"));
+            assert_eq!(group(&admin).await.status, StatusCode::OK);
+            assert_eq!(group(&other).await.status, StatusCode::CONFLICT);
+            // The address of before leads to the page that took its place.
+            let before = send(
+                "GET",
+                "/native-login/member/portal/team?team=red".into(),
+                form_headers(&admin),
+                String::new(),
+            )
+            .await;
             assert_eq!(
-                send(
-                    "GET",
-                    "/native-login/member/portal/team?team=red".into(),
-                    form_headers(&other),
-                    String::new()
-                )
-                .await
-                .status,
-                StatusCode::FORBIDDEN
+                before.headers["location"].to_str().unwrap(),
+                "/native-login/member/portal/administration/groups?group=red"
             );
             // The pages' models, for `npm run test:models` to hold against the schema the portal is built for.
             let kept = |name: &str, r: &Reply| {
@@ -1919,11 +1911,10 @@ mod tests {
             assert_eq!(made.json()["applied"], true, "{}", made.text());
             let after = read(&admin).await.json();
             assert_eq!(after["revision"], made.json()["revision"]);
-            let page = admin_page(&admin).await;
-            kept("page", &page);
             for task in [
                 "",
                 "/users",
+                "/groups",
                 "/password",
                 "/sessions",
                 "/audit",
@@ -1972,12 +1963,15 @@ mod tests {
             })
             .unwrap();
         if team {
-            assert_eq!(admin_page(&alice).await.status, StatusCode::FORBIDDEN);
-            assert_eq!(
-                manage(&alice, "team_disable", "Browser").await.status,
-                StatusCode::FORBIDDEN
-            );
-            for path in ["users", "audit", "network", "sessions?subject=admin"] {
+            assert_eq!(group(&alice).await.status, StatusCode::FORBIDDEN);
+            assert_eq!(shut_browser(&alice).await.status, StatusCode::FORBIDDEN);
+            for path in [
+                "users",
+                "groups",
+                "audit",
+                "network",
+                "sessions?subject=admin",
+            ] {
                 assert_eq!(
                     api("GET", &alice, path, Value::Null).await.status,
                     StatusCode::FORBIDDEN,
@@ -1995,7 +1989,7 @@ mod tests {
                 )
                 .await;
                 assert_eq!(menu.status, StatusCode::OK);
-                assert_eq!(menu.text().contains(">Teams</a>"), visible);
+                assert_eq!(menu.text().contains(">Groups</a>"), visible);
                 assert!(menu.text().contains("Administration"));
             }
             for (role, status) in [
@@ -2006,7 +2000,7 @@ mod tests {
                     api("GET", &admin, "users", Value::Null).await.json()["revision"].clone();
                 let done = account(&admin, draft("update", "alice", role, &revision), None).await;
                 assert_eq!(done.json()["applied"], true, "{}", done.text());
-                assert_eq!(admin_page(&alice).await.status, status);
+                assert_eq!(group(&alice).await.status, status);
             }
         }
         let registered = send(
@@ -2262,7 +2256,16 @@ mod tests {
             }
             let opened = tool("work_open", json!({"label":"session"})).0.await;
             assert_eq!(opened.json()["result"]["isError"], false);
-            assert!(admin_page(&admin).await.text().contains("Open Work"));
+            let shown = group(&admin).await.json();
+            let person = shown["people"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|person| person["id"] == "alice")
+                .expect("alice is of the group");
+            let works = person["works"].as_array().unwrap();
+            assert!(works.iter().any(|w| w["label"] == "session"), "{shown}");
+            assert!(!person["clients"].as_array().unwrap().is_empty());
             assert!(!application
                 .workers
                 .settings
@@ -2270,10 +2273,15 @@ mod tests {
                 .open_of(&scoped_alice)
                 .unwrap()
                 .is_empty());
-            assert!(manage(&admin, "team_disable", "Browser")
-                .await
-                .status
-                .is_redirection());
+            assert_eq!(shut_browser(&admin).await.status, StatusCode::OK);
+            let shown = group(&admin).await.json();
+            assert!(shown["people"].as_array().unwrap().iter().all(|person| {
+                person["capabilities"].as_array().unwrap().iter().any(|c| {
+                    c["ref"] == "browser"
+                        && c["allowed"] == false
+                        && c["why"] == "Off for the group"
+                })
+            }));
             let restricted = mcp(
                 Some(&access),
                 Some(&session),
@@ -2300,7 +2308,7 @@ mod tests {
                 .open_of(&scoped_alice)
                 .unwrap()
                 .is_empty());
-            assert_eq!(admin_page(&alice).await.status, StatusCode::UNAUTHORIZED);
+            assert_eq!(group(&alice).await.status, StatusCode::UNAUTHORIZED);
             assert_eq!(
                 mcp(Some(&access), None, initialize.clone()).await.status,
                 StatusCode::UNAUTHORIZED

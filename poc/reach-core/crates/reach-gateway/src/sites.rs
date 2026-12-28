@@ -1,6 +1,6 @@
 //! Registered site records and the trusted workspace's destination checks.
 use reach_netproxy::{
-    canonical_site_origin, DpPolicy, Mode, Prober, Resolver, Target, Unavailable, Verifier,
+    canonical_site_origin, DpPolicy, Mode, Prober, Refusal, Resolver, Target, Unavailable, Verifier,
 };
 use reach_state::{StateStore, Txn};
 use reach_sync::Mutex;
@@ -106,6 +106,11 @@ impl Destination {
     }
 
     pub async fn prepare(&self, kind: Kind, origin: String) -> Result<Target, Status> {
+        self.checked(kind, origin).await?.map_err(|_| INVALID)
+    }
+
+    /// The same check, with the reason why an address is not accepted.
+    async fn checked(&self, kind: Kind, origin: String) -> Result<Result<Target, Refusal>, Status> {
         let destination = self.clone();
         tokio::task::spawn_blocking(move || {
             let mode = match kind {
@@ -113,25 +118,22 @@ impl Destination {
                 Kind::Dp => Mode::Dp,
             };
             let origin = if kind == Kind::Generic {
-                canonical_site_origin(&origin).map_err(|_| INVALID)?
+                canonical_site_origin(&origin)?
             } else {
                 origin
             };
-            let target = destination
-                .policy
-                .validate(
-                    mode,
-                    &origin,
-                    destination.resolver.as_ref(),
-                    destination.prober.as_ref(),
-                )
-                .map_err(|_| INVALID)?;
+            let target = destination.policy.validate(
+                mode,
+                &origin,
+                destination.resolver.as_ref(),
+                destination.prober.as_ref(),
+            )?;
             // Ensure only an origin and canonical SPKI accepted by the downstream verifier can be used.
-            Verifier::new(&target.origin, &target.pin).map_err(|_| INVALID)?;
+            Verifier::new(&target.origin, &target.pin).map_err(|_| Refusal::TlsUntrusted)?;
             Ok(target)
         })
         .await
-        .map_err(|_| STORAGE)?
+        .map_err(|_| STORAGE)
     }
 }
 
@@ -192,6 +194,13 @@ impl Registry {
         self.destination.prepare(kind, origin).await
     }
 
+    pub async fn check(&self, kind: Kind, origin: String) -> Result<Target, Refusal> {
+        self.destination
+            .checked(kind, origin)
+            .await
+            .unwrap_or(Err(Refusal::TlsUnreachable))
+    }
+
     pub fn reserve(&self, member: &str, site: Option<Uuid>) -> Result<Reservation, Status> {
         let key = (member.to_owned(), site);
         if !self.operations.lock().unwrap().insert(key.clone()) {
@@ -216,40 +225,32 @@ impl Registry {
             return Err("LIMIT_EXCEEDED");
         }
         let mut sites = Vec::with_capacity(entries.len());
-        for Entry {
-            origin,
-            account,
-            alias,
-        } in entries
-        {
-            if account
-                .as_deref()
-                .is_some_and(|account| !valid_account(account))
-                || alias.as_deref().is_some_and(|alias| !valid_alias(alias))
-            {
-                return Err(INVALID);
-            }
-            let kind = if account.is_some() {
-                Kind::Dp
-            } else {
-                Kind::Generic
-            };
-            let origin = self.prepare(kind, origin).await?.origin;
-            let time = iso_date(clock());
-            sites.push(Site {
-                site_id: Uuid::new_v4(),
-                alias: alias.map_or_else(
-                    || origin.trim_start_matches("https://").to_owned(),
-                    |value| value.trim().to_owned(),
-                ),
-                origin,
-                kind,
-                account,
-                created: time.clone(),
-                updated: time,
-            });
+        for mut entry in entries {
+            // The words before the address, so that a wrong one costs no connection.
+            entry.valid()?;
+            entry.origin = self.prepare(entry.kind(), entry.origin).await?.origin;
+            sites.push(self.made(entry, clock())?);
         }
         Ok(sites)
+    }
+
+    /// A new record for an address that was checked.
+    pub fn made(&self, entry: Entry, now: u64) -> Result<Site, Status> {
+        entry.valid()?;
+        let kind = entry.kind();
+        let time = iso_date(now);
+        Ok(Site {
+            site_id: Uuid::new_v4(),
+            alias: entry.alias.map_or_else(
+                || entry.origin.trim_start_matches("https://").to_owned(),
+                |value| value.trim().to_owned(),
+            ),
+            origin: entry.origin,
+            kind,
+            account: entry.account,
+            created: time.clone(),
+            updated: time,
+        })
     }
 
     pub async fn prepare_change(
@@ -337,6 +338,21 @@ impl Registry {
             sites.remove(index);
         }
         save(transaction, &key, &sites)
+    }
+}
+
+impl Entry {
+    fn valid(&self) -> Result<(), Status> {
+        let account = self.account.as_deref().is_none_or(valid_account);
+        let alias = self.alias.as_deref().is_none_or(valid_alias);
+        (account && alias).then_some(()).ok_or(INVALID)
+    }
+    fn kind(&self) -> Kind {
+        if self.account.is_some() {
+            Kind::Dp
+        } else {
+            Kind::Generic
+        }
     }
 }
 

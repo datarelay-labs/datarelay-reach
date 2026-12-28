@@ -1,5 +1,5 @@
 //! Public Work operations. Only validated SocRead inputs cross the Worker boundary.
-use super::*;
+use super::{native_worker::TENANT_VERIFY, *};
 use crate::{
     native::{source, NativeScheduleTransport},
     native_writes::{self, Gate},
@@ -147,13 +147,19 @@ impl Workers {
             return self.finish_native_scope(scope, status("ROUTE_UNAVAILABLE"));
         };
         pin.scoped_alert_read = match op {
+            "soc.alert.list" => Some("soc.alert.list"),
             "soc.alert.detail" => Some("soc.alert.detail"),
             "soc.case.inventory" => Some("soc.case.inventory"),
             _ => None,
         };
         let current = || pin.tenant_current(page, tenant);
         if !current() {
-            return status("FORBIDDEN");
+            if let Some(refusal) = Self::bind_tenant(&pin, page, tenant, &bounds).await {
+                return self.finish_native_scope(scope, refusal);
+            }
+            if !current() {
+                return self.finish_native_scope(scope, status("ROUTE_UNAVAILABLE"));
+            }
         }
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
@@ -233,6 +239,9 @@ impl Workers {
                 }
             }
         }
+        if answer["status"] == "OK" && op == "soc.alert.list" {
+            answer["data"]["window"]["defaulted"] = json!(p.get("start").is_none());
+        }
         if answer["status"] == "OK" {
             // What a plan would write, and whether it is open here. The operator opens exactly this when it is not.
             let target = match op {
@@ -282,6 +291,32 @@ impl Workers {
             answer["page_id"] = json!(page);
         }
         self.finish_native_artifact(scope, answer)
+    }
+
+    /// Binds the Work and the page to the tenant that was asked for, as `work.tenant.verify` does, before the first read: the DP
+    /// is asked whether this account has that tenant. What it says no to stays refused, and a Work keeps the one tenant it has.
+    async fn bind_tenant(
+        pin: &PinnedNative<'_>,
+        page: &str,
+        tenant: &str,
+        bounds: &Bounds,
+    ) -> Option<Value> {
+        let refused = |reason: &str, next: &str| json!({"status":"FORBIDDEN","data":{"reason":reason,"effect":"none","next":next}});
+        if pin.other_tenant(tenant) {
+            return Some(refused(
+                "work_has_another_tenant",
+                "open_another_work_for_this_tenant",
+            ));
+        }
+        let verify = json!({"operation":TENANT_VERIFY,"parameters":{"selected_tenant_id":tenant}});
+        match Self::read_pinned_native_observation(pin, page, None, verify, bounds).await {
+            Ok(_) => None,
+            Err("FORBIDDEN" | "NOT_OBSERVED") => Some(refused(
+                "tenant_not_available_to_this_dp_account",
+                "check_the_tenant_id_or_sign_in_with_another_dp_account",
+            )),
+            Err(code) => Some(status(code)),
+        }
     }
 
     /// Settle a request of this member by its ID, from the Work that sent it or, once that one has ended, from another.
@@ -689,7 +724,7 @@ impl Workers {
         check()?;
 
         let value = match op {
-            "soc.case.list" | "soc.case.inventory" | "soc.alert.detail" => {
+            "soc.case.list" | "soc.alert.list" | "soc.case.inventory" | "soc.alert.detail" => {
                 self.collect_soc(
                     pin,
                     page,

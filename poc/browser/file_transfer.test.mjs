@@ -94,3 +94,38 @@ test("a download the browser announced but whose announcement has not arrived is
  transfer.clear();
  assert.deepEqual(await transfer.settle(0,0),{downloads:[],failures:[],pending:0},"a cleared session expects nothing");
 });
+
+test("every download is told of when it starts and when it is there, whoever still waits for it",async()=>{
+ const context=new EventEmitter(),told=[];
+ const outcomes=[{status:"OK",data:{id:"worker-file"}},{status:"FILE_TOO_LARGE"}];
+ let finish;
+ const slow=new Promise(resolve=>{finish=resolve;});
+ const transfer=createBrowserFileTransfer({ingest:async()=>{await slow;return outcomes.shift();}},undefined,undefined,()=>true,
+   event=>told.push(event));
+ transfer.listen(context);
+ const mark=transfer.mark();
+ context.emit("download",announcedDownload());
+ // The call that asked for the file is answered long before the site has made it.
+ assert.deepEqual(await transfer.settle(mark,10),{downloads:[],failures:[],pending:1});
+ assert.deepEqual(told,[{sequence:1,phase:"started"}]);
+ finish();
+ await transfer.settle(mark,1000);
+ assert.deepEqual(told[1],{sequence:1,phase:"ready",id:"worker-file"});
+ context.emit("download",announcedDownload());
+ await transfer.settle(1,1000);
+ assert.deepEqual(told.slice(2),[{sequence:2,phase:"started"},{sequence:2,phase:"failed",status:"FILE_TOO_LARGE"}]);
+});
+
+test("a download of a session that was cleared is told of as canceled, never as a file",async()=>{
+ const context=new EventEmitter(),told=[];
+ let finish;
+ const slow=new Promise(resolve=>{finish=resolve;});
+ const transfer=createBrowserFileTransfer({ingest:async()=>{await slow;return {status:"OK",data:{id:"old"}};}},undefined,undefined,()=>true,
+   event=>told.push(event));
+ transfer.listen(context);
+ context.emit("download",announcedDownload());
+ transfer.clear();
+ finish();
+ await new Promise(resolve=>setTimeout(resolve,20));
+ assert.deepEqual(told.at(-1),{sequence:1,phase:"failed",status:"DOWNLOAD_CANCELED"});
+});

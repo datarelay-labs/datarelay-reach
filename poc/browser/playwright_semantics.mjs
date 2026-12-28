@@ -135,6 +135,26 @@ function readControlInPage(element,{selector,limit,candidate,options=false}){
      }
      return normalize(text);
    };
+   // A form often puts the word for a field in front of what it is wrapped in, bound by nothing: "Time Type", "From:". The nearest
+   // short text before it counts, as long as no other control is between the two.
+   const beside=()=>{
+     const controls=selector+',input,textarea,select,button,a[href],[contenteditable],[role="textbox"],[role="combobox"],[role="button"],[role="slider"]';
+     for(let node=element,level=0;node?.parentElement&&level<6;node=node.parentElement,level++){
+       for(let before=node.previousSibling;before;before=before.previousSibling){
+         if(before.nodeType===Node.TEXT_NODE){
+           const text=normalize(before.nodeValue);
+           if(text)return text.length<=60?text:"";
+           continue;
+         }
+         if(before.nodeType!==Node.ELEMENT_NODE)continue;
+         if(before.matches(controls)||before.querySelector(controls))return "";
+         if(!before.checkVisibility({visibilityProperty:true}))continue;
+         const text=plainLabel(before);
+         if(text)return text.length<=60?text:"";
+       }
+     }
+     return "";
+   };
    const labels=[element.getAttribute("aria-label"),element.getAttribute("placeholder"),
      ...Array.from(element.labels??[],plainLabel)];
    const labelledBy=element.getAttribute("aria-labelledby")?.trim().split(/\s+/u)??[];
@@ -148,7 +168,7 @@ function readControlInPage(element,{selector,limit,candidate,options=false}){
      preceding.checkVisibility({visibilityProperty:true})?plainLabel(preceding):"";
    const adjacentNode=element.previousSibling;
    const adjacent=adjacentNode&&adjacentNode.nodeType===Node.TEXT_NODE?normalize(adjacentNode.nodeValue):"";
-   return {explicit,fallback:(explicit[0]||adjacent||sibling||"").slice(0,120)};
+   return {explicit,fallback:(explicit[0]||adjacent||sibling||beside()).slice(0,120)};
  }
  const {explicit,fallback}=labelsForControl();
  const expected=candidate?.replace(/\s+/gu," ").trim();
@@ -165,6 +185,7 @@ function addControlDetails(data,detail,selected){
  if(detail?.options_truncated)data.options_truncated=true;
  if(selected.fallback||!selected.name&&detail?.fallback)data.label_hint=selected.fallback||detail.fallback;
 }
+const textRoles=new Set(["cell","row","rowheader","columnheader","table","region","main","navigation","listitem","heading","status","alert","dialog","alertdialog"]);
 const fieldValue=field=>field?.value!=null?{value:clean(field.value)}:field?.secret?{value_withheld:true}:{};
 const controlValueOptions={selector:credentialFields,limit:caps.text*2};
 const boxKeys=["x","y","width","height"];
@@ -889,7 +910,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    const result=await readTextDocument(page,input,textResponse?.(),previous?.current()?previous:undefined);
    if(result.changed||!current())return stale();
    if(result.loading)return {status:"STILL_LOADING",data:{reason:"document_loading"}};
-   if(result.unsupported)return {status:"SURFACE_NOT_OBSERVED"};
+   // This view reads a plain text document. A web page is read with the others.
+   if(result.unsupported)return {status:"SURFACE_NOT_OBSERVED",data:{reason:"not_a_text_document",use_view:"compact"}};
    const after=await protectedView();
    if(after.denial)return after.denial;
    if(!current())return stale();
@@ -903,7 +925,7 @@ export function createSemanticObserver(page,fileTransfer=false,
 
  async function observe(input,scope,mutationProbe){
    if(input.view==="text")return observeText(input,scope);
-   const {view,cursor,revision,ref,offset,table,row_cursor,limit,links}=input;
+   const {view,cursor,revision,ref,offset,table,row_cursor,limit,links,table_name:named=null,match=null}=input;
    if(view==="target")return locate(input.target,scope);
    if((view==="compact"||view==="interactive")&&cursor===undefined)
      return snapshot(input,scope,mutationProbe);
@@ -975,16 +997,26 @@ export function createSemanticObserver(page,fileTransfer=false,
      const mark=await mutationProbe?.();
      if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return refuse("observation_changed",mark);
      // Nobody asked for a table: the one that holds the data is meant. table_index says which it was, other_tables what else there is.
-     const chosen=table===undefined&&row_cursor===undefined?await chooseTable(page,{frames:readableFrames()}):null;
+     const chosen=table===undefined&&row_cursor===undefined&&named===null?await chooseTable(page,{frames:readableFrames()}):null;
      if(chosen)index=chosen.table;
-     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames:readableFrames()});
+     const frames=readableFrames();
+     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames,named,match});
+     const holder=result.holder;
+     delete result.holder;
+     if(named!==null&&result.status==="OK")index=result.table_index;
      const afterMark=await mutationProbe?.();
      const denial=await finish();
      if(denial)return denial;
      if(row_cursor!==undefined&&!live(previous,scope))return refuse("cursor_expired");
      if(mark&&!sameMutation(mark,afterMark))return row_cursor===undefined?stale():refuse("changed_while_reading",afterMark);
+     if((named!==null||match)&&result.status!=="OK"){
+       const {status,reason,...known}=result;
+       return {status:status==="AMBIGUOUS"?"TARGET_AMBIGUOUS":status==="NOT_FOUND"?"TARGET_NOT_FOUND":status,data:{reason:reason+(status==="AMBIGUOUS"?"_ambiguous":"_not_found"),...known}};
+     }
      if(result.status!=="OK")return row_cursor===undefined?result:refuse("rows_unreadable");
      const {status,cursor:_position,next_cursor:next,...data}=result;
+     // A row that was asked for by its value can be pointed at: to read it as a region, to scroll to it, and to take its picture.
+     if(match)Object.assign(data,await holdRows(data.rows,holder??page,scope,data.frame??[]));
      const token=next===null?null:randomUUID();
      rowPage={...context,cursor:token,next,table:index,mark};
      return {status,data:{...shown,...data,...(chosen?.others.length?{other_tables:chosen.others}:{}),row_cursor:token,truncated:!data.complete,
@@ -1004,8 +1036,10 @@ export function createSemanticObserver(page,fileTransfer=false,
    const sourceCurrent=()=>!source||active===source.state&&live(source.state,scope)&&selectionCurrent(source.selected);
    if(source){
      if(!sourceCurrent())return stale();
-     target=refLocator(source.selected.ref,source.selected.frame);
-     if(await target.count()!==1||!await target.isVisible())return stale();
+     // What a lookup found is known by its place and is the very element it found, not by a reference of a page snapshot.
+     target=source.selected.locator??refLocator(source.selected.ref,source.selected.frame);
+     if(await target.count()!==1||!await target.isVisible()||
+        source.selected.pinned&&!await target.evaluate((node,pin)=>node===pin,source.selected.pinned))return stale();
    }
    const continuing=!region&&revision!==undefined;
    let result;
@@ -1028,6 +1062,31 @@ export function createSemanticObserver(page,fileTransfer=false,
      truncated:!data.complete||!!links_truncated,counts:{...counts,characters:total_chars}}};
  }
 
+
+ // References to rows a lookup by value found. Each pins its element, and is proven again when it is used.
+ async function holdRows(rows,holder,scope,path){
+   const previous=active,frame=holder===page?page.mainFrame():holder;
+   active=null;
+   lastCause="superseded";
+   release(previous);
+   const revision=randomUUID(),refs=new Map(),out=[];
+   const isolation=await protectedView();
+   const entry=isolation.denial?null:isolation.entries.find(candidate=>sameScope(candidate.path,path));
+   for(const {place,...row} of rows){
+     const locator=place&&entry?frame.locator("css="+place):null;
+     const handle=locator&&await locator.elementHandle({timeout:caps.timeout}).catch(()=>null);
+     const identity=await handle?.evaluate(fastElementIdentity,{selector:credentialFields,generic:false,link:false}).catch(()=>null);
+     const sources=identity?await handle.evaluate(nameSources,{selector:credentialFields,generic:false,link:false}).catch(()=>null):null;
+     if(!identity||sources===null){void handle?.dispose().catch(()=>{});out.push(row);continue;}
+     const ref=randomUUID();
+     refs.set(ref,{ref:"r"+row.row_index,frame:entry.frame,path:entry.path,version:entry.version,role:"row",nameDigest:digest(""),link:null,
+       clickable:false,name:"",identity:{tag:identity.tag},pinned:handle,locator,expectedName:"",documentId:identity.documentId,sources});
+     out.push({...row,ref});
+   }
+   active={revision,observed:scope(),documentEpoch:epoch,refs,view:"rows",items:[],frameRefs:new Map(),snapshotMs:0,depthLimit:0,visitLimit:0,
+     dependencies:new Set(entry?[entry]:[]),pointFrames:null,binding:null,expires:Date.now()+caps.ttlMs};
+   return {rows:out,revision};
+ }
 
  // Target-specific observation. One control is named by role, exact accessible name, frame and, when the page needs
  // it, a named container, and the whole of that scope is searched, so the answer does not depend on how large the
@@ -1079,14 +1138,15 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(named===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    // Ligature candidates need an exact normalized comparison against their actual ARIA name below.
    const hasIcons=entry.frame.locator("span,i,[role=img]");
-   const iconsPossible=await search(hasIcons);
+   // What only holds text has no name made of an icon font. On a page of thousands of cells that question alone used the whole budget.
+   const iconsPossible=textRoles.has(role)?0:await search(hasIcons);
    if(iconsPossible===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    const iconRole=base.getByRole(role).filter({has:hasIcons});
    const longestWord=normalizeTargetName(name).split(" ").reduce((a,b)=>a.length>=b.length?a:b,"");
    const iconText=escapePattern(longestWord);
    const iconCandidates=iconRole.and(base.getByRole(role,{name:new RegExp(iconText,"u")}));
    if(iconsPossible)locator=locator.or(iconCandidates);
-   if(role==="combobox"||role==="listbox")locator=locator.or(base.getByRole(role,{name:"",exact:true}));
+   if(["combobox","listbox","textbox","slider"].includes(role))locator=locator.or(base.getByRole(role,{name:"",exact:true}));
    const countCandidates=await search(locator);
    if(countCandidates===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    if(countCandidates>128)return refuse("TARGET_AMBIGUOUS","candidate_limit",countCandidates);
@@ -1141,7 +1201,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        const field=formFields.has(role)||role==="listbox"&&identity.tag==="select"?
          await bounded(handle.evaluate(readControl,fieldArgs(rawName))).catch(()=>null):null;
        const icons=pattern.test(rawName)?[]:await bounded(handle.evaluate(iconLigatures));
-       const fallback=!rawName&&field?.fallback;
+       const fallback=!rawName&&(field?.fallback||field?.hint);
        if(!sameName(normalizeTargetName(fallback||rawName,icons),name))continue;
        total++;
        if(items.length>=candidateLimit)continue;
@@ -1792,7 +1852,9 @@ export function createSemanticObserver(page,fileTransfer=false,
      const parent=locator.locator("xpath=..");
      const root=await parent.count()===1?parent:(selected.path.length?frame:page);
      if(await locator.and(root.getByRole(selected.role,{name:selected.expectedName,exact:true})).count()!==1)return false;
-     return !selected.fallback||(await element.evaluate(readControl,controlValueOptions))?.fallback===selected.fallback;
+     if(!selected.fallback)return true;
+     const now=await element.evaluate(readControl,controlValueOptions);
+     return (now?.fallback??now?.hint)===selected.fallback;
    };
    const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
      await sameElement().catch(()=>false)&&valid();

@@ -152,7 +152,7 @@ function pageContent(root,[skip,holdMs]){
  return {text:out.join("\n"),links,links_truncated:anchors.length>200,...(stopped?{stopped}:{})};
 }
 
-function pageRows([skip,{index,start,count}]){
+function pageRows([skip,{index,start,count,named=null,match=null}]){
  const tableSelector="table,[role=table],[role=grid],[role=treegrid],.ag-root";
  const rowSelector="tr,[role=row],.ag-row,.ag-header-row";
  const cellSelector="th,td,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader],.ag-header-cell,.ag-cell";
@@ -175,8 +175,7 @@ function pageRows([skip,{index,start,count}]){
  for(let i=0;i<roots.length;i++)for(const element of roots[i].querySelectorAll("*"))if(element.shadowRoot)roots.push(element.shadowRoot);
  const tables=roots.flatMap(root=>[...root.querySelectorAll(tableSelector)]).filter(table=>eligible(table,skip));
  // No index: how much each table holds, for the caller to choose from.
- const choosing=index===null,table=choosing?null:tables[index];
- if(!table&&!choosing)return {status:"NOT_FOUND",tables:tables.length};
+ const choosing=index===null&&named===null;
  const normalized=text=>(text??"").replace(/\s+/gu," ").trim().slice(0,300);
  const textOf=(element,reference=false)=>{
   if(!reference&&!eligible(element))return "";
@@ -232,6 +231,21 @@ function pageRows([skip,{index,start,count}]){
   }
   return normalized(parts.join(", "));
  };
+ // What a table is called: its caption, or what it is labelled with.
+ const tableName=owner=>{
+  const label=(owner.getAttribute("aria-labelledby")??"").split(/\s+/u).filter(Boolean).map(id=>document.getElementById(id)).filter(Boolean)
+   .map(node=>textOf(node,true)).join(" ");
+  return (owner.caption&&textOf(owner.caption)||normalized(owner.getAttribute("aria-label"))||normalized(label)).slice(0,120);
+ };
+ let at=index;
+ if(named!==null){
+  const plain=text=>normalized(text).toLowerCase(),found=tables.flatMap((owner,position)=>plain(tableName(owner))===plain(named)?[position]:[]);
+  if(found.length!==1)return {status:found.length?"AMBIGUOUS":"NOT_FOUND",tables:tables.length,
+   names:tables.slice(0,64).map((owner,position)=>({table:position,name:tableName(owner)})).filter(({name})=>name),found};
+  at=found[0];
+ }
+ const table=choosing?null:tables[at];
+ if(!table&&!choosing)return {status:"NOT_FOUND",tables:tables.length};
  const cellsOf=(row,owner)=>[...row.querySelectorAll(cellSelector)].filter(cell=>cell.closest(tableSelector)===owner&&
   cell.closest(rowSelector)===row&&cell.parentElement.closest(cellSelector)?.closest(rowSelector)!==row);
  // The part of a row that is shown. A scrolling pane's row is as wide as all its columns and extends under the pinned panes
@@ -264,7 +278,7 @@ function pageRows([skip,{index,start,count}]){
   const body=own.filter(entry=>!isHeader(entry)&&entry.cells.some(cell=>cell.textContent.trim()&&!cell.querySelector(tableSelector)));
   const wide=body.slice(0,50).reduce((most,{cells})=>Math.max(most,cells.length),0);
   const held=body.length?Math.max(body.length,Number(owner.getAttribute("aria-rowcount"))||0):0;
-  const name=(owner.caption&&textOf(owner.caption)||normalized(owner.getAttribute("aria-label"))).slice(0,120);
+  const name=tableName(owner);
   return {rows:held,cells:held*wide,...(name?{name}:{})};
  })};
  const colIndex=cell=>cell.getAttribute("aria-colindex");
@@ -301,7 +315,37 @@ function pageRows([skip,{index,start,count}]){
  const headerPanes=lead?[lead,...headers.filter(row=>row!==lead&&compatible(lead,row))].sort(byLeft):[];
  const headerCells=headerPanes.flatMap(entry=>entry.cells.map(cell=>({cell,pane:entry.pane})));
  if(headerCells.every(({cell})=>colIndex(cell)))headerCells.sort((a,b)=>Number(colIndex(a.cell))-Number(colIndex(b.cell)));
- const columns=headerCells.map(({cell})=>cellText(cell));
+ // A cell can stand for several columns and for several rows. Where one does, every cell is put in the columns it covers, or
+ // all that follows it in its row would be read under the wrong heading.
+ const covered=new Map();
+ if(rows.some(({cells})=>cells.some(cell=>cell.colSpan>1||cell.rowSpan>1))){
+  const open=new Map();
+  for(const {row,cells} of rows){
+   const group=row.parentElement;
+   if(!open.has(group))open.set(group,[]);
+   const carried=open.get(group),line=[];
+   for(let column=0;column<carried.length;column++)if(carried[column]?.left>0){
+    line[column]={cell:carried[column].cell,above:true};
+    carried[column].left--;
+   }
+   let column=0;
+   for(const cell of cells){
+    while(line[column])column++;
+    const width=Math.min(Math.max(1,cell.colSpan||1),1000),down=cell.rowSpan===0?Infinity:Math.max(1,cell.rowSpan||1);
+    for(let step=0;step<width&&!line[column];step++,column++){
+     line[column]={cell,above:false};
+     carried[column]=down>1?{cell,left:down-1}:undefined;
+    }
+   }
+   covered.set(row,line);
+  }
+ }
+ const headerLines=covered.size?headers.map(({row})=>covered.get(row)).filter(Boolean):[];
+ const columns=headerLines.length?
+  // Headings of several levels are read from the top: "Traffic / Bytes in".
+  Array.from({length:Math.max(...headerLines.map(line=>line.length))},(_,column)=>
+   [...new Set(headerLines.map(line=>line[column]?.cell).filter(Boolean))].map(cellText).filter(Boolean).join(" / ").slice(0,300)):
+  headerCells.map(({cell})=>cellText(cell));
  const headerBoxes=headerPanes.length>1?headerCells.map(({cell})=>cell.getBoundingClientRect()):[];
  const byPosition=cell=>{
   if(!headerBoxes.length)return undefined;
@@ -318,6 +362,10 @@ function pageRows([skip,{index,start,count}]){
   paneColumns.set(pane,positions);
  }
  const values=(parts,cellText)=>{
+  if(covered.size&&parts.length===1){
+   const line=covered.get(parts[0].row)??[];
+   return Array.from({length:Math.max(columns.length,line.length)},(_,column)=>line[column]?cellText(line[column].cell):"");
+  }
   if(!columns.length)return parts.flatMap(({cells})=>cells.map(cellText));
   const mapped=Array(columns.length).fill("");
   let offset=0;
@@ -349,11 +397,44 @@ function pageRows([skip,{index,start,count}]){
    rowsByTop.set(top,bucket);
   }
  }
+ // Which columns of a row share one cell, so that a value given for each of them is not taken for several values.
+ const mergedOf=parts=>{
+  const line=covered.size&&parts.length===1?covered.get(parts[0].row)??[]:[],out=[];
+  for(let column=0;column<line.length;){
+   const entry=line[column];
+   let end=column+1;
+   while(entry&&line[end]?.cell===entry.cell)end++;
+   if(entry&&(end-column>1||entry.above))out.push({columns:Array.from({length:end-column},(_,step)=>columns[column+step]||String(column+step)),
+    ...(entry.above?{from_row_above:true}:{})});
+   column=end;
+  }
+  return out;
+ };
  // Whether a row holds data is decided without its buttons: a row of nothing but commands is not one.
  const body=logical.map(parts=>({parts:parts.sort(byLeft),cells:values(parts,cellText)})).filter(({cells})=>
-  cells.some(Boolean)&&!(declared>0&&repeatedHeader(cells))).map(({parts,cells})=>cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell)));
+  cells.some(Boolean)&&!(declared>0&&repeatedHeader(cells))).map(({parts,cells})=>({parts,
+   cells:cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell))}));
  const total=body.length;
- const slice=body.slice(start,start+count).map((cells,offset)=>({row_index:start+offset,cells}));
+ const shaped=({parts,cells},row_index)=>{
+  const merged=mergedOf(parts);
+  return {row_index,cells,...(merged.length?{merged}:{})};
+ };
+ // The place of an element in its document, for the one call that takes hold of it.
+ const placeOf=element=>{
+  const steps=[];
+  for(let node=element;node?.parentElement;node=node.parentElement)
+   steps.unshift(`${CSS.escape(node.localName)}:nth-child(${[...node.parentElement.children].indexOf(node)+1})`);
+  return element.getRootNode()===document?[":root",...steps.slice(steps[0]?.startsWith("html")?1:0)].join(" > "):null;
+ };
+ let slice,matched;
+ if(match){
+  const plain=text=>normalized(text).toLowerCase(),wanted=plain(match.value);
+  const at=columns.flatMap((name,column)=>plain(name)===plain(match.column)?[column]:[]);
+  if(at.length!==1)return {status:at.length?"AMBIGUOUS":"NOT_FOUND",tables:tables.length,reason:"column",columns,found:at};
+  const hits=body.flatMap((entry,row_index)=>plain(entry.cells[at[0]]??"")===wanted?[[entry,row_index]]:[]);
+  matched=hits.length;
+  slice=hits.slice(0,count).map(([entry,row_index])=>({...shaped(entry,row_index),place:placeOf(entry.parts[0].row)}));
+ }else slice=body.slice(start,start+count).map((entry,offset)=>shaped(entry,start+offset));
  const declaredData=declared>0?Math.max(0,declared-(lead?1:0)):0;
  // A list that only draws the rows in view is much taller than the rows it holds, also when it does not say how many it has.
  const drawnOnly=(()=>{
@@ -370,7 +451,7 @@ function pageRows([skip,{index,start,count}]){
  const virtualized=declared>logical.length+(lead?1:0)||drawnOnly;
  return {
   status:"OK",
-  table_index:index,tables:tables.length,
+  table_index:at,tables:tables.length,...(matched===undefined?{}:{matched}),
   caption:table.caption?textOf(table.caption).slice(0,200)||undefined:undefined,
   columns,rows:slice,rendered_rows:total,
   total_rows:virtualized?Math.max(declaredData,total):total,
@@ -439,8 +520,9 @@ export async function chooseTable(target,{frames=[]}={}){
 }
 
 // Tables are numbered through the page and then through its readable child frames.
-export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.default,frames=[]}={}){
+export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.default,frames=[],named=null,match=null}={}){
  if(![table,cursor,limit].every(Number.isSafeInteger)||table<0||cursor<0||limit<1||limit>rowLimits.max)return {status:"INVALID_INPUT"};
+ if(named!==null||match)return extractMatched(target,{table:named===null?table:null,named,match,limit,frames});
  let result=null,before=0,total=0,at=null;
  for(const place of [{frame:target,path:null},...frames]){
   if(place.current?.()===false)continue;
@@ -455,4 +537,29 @@ export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.defau
  if(!result)return {status:"NOT_FOUND",tables:total};
  const next=cursor+result.rows.length;
  return {...result,table_index:table,tables:total,...(at?{frame:at}:{}),cursor,next_cursor:next<result.rendered_rows?next:null,complete:next>=result.rendered_rows&&!result.virtualized};
+}
+
+// A table by its name, and the rows of it that hold one value in one column. Names and values are compared whole. Exactly one table
+// is meant, wherever it is in the page; what else there is comes with a refusal, for the caller to name it better.
+async function extractMatched(target,{table,named,match,limit,frames}){
+ let before=0,names=[],found=null;
+ for(const place of [{frame:target,path:null},...frames]){
+  if(place.current?.()===false)continue;
+  let part=null;
+  try{part=await place.frame.evaluate(pageRows,[skipSelector,{index:named===null?table-before:null,start:0,count:limit,named,match}]);}
+  catch(error){if(!place.path)throw error;}
+  if(!part||place.current?.()===false)continue;
+  names.push(...(part.names??[]).map(entry=>({...entry,table:before+entry.table})));
+  if(part.status==="OK"||part.reason==="column"||part.status==="AMBIGUOUS"){
+   if(found)return {status:"AMBIGUOUS",reason:"table",tables:before+part.tables,names:names.slice(0,16)};
+   found={part,before,path:place.path,frame:place.frame};
+  }
+  before+=part.tables;
+ }
+ if(!found||found.part.status!=="OK")return {status:found?.part.status??"NOT_FOUND",reason:found?.part.reason??"table",tables:before,
+  ...(found?.part.reason==="column"?{columns:found.part.columns}:{names:names.slice(0,16)})};
+ const {part}=found,table_index=found.before+part.table_index;
+ const next=!match&&part.rows.length<part.rendered_rows?part.rows.length:null;
+ return {...part,table_index,tables:before,...(found.path?{frame:found.path}:{}),holder:found.frame,cursor:0,next_cursor:next,
+  complete:match?part.matched<=part.rows.length&&!part.virtualized:next===null&&!part.virtualized};
 }

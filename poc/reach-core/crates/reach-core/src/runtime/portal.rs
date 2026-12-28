@@ -78,6 +78,9 @@ pub(crate) fn access<E: Env>(
             };
             files.push(File {
                 origin,
+                address: item["scope"]["origin"].as_str().map(str::to_owned),
+                name: text("name"),
+                at: text("captured_at"),
                 scope,
                 kind: artifact_kind(item),
                 sha: text("sha256"),
@@ -123,6 +126,7 @@ pub(crate) fn access<E: Env>(
                     Ok(Answer::Chunk(Chunk {
                         bytes,
                         total,
+                        name: item["name"].as_str().unwrap_or_default().to_owned(),
                         kind: artifact_kind(item),
                         sha: item["sha256"].as_str().unwrap_or_default().to_owned(),
                         mime: item["mime_type"].as_str().unwrap_or_default().to_owned(),
@@ -218,6 +222,82 @@ impl MemberPortal {
         };
         self.current(a).map_err(|_| "OUTCOME_UNKNOWN")?;
         Ok(result)
+    }
+}
+
+impl MemberPortal {
+    /// What is open under one access key: the actor's own, or one of a person whose group the actor administers.
+    async fn open_of(&self, a: &Actor, owner: &str) -> ResultOf<Summary> {
+        let registry = self.current(a)?;
+        let mut data = Summary {
+            console_browsers: self
+                .workers
+                .portal_browsers(owner, crate::workers::CONSOLE_WORK, 0)
+                .await,
+            limit: registry.limit(),
+            grants: self.enrollment.portal_grants(|extra| {
+                self.runtime.member_of(extra).as_ref() == Some(&owner.to_owned())
+            }),
+            desktop_targets: self.desktop_targets(owner),
+            browser_disabled: !self.runtime.auth.allows(owner, Engine::Browser),
+            desktop_deployed: self.runtime.desktop.is_some()
+                && self.runtime.auth.allows(owner, Engine::Rdp),
+            native_deployed: self.workers.portal_native_deployed()
+                && self.runtime.auth.allows(owner, Engine::Api),
+            ..Default::default()
+        };
+        let mut open = Vec::new();
+        for r in registry.open_of(owner).map_err(|_| "UNAVAILABLE")? {
+            let browsers = self
+                .workers
+                .portal_browsers(owner, &r.id, r.generation)
+                .await;
+            if !registry.current(&WorkScope::from(&r)) {
+                continue;
+            }
+            open.push(r.clone());
+            data.works.push(Work {
+                client: data.work_client(&r.principal),
+                id: r.id,
+                label: r.label,
+                generation: r.generation,
+                created: r.created_ms,
+                last_used: r.last_used_ms,
+                browsers,
+            });
+        }
+        if let Some(d) = self
+            .runtime
+            .desktop
+            .as_ref()
+            .filter(|_| data.desktop_deployed)
+        {
+            // A desktop session belongs to the Work that opened it, so each Work sees its own rows only.
+            for r in &open {
+                let scope = WorkScope::from(r);
+                for row in d.targets.for_member(owner) {
+                    let bound = row.bind(Some(&scope));
+                    let (state, result) = d.manager.state(owner, &bound);
+                    let control = d
+                        .manager
+                        .controller(owner, &bound)
+                        .map_or("none", |c| c.owner.name());
+                    data.desktops.push(Desktop {
+                        result,
+                        id: row.id.clone(),
+                        alias: row.alias.clone(),
+                        work: r.id.clone(),
+                        work_label: r.label.clone(),
+                        generation: r.generation,
+                        state: state.into(),
+                        login: d.login.progress(owner, &bound.key()),
+                        control: control.into(),
+                    });
+                }
+            }
+        }
+        self.current(a)?;
+        Ok(data)
     }
 }
 
@@ -359,76 +439,18 @@ impl Portal for MemberPortal {
         })
     }
     fn summary<'a>(&'a self, a: &'a Actor) -> BoxFuture<'a, ResultOf<Summary>> {
+        Box::pin(self.open_of(a, &a.member))
+    }
+    fn person<'a>(&'a self, a: &'a Actor, owner: &'a str) -> BoxFuture<'a, ResultOf<Summary>> {
         Box::pin(async move {
-            let registry = self.current(a)?;
-            let mut data = Summary {
-                console_browsers: self
-                    .workers
-                    .portal_browsers(&a.member, crate::workers::CONSOLE_WORK, 0)
-                    .await,
-                limit: registry.limit(),
-                grants: self.enrollment.portal_grants(|extra| {
-                    self.runtime.member_of(extra).as_ref() == Some(&a.member)
-                }),
-                desktop_targets: self.desktop_targets(&a.member),
-                browser_disabled: !self.runtime.auth.allows(&a.member, Engine::Browser),
-                desktop_deployed: self.runtime.desktop.is_some()
-                    && self.runtime.auth.allows(&a.member, Engine::Rdp),
-                native_deployed: self.workers.portal_native_deployed()
-                    && self.runtime.auth.allows(&a.member, Engine::Api),
-                ..Default::default()
-            };
-            let mut open = Vec::new();
-            for r in registry.open_of(&a.member).map_err(|_| "UNAVAILABLE")? {
-                let browsers = self
-                    .workers
-                    .portal_browsers(&a.member, &r.id, r.generation)
-                    .await;
-                if !registry.current(&WorkScope::from(&r)) {
-                    continue;
-                }
-                open.push(r.clone());
-                data.works.push(Work {
-                    client: data.work_client(&r.principal),
-                    id: r.id,
-                    label: r.label,
-                    generation: r.generation,
-                    created: r.created_ms,
-                    last_used: r.last_used_ms,
-                    browsers,
-                });
+            self.check_team(a, owner)?;
+            let mut data = self.open_of(a, owner).await?;
+            // Who administers a group sees what is open, never a way into it.
+            data.console_browsers.clear();
+            for browser in data.works.iter_mut().flat_map(|work| &mut work.browsers) {
+                browser.viewer.clear();
             }
-            if let Some(d) = self
-                .runtime
-                .desktop
-                .as_ref()
-                .filter(|_| data.desktop_deployed)
-            {
-                // A desktop session belongs to the Work that opened it, so each Work sees its own rows only.
-                for r in &open {
-                    let scope = WorkScope::from(r);
-                    for row in d.targets.for_member(&a.member) {
-                        let bound = row.bind(Some(&scope));
-                        let (state, result) = d.manager.state(&a.member, &bound);
-                        let control = d
-                            .manager
-                            .controller(&a.member, &bound)
-                            .map_or("none", |c| c.owner.name());
-                        data.desktops.push(Desktop {
-                            result,
-                            id: row.id.clone(),
-                            alias: row.alias.clone(),
-                            work: r.id.clone(),
-                            work_label: r.label.clone(),
-                            generation: r.generation,
-                            state: state.into(),
-                            login: d.login.progress(&a.member, &bound.key()),
-                            control: control.into(),
-                        });
-                    }
-                }
-            }
-            self.current(a)?;
+            self.check_team(a, owner)?;
             Ok(data)
         })
     }

@@ -55,6 +55,15 @@ const caseListFields={selected_tenant_id:id,items:{type:"array",maxItems:50,item
  has_more:{type:"boolean"},coverage:{const:"tenant_filtered_window"},completeness:unknown,
  pagination:{const:"unstable_snapshot"},snapshot:{const:"non_atomic"},execution_authority:unknown};
 const selectedCaseList=obj({...caseListFields,next_offset:time},Object.keys(caseListFields));
+// One page of a tenant's Alerts, newest first.
+export const alertSpan=31*86400000;
+const alertRow=obj({timestamp:time,tenantid:id,alert:ref,name,event_name:name,status:name,score:number,severity:number,fidelity:number},["timestamp","tenantid"]);
+const alertListInput=obj({selected_tenant_id:id,start:time,end:time,limit:page.limit,offset:{type:"integer",minimum:0,maximum:9999},min_score:window.min_score},
+ ["selected_tenant_id","start","end","limit","offset"]);
+const alertListFields={selected_tenant_id:id,items:{type:"array",maxItems:50,items:alertRow},window:obj({start:time,end:time}),
+ offset:alertListInput.properties.offset,limit:page.limit,total:time,total_is_exact:{type:"boolean"},has_more:{type:"boolean"},order:{const:"timestamp_desc"},
+ pagination:{const:"unstable_snapshot"},completeness:unknown,execution_authority:unknown};
+const alertList=obj({...alertListFields,next_offset:time},Object.keys(alertListFields));
 const alertDetail=obj({id:serId,index,timestamp:time,score:number,severity:number},["id","index","timestamp"]);
 // Explicit private, bounded relationship snapshot. Count agreement is not
 // proof of atomic or exhaustive upstream pagination.
@@ -124,6 +133,7 @@ export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_case_inventory","Collect all bounded observed case association pages with one pinned relation revision",obj({selected_tenant_id:id,id}),selectedCaseInventory),
  spec("internal.soc.selected_case_alerts","Collect bounded verified associated alerts from an exact selected case",caseAlertsInput,selectedCaseAlerts),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
+ spec("internal.soc.selected_alerts","List the Alerts of an explicit selected tenant in a bounded window, newest first",alertListInput,alertList),
  spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant, optionally including its bounded native JSON source",obj({id:serId,index,selected_tenant_id:id,include_source:{const:true}},["id","index","selected_tenant_id"]),selectedAlertDetail),
  // The sources an analysis cites are read again before anything is written about them. Six exact references per read.
  spec("internal.soc.selected_alert_sources","Read a few exact SER references with their bounded native JSON source in an explicit selected tenant",
@@ -341,6 +351,20 @@ export const socReadHandlers=Object.freeze({
     (a.include_source===true?Object.hasOwn(a,"offset"):a.offset===undefined||a.offset>=1)),
  "internal.soc.selected_events":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&events(a,d)&&d.items.every(r=>r.tenantid===a.selected_tenant_id),
    a=>validSelection(a)&&validWindow(a)&&a.offset+a.limit<=500),
+ "internal.soc.selected_alerts":rule((a,d)=>{
+   let previous=a.end;
+   const next=d.offset+d.items.length,more=next<d.total,seen=new Set();
+   return d.selected_tenant_id===a.selected_tenant_id&&d.window.start===a.start&&d.window.end===a.end&&d.offset===a.offset&&d.limit===a.limit&&
+     d.items.length<=a.limit&&next<=Math.max(d.total,d.offset)&&d.has_more===more&&(more?d.items.length>0&&d.next_offset===next:!Object.hasOwn(d,"next_offset"))&&
+     d.items.every(row=>{
+       const ordered=row.timestamp>=a.start&&row.timestamp<=previous,key=row.alert&&row.alert.index+"/"+row.alert.id;
+       previous=row.timestamp;
+       if(key&&seen.has(key))return false;
+       if(key)seen.add(key);
+       return ordered&&row.tenantid===a.selected_tenant_id&&(!row.alert||validSerReference(row.alert.id,row.alert.index))&&
+         (a.min_score===undefined||row.score>=a.min_score);
+     });
+  },a=>validSelection(a)&&a.end>a.start&&a.end-a.start<=alertSpan&&a.end<=Date.now()+60000&&a.offset+a.limit<=10000),
  "internal.soc.selected_alert":rule(selectedAlertValid,a=>validSelection(a)&&validSerReference(a.id,a.index)),
  "internal.soc.selected_alert_sources":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.items.length===a.alerts.length&&
    d.items.every((row,i)=>selectedAlertValid({...a.alerts[i],selected_tenant_id:a.selected_tenant_id,include_source:true},row)),

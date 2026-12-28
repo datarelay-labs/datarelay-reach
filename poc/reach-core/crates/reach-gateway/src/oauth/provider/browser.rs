@@ -12,8 +12,7 @@ const COOKIE: &str = "__Host-isoc_oauth_return";
 const APPROVAL_TTL: u64 = 120_000;
 const RETURN_TTL: u64 = 600_000;
 const FLIGHT_TTL: u64 = 330_000;
-const HEAD: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>";
-const REFRESH_HEAD: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta http-equiv=\"refresh\" content=\"1\"><title>DataRelay Reach</title>";
+const REFRESH: &str = "<meta http-equiv=\"refresh\" content=\"1\">";
 const KNOWN: [&str; 8] = [
     "client_id",
     "redirect_uri",
@@ -287,9 +286,14 @@ async fn get(
                 expires: now.saturating_add(APPROVAL_TTL),
             },
         );
-        let origin = escape(&provider.config.discovery.issuer);
         let callback = callback.origin().ascii_serialization();
-        html(StatusCode::OK, Some(&callback), format!("{HEAD}<h1>Approve MCP connection</h1><p>Gateway: <strong>{origin}</strong><br>Client callback: <strong>{}</strong></p><p>Signed in as <strong>{member}</strong></p><p>This permits the requested connection to proceed to normal product authentication. It does not grant Stellar Cyber permissions.</p><p>Never enter your product password or verification code on this page.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"request\" value=\"{token}\"><button type=\"submit\" name=\"decision\" value=\"approve\">Continue</button> <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button></form></html>", escape(&callback)))
+        let person = browser.console.auth().display_member(&member);
+        let facts = crate::shell::facts(&[
+            ("Reach", &provider.config.discovery.issuer),
+            ("Signed in as", &person),
+            ("AI client", &callback),
+        ]);
+        html(StatusCode::OK, Some(&callback), format!("<h1>Connect an AI client to your Reach account</h1>{facts}<p>It will work in Reach as you: with your applications and desktops, and with nothing your account does not have. It gets no password of yours, and it grants no Stellar Cyber permission.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"request\" value=\"{token}\"><button class=\"main\" type=\"submit\" name=\"decision\" value=\"approve\">Continue</button> <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button></form><p class=\"quiet\">Never enter a password or a verification code on this page. You can end the connection at any time under AI clients.</p>"))
     } else {
         if state.returns.len() >= 256 {
             return reject(StatusCode::TOO_MANY_REQUESTS);
@@ -310,7 +314,7 @@ async fn get(
         // A browser that comes here from an AI client's page does not send the cookie of its sign-in along. The step to
         // the team page is Reach's own, so there it does: a person who is signed in goes straight on, and only somebody
         // who is not sees the form.
-        let reply = html(StatusCode::UNAUTHORIZED, None, format!("{HEAD}<meta http-equiv=\"refresh\" content=\"0;url={PREFIX}/?resume={token}\"><h1>Continuing with your Reach sign-in</h1><p>If this page stays, open <a href=\"{PREFIX}/?resume={token}\">the team sign-in page</a>. If you are not signed in there yet, sign in with your own account to continue this connection.</p>"));
+        let reply = html(StatusCode::UNAUTHORIZED, None, format!("<meta http-equiv=\"refresh\" content=\"0;url={PREFIX}/?resume={token}\"><h1>Continuing with your Reach sign-in</h1><p>If this page stays, open <a href=\"{PREFIX}/?resume={token}\">the Reach sign-in page</a>. If you are not signed in there yet, sign in with your own account to continue this connection.</p>"));
         set_browser_cookie(reply, &key, RETURN_TTL)
     }
 }
@@ -515,15 +519,7 @@ fn continuation_page(returned: bool) -> Response {
     } else {
         "<h1>Preparing your DP sign-in</h1><p>This page continues automatically to your DP sign-in. Keep this tab open.</p>"
     };
-    if returned {
-        crate::viewer::allow_favicon(html(
-            StatusCode::OK,
-            None,
-            format!("{REFRESH_HEAD}{}{body}", crate::viewer::brand()),
-        ))
-    } else {
-        html(StatusCode::OK, None, format!("{REFRESH_HEAD}{body}"))
-    }
+    html(StatusCode::OK, None, format!("{REFRESH}{body}"))
 }
 
 fn member_cookie(mut reply: Response, cookie: Option<HeaderValue>) -> Response {
@@ -577,6 +573,7 @@ fn secure(mut reply: Response, callback: Option<&str>) -> Response {
         csp.push(' ');
         csp.push_str(callback);
     }
+    csp.push_str(crate::shell::LOOK);
     headers.insert(
         "content-security-policy",
         HeaderValue::from_str(&csp).unwrap(),
@@ -586,11 +583,7 @@ fn secure(mut reply: Response, callback: Option<&str>) -> Response {
 
 /// Why the connection was not made, and what helps. `text` is Reach's own.
 fn tell(status: StatusCode, title: &str, text: &str) -> Response {
-    html(
-        status,
-        None,
-        format!("{HEAD}<h1>Connection approval unavailable.</h1><h2>{title}</h2><p>{text}</p>"),
-    )
+    html(status, None, format!("<h1>{title}</h1><p>{text}</p>"))
 }
 
 fn reject(status: StatusCode) -> Response {
@@ -628,7 +621,7 @@ fn html(status: StatusCode, callback: Option<&str>, body: String) -> Response {
         (
             status,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            body,
+            crate::shell::document(&body),
         )
             .into_response(),
         callback,
@@ -656,7 +649,7 @@ mod tests {
         assert!(page.headers()["content-security-policy"]
             .to_str()
             .unwrap()
-            .ends_with("; img-src 'self'"));
+            .ends_with(crate::shell::LOOK));
         let body = String::from_utf8(
             axum::body::to_bytes(page.into_body(), 16384)
                 .await
@@ -664,8 +657,8 @@ mod tests {
                 .to_vec(),
         )
         .unwrap();
-        assert!(body.starts_with(REFRESH_HEAD));
-        assert!(body.contains(crate::viewer::brand()));
+        assert!(body.contains(REFRESH) && body.contains("rel=\"icon\""));
+        assert!(body.contains("DataRelay Reach logo"));
         assert!(body.contains("<h1>Approval sent</h1><p>Your AI client finishes connecting."));
     }
 }

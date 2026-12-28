@@ -488,6 +488,8 @@ body {
   margin: 0;
 }
 .reach-width fieldset {
+  width: 100%;
+  box-sizing: border-box;
   min-width: 0;
   margin: 0;
   border: 0;
@@ -506,4 +508,109 @@ body {
 }
 .reach-stack code {
   overflow-wrap: anywhere;
+}
+
+/* One look for every field: one line where one value goes, as wide as what goes into it. */
+.reach-stack input.dr-input,
+.reach-stack select.dr-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 40px;
+}
+.reach-stack textarea.dr-input {
+  width: 100%;
+}
+.reach-stack > form.reach-actions .dr-field {
+  flex: 1 1 14rem;
+}
+.reach-plain {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.reach-scroll {
+  max-height: 15rem;
+  overflow-y: auto;
+  display: grid;
+  gap: var(--dr-space-1);
+}
+.reach-options {
+  list-style: none;
+  margin: 0;
+  padding: var(--dr-space-1);
+  max-height: 18rem;
+  overflow-y: auto;
+  border: 1px solid var(--dr-border-default);
+  border-radius: var(--dr-radius-control);
+  background: var(--dr-surface-card);
+}
+.reach-options > li {
+  display: grid;
+  padding: var(--dr-space-2) var(--dr-space-3);
+  border-radius: var(--dr-radius-control);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.reach-options > li:is(:hover, [data-active]) {
+  background: var(--dr-surface-hover);
+}
+.reach-options > li[data-active] {
+  outline: 2px solid var(--dr-action-primary);
+  outline-offset: -2px;
+}
+.reach-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--dr-space-3);
+  width: 100%;
+  padding: 0;
+}
+.reach-choices > legend {
+  padding: 0 0 var(--dr-space-2);
+  font-weight: var(--dr-font-weight-strong);
+}
+.reach-choice {
+  display: flex;
+  align-items: start;
+  gap: var(--dr-space-3);
+  padding: var(--dr-space-3);
+  border: 1px solid var(--dr-border-default);
+  border-radius: var(--dr-radius-control);
+  cursor: pointer;
+}
+.reach-choice:has(input:checked) {
+  border-color: var(--dr-action-primary);
+  box-shadow: inset 0 0 0 1px var(--dr-action-primary);
+}
+.reach-choice > input {
+  margin: 0;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.reach-choice > span {
+  display: grid;
+}
+.reach-empty {
+  padding-block: var(--dr-space-5);
+}
+.reach-person {
+  border-top: 1px solid var(--dr-border-divider);
+}
+.reach-person > summary .reach-label {
+  font-weight: 600;
+}
+.reach-person > .reach-stack {
+  padding-block: var(--dr-space-3);
+}
+.reach-stack h4 {
+  margin: 0;
+}
+.reach-states {
+  gap: var(--dr-space-1);
+}
+@media (max-width: 767px) {
+  .reach-split[data-selected="false"] > .dr-card:last-child:not(:first-child) {
+    display: none;
+  }
 }

@@ -414,6 +414,7 @@ fn operation_input(args: &Value) -> Option<Value> {
             .input()
         }
         ("soc.case.list", _) => soc::selected_cases_input(p),
+        ("soc.alert.list", _) => soc::selected_alerts_input(p),
         ("soc.case.inventory", 2) => SocRead::SelectedCaseInventory {
             tenant,
             id: p["id"].as_str()?,
@@ -509,6 +510,7 @@ fn operation_forms(operation: &str) -> Option<&'static [Form]> {
         "ath.detail" | "soc.case.inventory" => &[(&["id"], Some(&[]))],
         "ath.lifecycle" => &[(&["id", "desired_active"], Some(&["expected_revision"]))],
         "soc.case.list" => &[(&[], Some(&["from_created_at", "to_created_at", "offset"]))],
+        "soc.alert.list" => &[(&[], Some(&["start", "end", "limit", "offset", "min_score"]))],
         "soc.alert.detail" => &[(&["id", "index"], Some(&["include_source"]))],
         "soc.original_reference" => &[(&["id", "index"], Some(&[]))],
         "soc.case.evidence" => &[
@@ -714,6 +716,7 @@ fn a_refused_operation_names_what_is_wrong_with_its_arguments() {
         "soc.original_reference",
         "soc.case.list",
         "soc.case.inventory",
+        "soc.alert.list",
         "soc.alert.detail",
         "soc.case.evidence",
         "soc.analysis.admit",
@@ -814,27 +817,40 @@ async fn public_answer(
     bounds: Bounds,
 ) -> BindingReply {
     let member = &scope.member;
-    let Some(object) = args.as_object() else {
+    let mut args = args;
+    let Some(object) = args.as_object_mut() else {
         return status("INVALID_INPUT");
     };
+    // The page is the one the site has, where nobody says which: a Work that starts with a read has none to name.
+    let unnamed = name == "execute_operation" && !object.contains_key("page_id");
+    if unnamed {
+        object.insert("page_id".into(), json!("page"));
+    }
     let Some(site_id) = args["site_id"]
         .as_str()
         .filter(|id| Uuid::parse_str(id).is_ok_and(|value| value.to_string() == *id))
+        .map(str::to_owned)
     else {
         return status("INVALID_INPUT");
     };
+    let site_id = site_id.as_str();
     let (input, preview) = if name == "execute_operation" {
         let Some(input) = operation_input(&args) else {
             return BindingReply::Status(operation_fault(&args));
         };
         (input, None)
     } else {
-        if object.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "site_id" | "page_id" | "kind" | "id" | "start" | "end"
-            )
-        }) {
+        if args
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys())
+            .any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "site_id" | "page_id" | "kind" | "id" | "start" | "end"
+                )
+            })
+        {
             return status("INVALID_INPUT");
         }
         let operation = match args["kind"].as_str() {
@@ -857,13 +873,13 @@ async fn public_answer(
         }
         (
             json!({"operation":operation,"parameters":{"id":id,"start":start,"end":end}}),
-            Some((operation, id, start, end)),
+            Some((operation, id.to_owned(), start, end)),
         )
     };
-    let requested_page = match object.get("page_id") {
+    let mut requested_page = match args.get("page_id") {
         None => None,
         Some(value) => match value.as_str().filter(|page| valid_id(page)) {
-            Some(page) => Some(page),
+            Some(page) => Some(page.to_owned()),
             None => return status("INVALID_INPUT"),
         },
     };
@@ -880,6 +896,18 @@ async fn public_answer(
     else {
         return status("ROUTE_UNAVAILABLE");
     };
+    if unnamed {
+        if let Err(answer) = pages::ready_site(plane, member, site).await {
+            return answer;
+        }
+        let known = plane.pages(member, site_id).await.unwrap_or_default();
+        let [page] = known.as_slice() else {
+            return BindingReply::Status(json!({"status":"INVALID_INPUT",
+                "data":{"effect":"none","reason":"name_page_id","pages":known}}));
+        };
+        requested_page = Some(page.clone());
+        args["page_id"] = json!(page);
+    }
     if name == "execute_operation"
         && args["operation_id"].as_str().is_some_and(|op| {
             op.starts_with("soc.") && op != "soc.original_reference"
@@ -889,6 +917,13 @@ async fn public_answer(
                 )
         })
     {
+        // A new Work starts without a browser: the saved sign-in opens it, or the person is asked, as for a page. What only
+        // looks up an earlier request needs neither.
+        if args["parameters"]["recover_only"] != true {
+            if let Err(answer) = pages::ready_site(plane, member, site).await {
+                return answer;
+            }
+        }
         return BindingReply::Status(plane.public_soc(scope, &args, input, bounds).await);
     }
     if let Err(answer) = pages::ready_site(plane, member, site).await {
@@ -898,7 +933,7 @@ async fn public_answer(
         return status("ROUTE_UNAVAILABLE");
     };
     let page = match requested_page {
-        Some(page) if pages.iter().any(|known| known == page) => page.to_owned(),
+        Some(page) if pages.contains(&page) => page,
         None if pages.len() == 1 => pages[0].clone(),
         _ => return status("ROUTE_UNAVAILABLE"),
     };
@@ -939,6 +974,9 @@ async fn public_answer(
                 {
                     return status("FORBIDDEN");
                 }
+                if input["operation"] == "internal.work.tenant.verify" {
+                    body["data"] = verified_tenant(&body["data"]);
+                }
                 if input["operation"] == "internal.soc.selected_alert" {
                     body["data"] = match soc::original_evidence(&input["parameters"], &body) {
                         Ok(data) => data,
@@ -948,8 +986,14 @@ async fn public_answer(
                 if input["operation"] == "internal.ath.selected_lifecycle" {
                     body["data"]["assessment"] = ath_observation::assessment(&body["data"]);
                 }
-                if preview.is_some_and(|(operation, id, start, end)| {
-                    !public_preview_result(&body, operation == "ath.query.preview", id, start, end)
+                if preview.as_ref().is_some_and(|(operation, id, start, end)| {
+                    !public_preview_result(
+                        &body,
+                        *operation == "ath.query.preview",
+                        id,
+                        *start,
+                        *end,
+                    )
                 }) {
                     return status("UPSTREAM_ERROR");
                 }
@@ -986,6 +1030,14 @@ async fn public_answer(
         PageOutcome::Busy => status("BROWSER_BUSY"),
         _ => status("ROUTE_UNAVAILABLE"),
     }
+}
+
+/// What a verified tenant means, in words that are not taken for more than they are. The role is the one the DP gives the signed-in
+/// account (`root` is the account over all tenants there, not an operating system's), and what that account may read or write in
+/// the tenant is decided by the DP with each request.
+fn verified_tenant(data: &Value) -> Value {
+    json!({"selected_tenant_id":data["selected_tenant_id"],"tenant_found":true,"dp_account_role":data["role"],
+        "source":data["source"],"access":"decided_by_the_dp_on_each_request"})
 }
 
 /// Scoped target of the private Traffic configuration revision read.

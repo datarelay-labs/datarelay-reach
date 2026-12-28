@@ -20,6 +20,8 @@ const pageOperations=new Set(["navigate","observe","ready","act_ref","act_point"
 // A registered site also has captures, previews and file transfer (step d). They are refused in a public context. Bytes never
 // ride a control frame: results that carry them are base64 inside the result spool, and an upload's input is staged as well.
 const siteOperations=new Set(["capture","preview","artifact_list","file_put"]);
+// A public page is looked at like any other; it takes no files from the member.
+const publicOperations=new Set(["capture","preview"]);
 const operations=new Map();
 let tracker,decisions,binding,directory,opening,closing,hello=false,draining=false,goodbye=false;
 let retired=false;
@@ -176,7 +178,7 @@ async function operation(name,args,signal,until){
          ...(restoreState===undefined?{}:{restoreState,onRestoreResult:result=>{restoreResult=result;}}),
          preserveOnDispose:()=>preserveFlag,
          attachHuman:attachViewer,attachReauthentication:attachViewer,
-         onDiagnostic:event=>diagnostic(event),
+         onDiagnostic:event=>diagnostic(event),onDownload:downloaded,
          onClosed:reason=>{if(!retired){retired=true;decisions.close();emit("binding_ended",typeof reason==="string"?{reason}:{});}}
        });
        return;
@@ -186,7 +188,7 @@ async function operation(name,args,signal,until){
        loginTtlMs:30000,sessionTtlMs:null,signal,allowRequest:()=>true,
        resolveDial:(hostname,port)=>decisions.park("destination",{hostname,port},decisionContext()),
        checkRegisteredOrigin:origin=>decisions.park("registered_origin",{origin},decisionContext()),
-       onDiagnostic:event=>diagnostic(event),
+       onDiagnostic:event=>diagnostic(event),onDownload:downloaded,
        onWorkerPages:pageIds=>{
          if(!retired)try{emit("pages",{pageIds});}catch{}
        },
@@ -243,14 +245,14 @@ async function operation(name,args,signal,until){
      return {status:"OK"};
    }
  }
- if(registered&&name==="read_artifact"){
+ if(name==="read_artifact"){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
    const {id,offset}=args;
    if(typeof id!=="string"||offset!==undefined&&!Number.isSafeInteger(offset))return {status:"INVALID_INPUT"};
    const read=await binding.readArtifact(id,offset===undefined?{}:{offset});
    return {body:jsonSafe({status:read.status,...(read.data?{data:read.data}:{})})};
  }
- if(registered&&name==="artifact_export"){
+ if(name==="artifact_export"){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
    const {id}=args;
    if(typeof id!=="string")return {status:"INVALID_INPUT"};
@@ -275,7 +277,7 @@ async function operation(name,args,signal,until){
    const imported=await binding.importArtifact(path,description);
    return {body:jsonSafe({status:imported.status,...(imported.status==="OK"?{data:{metadata:imported.data}}:{})})};
  }
- if(registered&&name==="artifact_drop"){
+ if(name==="artifact_drop"){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
    const {id}=args;
    if(typeof id!=="string")return {status:"INVALID_INPUT"};
@@ -292,7 +294,7 @@ async function operation(name,args,signal,until){
    const outcome=await execute(args.pageId,input,signal,until);
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
- if(registered&&siteOperations.has(name)){
+ if((registered?siteOperations:publicOperations).has(name)){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
    const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
    if(!ui||typeof ui[name]!=="function")return {status:"AUTH_REQUIRED"};
@@ -341,6 +343,10 @@ function nativeBuildSeen({build_sha256,standing}){
  if(seen===buildSeen)return;
  buildSeen=seen;
  try{emit("native_build",{build_sha256,standing});}catch{}
+}
+// A download the browser has, or could not have: the Core takes a finished one over whether or not a call waits for it.
+function downloaded(event){
+ if(!retired)try{emit("download",event);}catch{}
 }
 function diagnostic(event){
  const data=explained(event);

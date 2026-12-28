@@ -198,9 +198,13 @@ impl Exchange {
                 assert_eq!(self.headers[header], "text/html; charset=utf-8", "{key}");
                 continue;
             }
+            // The Core's pages have a look of their own, from its own style sheet and icon.
+            let given = self.headers.get(header).and_then(|v| v.to_str().ok());
             assert_eq!(
-                self.headers.get(header).and_then(|v| v.to_str().ok()),
-                value.as_str(),
+                given.map(|given| given.replace("; style-src 'self'; img-src 'self'", "")),
+                value
+                    .as_str()
+                    .map(|value| value.replace("; img-src 'self'", "")),
                 "{key} {header}"
             );
         }
@@ -231,13 +235,45 @@ impl Exchange {
             let said = if refused {
                 "Start connecting again from your AI client."
             } else {
-                "<a href=\"/native-login/member/?resume=<opaque>\">the team sign-in page</a>"
+                "<a href=\"/native-login/member/?resume=<opaque>\">the Reach sign-in page</a>"
             };
             assert!(body.contains(said), "{key}: {body}");
             return;
         }
-        assert_eq!(body, expected["body"], "{key}");
+        let node = expected["body"].as_str().unwrap();
+        if node.starts_with("<!doctype") {
+            // What a page asks for and where it sends it is the contract. How it is worded and laid out is the Core's own.
+            assert_eq!(asked(&body), asked(node), "{key}: {body}");
+            return;
+        }
+        assert_eq!(body, node, "{key}");
     }
+}
+
+/// What a page would send, and where: its forms with their fields, their buttons and the values they carry.
+fn asked(page: &str) -> Vec<String> {
+    let attribute = |tag: &str, name: &str| {
+        tag.split_once(&format!(" {name}=\""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(value, _)| format!("{name}={value}"))
+    };
+    page.split('<')
+        .filter(|tag| {
+            ["form ", "input ", "button ", "select "]
+                .iter()
+                .any(|kind| tag.starts_with(kind))
+        })
+        .map(|tag| {
+            let tag = tag.split('>').next().unwrap();
+            let mut out = vec![tag.split(' ').next().unwrap().to_owned()];
+            out.extend(
+                ["method", "action", "type", "name", "value"]
+                    .iter()
+                    .filter_map(|name| attribute(tag, name)),
+            );
+            out.join(" ")
+        })
+        .collect()
 }
 
 async fn call(

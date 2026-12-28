@@ -422,6 +422,12 @@ impl Model {
         self.notice = Some(json!({"tone":tone,"title":title,"text":text}));
         self
     }
+    /// The time zone the person reads times in.
+    pub fn zone(&mut self, zone: &str) {
+        if let Some(principal) = &mut self.principal {
+            principal["timezone"] = json!(zone);
+        }
+    }
     pub fn member(page: &str, member: &str) -> Self {
         let mut m = Self::new(page, "");
         for (id, label, group, icon) in NAV {
@@ -470,27 +476,8 @@ impl Model {
             vec![],
         )
     }
-    pub fn register(&mut self, batch: bool, generic: bool, dp: &str, web: &str) {
+    pub fn register(&mut self, generic: bool, dp: &str, web: &str) {
         let mut sections = vec![];
-        if batch {
-            sections.push(Block::new(
-                "New sites",
-                vec![],
-                vec![Post::new("batch", "Add sites")
-                    .input(
-                        "origins",
-                        "Web application HTTPS origins (one per line)",
-                        None,
-                        false,
-                    )
-                    .input(
-                        "dp",
-                        "DP address and account (one pair per line, separated by a space)",
-                        None,
-                        false,
-                    )],
-            ))
-        }
         sections.push(Block::new(
             "DP",
             vec![],
@@ -598,7 +585,10 @@ impl Model {
         r.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_str(
-                if matches!(self.page.as_str(), "target" | "admin" | "password") {
+                if matches!(
+                    self.page.as_str(),
+                    "target" | "admin" | "password" | "applications"
+                ) {
                     &TARGET
                 } else {
                     &POLICY
@@ -702,7 +692,7 @@ impl Model {
         let ready_names = labels(
             readiness
                 .iter()
-                .filter(|b| b.auth.as_deref() == Some("ready"))
+                .filter(|b| matches!(b.auth.as_deref(), Some("ready" | "saved" | "open")))
                 .map(|b| b.title.as_str()),
         );
         self.stats = Some([
@@ -1002,7 +992,7 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
     let policy =
         serde_json::from_str::<Value>(include_str!("../../../../../portal-ui/csp.json")).unwrap();
     let mut expected = policy["portal"].as_str().unwrap().to_owned();
-    if matches!(page, "target" | "admin" | "password") {
+    if matches!(page, "target" | "admin" | "password" | "applications") {
         expected = expected.replace("connect-src 'none'", "connect-src 'self'")
     }
     assert_eq!(
@@ -1056,7 +1046,9 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
         let rows = m["readiness"].as_array().unwrap();
         assert_eq!(
             rows.iter()
-                .filter(|row| row["auth"] == "ready")
+                .filter(|row| ["ready", "saved", "open"]
+                    .iter()
+                    .any(|state| row["auth"] == *state))
                 .count()
                 .to_string(),
             m["stats"][0]["value"]
@@ -1154,14 +1146,12 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
         {
             if let Some(c) = block.get("connection") {
                 for state in std::iter::once(c).chain(c["works"].as_array().unwrap()) {
-                    let label = match state["status"].as_str().unwrap() {
-                        "connected" => "Connected",
-                        "action_required" => "Action required",
-                        "expired" => "Expired",
-                        "unavailable" => "Unavailable",
-                        _ => panic!("unexpected status"),
-                    };
-                    assert!(fallback.contains(label));
+                    // A connection carries its state's words itself, a Work's row beside its own name.
+                    let label = state["state_label"]
+                        .as_str()
+                        .or(state["label"].as_str())
+                        .unwrap();
+                    assert!(fallback.contains(label), "{label}");
                     for key in ["reason", "next_action", "progress"] {
                         if let Some(text) = state[key].as_str() {
                             assert!(fallback.contains(&escape(text)), "{text}");
@@ -1310,6 +1300,7 @@ fn administration_pages_fit_the_schema() {
     for task in [
         "hub",
         "https",
+        "groups",
         "users",
         "password",
         "mfa",
@@ -1340,27 +1331,12 @@ fn administration_pages_fit_the_schema() {
 impl Model {
     pub(super) fn team_menu(&mut self, current: bool) {
         if current {
-            self.title = "Teams".into();
+            self.title = "Groups".into();
             for n in &mut self.nav {
                 n["current"] = json!(false)
             }
         }
-        self.nav.push(json!({"id":"team","label":"Teams","group":"SYSTEM","icon":"users","path":path("team"),"current":current}));
-    }
-}
-impl Block {
-    /// The block without the island: what it says, and its forms.
-    pub(super) fn team_html(&self) -> String {
-        let lines: String = self
-            .lines
-            .iter()
-            .map(|line| format!("<p>{}</p>", escape(line)))
-            .collect();
-        let forms: String = self.forms.iter().map(Post::team_html).collect();
-        format!(
-            "<section><h3>{}</h3>{lines}{forms}</section>",
-            escape(&self.title)
-        )
+        self.nav.push(json!({"id":"team","label":"Groups","group":"SYSTEM","icon":"users","path":format!("{PREFIX}/portal/administration/groups"),"current":current}));
     }
 }
 impl Post {

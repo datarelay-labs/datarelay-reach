@@ -194,6 +194,9 @@ lifts the fixed list of requests a build may receive, and no approval can.
 
 ### Writes to a product
 
+This is about Native API only. What an AI client does on the DP's own pages in the browser follows the rights of the signed-in
+DP account and what the person asked for; no setting here opens or closes it.
+
 A write goes on when the configuration opens its tenant: `native_write_tenants` for Case comments and new ATHs, and
 `native_change_actions` beside it for each object change. That is the everyday setting. It holds for everybody who may sign
 in there and asks nobody for anything more. Both are read again with `systemctl reload` (`native_writes_reloaded` in the

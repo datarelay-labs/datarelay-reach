@@ -116,19 +116,19 @@ impl Refusal {
     pub fn text(&self) -> &'static str {
         match self {
             Self::Forbidden => "You may not do this.",
-            Self::Invalid => "An ID or team name has up to 64 letters, digits, dots, hyphens and underscores, and no spaces.",
-            Self::LastAdmin => "The last active Team Administrator must remain. Make another member a Team Administrator first.",
+            Self::Invalid => "A username or group name has up to 64 letters, digits, dots, hyphens and underscores, and no spaces.",
+            Self::LastAdmin => "The last active Group Administrator must remain. Make another user a Group Administrator first.",
             Self::LastServerAdmin => "The last active Platform Administrator must remain. Make somebody else one first.",
-            Self::AlreadyAdmin => "This team already has an administrator.",
+            Self::AlreadyAdmin => "This group already has an administrator.",
             Self::Taken => "This name is taken.",
             Self::Gone => "This is not there any more. Look at the current list.",
-            Self::NoTeam => "Choose a team that exists.",
-            Self::NotEmpty => "This team still has members. Move or delete them first.",
+            Self::NoTeam => "Choose a group that exists.",
+            Self::NotEmpty => "This group still has users. Move or delete them first.",
             Self::Own => "Another administrator has to change your own access.",
             Self::Password => "This password does not fit the rules.",
             Self::Full => "No more accounts fit on this server.",
             Self::Same => "Nothing would change.",
-            Self::Stale => "Somebody changed the accounts meanwhile. Look at the current list and try again.",
+            Self::Stale => "The accounts or groups changed since this page was read. Nothing was changed by you.",
             Self::Unavailable => "The change could not be written. Try again in a moment.",
         }
     }

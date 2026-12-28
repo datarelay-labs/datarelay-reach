@@ -336,7 +336,11 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 fn page(code: u16, body: &str) -> Response {
-    let mut response = reply(code, "text/html; charset=utf-8", format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">{VIEWPORT}<title>DataRelay Reach</title>{body}"));
+    let mut response = reply(
+        code,
+        "text/html; charset=utf-8",
+        crate::shell::document(body),
+    );
     for (name, value) in [
         ("cache-control", "no-store"),
         ("referrer-policy", "no-referrer"),
@@ -344,7 +348,7 @@ fn page(code: u16, body: &str) -> Response {
         ("x-content-type-options", "nosniff"),
         (
             "content-security-policy",
-            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self'; img-src 'self'",
         ),
     ] {
         response
@@ -407,7 +411,7 @@ async fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
         if let Some(body) = login.auth.sign_in_for(&path) {
             return page(200, &body);
         }
-        return page(200, &format!("<meta name=\"referrer\" content=\"strict-origin\"><h1>Sign in to continue</h1><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{path}\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form>"));
+        return page(200, &format!("<meta name=\"referrer\" content=\"strict-origin\"><h1>Sign in to continue</h1><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{path}\"><label>Username <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form>"));
     };
     let token = digest(token);
     // The page was reloaded after its form was sent.
@@ -434,7 +438,7 @@ async fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
             if login.tickets().remove(&token).is_some() {
                 login.backend.note(&member, &target, "link_revoked");
             }
-            let body = result_html("CANCELLED", None, None, false);
+            let body = result_html(&target.alias, "CANCELLED", None, None, false);
             return with_cookie(page(200, &body), cookie);
         }
     }
@@ -469,8 +473,13 @@ async fn form(login: DesktopLogin, token: &str, request: Request) -> Response {
 
 /// The sign-in form of one desktop, posting to the one-use `path`.
 fn login_form(alias: &str, fingerprint_prefix: &str, path: &str, csrf: &str) -> String {
-    let (alias, prefix) = (escape(alias), escape(fingerprint_prefix));
-    format!("<h1>{alias}</h1><p>Certificate fingerprint prefix {prefix}</p><form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>Remote username <input name=\"username\" autocomplete=\"off\" required></label> <label>Remote password <input name=\"password\" type=\"password\" autocomplete=\"new-password\" required></label> <label>Domain (optional) <input name=\"domain\" autocomplete=\"off\"></label> <button>Sign in</button></form>")
+    let facts = crate::shell::facts(&[
+        ("Desktop", alias),
+        ("Certificate starts with", fingerprint_prefix),
+        ("State", "Waiting for your Windows sign-in"),
+    ]);
+    let alias = escape(alias);
+    format!("<h1>Sign in to {alias}</h1>{facts}<form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{csrf}\"><label>Remote username <input name=\"username\" autocomplete=\"off\" required></label> <label>Remote password <input name=\"password\" type=\"password\" autocomplete=\"new-password\" required></label> <label>Domain (optional) <input name=\"domain\" autocomplete=\"off\"></label> <button>Sign in</button></form><p class=\"quiet\">What you type goes to this desktop only. Reach does not keep it and your AI client never sees it.</p>")
 }
 
 fn parse_form(bytes: &[u8]) -> Option<(Hash, Credentials)> {
@@ -668,7 +677,7 @@ async fn submit_authenticated(
 async fn answered(mut answer: Answer, known: bool) -> Response {
     let body = match answer.wait_for(Option::is_some).await {
         Ok(body) => body.as_deref().unwrap_or_default().to_owned(),
-        Err(_) => result_html("AUTH_RESULT_UNKNOWN", None, None, false),
+        Err(_) => result_html("", "AUTH_RESULT_UNKNOWN", None, None, false),
     };
     let note = if known {
         "<p>This form was already sent, so nothing was sent again. This is the answer it got.</p>"
@@ -690,7 +699,7 @@ async fn attempt(
     let mut result = login.backend.begin(member, &target).await;
     if result.status == "AUTH_REQUIRED" {
         if !renew(&login.auth, headers, key, &mut Vec::new()) {
-            return result_html("CANCELLED", None, None, false);
+            return result_html(&target.alias, "CANCELLED", None, None, false);
         }
         result = login.backend.submit(member, &target, credentials).await;
     }
@@ -730,6 +739,7 @@ async fn attempt(
         None
     };
     let mut body = result_html(
+        &target.alias,
         code,
         result.retry_in_s.filter(|n| *n <= 9_007_199_254_740_991),
         result.budget,
@@ -784,13 +794,22 @@ async fn reopen(
 /// left of Reach's own allowance, whether the account is known to be locked, who must act, and that the link is
 /// spent. Every sentence is fixed text, so nothing a desktop or a person typed reaches the page.
 fn result_html(
+    alias: &str,
     code: &str,
     seconds: Option<u64>,
     budget: Option<Budget>,
     form_below: bool,
 ) -> String {
     if code == "ACTIVE" {
-        return "<h1>ACTIVE</h1>".to_owned();
+        return format!(
+            "<h1>Connected</h1>{}{}<p class=\"quiet\">You can close this tab. The desktop stays open for that work.</p>",
+            crate::shell::facts(&[
+                ("Desktop", alias),
+                ("State", "Connected"),
+                ("Who has control", "Your AI client"),
+            ]),
+            crate::shell::next("go back to your AI client and go on. To use the desktop yourself, ask it for a link."),
+        );
     }
     let cause = match code {
         "AUTH_FAILED" => "The desktop did not accept the username or password. It did not say whether the account is locked.",
@@ -807,7 +826,29 @@ fn result_html(
         "RETRY_LATER" => "Reach is holding sign-in attempts for now. No password was tried.",
         _ => "The sign-in did not complete.",
     };
-    let mut html = format!("<h1>{code}</h1><p>{cause}</p>");
+    let title = match code {
+        "AUTH_FAILED" => "Username or password not accepted",
+        "ACCOUNT_LOCKED" => "This account is locked",
+        "ACCOUNT_DISABLED" => "This account is disabled",
+        "PASSWORD_EXPIRED" => "The password must be changed first",
+        "ACCOUNT_RESTRICTED" => "This account may not sign in here",
+        "AUTH_RESULT_UNKNOWN" => "The answer did not arrive",
+        "CERTIFICATE_MISMATCH" => "This is not the desktop Reach knows",
+        "CONNECT_FAILED" | "CONNECT_TIMEOUT" => "The desktop could not be reached",
+        "PROTOCOL_REJECTED" => "The desktop refused the connection",
+        "SESSION_LIMIT" => "No free session right now",
+        "CANCELLED" => "This sign-in is over",
+        "RETRY_LATER" => "Not now",
+        _ => "The sign-in did not complete",
+    };
+    let mut html = format!(
+        "<h1>{title}</h1>{}<p>{cause}</p>",
+        crate::shell::facts(&[
+            ("Desktop", alias),
+            ("State", "Not connected"),
+            ("Code", code)
+        ])
+    );
     if matches!(
         code,
         "ACCOUNT_LOCKED" | "ACCOUNT_DISABLED" | "PASSWORD_EXPIRED" | "ACCOUNT_RESTRICTED"

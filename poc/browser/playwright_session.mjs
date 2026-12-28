@@ -127,7 +127,7 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
 }
 
 export function bindPlaywrightSession({page,origin,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,settleDenials=async()=>{},revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  frameRest=null,beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,restoredUpstreamKeys=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
+  frameRest=null,beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,restoredUpstreamKeys=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,onDownload,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(account!==undefined||createSessionAuth!==undefined||createAdapter!==null):
@@ -451,7 +451,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // The existing transport proof protocol also requests an identifier-free current-user check.
   const guarded=adapter?.proof??lifecycle.wrapProof(generic?{status:unavailable,compareVisibleIdentifier:unavailable}:{
     status:verifyAI,compareVisibleIdentifier:markActivity(expected=>expected==null?verifyAI():unavailable())});
-  const transfer=spool?createBrowserFileTransfer(artifacts,downloadResponses,spool,()=>phase==="AI"):null;
+  const transfer=spool?createBrowserFileTransfer(artifacts,downloadResponses,spool,()=>phase==="AI",onDownload):null;
   transfer?.listen(context);
   async function downloadBrowserOriginal(target,frame,checkSource,surface,timeout,checkSignIn){
     const epoch=clientEpoch;

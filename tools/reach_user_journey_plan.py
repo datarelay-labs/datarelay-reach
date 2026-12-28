@@ -108,7 +108,7 @@ def surface():
     if len(changes) != int(re.search(r"CHANGE_ACTIONS: \[&str; (\d+)\]", native).group(1)):
         raise PlanError("change actions: count and list differ")
     model, portal = text(GATE + "member/console/model.rs"), text(GATE + "member/console/portal.rs")
-    console, admin, signs = text(GATE + "member/console.rs"), text(GATE + "member/console/admin.rs"), text(GATE + "member/console/sign_ins.rs")
+    console, signs = text(GATE + "member/console.rs"), text(GATE + "member/console/sign_ins.rs")
     pages = set(re.findall(r'\("([a-z-]+)", "', cut(model, "const NAV:", "];", "Portal menu")))
     routes = set(re.findall(r'\.route\(\s*"([^"]+)"', console + portal))
     pages |= {n for n, r in {"team": "/native-login/member/portal/team", "password": "/native-login/member/password", "login": "/native-login/member/session", "factor": "/native-login/member/session/code", "public": "/reach", "docs": "/reach/docs"}.items() if r in routes}
@@ -124,7 +124,10 @@ def surface():
         raise PlanError(f"Portal route without a check: {sorted(routes - known_routes)}")
     actions = set(re.findall(r'^        "([a-z_]+)"(?: if [^=]*)? =>', cut(portal, 'match get("action")?.as_str() {', "_ => return Err", "Portal actions"), re.M))
     actions |= set(re.findall(r'Some\("([a-z_]+)"\) =>', cut(signs, "match action {", "\n        _ => status", "sign-in actions")))
-    actions |= set(re.findall(r'"(team_[a-z]+)"', cut(admin, "let action = match op {", "_ => return status", "team actions")))
+    groups, applications = text(GATE + "member/console/groups.rs"), text(GATE + "member/console/applications.rs")
+    # What an administrator does in a group and a person with an application, each asked of a page's own address.
+    actions |= {"groups/" + name for name in re.findall(r'^        "([a-z-]+)" =>', cut(groups, "    match action {", "\n        _ => Err", "group actions"), re.M)}
+    actions |= {"applications/" + name for name in re.findall(r'^        "([a-z-]+)" =>', cut(applications, "    match action {", "\n        _ => Err", "application actions"), re.M)}
     site = cut(console, "async fn site_action(", '_ => return Err("CONNECT_VIA_ASSISTANT")', "site actions")
     actions |= {"site:" + name for arm in re.findall(r"^            Some\(((?:\"[a-z]+\"(?: \| )?)+)\)", site, re.M) for name in re.findall(r'"([a-z]+)"', arm)}
     main = text(CORE + "main.rs")

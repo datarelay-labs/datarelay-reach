@@ -2,7 +2,7 @@
 //!
 //! It is the Rust form of the Node workspace's `openPublic`: the browser is opened on demand by the first public
 //! navigation, reaches the network only through a proxy that admits public authorities (the Core decides every
-//! address), has no sign-in, no artifact store and no viewer, and ends with the member's disconnect, a revocation, its own
+//! address), has no sign-in and no viewer, and ends with the member's disconnect, a revocation, its own
 //! end or its idleness. It holds a session of the lease manager, so it counts against the same admission limits as a
 //! registered site's browser. Its pages are routed by the context's identifier exactly as a registered site's are, so
 //! `pages` and `page_call` serve both.
@@ -14,6 +14,8 @@ pub(super) struct PublicLive {
     pub(super) proxy: Arc<Proxy>,
     pub(super) worker: Arc<WorkerHandle>,
     control: Arc<Control>,
+    artifacts: Artifacts,
+    spool: PathBuf,
 }
 
 impl PublicLive {
@@ -27,7 +29,9 @@ impl PublicLive {
     }
 
     pub(super) fn idle(&self, limit: Duration) -> bool {
-        !self.open() || self.control.last_activity.lock().unwrap().elapsed() >= limit
+        !self.open()
+            || (self.control.last_activity.lock().unwrap().elapsed() >= limit
+                && !self.control.downloading())
     }
 }
 
@@ -78,7 +82,7 @@ impl Workers {
         let Ok(session) = leases.open_session(member, work) else {
             return Err("LIMIT_EXCEEDED");
         };
-        match self.launch_public(member, session.clone()).await {
+        match self.launch_public(member, work, session.clone()).await {
             Ok(entry) => {
                 let context = entry.context.clone();
                 {
@@ -103,6 +107,7 @@ impl Workers {
     async fn launch_public(
         &self,
         member: &str,
+        work: &str,
         session: String,
     ) -> Result<PublicLive, &'static str> {
         let settings = &self.settings;
@@ -169,6 +174,21 @@ impl Workers {
         let (worker, browser) = worker;
         let control = Arc::new(Control::new(true));
         *control.settings.lock().unwrap() = browser;
+        let context = Uuid::new_v4().to_string();
+        let Ok((artifacts, spool)) = self.artifact_store(&context, "", member, &control) else {
+            tokio::task::spawn_blocking(move || {
+                worker.close(CloseMode::Immediate);
+                proxy.close();
+            });
+            return Err("OUTCOME_UNKNOWN");
+        };
+        let place = Place {
+            evidence: self.evidence.clone(),
+            member: member.to_owned(),
+            work: work.to_owned(),
+            site: context.clone(),
+        };
+        let events_artifacts = artifacts.clone();
         let events_worker = worker.clone();
         let events_control = control.clone();
         tokio::task::spawn_blocking(move || {
@@ -177,17 +197,26 @@ impl Workers {
                 let Some(event) = events_worker.next_event(Duration::from_millis(200)) else {
                     continue;
                 };
-                if event.name == "binding_ended" {
-                    events_control.closed.store(true, Ordering::Release);
+                match event.name.as_str() {
+                    "binding_ended" => events_control.closed.store(true, Ordering::Release),
+                    "download" => place.download_event(
+                        &events_worker,
+                        &events_artifacts,
+                        &events_control,
+                        &event.data,
+                    ),
+                    _ => (),
                 }
             }
         });
         Ok(PublicLive {
-            context: Uuid::new_v4().to_string(),
+            context,
             session,
             proxy,
             worker,
             control,
+            artifacts,
+            spool,
         })
     }
 
@@ -247,11 +276,16 @@ impl Workers {
             let dispose = request(&entry.worker, "close", json!({"phase": "dispose"}), 10_000);
             let clean = entry.worker.close(CloseMode::Immediate);
             entry.proxy.close();
+            entry.artifacts.lock().unwrap().close();
+            let spool_clean = fs::remove_dir_all(&entry.spool).is_ok();
             let released = manager.close_session(&entry.session).is_ok()
                 || manager
                     .snapshot()
                     .is_ok_and(|snapshot| snapshot.session_state(&entry.session).is_none());
-            clean && released && (dispose.is_ok() || entry.worker.ended() == Some(true))
+            clean
+                && spool_clean
+                && released
+                && (dispose.is_ok() || entry.worker.ended() == Some(true))
         })
         .await
         .unwrap_or(false)
@@ -278,6 +312,21 @@ impl Workers {
             public.drain().map(|(_, entry)| entry).collect()
         };
         self.close_public_entries(entries).await
+    }
+
+    /// The artifact store of the work session's public context `context`, while its browser is open.
+    pub(super) async fn public_artifacts(
+        &self,
+        member: &str,
+        work: &str,
+        context: &str,
+    ) -> Option<(Arc<WorkerHandle>, Artifacts, Arc<Control>, Operation)> {
+        let public = self.public.lock().await;
+        let entry = public.get(&(member.to_owned(), work.to_owned()))?;
+        let (worker, control) = entry.route(context)?;
+        control.touch();
+        let running = Operation::begin(&control);
+        Some((worker, entry.artifacts.clone(), control, running))
     }
 
     pub(super) async fn route_public(

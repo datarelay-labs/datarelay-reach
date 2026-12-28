@@ -7,16 +7,45 @@ accounts of before are carried over, and how it compares with DataRelay Control.
 
 ## Who may do what
 
-| Role | Accounts | Teams | Server (address, certificate, backup, retention, health) | Own password, sign-ins, timezone |
-|---|---|---|---|---|
-| Member | - | - | - | yes |
-| Team Administrator | the members of the own team, never an administrator of the server and nobody who is in two teams | what the team may use, open Work and AI connections of its people | - | yes |
-| Platform Administrator | everybody | all; makes and deletes teams | yes | yes |
+Four things are kept apart, on the pages as well as in the server:
 
-The server decides at every call (`member/accounts.rs`, `member/console/api.rs`); the pages only leave out what would be
-refused. Role, team and what a person may use are three settings: Browser, RDP and Native API are allowed one by one for each
-person, and each desktop too. What a team may not use, nobody in it may use. The last active Platform Administrator and the
-last Team Administrator of a team stay, whoever asks, and nobody changes the own role.
+- **Role:** whom somebody may manage.
+- **Function:** what somebody may work with: Browser, Native API and RDP. A function works when it is on for the user *and* for
+  the group. A group can only take away.
+- **Target:** which desktops RDP may reach. RDP without a desktop is on and reaches nothing. Which web applications and DPs
+  somebody works in is their own registration, inside what the server allows.
+- **Session:** what is open now: a browser signed in to Reach, the connection of an AI client, a Work, the sign-in to a target.
+  Each ends by itself; none of them is a role or gives one.
+
+| Role | Accounts | Groups | Server (address, certificate, backup, retention, health) | Own applications, AI clients, Work, files, password, sign-ins, timezone |
+|---|---|---|---|---|
+| User | - | - | - | yes |
+| Group Administrator | the users of the own group, never an administrator of the server and nobody who is in two groups | the own group: what it may use, what each user has registered and open | - | yes |
+| Platform Administrator | everybody | all; makes and deletes groups | yes | yes |
+
+| Action (`/native-login/member/api/…`) | User | Group Administrator | Platform Administrator |
+|---|---|---|---|
+| `applications/add`, `change`, `test` | own | own | own |
+| `password`, `timezone` (personal), `mfa`, `sessions` | own | own; `sessions` and `mfa/reset` of the group's users | own; of every user |
+| `users`, `users/preview`, `users/apply` | refused | the group's users, not a Platform Administrator | all |
+| `groups?group=`, `groups/capability`, `groups/end-work`, `groups/disconnect` | refused | the own group | all |
+| `groups/create`, `groups/delete` | refused | refused | yes |
+| `audit` | refused | what concerns the own group | all |
+| `timezone` (server), `network`, `retention`, `backup`, `health`, `alerts`, `support` | refused | refused | yes, with the password again where it changes something |
+
+No role shows somebody else's password, saved sign-in, screen or file. Whoever administers a group sees that an application is
+registered and that a Work is open, and can end it.
+
+The server decides at every call (`member/accounts.rs`, `member/console/api.rs`, `groups.rs`); the pages only leave out what
+would be refused. The last active Platform Administrator and the last Group Administrator of a group stay, whoever asks, and
+nobody changes the own role. On the disk, in the journal and in the names of calls a group is still called `team` and a user
+`member`; only what people read was renamed on 2026-12-28.
+
+**Two administrators at once.** A change says which state of the accounts it was made from. Signing in, choosing a timezone and
+one's own earlier change do not count as somebody else's. When the accounts did move on, the page reads them again, keeps what
+was typed and asks the server anew: at once if another account was changed, and after telling which setting changed if it was
+this one. Between the review and the last click it shows the review once more. Nothing is applied that was not looked at, and
+nothing is repeated without being seen (`portal-ui/src/admin/users.tsx`).
 
 What an administrator changes holds at once for what is open: a part that is taken away is refused in the next call and not
 offered any more; an account that is disabled loses its browsers, AI connections, Work and desktops.
@@ -26,7 +55,7 @@ offered any more; an account that is disabled loses its browsers, AI connections
 | Own password | the others end, this one stays | stay | stay | stay |
 | Password reset by an administrator | end; the new password is replaced at the first sign-in | stay (the review says so) | stay | stay |
 | Disabled | end | end; clients connect again after it is enabled | stay | stay |
-| Other team | end | end | those of the former team stay with it | those of the former team stay with it |
+| Other group | end | end | those of the former group stay with it | those of the former group stay with it |
 | Deleted | end | end | a later account of the same name has none of them | deleted |
 
 Whoever changes the server (address, certificate, backups, retention) or gives or takes its administration types the own
@@ -45,20 +74,20 @@ digits, 30 seconds) within five minutes and enters a code; eight recovery codes 
 opens nothing but a page that asks for the code, for three minutes and in that browser. A code and a recovery code are good
 once, also over a restart; eight wrong ones pause the factor for five minutes. Turning it on signs the person's other browsers
 out; AI connections and Work go on. The key is sealed under a key derived from the key of the state; of the recovery codes only
-digests are kept. Whoever lost the app is reset by an administrator (*Sign-in details* in User Management, with the own password
+digests are kept. Whoever lost the app is reset by an administrator (*Reset authenticator* at the user in User Management, with the own password
 again) or on the server with `reach-core account reset-mfa`. A release from before this one does not ask for the code: going
 back to it turns the second factor off until the next upgrade.
 
-*Sign-in details* also shows when each account was made and last signed in.
+The same place shows when the account was made and last signed in.
 
-The invitation codes are not used for new people, and there is no page to join a team with a code. A person of before
+The invitation codes are not used for new people, and there is no page to join a group with a code. A person of before
 becomes an account at the start of the new version, with the same ID and the same key everything is stored under. So nothing
 has to be moved, and nobody is signed out:
 
 - Browsers that are signed in, AI connections, open Work, registered applications and saved sign-ins go on.
 - At the next sign-in the person types the code once in the field *Password*, and chooses a password. From then on the code
   is refused. The list of accounts says who has not done that yet. An administrator can also set a password for them.
-- A Team Admin of before is a Team Administrator. Nobody becomes a Platform Administrator by an upgrade: the operator names
+- A Team Admin of before is a Group Administrator. Nobody becomes a Platform Administrator by an upgrade: the operator names
   the first one on the server (`reach-core account grant-admin`).
 - The roster file (`members_file`) is read for the people it names. A new server has an empty one: `[]`.
 
@@ -98,7 +127,7 @@ themselves.
 ## Backup, retention, records and health
 
 - **Backup & Restore** writes a checked copy of the state on the server. A restore brings registered applications and settings
-  back. Accounts, teams, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back.
+  back. Accounts, groups, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back.
   The present state is copied first, and Reach starts again. Captured files, the key of the state, the address and its
   certificates are not in a backup ([REACH_OPERATIONS](REACH_OPERATIONS.md#7-artifact-backup-and-recovery)).
 - **Backup files.** A backup can be downloaded as one file and brought in again. The file is sealed with a passphrase of 12 to
@@ -109,7 +138,7 @@ themselves.
   [REACH_OPERATIONS](REACH_OPERATIONS.md) says.
 - **Retention** deletes audit entries and backups after a number of days. Both are off until somebody turns them on.
   Files of Work have fixed times of their own.
-- **Audit** can be searched by action, kind and result. A Team Administrator sees what concerns the own team.
+- **Audit** can be searched by action, kind and result. A Group Administrator sees what concerns the own group.
 - **System Health** shows the engines, room on the disk and for browsers, the certificate, the newest backup and the address.
 - **Alerts** (on the page System Health; `alerts.rs`). Every minute Reach looks at free space, the public address, the
   certificate, the record of product changes and the age of the newest backup, and sends a message to one webhook, with three
@@ -119,7 +148,8 @@ themselves.
   `text` field that chat services show.
 - **Support bundle** (same page; `support.rs`). A ZIP file with health, address, retention, accounts, alerts and the last 100
   audit entries. It holds no password, key, token or webhook address, no registered application and nothing of Work.
-- **Display timezone** is a default of the server and a choice of each person. Records are kept in UTC.
+- **Display timezone** is a default of the server and a choice of each person. Every page shows its times in it, with the offset;
+  a time that was not recorded is shown as *Unknown* or *Not yet*. Records, the API and what AI clients get stay in UTC.
 
 ## Compared with Control and the Foundation
 
@@ -131,12 +161,12 @@ component of the Foundation, with an adapter to Reach's own server.
 |---|---|---|---|
 | Login page | `DataRelayLoginPage` | an older layout, member name and invitation code | shared page, username and password |
 | First password, own password (`POST /password`) | `PasswordChangeForm`, `PasswordManagementPage` | none | shared page; the first sign-in opens nothing else |
-| Sidebar with groups | `ProductShell` | shared shell | shared shell, Administration and Teams under *System* |
+| Sidebar with groups | `ProductShell` | shared shell | shared shell, Administration and Groups under *System* |
 | Administration hub, four groups | `AdministrationHub`, standard tasks | five cards that could only be read | shared hub with the ten tasks below, and *Reach* for what only this product has |
-| Users (`/users`: list, create, change, delete) | `UserManagementPage` | a Team Admin sent codes | shared page. Added in the Foundation: team, allowed parts, generated password, what a change ends, and refusals in the product's words |
+| Users (`/users`: list, create, change, delete) | `UserManagementPage` | a Team Admin sent codes | Reach's page since 2026-12-28: the shared one cannot keep what was typed when the accounts moved on, nor tell functions from desktops |
 | HTTPS (`/https-settings`) | `HttpsSettingsPage` | none | Reach's page: Control writes a self-signed certificate for a list of names, Reach also imports, issues and renews |
 | Network (`/network-settings`, `/apply`) | `NetworkSettingsPage` | none | Reach's page: Control saves and applies two ports, Reach also the name, and a trial that is confirmed at the new address |
-| Display timezone | `DisplayTimezoneSettings` | none | shared page |
+| Display timezone | `DisplayTimezoneSettings` | none | Reach's page since 2026-12-28: found by city, country (also in Korean) or ID, with the choice apart from the results |
 | Retention (`/retention-policy`, `/run`) | `RetentionSettingsPage`, bound to Control's categories of delivery data | none | Reach's page with audit entries and backups |
 | Backup & Import: workspace as JSON | `BackupImportPage`, bound to connectors and streams | on the server only | Reach's page: copies of the state on the server, downloaded and brought in as sealed files |
 | Audit log | `AuditExplorerPage` | a list per team | shared page |

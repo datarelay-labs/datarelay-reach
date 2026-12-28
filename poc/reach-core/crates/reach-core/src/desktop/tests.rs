@@ -4923,7 +4923,7 @@ async fn a_login_link_holds_no_worker_and_no_slot_until_the_person_submits() {
     let form = format!("csrf={}&username=alice&password=pw", csrf_of(&page));
     let (code, page) = login_call(&h, "POST", &path, &cookie, Some(&form)).await;
     assert_eq!(code, StatusCode::OK);
-    assert!(page.contains("ACTIVE"), "{page}");
+    assert!(page.contains("<h1>Connected</h1>"), "{page}");
     assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
     assert_eq!(h.fake.last().secret_count(), 1);
     assert_eq!(h.state("rick", "Jump").0, "active");

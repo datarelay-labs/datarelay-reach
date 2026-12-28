@@ -147,6 +147,17 @@ const server=https.createServer({key,cert},async(req,res)=>{
  }
  if(selectedMode){
    if(reviewMode&&req.method!=="GET"){reviewPosts++;return json({},403);}
+   if(req.method==="POST"&&req.url==="/aella-es/aella-ser-*/_search?ignore_unavailable=true"){
+     // The search behind the product's own Alert screens: one tenant, a window, newest first.
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     let q;try{q=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+     const must=q?.query?.constant_score?.filter?.bool?.must,lte=must?.[0]?.range?.timestamp?.lte;
+     if(!lte||!isDeepStrictEqual(must[1],{term:{"tenantid.keyword":"tenant-a"}})||!isDeepStrictEqual(q.sort,[{timestamp:{order:"desc"}}]))return json({},400);
+     const row=(id,timestamp)=>({_id:id,_index:"stellar-index-v1-ser-000001",_source:{timestamp,tenantid:"tenant-a",stellar_index_id:labAlert._index,
+       event_name:"fixture_alert",event_score:80,event_status:"New",severity:60,fidelity:70,xdr_event:{display_name:"Fixture Alert"}}});
+     const rows=[row("lab-newer",lte-1000),row("lab-older",lte-2000)];
+     return json({timed_out:false,_shards:{failed:0},hits:{total:{value:rows.length,relation:"eq"},hits:rows.slice(q.from,q.from+q.size)}});
+   }
    if(req.method==="POST"&&req.url==="/api/asset_events"){
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      let q;try{q=JSON.parse(Buffer.concat(chunks)).query;}catch{return json({},400);}

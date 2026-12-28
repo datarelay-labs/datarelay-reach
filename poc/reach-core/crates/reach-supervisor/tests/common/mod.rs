@@ -411,6 +411,30 @@ pub fn echo_handler() -> Handler {
                 out.event("binding_ended", json!({}));
                 out.respond(msg.id, "OK", Some(json!({})));
             }
+            "downloads" => {
+                out.event(
+                    "download",
+                    json!({"sequence": 1, "phase": "started", "name": "never told"}),
+                );
+                out.event(
+                    "download",
+                    json!({"sequence": 1, "phase": "ready", "id": "0a-1b"}),
+                );
+                out.event(
+                    "download",
+                    json!({"sequence": 2, "phase": "failed", "status": "ARTIFACT_LIMIT"}),
+                );
+                // Not what a worker says: none of these is passed on.
+                out.event("download", json!({"sequence": 3, "phase": "ready"}));
+                out.event(
+                    "download",
+                    json!({"sequence": 3, "phase": "ready", "id": "../x"}),
+                );
+                out.event("download", json!({"sequence": "3", "phase": "started"}));
+                out.event("download", json!({"sequence": 3, "phase": "other"}));
+                out.event("pages", json!({ "pageIds": [] }));
+                out.respond(msg.id, "OK", Some(json!({})));
+            }
             "spool" => out.send(
                 Kind::Response,
                 msg.id,

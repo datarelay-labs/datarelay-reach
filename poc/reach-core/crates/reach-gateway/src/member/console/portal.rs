@@ -62,8 +62,8 @@ pub struct Browser {
     pub site: String,
     pub ready: bool,
     pub control: &'static str,
-    /// What the Core itself holds about the Native capability of this browser: `unavailable`, `off`, `candidate` or
-    /// `tenant verified`. A DP label never raises it.
+    /// What the Core itself holds about the Native capability of this browser: `tenant verified`, `candidate`, `sign_in`,
+    /// `refused`, `unverified_build`, `unsupported`, `off` or `unavailable`. A DP label never raises it.
     pub native: &'static str,
 }
 /// One desktop target as seen from one Work: the session, its sign-in and its control belong to that Work only.
@@ -91,6 +91,11 @@ pub struct Scope {
 pub struct File {
     /// The Work the file was made in, as recorded with it. `None` when the record carries none (never inferred).
     pub origin: Option<String>,
+    /// The address the file is from, when the record says it. A page of the open Web has none.
+    pub address: Option<String>,
+    /// The name the file came with, or the one Reach gave it.
+    pub name: String,
+    pub at: String,
     pub scope: Scope,
     pub kind: String,
     pub sha: String,
@@ -99,6 +104,7 @@ pub struct File {
     pub expires: String,
 }
 pub struct Chunk {
+    pub name: String,
     pub kind: String,
     pub sha: String,
     pub mime: String,
@@ -120,6 +126,14 @@ pub trait Portal: Send + Sync {
     /// Browser viewer capabilities are HTML-only and must never enter the serialized model.
     fn team_resources(&self, _actor: &Actor, _owner: &str) -> ResultOf<TeamResources> {
         Err("DENIED")
+    }
+    /// What a person of a group the actor administers has open, under the access key `owner` of that group.
+    fn person<'a>(
+        &'a self,
+        _actor: &'a Actor,
+        _owner: &'a str,
+    ) -> BoxFuture<'a, ResultOf<Summary>> {
+        Box::pin(async { Err("DENIED") })
     }
     fn manage<'a>(
         &'a self,
@@ -184,6 +198,15 @@ pub(super) fn routes() -> Router<Console> {
         .route(
             "/native-login/member/assets/reach-favicon.svg",
             get(|| async { model::asset("reach-favicon.svg") }),
+        )
+        .route(
+            crate::shell::CSS_PATH,
+            get(|| async {
+                secured(
+                    response(StatusCode::OK, "text/css; charset=utf-8", crate::shell::CSS),
+                    false,
+                )
+            }),
         )
         .route("/reach", get(public))
         .route("/reach/docs", get(documentation))
@@ -259,21 +282,6 @@ pub(super) fn styled(
         html(code, body, poll)
     }
 }
-fn view(code: StatusCode, body: String, poll: bool) -> Response {
-    policy_view(code, body, if poll { POLL_CSP } else { CSP })
-}
-fn policy_view(code: StatusCode, body: String, policy: &str) -> Response {
-    let mut reply = html(
-        code,
-        format!(r#"<link rel="stylesheet" href="{PREFIX}/reach.css">{body}"#),
-        false,
-    );
-    reply.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_str(&format!("{policy}; style-src 'self'")).unwrap(),
-    );
-    reply
-}
 async fn public() -> Response {
     Model::public("public", "DataRelay Reach", PUBLIC).render(StatusCode::OK, PUBLIC.into())
 }
@@ -290,7 +298,7 @@ pub(super) fn links(admin: bool) -> String {
         out.push_str(&format!(r#"<a href="{href}">{label}</a> "#));
     }
     if admin {
-        out.push_str(r#"<a href="/native-login/member/portal/team">Teams</a>"#)
+        out.push_str(r#"<a href="/native-login/member/portal/administration/groups">Groups</a>"#)
     }
     out + "</nav>"
 }
@@ -315,10 +323,17 @@ fn failure(error: &str) -> Response {
             "Temporarily unavailable. Reconnect to check current state.",
         ),
     };
-    view(
+    // The page of somebody who may not see what they asked for says so in the look of the rest, and leads back.
+    shown(
         code,
-        format!(r#"<h1>{message}</h1><a href="{PREFIX}/">Return to Reach</a>"#),
-        false,
+        &format!(
+            r#"<h1>{message}</h1>{}<p><a href="{PREFIX}/">Return to Reach</a></p>"#,
+            match error {
+                "DENIED" => "<p>Your account does not open this page, or what it showed is gone. Your sign-in is fine.</p>",
+                "EXPIRED" => "<p>Sign in again. What is open for your AI clients goes on.</p>",
+                _ => "",
+            }
+        ),
     )
 }
 
@@ -394,7 +409,11 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) ->
             "Application"
         };
         out.push_str(&format!("<article><h2>{} · {}</h2><p>{} {} · Scope {} · {} · {} bytes</p><p>SHA-256 {} · Expires {}</p>",escape(&file.kind),escape(&s.id),surface,named(names,&s.site),escape(&s.work),origin,file.bytes,escape(&file.sha),escape(&file.expires)));
-        let name = names.get(&s.site).unwrap_or(&s.site);
+        let public = "Public web".to_owned();
+        let name = names
+            .get(&s.site)
+            .or(file.address.as_ref())
+            .unwrap_or(if s.desktop { &s.site } else { &public });
         let source = file.origin.as_ref().map_or_else(
             || "Original Work not recorded".into(),
             |w| format!("Original Work {w}"),
@@ -411,7 +430,7 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) ->
             vec![],
         );
         block.evidence = Some(serde_json::json!({
-            "filename": filename(&file.kind, &file.sha, &file.mime),
+            "filename": filename(&file.name, &file.kind, &file.sha, &file.mime), "at": file.at,
             "kind": file.kind, "sha": file.sha, "bytes": file.bytes.to_string(),
             "source": format!("{surface} {name}"), "work": source, "expires": file.expires,
             "retention": if s.work == "member" { "Kept" } else { "Temporary" }
@@ -698,9 +717,10 @@ pub(super) fn session_attention(names: &HashMap<String, String>, data: &Summary)
 }
 
 /// The pages under Administration. Who may do what is asked again by every call they make.
-const TASKS: [(&str, &str, &str); 11] = [
+const TASKS: [(&str, &str, &str); 12] = [
     ("https", "HTTPS", "server"),
     ("users", "User Management", "admin"),
+    ("groups", "Groups", "admin"),
     ("password", "Password Management", "all"),
     ("mfa", "Multi-Factor Authentication", "all"),
     ("sessions", "Sessions", "all"),
@@ -728,21 +748,42 @@ async fn administration_task(
     let Some((_, _, who)) = TASKS.iter().find(|(id, ..)| *id == task) else {
         return failure("INVALID");
     };
-    let allowed = match *who {
-        "server" => c.auth.server_admin(&a.member),
-        "admin" => c.auth.admin(&a.member),
-        _ => true,
-    };
-    if !allowed {
+    if !permitted(&c, &a.member, who) {
         return failure("DENIED");
     }
     set_cookie(administered(&c, &a, &task), cookie)
 }
 
+fn permitted(c: &Console, member: &str, who: &str) -> bool {
+    match who {
+        "server" => c.auth.server_admin(member),
+        "admin" => c.auth.admin(member),
+        _ => true,
+    }
+}
+
+/// Whether a page somebody was on the way to is one this person has. Only administration pages differ between people.
+pub(super) fn may_open(c: &Console, member: &str, path: &str) -> bool {
+    path.strip_prefix("/native-login/member/portal/administration/")
+        .and_then(|task| TASKS.iter().find(|(id, ..)| *id == task))
+        .is_none_or(|(_, _, who)| permitted(c, member, who))
+}
+
+/// The page of a team had an address of its own before it became a page of the administration.
+pub(super) async fn teams_before(OriginalUri(uri): OriginalUri) -> Response {
+    let query = super::fields(uri.query().unwrap_or_default().as_bytes(), 1).unwrap_or_default();
+    let mut to = format!("{PREFIX}/portal/administration/groups");
+    if let Some(group) = query.get("team").filter(|t| crate::member::team::valid(t)) {
+        to.push_str(&format!("?group={group}"));
+    }
+    redirect(&to, false)
+}
+
 fn administered(c: &Console, a: &Actor, task: &str) -> Response {
     let mut model = Model::member("admin", &c.auth.display_member(&a.member));
+    model.zone(&api::zone(c, &a.member));
     if c.auth.admin(&a.member) {
-        model.team_menu(false)
+        model.team_menu(task == "groups")
     }
     let title = TASKS
         .iter()
@@ -848,7 +889,7 @@ async fn set_password(State(c): State<Console>, request: Request) -> Response {
             let location = fields
                 .get("next")
                 .filter(|v| site_next(v) || (c.desktop && desktop_next(v)))
-                .cloned()
+                .map(|next| onward(next))
                 .or_else(|| {
                     fields
                         .get("resume")
@@ -878,6 +919,7 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
         return failure("DENIED");
     };
     let mut model = Model::member(&page, &c.auth.display_member(&a.member));
+    model.zone(&api::zone(&c, &a.member));
     if c.auth.admin(&a.member) {
         model.team_menu(false)
     }
@@ -1132,7 +1174,7 @@ fn summary(
                     .workspace
                     .site_status(&a.member, &site.site_id.to_string());
                 readiness.push(Block::readiness(&site, super::normalized_auth(state)));
-                if state == Some("ready") {
+                if matches!(state, Some("ready" | "saved" | "open")) {
                     ready += 1
                 } else {
                     attention.push_str(&format!(
@@ -1188,11 +1230,46 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
 }
 
 fn disposition(chunk: &Chunk) -> HeaderValue {
-    let name = filename(&chunk.kind, &chunk.sha, &chunk.mime);
-    HeaderValue::from_str(&format!("attachment; filename={name}")).expect("fixed ASCII and hex")
+    let name = filename(&chunk.name, &chunk.kind, &chunk.sha, &chunk.mime);
+    // A name in any script goes as RFC 5987 says; what does not know that gets the letters it can.
+    let plain: String = name
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { '_' })
+        .collect();
+    let full: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let value = if plain == name {
+        format!("attachment; filename=\"{plain}\"")
+    } else {
+        format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{full}")
+    };
+    HeaderValue::from_str(&value).expect("only letters a header may hold")
 }
 
-fn filename(kind: &str, sha: &str, mime: &str) -> String {
+/// The name the person sees and gets: the file's own, without what a system would take for a path or a command.
+fn filename(own: &str, kind: &str, sha: &str, mime: &str) -> String {
+    let own: String = own
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !"/\\\"<>:|?*%;".contains(*c)
+                // What would show the name's letters in another order.
+                && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(120)
+        .collect();
+    let own = own.trim().trim_start_matches('.');
+    if !own.is_empty() && own != "unknown" {
+        return own.to_owned();
+    }
     let kind = match kind {
         "capture" => "capture",
         "download" => "download",
@@ -1231,9 +1308,6 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
         )
     }) {
         return sign_ins::write(&c, &headers, &a, cookie, &fields).await;
-    }
-    if fields.get("action").is_some_and(|x| x.starts_with("team_")) {
-        return super::admin::write(&c, &a, &fields).await;
     }
     let Ok((op, scope, back)) = parse(&fields) else {
         return failure("INVALID");
@@ -1750,6 +1824,9 @@ async fn portal_http_permissions_and_stream_integrity() {
                     .into_iter()
                     .map(|work| File {
                         origin: Some("work-alice".into()),
+                        address: None,
+                        name: "unknown".into(),
+                        at: "2026-12-28T00:00:00.000Z".into(),
                         scope: Scope {
                             work: work.into(),
                             id: format!("capture-alice-{work}"),
@@ -1784,6 +1861,7 @@ async fn portal_http_permissions_and_stream_integrity() {
         ) -> BoxFuture<'a, ResultOf<Chunk>> {
             Box::pin(async move {
                 Ok(Chunk {
+                    name: String::new(),
                     kind: "capture".into(),
                     sha: "a".repeat(64),
                     mime: "image/png".into(),
@@ -1967,9 +2045,9 @@ async fn portal_http_permissions_and_stream_integrity() {
                 1
             );
         }
-        assert!(row.contains(r#"<span data-auth="none">Action required</span>"#));
+        assert!(row.contains(r#"<span data-auth="none">Sign-in required</span>"#));
         let (projection, row) = row.split_once("<form").unwrap();
-        assert!(projection.contains("No saved sign-in"));
+        assert!(projection.contains("Not signed in yet"));
         let (registration, rest) = row.split_once("<h4>Authentication</h4>").unwrap();
         let (authentication, work) = rest.split_once("<h4>Work</h4>").unwrap();
         for key in [
@@ -1992,7 +2070,7 @@ async fn portal_http_permissions_and_stream_integrity() {
         }
         for key in [
             "data-auth",
-            "Action required",
+            "Sign-in required",
             "test",
             "disconnect",
             r#"name="action" value="login""#,
@@ -2037,7 +2115,7 @@ async fn portal_http_permissions_and_stream_integrity() {
         assert_eq!(encoded.matches("Work state unavailable").count(), 5);
         for label in [
             "Registered · Browser enabled",
-            r#"data-auth="none">Action required"#,
+            r#"data-auth="none">Sign-in required"#,
             "Work state unavailable",
         ] {
             assert_eq!(sites.matches(label).count(), 2);
@@ -2378,7 +2456,7 @@ async fn portal_http_permissions_and_stream_integrity() {
     );
     assert_eq!(
         r.headers()[header::CONTENT_DISPOSITION],
-        "attachment; filename=reach-capture-aaaaaaaaaaaa.png"
+        "attachment; filename=\"reach-capture-aaaaaaaaaaaa.png\""
     );
     let b = to_bytes(r.into_body(), 16).await.unwrap();
     clean(&b);
@@ -2401,6 +2479,7 @@ async fn portal_http_permissions_and_stream_integrity() {
 #[test]
 fn portal_filename_allowlist() {
     let mut chunk = Chunk {
+        name: String::new(),
         kind: "capture".into(),
         sha: "b".repeat(64),
         mime: "image/png\r\n".into(),
@@ -2409,18 +2488,30 @@ fn portal_filename_allowlist() {
     };
     assert_eq!(
         disposition(&chunk),
-        "attachment; filename=reach-capture-bbbbbbbbbbbb.bin"
+        "attachment; filename=\"reach-capture-bbbbbbbbbbbb.bin\""
     );
     chunk.kind = "../evil".into();
     assert_eq!(
         disposition(&chunk),
-        "attachment; filename=reach-artifact-bbbbbbbbbbbb.bin"
+        "attachment; filename=\"reach-artifact-bbbbbbbbbbbb.bin\""
     );
     chunk.sha = "bad".into();
     assert_eq!(
         disposition(&chunk),
-        "attachment; filename=reach-artifact.bin"
+        "attachment; filename=\"reach-artifact.bin\""
     );
+    // A file keeps its own name, and never a path, a header or a hidden name.
+    for (own, sent) in [
+        ("rfc9293.pdf", "attachment; filename=\"rfc9293.pdf\""),
+        ("../../etc/pass\"wd\r\n.csv", "attachment; filename=\"etcpasswd.csv\""),
+        (
+            "보고서 1.csv",
+            "attachment; filename=\"___ 1.csv\"; filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C%201.csv",
+        ),
+    ] {
+        chunk.name = own.into();
+        assert_eq!(disposition(&chunk), sent);
+    }
 }
 
 pub struct TeamResources {

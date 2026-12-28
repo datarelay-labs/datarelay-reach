@@ -21,7 +21,7 @@ import {allowUniversalRequest} from "./universal_policy.mjs";
 import {prepareRestore} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,externalProxy=null,workerOwned=false,onWorkerPages,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
-  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,native=null,
+  signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,onDownload,native=null,
   restoreState,onRestoreResult,beforeIdleClose,preserveOnDispose,timezoneId="Asia/Seoul",locale,loginRetryDelays=[1000,2500,5000]}){
  // A worker owns a public context, or one registered site that signs in through the generic Universal Browser.
  if(workerOwned&&!publicContext&&!(registeredSite&&generic))throw Error("Invalid browser allocation");
@@ -270,7 +270,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      ...(headless&&process.platform==="linux"?{frameRest:{}}:{}),
-     spool,downloadResponses,context,tabs,onDiagnostic,effectGate:gate,requestFailures:()=>recentFailures.splice(0),
+     spool,downloadResponses,context,tabs,onDiagnostic,onDownload,effectGate:gate,requestFailures:()=>recentFailures.splice(0),
      onHumanAuthentication:(authenticated,verified,tenantDigest)=>{
        if(["HUMAN","HUMAN_AUTHENTICATED","HUMAN_VERIFIED"].includes(mode)){
          humanVerified=verified===true;

@@ -21,7 +21,7 @@ pub const MAX_RESULT_BYTES: u64 = 4 * 1024 * 1024;
 /// An artifact the Core takes over travels as raw bytes: no encoding, no frame.
 pub const EXPORT_MEDIA_TYPE: &str = "application/octet-stream";
 /// The artifact store's per-file limit.
-pub const MAX_EXPORT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_EXPORT_BYTES: u64 = 320 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum SpoolError {

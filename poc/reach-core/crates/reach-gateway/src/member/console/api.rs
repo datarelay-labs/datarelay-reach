@@ -69,7 +69,7 @@ impl From<Refusal> for Refused {
     }
 }
 
-type Answer = Result<Value, Refused>;
+pub(super) type Answer = Result<Value, Refused>;
 
 /// Who asks the server for something, for its own journal.
 #[derive(Clone, Debug)]
@@ -154,6 +154,7 @@ async fn read(
     };
     let answer = match area.as_str() {
         "users" => users(&c, &actor),
+        "groups" => groups::read(&c, &actor, query.get("group")).await,
         "sessions" => sessions(
             &c,
             &headers,
@@ -229,9 +230,13 @@ async fn write(
         ("confirm", "") => confirm(&c, &headers, input).await,
         ("users", "preview") => preview(&c, &actor, input),
         ("users", "apply") => apply(&c, &headers, &actor, input).await,
-        ("teams", action @ ("create" | "delete")) => {
+        ("groups", action @ ("create" | "delete")) => {
             team(&c, &headers, &actor, action, input).await
         }
+        ("applications", action) => {
+            applications::write(&c, &headers, &actor.member, action, input).await
+        }
+        ("groups", action) => groups::write(&c, &actor, action, input).await,
         ("sessions", "revoke") => revoke(&c, &headers, &actor, input).await,
         ("timezone", "") => set_timezone(&c, &actor, input).await,
         ("mfa", "start") => start_factor(&c, &headers, input).await,
@@ -268,7 +273,7 @@ fn ask_password() -> Refused {
     )
 }
 
-fn parsed<T: for<'de> Deserialize<'de>>(input: Value) -> Result<T, Refused> {
+pub(super) fn parsed<T: for<'de> Deserialize<'de>>(input: Value) -> Result<T, Refused> {
     serde_json::from_value(input).map_err(|_| Refused::invalid("Invalid request."))
 }
 
@@ -455,7 +460,7 @@ const ROLES: [(&str, Grade); 3] = [
     ("team_admin", Grade::TeamAdmin),
     ("server_admin", Grade::ServerAdmin),
 ];
-const ENGINES: [(&str, Engine, &str, &str); 3] = [
+pub(super) const ENGINES: [(&str, Engine, &str, &str); 3] = [
     (
         "browser",
         Engine::Browser,
@@ -700,8 +705,9 @@ fn preview(c: &Console, actor: &portal::Actor, input: Value) -> Answer {
             "draft": shown, "token": "none", "expiresAt": 0}),
         )
     };
+    // Nothing is decided on an old list: the page reads it again, keeps what was typed, and asks once more.
     if revision != draft.expected_revision {
-        return blocked(Refusal::Stale.text());
+        return Err(Refusal::Stale.into());
     }
     let (effects, _) = match c
         .auth
@@ -755,7 +761,7 @@ fn consequences(
         Change::Update(_) => {
             if !effects.ended.is_empty() {
                 out.push(format!(
-                    "{open}, because the person leaves the team. Applications registered there stay with that team."
+                    "{open}, because the person leaves the group. Applications registered there stay with that group."
                 ));
             }
             if !effects.cut.is_empty() {
@@ -866,7 +872,7 @@ async fn changed(
     let mut answer = json!({"applied": true, "revision": done.revision, "auditRef": done.audit,
         "accountId": done.account, "credentialRevision": format!("password-{}", done.credential)});
     if !clean {
-        answer["warning"] = json!("Access is refused already. Something that was open could not be closed yet; look at the team's open Work.");
+        answer["warning"] = json!("Access is refused already. Something that was open could not be closed yet; look at the group's open Work.");
     }
     Ok(answer)
 }
@@ -936,7 +942,7 @@ async fn team(
 
 // ---- sign-ins
 
-fn iso(ms: u64) -> String {
+pub(super) fn iso(ms: u64) -> String {
     crate::sites::iso_date(ms)
 }
 
@@ -1043,12 +1049,13 @@ async fn revoke(c: &Console, headers: &HeaderMap, actor: &portal::Actor, input: 
 /// What the teams wrote before there was one journal, in its form.
 fn earlier(e: &crate::member::team::Audit, index: usize) -> (u64, Value) {
     let good = matches!(e.outcome.as_str(), "applied" | "authorized");
-    let (told, _) = admin::told(e);
+    let (told, why) = admin::told(e);
+    let why = why.map_or(String::new(), |why| format!(" \u{b7} {why}"));
     (
         e.time,
         json!({"id": format!("team-{index}"), "timestamp": iso(e.time), "actor": e.actor, "action": e.action,
             "entityType": "team", "entityId": e.target, "result": if good { "success" } else { "failure" },
-            "summary": format!("{told} · {}", e.team)}),
+            "summary": format!("{told} \u{b7} {}{why}", e.team)}),
     )
 }
 
@@ -1123,6 +1130,12 @@ fn audit(c: &Console, actor: &portal::Actor, query: &HashMap<String, String>) ->
 // ---- time zone
 
 const ZONE: &str = "UTC";
+
+/// The zone the person's times are shown in: their own choice, or the one of this Reach.
+pub(super) fn zone(c: &Console, member: &str) -> String {
+    let (own, server) = c.auth.timezones(member);
+    own.or(server).unwrap_or_else(|| ZONE.into())
+}
 
 fn timezone(c: &Console, actor: &portal::Actor) -> Value {
     let (own, server) = c.auth.timezones(&actor.member);

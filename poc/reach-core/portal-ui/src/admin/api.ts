@@ -10,6 +10,9 @@ class Failure extends Error {
   }
 }
 
+/** The question went out and no answer came: whether it was done is not known. */
+export class Lost extends Error {}
+
 /** Asks the person for the password again. Null when they do not want to give it. */
 type Ask = (problem: string) => Promise<string | null>;
 let ask: Ask = async () => null;
@@ -29,7 +32,8 @@ async function send(path: string, body?: unknown): Promise<unknown> {
       ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
     });
   } catch {
-    throw new Error("Reach did not answer. Look at the page again in a moment.");
+    throw new Lost(body === undefined ? "Reach did not answer. Look at the page again in a moment."
+      : "Reach did not answer, so it is not known whether this was done. Look at the page again before you repeat it.");
   }
   if (reply.type === "opaqueredirect") throw new Error("Reach is at another address now.");
   const value: any = await reply.json().catch(() => null);
@@ -45,8 +49,17 @@ async function send(path: string, body?: unknown): Promise<unknown> {
 
 /** Codes that say that nothing was changed. */
 const REFUSED = new Set(["INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED"]);
+/** A refusal the shared pages know as one, with the code for Reach's own pages. */
+class Refused extends OperationRefused {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
 const told = (cause: unknown) =>
-  cause instanceof Failure && REFUSED.has(cause.code) ? new OperationRefused(cause.message) : cause;
+  cause instanceof Failure && REFUSED.has(cause.code) ? new Refused(cause.code, cause.message) : cause;
+
+/** The page showed an older state than the one the server has now. */
+export const isStale = (cause: unknown) => cause instanceof Refused && cause.code === "STALE";
 
 export async function read<T>(path: string): Promise<T> {
   return (await send(path)) as T;

@@ -1,12 +1,12 @@
 {
   "files": {
     "portal.js": {
-      "sha256": "a95d9b00b297a1a48927b886eee18e84a88a2a0915f903882f8552742e4419c4",
-      "bytes": 491841
+      "sha256": "94bfb481b94f3daad8cc5b43aec87c192cb7944ec68cf22b4e5864cbbd907955",
+      "bytes": 493561
     },
     "portal.css": {
-      "sha256": "695cd1cd3421ddc0fe55fa321b27244f193a1b61511a0f1e26d5075e84faa3c0",
-      "bytes": 109766
+      "sha256": "20156a52e41d99fc1a04716f7fb0c95b65a19006a5383629a7b556fcac8a12fc",
+      "bytes": 111721
     },
     "reach-favicon.svg": {
       "sha256": "c586486ca7000765a78a11a86dcd40a1c29486f3ba5a791f4dacc11f5592a4fe",

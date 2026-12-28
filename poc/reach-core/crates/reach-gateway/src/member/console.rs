@@ -16,7 +16,9 @@ use url::Url;
 
 mod admin;
 pub mod api;
+mod applications;
 mod connection;
+mod groups;
 mod model;
 use model::{Block, Model, Post};
 pub mod portal;
@@ -245,7 +247,10 @@ impl Console {
     pub fn router(&self) -> Router {
         let mut router = Router::new()
             .route("/native-login/member/join", get(joined_before))
-            .route("/native-login/member/portal/team", get(admin::page))
+            .route(
+                "/native-login/member/portal/team",
+                get(portal::teams_before),
+            )
             .route(PREFIX, get(home))
             .route("/native-login/member/", get(home))
             .route("/native-login/member/pending", get(pending))
@@ -457,6 +462,23 @@ pub(crate) fn html(code: StatusCode, body: String, poll: bool) -> Response {
     )
 }
 
+/// A page outside the portal, in the look all of them have.
+pub(crate) fn shown(code: StatusCode, body: &str) -> Response {
+    let mut reply = secured(
+        response(
+            code,
+            "text/html; charset=utf-8",
+            crate::shell::document(body),
+        ),
+        false,
+    );
+    let headers = reply.headers_mut();
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    let policy = HeaderValue::from_str(&format!("{policy}{}", crate::shell::LOOK)).unwrap();
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    reply
+}
+
 fn redirect(location: &str, secure: bool) -> Response {
     let mut reply = response(
         StatusCode::SEE_OTHER,
@@ -488,6 +510,16 @@ fn opaque(value: &str) -> bool {
 }
 
 /// The administration page somebody was on the way to: the one a new address of Reach is confirmed at, among others.
+/// The way on after a sign-in. Whether an administration page is one of this person's is asked once they are known.
+fn onward(next: &str) -> String {
+    if !admin_next(next) {
+        return next.to_owned();
+    }
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("next", next);
+    format!("{PREFIX}/?{}", query.finish())
+}
+
 fn admin_next(value: &str) -> bool {
     value
         .strip_prefix("/native-login/member/portal/administration")
@@ -592,7 +624,7 @@ fn sign_in_page(
         code,
         if console.portal.is_none() {
             // The standalone console keeps the page the Node gateway serves.
-            format!("<h1>Team sign-in</h1>{told}<p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(origin))
+            format!("<h1>Sign in to DataRelay Reach</h1>{told}<p>Gateway: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Username <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter your DP password on this page.</p>", escape(origin))
         } else {
             format!("<h1>Welcome to DataRelay Reach</h1>{told}<p>Address: <strong>{}</strong></p><form method=\"post\" action=\"{PREFIX}/session\">{hidden}<label>Username <input name=\"member\" autocomplete=\"username\" required></label> <label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label> <button>Sign in</button></form><p>Use your Reach account here. Never enter the password of an application on this page.</p>", escape(origin))
         },
@@ -684,7 +716,13 @@ async fn home(
         return sign_in_page(&console, code, notice, resume, next);
     };
     if let Some(next) = next {
-        return set_cookie(redirect(next, true), cookie);
+        // Where somebody was going may be a page this person has no part in: another person signed in on this browser before.
+        let next = if portal::may_open(&console, &actor.member, next) {
+            next.to_owned()
+        } else {
+            model::path("overview")
+        };
+        return set_cookie(redirect(&next, true), cookie);
     }
     let member = actor.member.clone();
     let profile = console.profile(&member);
@@ -695,6 +733,7 @@ async fn home(
         );
     }
     let mut model = Model::member("applications", &console.auth.display_member(&member));
+    model.zone(&api::zone(&console, &member));
     if console.auth.admin(&member) {
         model.team_menu(false)
     }
@@ -763,19 +802,13 @@ async fn home(
     } else {
         String::new()
     };
-    model.register(
-        console.sites.is_some(),
-        console.generic,
-        dp_button,
-        generic_button,
-    );
+    model.register(console.generic, dp_button, generic_button);
     let links = if console.portal.is_some() {
         portal::links(console.auth.admin(&member))
     } else {
         String::new()
     };
-    // The standalone console polls here. Portal polling belongs to Target,
-    // the only model page whose policy allows same-origin connections.
+    // The standalone console polls here. Portal polling belongs to Target.
     let poll_script = if console.portal.is_none() {
         format!(r#"<script defer src="{PREFIX}/pending.js"></script>"#)
     } else {
@@ -971,7 +1004,7 @@ fn answered(
             set_cookie(password_page(going.resume, going.next), cookie)
         }
         SignIn::Accepted(cookie) => {
-            let location = going.next.map(str::to_owned).unwrap_or_else(|| {
+            let location = going.next.map(onward).unwrap_or_else(|| {
                 going
                     .resume
                     .map_or_else(|| format!("{PREFIX}/"), |v| format!("{PREFIX}/?resume={v}"))
@@ -1047,7 +1080,8 @@ async fn logout(State(console): State<Console>, headers: HeaderMap) -> Response 
 fn normalized_auth(state: Option<&str>) -> &str {
     match state {
         Some(
-            value @ ("ready" | "expired" | "login_required" | "unavailable" | "saved" | "human"),
+            value @ ("ready" | "expired" | "login_required" | "unavailable" | "saved" | "human"
+            | "open"),
         ) => value,
         None | Some("none") => "none",
         Some("too_old" | "upstream_expired" | "native_expired") => "expired",
@@ -1064,6 +1098,7 @@ fn normalize_site_status() {
         "unavailable",
         "saved",
         "human",
+        "open",
         "none",
     ] {
         assert_eq!(normalized_auth(Some(state)), state);
@@ -1090,6 +1125,7 @@ fn render_sites(
         let auth = normalized_auth(raw);
         let label = match auth {
             "ready" => "Signed in",
+            "open" => "Ready \u{b7} opens without a sign-in",
             "saved" => "Saved sign-in · account unverified",
             "human" => "Human control · return control in the trusted viewer",
             "unavailable" => "Unavailable · reconnect",
@@ -1210,6 +1246,64 @@ impl Console {
     }
 }
 
+impl Console {
+    /// Changes a registration the caller has reserved, or takes it away. A new address ends what is open under the old one.
+    async fn change_site(
+        &self,
+        headers: &HeaderMap,
+        member: &str,
+        site: &crate::sites::Site,
+        next: Option<crate::sites::Change>,
+    ) -> Result<(), crate::sites::Status> {
+        let sites = self.sites.as_ref().ok_or("INVALID_INPUT")?;
+        let next = match next {
+            Some(change) => Some(
+                sites
+                    .prepare_change(site, change, (self.auth.config.clock)())
+                    .await?,
+            ),
+            None => None,
+        };
+        self.commit_for(headers, member, "SITE_UNAVAILABLE", || Ok(()))?;
+        if next.as_ref().is_none_or(|next| next.origin != site.origin)
+            && !self
+                .workspace
+                .close_site(member, &site.site_id.to_string())
+                .await
+        {
+            return Err("OUTCOME_UNKNOWN");
+        }
+        self.commit_for(headers, member, "SITE_UNAVAILABLE", || {
+            sites.change(member, site, next)
+        })
+    }
+
+    /// The page that says why something about an application was not done.
+    fn site_refused(&self, code: StatusCode, title: &str, status: &str, plain: String) -> Response {
+        if self.portal.is_none() {
+            return html(code, plain, false);
+        }
+        shown(
+            code,
+            &format!(
+                "<h1>{title}</h1><p>{}</p>{}<p><a href=\"{PREFIX}/\">Applications</a></p>",
+                applications::words(match status {
+                    "SITE_BUSY" => "SITE_BUSY",
+                    "LIMIT_EXCEEDED" => "LIMIT_EXCEEDED",
+                    "AUTH_REQUIRED" => "AUTH_REQUIRED",
+                    "VIEWER_UNAVAILABLE" => "VIEWER_UNAVAILABLE",
+                    "CONNECT_VIA_ASSISTANT" => "CONNECT_VIA_ASSISTANT",
+                    "REAUTH_UNAVAILABLE" => "REAUTH_UNAVAILABLE",
+                    "INVALID_INPUT" => "INVALID_INPUT",
+                    "SITE_UNAVAILABLE" => "SITE_UNAVAILABLE",
+                    _ => "OUTCOME_UNKNOWN",
+                }),
+                crate::shell::facts(&[("Code", status)])
+            ),
+        )
+    }
+}
+
 struct Validation<'a> {
     console: &'a Console,
     member: &'a str,
@@ -1317,8 +1411,8 @@ async fn target(State(console): State<Console>, request: Request) -> Response {
             redirect(&location, true)
         }
         Err("SITE_BUSY") => status(StatusCode::TOO_MANY_REQUESTS),
-        Err(_) if generic => html(StatusCode::BAD_REQUEST, "<h1>Web application not accepted</h1><p>Check the HTTPS origin and its certificate.</p>".into(), false),
-        Err(_) => html(StatusCode::BAD_REQUEST, "<h1>DP target not accepted</h1><p>This DP address cannot be used. Check the address, its HTTPS certificate and your operator's policy.</p>".into(), false),
+        Err(error) if generic => console.site_refused(StatusCode::BAD_REQUEST, "Web application not accepted", error, "<h1>Web application not accepted</h1><p>Check the HTTPS origin and its certificate.</p>".into()),
+        Err(error) => console.site_refused(StatusCode::BAD_REQUEST, "DP target not accepted", error, "<h1>DP target not accepted</h1><p>This DP address cannot be used. Check the address, its HTTPS certificate and your operator's policy.</p>".into()),
     };
     set_cookie(reply, cookie)
 }
@@ -1363,10 +1457,11 @@ async fn batch(State(console): State<Console>, request: Request) -> Response {
     }
     let reply = match console.add(&headers, &member, entries).await {
         Ok(()) => redirect(&format!("{PREFIX}/"), false),
-        Err(error) => html(
+        Err(error) => console.site_refused(
             StatusCode::BAD_REQUEST,
+            "Nothing was added",
+            error,
             format!("<h1>Sites could not be added</h1><p>{error}</p>"),
-            false,
         ),
     };
     set_cookie(reply, cookie)
@@ -1409,31 +1504,11 @@ async fn site_action(State(console): State<Console>, request: Request) -> Respon
         console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || Ok(()))?;
         match action {
             Some("update" | "remove") => {
-                let next = if action == Some("update") {
-                    Some(
-                        sites
-                            .prepare_change(
-                                &site,
-                                crate::sites::Change {
-                                    alias: form.get("alias").cloned(),
-                                    origin: form.get("origin").cloned(),
-                                },
-                                (console.auth.config.clock)(),
-                            )
-                            .await?,
-                    )
-                } else {
-                    None
-                };
-                console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || Ok(()))?;
-                if next.as_ref().is_none_or(|next| next.origin != site.origin)
-                    && !console.workspace.close_site(&member, &id).await
-                {
-                    return Err("OUTCOME_UNKNOWN");
-                }
-                console.commit_for(&headers, &member, "SITE_UNAVAILABLE", || {
-                    sites.change(&member, &site, next)
-                })?;
+                let next = (action == Some("update")).then(|| crate::sites::Change {
+                    alias: form.get("alias").cloned(),
+                    origin: form.get("origin").cloned(),
+                });
+                console.change_site(&headers, &member, &site, next).await?;
             }
             Some("test") if console.portal.is_some() => {
                 if sites.prepare(site.kind, site.origin.clone()).await?.origin != site.origin {
@@ -1471,9 +1546,11 @@ async fn site_action(State(console): State<Console>, request: Request) -> Respon
     .await;
     let reply = match result {
         Ok(Some(url)) => redirect(&url, true),
-        Ok(None) if action==Some("test")=>html(StatusCode::OK,format!(r#"<h1>Destination verified</h1><p>The destination passed network checks. Account identity remains separate.</p><a href="{PREFIX}/">Applications</a>"#),false),
+        Ok(None) if action==Some("test")=>shown(StatusCode::OK,&format!(r#"<h1>Destination verified</h1><p>The destination passed network checks. Account identity remains separate.</p><p><a href="{PREFIX}/">Applications</a></p>"#)),
+        // Back to the same application, not to whichever comes first.
+        Ok(None) if console.portal.is_some() && action != Some("remove") => redirect(&format!("{PREFIX}/?app={id}"), false),
         Ok(None) => redirect(&format!("{PREFIX}/"), false),
-        Err(error) => html(StatusCode::CONFLICT, format!("<h1>Site action unavailable</h1><p>{error}</p><a href=\"{PREFIX}/\">Return to sites</a>"), false),
+        Err(error) => console.site_refused(StatusCode::CONFLICT, "This was not done", error, format!("<h1>Site action unavailable</h1><p>{error}</p><a href=\"{PREFIX}/\">Return to sites</a>")),
     };
     set_cookie(reply, cookie)
 }

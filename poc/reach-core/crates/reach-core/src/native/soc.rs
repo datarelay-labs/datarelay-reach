@@ -235,6 +235,107 @@ pub(super) fn selected_cases_input(p: &Value) -> Option<Value> {
     let op = "internal.soc.selected_cases";
     input_ok(op, p).then(|| json!({"operation":op,"parameters":p}))
 }
+/// The Alerts of a tenant, newest first. Without a window it is the last 24 hours.
+pub(super) fn selected_alerts_input(p: &Value) -> Option<Value> {
+    let op = "internal.soc.selected_alerts";
+    let mut asked = p.clone();
+    let object = asked.as_object_mut()?;
+    if !object.contains_key("start") && !object.contains_key("end") {
+        // A page after the first is of the window the first one had.
+        if p.get("offset").is_some_and(|offset| *offset != 0) {
+            return None;
+        }
+        let end = crate::now();
+        object.insert("start".into(), json!(end - 86_400_000));
+        object.insert("end".into(), json!(end));
+    }
+    object.entry("limit").or_insert(json!(20));
+    object.entry("offset").or_insert(json!(0));
+    input_ok(op, &asked).then(|| json!({"operation":op,"parameters":asked}))
+}
+fn alert_list(p: &Value, d: &Value) -> bool {
+    let (Some(rows), Some(offset), Some(total), Some(limit)) = (
+        d["items"].as_array(),
+        d["offset"].as_u64(),
+        d["total"].as_u64(),
+        d["limit"].as_u64(),
+    ) else {
+        return false;
+    };
+    let next = offset + rows.len() as u64;
+    let more = next < total;
+    let mut previous = p["end"].as_u64().unwrap_or(0);
+    let mut seen = HashSet::new();
+    fields(
+        d,
+        &[
+            "selected_tenant_id",
+            "items",
+            "window",
+            "offset",
+            "limit",
+            "total",
+            "total_is_exact",
+            "has_more",
+            "order",
+            "pagination",
+            "completeness",
+            "execution_authority",
+        ],
+        &["next_offset"],
+    ) && selected_scope(p, d)
+        && d["window"] == json!({"start":p["start"],"end":p["end"]})
+        && d["offset"] == p["offset"]
+        && d["limit"] == p["limit"]
+        && rows.len() as u64 <= limit
+        && total <= MAX_SAFE
+        && d["total_is_exact"].is_boolean()
+        && d["has_more"] == more
+        && (if more {
+            !rows.is_empty() && d["next_offset"] == next
+        } else {
+            next <= total.max(offset) && d.get("next_offset").is_none()
+        })
+        && d["order"] == "timestamp_desc"
+        && d["pagination"] == "unstable_snapshot"
+        && d["completeness"] == "unverified"
+        && rows.iter().all(|r| {
+            let Some(at) = r["timestamp"].as_u64() else {
+                return false;
+            };
+            let ordered = p["start"].as_u64().is_some_and(|start| at >= start) && at <= previous;
+            previous = at;
+            ordered
+                && fields(
+                    r,
+                    &["timestamp", "tenantid"],
+                    &[
+                        "alert",
+                        "name",
+                        "event_name",
+                        "status",
+                        "score",
+                        "severity",
+                        "fidelity",
+                    ],
+                )
+                && r["tenantid"] == p["selected_tenant_id"]
+                && ["name", "event_name", "status"]
+                    .iter()
+                    .all(|key| r.get(*key).is_none_or(text))
+                && ["score", "severity", "fidelity"]
+                    .iter()
+                    .all(|key| r.get(*key).is_none_or(num))
+                && p["min_score"]
+                    .as_f64()
+                    .is_none_or(|n| r["score"].as_f64().is_some_and(|v| v >= n))
+                && r.get("alert").is_none_or(|a| {
+                    fields(a, &["id", "index"], &[])
+                        && ser_reference(&a["id"], &a["index"])
+                        && seen.insert(a.to_string())
+                })
+        })
+}
 fn case_bounds(p: &Value) -> bool {
     let (Some(from), Some(to)) = (p["from_created_at"].as_u64(), p["to_created_at"].as_u64())
     else {
@@ -352,6 +453,27 @@ fn input_ok(op: &str, p: &Value) -> bool {
                 && reference(&p["alert"])
                 && window(p)
         }
+        "internal.soc.selected_alerts" => {
+            fields(
+                p,
+                &["selected_tenant_id", "start", "end", "limit", "offset"],
+                &["min_score"],
+            ) && p["selected_tenant_id"]
+                .as_str()
+                .is_some_and(valid_selected_tenant)
+                && p["start"]
+                    .as_u64()
+                    .zip(p["end"].as_u64())
+                    .is_some_and(|(s, e)| {
+                        e > s && e - s <= 31 * 86_400_000 && e <= crate::now() + 60_000
+                    })
+                && p["limit"]
+                    .as_u64()
+                    .zip(p["offset"].as_u64())
+                    .is_some_and(|(l, o)| (1..=50).contains(&l) && o + l <= 10_000)
+                && p.get("min_score")
+                    .is_none_or(|v| v.as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)))
+        }
         "internal.soc.selected_events" => {
             fields(
                 p,
@@ -446,6 +568,7 @@ pub(super) fn operation(op: &str) -> bool {
             | "internal.soc.selected_case_alerts"
             | "internal.soc.selected_case_inventory"
             | "internal.soc.selected_events"
+            | "internal.soc.selected_alerts"
             | "internal.soc.selected_alert"
             | "internal.soc.selected_alert_sources"
             | "internal.soc.selected_asset_context"
@@ -1327,6 +1450,7 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                 })
         }
         "internal.soc.selected_events" => events(p, d),
+        "internal.soc.selected_alerts" => alert_list(p, d),
         "internal.soc.selected_asset_context" => {
             let mut seen = HashSet::new();
             fields(

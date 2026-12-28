@@ -434,7 +434,7 @@ function manualInput(m){
 const servedOperations=new Set(["internal.work.tenant.verify","internal.ath.selected_inventory","internal.ath.selected_detail",
  "internal.ath.selected_lifecycle","internal.ath.create.plan","internal.ath.create.reconcile","internal.object.change.plan",
  "internal.object.change.reconcile","internal.soc.selected_cases","internal.soc.selected_case","internal.soc.selected_case_inventory",
- "internal.soc.selected_case_alerts","internal.soc.selected_alert","internal.soc.selected_alert_sources","internal.soc.admission.verify",
+ "internal.soc.selected_case_alerts","internal.soc.selected_alerts","internal.soc.selected_alert","internal.soc.selected_alert_sources","internal.soc.admission.verify",
  "internal.soc.case_comment.plan","internal.soc.case_comment.reconcile","query.saved.test","ath.query.preview",
  "internal.query.saved.test","internal.ath.query.preview","query.saved.definition","ath.definition.read"]);
 const servedEffects=new Set(["case.comment.create","ath.definition.create","object.definition.change"]);
@@ -982,6 +982,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
         return fail("UPSTREAM_ERROR");
       return result;
     }
+    if(id==="internal.soc.selected_alerts")return bound.inspectInventoryCandidate("alert.list",args);
     if(id==="internal.soc.selected_case"||id==="internal.soc.selected_events"||id==="internal.soc.selected_alert")
       return bound.inspectInventoryCandidate({"internal.soc.selected_case":"case.detail",
         "internal.soc.selected_events":"event.search","internal.soc.selected_alert":"alert.detail"}[id],args);
@@ -1039,6 +1040,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const tagged=Object.hasOwn(input??{},"scoped_alert_read");
   const scopedAlertRead=tagged?input.scoped_alert_read:null;
   if(tagged&&!(
+     (scopedAlertRead==="soc.alert.list"&&input.operation==="internal.soc.selected_alerts")||
      (scopedAlertRead==="soc.alert.detail"&&["internal.soc.selected_alert","internal.soc.selected_alert_sources"].includes(input.operation))||
      (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&input.operation==="internal.soc.selected_case_inventory")||
      (scopedAlertRead==="soc.case.evidence"&&input.operation==="internal.soc.selected_case_alerts"&&input.parameters?.include_source===true)

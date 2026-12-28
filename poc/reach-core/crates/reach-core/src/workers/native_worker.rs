@@ -32,6 +32,12 @@ impl NativeTenantBinding {
             && self.page == page
             && self.tenant == tenant
     }
+    /// The same Work, browser and tenant. Another page of that browser is verified anew, and is no other binding.
+    fn same_tenant(&self, work_generation: u64, worker_generation: u64, tenant: &str) -> bool {
+        self.work_generation == work_generation
+            && self.worker_generation == worker_generation
+            && self.tenant == tenant
+    }
     pub(super) fn work_generation(&self) -> u64 {
         self.work_generation
     }
@@ -55,7 +61,7 @@ impl NativeTenantBinding {
             && self.same_target(work_generation, worker_generation, page, tenant)
     }
 }
-const TENANT_VERIFY: &str = "internal.work.tenant.verify";
+pub(super) const TENANT_VERIFY: &str = "internal.work.tenant.verify";
 
 /// An internal native effect transport never re-routes to a new browser.
 pub(super) struct PinnedNative<'a> {
@@ -86,6 +92,7 @@ fn reviewed_read(input: &Value) -> Option<&'static str> {
             Some("soc.alert.detail")
         }
         "internal.soc.selected_case_inventory" => Some("soc.case.inventory"),
+        "internal.soc.selected_alerts" => Some("soc.alert.list"),
         _ => None,
     }
 }
@@ -167,7 +174,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                     (None, Some(t), true) => crate::native::valid_selected_tenant(t),
                     (None, None, false) => true,
                     (Some(b), Some(t), true) => {
-                        b.same_target(self.scope.generation, self.generation, &call.page, t)
+                        b.same_tenant(self.scope.generation, self.generation, t)
                     }
                     (Some(b), Some(t), false) => {
                         b.matches(self.scope.generation, self.generation, epoch, &call.page, t)
@@ -212,9 +219,10 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                     .as_str()
                     .expect("validated selected tenant");
                 let mut state = self.control.native_tenant.lock().unwrap();
-                if state.as_ref().is_some_and(|b| {
-                    !b.same_target(self.scope.generation, self.generation, &page, t)
-                }) {
+                if state
+                    .as_ref()
+                    .is_some_and(|b| !b.same_tenant(self.scope.generation, self.generation, t))
+                {
                     return PageOutcome::Bare(crate::tools::status("FORBIDDEN"));
                 }
                 *state = Some(NativeTenantBinding {
@@ -255,6 +263,19 @@ impl PinnedNative<'_> {
                         tenant,
                     )
                 })
+    }
+    /// The Work is already bound to a tenant, and to another one than this.
+    pub(super) fn other_tenant(&self, tenant: &str) -> bool {
+        self.control
+            .native_tenant
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|b| {
+                b.work_generation == self.scope.generation
+                    && b.worker_generation == self.generation
+                    && b.tenant != tenant
+            })
     }
     pub(super) fn ledger(&self) -> reach_lease::NativeLedger<'_> {
         // pin_native validates the authenticated member and work ID before construction.

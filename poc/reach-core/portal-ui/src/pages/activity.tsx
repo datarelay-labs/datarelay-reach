@@ -5,6 +5,7 @@ import { Card } from "@datarelay-labs/foundation";
 import type { Block, Model } from "../model";
 import { ActionMenu, Grid, ItemList, KeyValueList, ListRow, PageSection, StatusPill } from "../ui";
 import { CopyField } from "../ui/copy";
+import { clock, size, timed } from "../admin/time";
 import { Form } from "../ui/forms";
 
 function Address({ address }: { address: string }) {
@@ -65,17 +66,24 @@ function TrustedLogin({pending}: {pending: HTMLElement | null}) {
 
 function Facts({block: b, title}: {block: Block; title: string}) {
   const { grant, evidence } = b;
-  if (grant) return <KeyValueList rows={[
-    ["Access", `Grant active until ${grant.expires}`], ["Live status", "Reach cannot see whether the client is connected right now."],
-    ["Client ID digest", grant.client], ["Scope", grant.scope], ["Expires", grant.expires],
-    ...(grant.created ? [["Connected", grant.created] as [string, string]] : []),
-    ...(grant.last_used ? [["Last used", grant.last_used] as [string, string]] : []),
-    ["Grant", grant.id], ["Callback host", grant.callback],
-  ]} />;
+  const time = clock();
+  if (grant) return <>
+    <KeyValueList rows={[
+      ["Connected", grant.created ? time(grant.created) : "Unknown"],
+      ["Last used", grant.last_used ? time(grant.last_used) : "Not yet"],
+      ["Access until", time(grant.expires)],
+      ["Callback host", grant.callback],
+    ]} />
+    <div>Reach cannot see whether the client is connected right now.</div>
+    <details>
+      <summary>Details</summary>
+      <KeyValueList rows={[["Grant", grant.id], ["Client ID digest", grant.client], ["Scope", grant.scope]]} />
+    </details>
+  </>;
   if (evidence) return (
     <>
-      <div>{evidence.work} · {evidence.source}</div>
-      <div>{evidence.kind} · {evidence.bytes} bytes · Expires {evidence.expires}</div>
+      <div>{evidence.source} · {evidence.work}</div>
+      <div>{evidence.kind} · {size(Number(evidence.bytes))} ({evidence.bytes} bytes) · {time(evidence.at)} · Kept until {time(evidence.expires)}</div>
       <details>
         <summary>SHA-256 <code title={evidence.sha}>{evidence.sha.slice(0,12)}</code></summary>
         <code className="reach-digest">{evidence.sha}</code>
@@ -86,7 +94,7 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   return (
     <>
       {!["Work", "Authentication", "Sign-in"].includes(b.title) && <div>{b.title}</div>}
-      {b.lines.map((line,i) => <div key={i}>{line}</div>)}
+      {b.lines.map((line,i) => <div key={i}>{timed(line)}</div>)}
       {b.links?.map(link => <a key={link.path} href={link.path}>{link.label}</a>)}
     </>
   );

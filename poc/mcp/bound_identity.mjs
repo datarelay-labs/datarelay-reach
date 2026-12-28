@@ -121,7 +121,7 @@ export function bindNativeIdentity(proof,expected){
      const item=result.data.items.find(row=>row._id===objectId);
      return item?{status:"OK",data:item}:{status:"NOT_OBSERVED"};
    }
-   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","watchlist.list","watchlist.detail","traffic.application.list","traffic.group.list","connector.list","dashboard.custom.detail","dashboard.custom.list","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
+   if(!["tenant.rbac.inventory","tip.feed.status","asset.tags.read","watchlist.list","watchlist.detail","traffic.application.list","traffic.group.list","connector.list","dashboard.custom.detail","dashboard.custom.list","dashboard.counter.render","receiver.list","receiver.detail","parser.list","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","ath.run.history","alert.watcher.list","alert.watcher.detail","ids.custom.exists","case.list","case.detail","report.config.list","detection.list","alert.view_filter.list","sensor.record","sensor.profile.assigned","sensor.ids.networks.read","sensor.profile.list","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.notification.settings","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","alert.list","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment"].includes(id)||typeof proof.inspectInventory!=="function")return {status:"UNVERIFIED_OPERATION"};
    let search=null,enrichmentType=null,enrichmentSelector=null,detailId=null,caseAlert=null;
    const syslogErrors=id==="ingestion.syslog.errors";
    if(id==="ingestion.syslog.verify"||syslogErrors){
@@ -196,6 +196,10 @@ export function bindNativeIdentity(proof,expected){
         !["id","kind"].every(key=>Object.hasOwn(p,key))||typeof p.id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.id)||
         !["manual","scheduled"].includes(p.kind))return {status:"INVALID_INPUT"};
      search=Object.freeze({id:p.id,kind:p.kind});
+   }else if(id==="alert.list"){
+     if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||!socReadHandlers["internal.soc.selected_alerts"].checkInput(parameters))
+       return {status:"INVALID_INPUT"};
+     search=Object.freeze({...parameters});
    }else if(id==="alert.detail"){
      const p=parameters,selected=Object.hasOwn(p??{},"selected_tenant_id"),source=Object.hasOwn(p??{},"include_source");
      if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(selected?3:2)+Number(source)||
@@ -563,6 +567,11 @@ export function bindNativeIdentity(proof,expected){
          items.push({type:types[i],configuration_rows:row.configuration_rows});
        }
        return {status:"OK",data:{items,completeness:"unverified"}};
+     }
+     if(id==="alert.list"){
+       if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};
+       if(v?.status!=="OK"||!socReadHandlers["internal.soc.selected_alerts"].checkResult(search,v.data))return {status:"UPSTREAM_ERROR"};
+       return {status:"OK",data:structuredClone(v.data)};
      }
      if(id==="alert.detail"){
        if(v?.status==="NOT_OBSERVED")return {status:"NOT_OBSERVED"};

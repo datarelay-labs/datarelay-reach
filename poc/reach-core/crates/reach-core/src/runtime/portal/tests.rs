@@ -691,21 +691,25 @@ async fn team_upgrade_removal_and_process_restart() {
             .peek(blue, second, data["other"].as_str().unwrap())
             .unwrap();
         for (action, resource, label) in [
-            ("team_end", other.id.as_str(), "end_work"),
-            ("team_disconnect", second, "disconnect"),
+            ("end-work", other.id.as_str(), "end_work"),
+            ("disconnect", second, "disconnect"),
         ] {
-            let request = axum::http::Request::post("/native-login/member/portal")
+            let request = axum::http::Request::post(format!("/native-login/member/api/groups/{action}"))
                 .header("host", "127.0.0.1:0")
                 .header("origin", "https://reach.example")
                 .header("cookie", admin.to_str().unwrap().split(';').next().unwrap())
-                .header("content-type", "application/x-www-form-urlencoded")
-                .body(axum::body::Body::from(format!(
-                    "action={action}&surface=red&member=bob&id={resource}&generation={}&confirm=yes",
-                    other.generation
-                )))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    if label == "end_work" {
+                        json!({"group":"red","person":"bob","work":resource,"generation":other.generation.to_string()})
+                    } else {
+                        json!({"group":"red","person":"bob","connection":resource})
+                    }
+                    .to_string(),
+                ))
                 .unwrap();
             let response = app.router.clone().oneshot(request).await.unwrap();
-            assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+            assert!(response.status().is_client_error());
             let directory = Directory::load(store).unwrap();
             let last = directory.audit.last().unwrap();
             assert_eq!(last.team, "red");

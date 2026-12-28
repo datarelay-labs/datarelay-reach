@@ -290,16 +290,20 @@ fn hardened(mut response: Response, csp: &'static str) -> Response {
     response
 }
 
-const PAGE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; form-action 'none'";
+const PAGE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'";
 const PLAIN_CSP: &str =
-    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+    "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self'; img-src 'self'";
 
 fn page(code: u16, csp: &'static str, body: &str) -> Response {
     hardened(
         reply(
             code,
             "text/html; charset=utf-8",
-            format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>DataRelay Reach</title>{body}"),
+            if csp == PAGE_CSP {
+                crate::shell::wide(body)
+            } else {
+                crate::shell::document(body)
+            },
         ),
         csp,
     )
@@ -357,7 +361,7 @@ async fn open(
         return page(
             200,
             PLAIN_CSP,
-            &format!("<meta name=\"referrer\" content=\"strict-origin\"><h1>Sign in to continue</h1><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{path}\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form>"),
+            &format!("<meta name=\"referrer\" content=\"strict-origin\"><h1>Sign in to continue</h1><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{path}\"><label>Username <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form>"),
         );
     };
     let Some(proof) = random() else {
@@ -379,7 +383,7 @@ async fn open(
         page(
             200,
             PAGE_CSP,
-            &format!("<meta name=\"viewer-proof\" content=\"{proof}\"><h1 id=\"name\">{alias}</h1><p id=\"state\">Connecting</p><div id=\"stage\"><canvas id=\"screen\" width=\"640\" height=\"480\"></canvas><textarea id=\"capture\" rows=\"1\" aria-label=\"Keyboard input for the desktop\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\"></textarea></div><p>Tap or click the picture, then type. What you type goes straight to the desktop.</p><p><button id=\"key-Enter\" type=\"button\">Enter</button><button id=\"key-Backspace\" type=\"button\">Backspace</button><button id=\"key-Tab\" type=\"button\">Tab</button><button id=\"key-Escape\" type=\"button\">Esc</button></p><p><button id=\"return\" type=\"button\">Return control to the AI</button></p><form id=\"type\"><label for=\"text\">Or write it here and send it</label><input id=\"text\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" enterkeyhint=\"send\"><button id=\"send\">Send text</button></form><script src=\"{PREFIX}/app.js\"></script>"),
+            &format!("<meta name=\"viewer-proof\" content=\"{proof}\"><h1 id=\"name\">{alias}</h1><p id=\"state\">Connecting</p><div id=\"stage\"><canvas id=\"screen\" width=\"640\" height=\"480\"></canvas><textarea id=\"capture\" rows=\"1\" aria-label=\"Keyboard input for the desktop\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\"></textarea></div><p>Tap or click the picture, then type. What you type goes straight to the desktop.</p><p><button id=\"key-Enter\" type=\"button\">Enter</button><button id=\"key-Backspace\" type=\"button\">Backspace</button><button id=\"key-Tab\" type=\"button\">Tab</button><button id=\"key-Escape\" type=\"button\">Esc</button></p><p><button id=\"return\" class=\"main\" type=\"button\">Return control to the AI</button></p><form id=\"type\"><label for=\"text\">Or write it here and send it</label><input id=\"text\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" enterkeyhint=\"send\"><button id=\"send\">Send text</button></form><script src=\"{PREFIX}/app.js\"></script>"),
         ),
         cookie,
     )

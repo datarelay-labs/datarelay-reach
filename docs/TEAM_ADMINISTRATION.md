@@ -5,6 +5,12 @@ password; there is no page to join with a code any more. What is written here ab
 a first administrator is history. The team scope, the storage keys, the epochs and the engine switches below are in force. The current
 rules are in [ADMINISTRATION](ADMINISTRATION.md).
 
+**People read "group" and "user" since 2026-12-28.** `team` and `member` below are the names in storage, in the code and in the
+journal, and stay. The page `/portal/team` leads to Administration > Groups (`/portal/administration/groups`): a group holds its
+users, and under each user stand their registered applications, open Work and AI connections. An AI connection is a program a user
+let in, not one of the people of the group. The page is made from `api/groups` (`member/console/groups.rs`); what may be seen and
+ended there is what this document says.
+
 ## Existing facts this builds on
 - Member identity today = roster entry `{id, invitation code hash}` from `members_file`, loaded into `reach_gateway::member::MemberAuth` (console cookie sessions in memory, `reload()` on SIGHUP returns `ended` members whose workers, saved sign-ins, desktop logins and stale OAuth grants are revoked).
 - The original authorization choke point was `MemberAuth::member_fingerprint(member)`: OAuth grants, Works (`runtime.rs`), desktop logins, workers and Portal (`runtime/portal.rs`) store the fingerprint at creation and re-check it on every use.

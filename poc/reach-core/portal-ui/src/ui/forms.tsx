@@ -40,46 +40,9 @@ export function Form({
       {f.fields.map((x) => (
         <input key={x.name} type="hidden" {...x} />
       ))}
-      {f.inputs?.map(({ label, name, required, value }) =>
-        ["alias", "origin"].includes(name) ? (
-          <label key={name} className="dr-field">
-            <span className="dr-field__label">{label}</span>
-            <textarea
-              className="dr-input"
-              name={name}
-              rows={1}
-              required={required}
-              defaultValue={value}
-              maxLength={name === "alias" ? 300 : undefined}
-              onKeyDown={event => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                  event.preventDefault();
-                  event.currentTarget.form?.requestSubmit();
-                }
-              }}
-              onInput={({currentTarget}) => {
-                // Preserve single-line registration values on paste.
-                if (currentTarget.value.includes("\n"))
-                  currentTarget.value = currentTarget.value.replace(/[\r\n]/g, "");
-              }}
-            />
-          </label>
-        ) : ["origins", "dp"].includes(name) ? (
-          <label key={name}>
-            {label}
-            <textarea name={name} defaultValue={value} required={required} />
-          </label>
-        ) : (
-          <TextField
-            key={name}
-            name={name}
-            label={label}
-            type={name === "genericOrigin" ? "url" : "text"}
-            required={required}
-            defaultValue={value}
-          />
-        ),
-      )}
+      {f.inputs?.map(({ label, name, required, value }) => (
+        <TextField key={name} name={name} label={label} required={required} defaultValue={value} />
+      ))}
       {note && <div id={noteId}>{note}</div>}
       {f.confirm && (
         <label className="reach-confirm">
