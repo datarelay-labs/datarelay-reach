@@ -1011,7 +1011,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(mark&&!sameMutation(mark,afterMark))return row_cursor===undefined?stale():refuse("changed_while_reading",afterMark);
      if((named!==null||match)&&result.status!=="OK"){
        const {status,reason,...known}=result;
-       return {status:status==="AMBIGUOUS"?"TARGET_AMBIGUOUS":status==="NOT_FOUND"?"TARGET_NOT_FOUND":status,data:{reason:reason+(status==="AMBIGUOUS"?"_ambiguous":"_not_found"),...known}};
+       return {status:status==="NOT_FOUND"?"TARGET_NOT_FOUND":status,data:{reason:reason+(status==="TARGET_AMBIGUOUS"?"_ambiguous":"_not_found"),...known}};
      }
      if(result.status!=="OK")return row_cursor===undefined?result:refuse("rows_unreadable");
      const {status,cursor:_position,next_cursor:next,...data}=result;

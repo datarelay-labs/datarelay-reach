@@ -96,8 +96,9 @@ for (const name of files) {
   pages.add(model.page);
 }
 // "password" stands alone in the gateway test administration_pages_fit_the_schema.
+// Groups are a page of the Administration since the owner's acceptance round (UAT-02). The page "team" is not made any more.
 assert.deepEqual([...pages].sort(), ["admin","administration","applications","clients","docs","files","login","overview",
-  "public","sessions","sign-ins","target","team"]);
+  "public","sessions","sign-ins","target"]);
 for (const page of ["clients","files"]) {
   const rows = files.map(name => JSON.parse(readFileSync(dir+"/"+name,"utf8")))
     .filter(m => m.page === page).flatMap(m => m.cards.flatMap(c => c.sections));
@@ -127,7 +128,8 @@ for (const key of ["registration", "target_auth", "impacts", null]) {
   (key ? c[key] : c).unexpected = "private";
   assert.equal(validate(invalid), false);
 }
-for (const change of [{status:"ready"}, {next_action:""}, {works:[{principal:"private"}]}]) {
+// "ready" is a state since a public site needs no sign-in (UAT-09). A word nobody defined is still none.
+for (const change of [{status:"online"}, {next_action:""}, {works:[{principal:"private"}]}]) {
   const invalid = structuredClone(emptyDesktop);
   Object.assign(invalid.cards[0].sections[1].connection,change);
   assert.equal(validate(invalid), false);

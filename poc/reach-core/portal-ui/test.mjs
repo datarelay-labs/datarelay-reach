@@ -319,6 +319,8 @@ async function checkApplications(p, m, width) {
   }
   for (const [i,app] of apps.entries()) {
     await links.nth(i).click();
+    // Selecting moves the focus to the detail in the next frame. What is pressed before that would lose its focus to it.
+    await p.waitForFunction(() => document.activeElement?.matches(".reach-detail"));
     const [r,a,w] = app.sections, c = a.connection, native = w.connection;
     const desktop = r.kind === "Desktop target";
     assert.equal(new URL(p.url()).searchParams.get("app"), app.id.replace(/^site-/, ""));

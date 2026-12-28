@@ -240,7 +240,7 @@ function pageRows([skip,{index,start,count,named=null,match=null}]){
  let at=index;
  if(named!==null){
   const plain=text=>normalized(text).toLowerCase(),found=tables.flatMap((owner,position)=>plain(tableName(owner))===plain(named)?[position]:[]);
-  if(found.length!==1)return {status:found.length?"AMBIGUOUS":"NOT_FOUND",tables:tables.length,
+  if(found.length!==1)return {status:found.length?"TARGET_AMBIGUOUS":"NOT_FOUND",tables:tables.length,
    names:tables.slice(0,64).map((owner,position)=>({table:position,name:tableName(owner)})).filter(({name})=>name),found};
   at=found[0];
  }
@@ -430,7 +430,7 @@ function pageRows([skip,{index,start,count,named=null,match=null}]){
  if(match){
   const plain=text=>normalized(text).toLowerCase(),wanted=plain(match.value);
   const at=columns.flatMap((name,column)=>plain(name)===plain(match.column)?[column]:[]);
-  if(at.length!==1)return {status:at.length?"AMBIGUOUS":"NOT_FOUND",tables:tables.length,reason:"column",columns,found:at};
+  if(at.length!==1)return {status:at.length?"TARGET_AMBIGUOUS":"NOT_FOUND",tables:tables.length,reason:"column",columns,found:at};
   const hits=body.flatMap((entry,row_index)=>plain(entry.cells[at[0]]??"")===wanted?[[entry,row_index]]:[]);
   matched=hits.length;
   slice=hits.slice(0,count).map(([entry,row_index])=>({...shaped(entry,row_index),place:placeOf(entry.parts[0].row)}));
@@ -550,8 +550,8 @@ async function extractMatched(target,{table,named,match,limit,frames}){
   catch(error){if(!place.path)throw error;}
   if(!part||place.current?.()===false)continue;
   names.push(...(part.names??[]).map(entry=>({...entry,table:before+entry.table})));
-  if(part.status==="OK"||part.reason==="column"||part.status==="AMBIGUOUS"){
-   if(found)return {status:"AMBIGUOUS",reason:"table",tables:before+part.tables,names:names.slice(0,16)};
+  if(part.status==="OK"||part.reason==="column"||part.status==="TARGET_AMBIGUOUS"){
+   if(found)return {status:"TARGET_AMBIGUOUS",reason:"table",tables:before+part.tables,names:names.slice(0,16)};
    found={part,before,path:place.path,frame:place.frame};
   }
   before+=part.tables;

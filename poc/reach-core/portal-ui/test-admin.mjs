@@ -637,7 +637,8 @@ test("sign-in and Administration", async (t) => {
   await t.test("a private key is sent once and not kept on the page", async () => {
     start(model("https"), { "GET network": () => [200, edge()], "POST network/import": () => [409, { error: "REFUSED", message: "The key does not belong to the certificate." }] });
     const p = await open(PORTAL + "administration/https");
-    assert.match(await p.locator("body").innerText(), /until 2027-12-26|Valid until/);
+    // What the page says about the certificate comes from the server a moment after the page itself.
+    await p.getByText("Loading…").waitFor({ state: "hidden" }); assert.match(await p.locator("body").innerText(), /until 2027-12-26|Valid until/);
     await p.getByText("Issue one with Let's Encrypt").click(); assert.match(await p.locator("body").innerText(), /This server has no certbot/);
     await p.getByText("Import one").click();
     await p.getByLabel("Certificate file").setInputFiles({ name: "a.pem", mimeType: "text/plain", buffer: Buffer.from("chain") }); await p.getByLabel("Private key file").setInputFiles({ name: "a.key", mimeType: "text/plain", buffer: Buffer.from("fixture key") });
