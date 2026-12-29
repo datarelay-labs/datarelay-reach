@@ -129,3 +129,48 @@ test("a download of a session that was cleared is told of as canceled, never as 
  await new Promise(resolve=>setTimeout(resolve,20));
  assert.deepEqual(told.at(-1),{sequence:1,phase:"failed",status:"DOWNLOAD_CANCELED"});
 });
+
+test("a download is told to the call that began it, not to one that came later or went on beside it",async()=>{
+ const context=new EventEmitter(),mine={},other={};
+ const transfer=createBrowserFileTransfer({ingest:async(_path,name)=>({status:"OK",data:{id:name}})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const from=(page,name)=>context.emit("download",{...announcedDownload(),page:()=>page,suggestedFilename:()=>name});
+ // The first call began a download that had not been announced when it was answered.
+ const first=transfer.mark();
+ transfer.expect(first,mine);
+ const second=transfer.mark()+0;
+ // A page that was open before sends a file of its own; it answers nobody's expectation.
+ from(other,"other-page");
+ const later=transfer.mark();
+ from(mine,"of-the-first");
+ assert.deepEqual((await transfer.settle(first,1000,new Set([other]))).downloads,[{id:"of-the-first"}]);
+ assert.deepEqual(await transfer.settle(later,1000),{downloads:[],failures:[],pending:0},"it came during the later call and is not its doing");
+ assert.equal(second,first);
+ from(mine,"of-the-later");
+ assert.deepEqual((await transfer.settle(later,1000)).downloads,[{id:"of-the-later"}]);
+});
+
+test("one download that is too large ends alone, and one that nobody can measure ends in time",async()=>{
+ const context=new EventEmitter(),canceled=[];
+ let seen={too_large:["/spool/big"],over:false};
+ const coming=name=>{
+   let end;
+   const over=new Promise((_,reject)=>{end=()=>reject(Error("canceled"));});
+   over.catch(()=>{});
+   return {_artifact:{_initializer:{absolutePath:"/spool/"+name}},page:()=>null,url:()=>"https://example.test/"+name,suggestedFilename:()=>name,
+     path:()=>over,failure:async()=>"canceled",
+     // The browser takes its time to remove the file, and it is seen there meanwhile.
+     delete:async()=>{await new Promise(resolve=>setTimeout(resolve,400));if(name==="big")seen={too_large:[],over:false};},
+     cancel:async()=>{if(!canceled.includes(name))canceled.push(name);end();}};
+ };
+ const transfer=createBrowserFileTransfer({fileUsage:()=>({}),ingest:async()=>({status:"OK",data:{}})},undefined,
+   {checkTemporary:async()=>seen,forgetTemporary(){}},()=>true);
+ transfer.listen(context);
+ context.emit("download",coming("small"));
+ context.emit("download",coming("big"));
+ assert.deepEqual(await transfer.settle(0,1200),{downloads:[],failures:["FILE_TOO_LARGE"],pending:1});
+ assert.deepEqual(canceled,["big"]);
+ seen={too_large:[],over:false,unreadable:true};
+ assert.deepEqual((await transfer.settle(0,6000)).failures,["FILE_TOO_LARGE","FILE_QUOTA"]);
+ assert.deepEqual(canceled,["big","small"]);
+});

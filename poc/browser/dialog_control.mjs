@@ -12,12 +12,14 @@ import {randomUUID} from "node:crypto";
 // - confirm and prompt change what the page does next, so they wait for an explicit accept or dismiss; the action
 //   that opened one returns at once with the dialog (guard), and a dialog nobody answers is dismissed after
 //   timeoutMs, which is the cancel the page would have seen without any caller.
+// Every end is recorded when the browser has confirmed it. Until then a dialog is "answering", and one the browser could not
+// answer (it was gone, the page ended) is "failed": nobody is told that something was accepted that was not.
 // The dialog_id belongs to this page's control object; another session's control does not know it.
 const messageLimit=500,recentLimit=8,inputLimit=1000;
 const clip=value=>typeof value==="string"?value.slice(0,messageLimit):"";
 
 export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>false}={}){
- const recent=[],unreported=[],waiters=new Set();
+ const recent=[],unreported=[],waiters=new Set(),answering=new Set();
  let pending=null,detached=null;
  const view=record=>({dialog_id:record.dialog_id,type:record.type,message:record.message,state:record.state,
    ...(record.type==="prompt"?{default_value:record.default_value}:{})});
@@ -26,26 +28,38 @@ export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>f
   recent.unshift(record);
   recent.length=Math.min(recent.length,recentLimit);
  }
+ // Answers without a caller. The record changes its state when the browser has done it.
+ async function answer(record,act,state){
+  remember(record,"answering");
+  const done=(async()=>{try{await act();record.state=state;}catch{record.state="failed";}})();
+  answering.add(done);
+  try{await done;}finally{answering.delete(done);}
+ }
  async function expire(record){
   if(pending?.record!==record)return;
   const {dialog}=pending;
   pending=null;
-  remember(record,"timed_out_dismissed");
-  try{await dialog.dismiss();}catch{}
+  await answer(record,()=>dialog.dismiss(),"timed_out_dismissed");
+ }
+ // The answers that are on their way, within a bound: a page that has gone never confirms.
+ async function answered(ms=1000){
+  if(!answering.size)return;
+  let timer;
+  await Promise.race([Promise.allSettled([...answering]),new Promise(resolve=>{timer=setTimeout(resolve,ms);timer.unref?.();})]);
+  clearTimeout(timer);
  }
  async function onDialog(dialog){
   const type=dialog.type();
   const record={dialog_id:randomUUID(),type,message:clip(dialog.message()),state:"pending",
     default_value:type==="prompt"?clip(dialog.defaultValue()):undefined};
   if(type==="alert"||(type==="beforeunload"&&!holdBeforeUnload())){
-   remember(record,"auto_accepted");
-   unreported.push(view(record));
+   unreported.push(record);
    unreported.splice(0,Math.max(0,unreported.length-recentLimit));
-   try{await dialog.accept();}catch{}
+   await answer(record,()=>dialog.accept(),"auto_accepted");
    return;
   }
   // A page cannot open a second dialog while one is open; if it ever does, the earlier answer is not guessed.
-  if(pending){remember(record,"dismissed");try{await dialog.dismiss();}catch{}return;}
+  if(pending){await answer(record,()=>dialog.dismiss(),"dismissed");return;}
   const timer=setTimeout(()=>{void expire(record);},timeoutMs);
   timer.unref?.();
   pending={record,dialog,timer};
@@ -56,12 +70,17 @@ export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>f
  const current=()=>pending?view(pending.record):null;
  // Runs an action that may open a dialog. The action's own promise stalls while a dialog is open, so the first
  // dialog ends the wait; the action is kept (detached) so that a later answer can report how it finished.
+ function detach(action){
+  const before=detached,kept=action.then(value=>value,()=>null);
+  detached=before?Promise.all([before,kept]).then(([,value])=>value):kept;
+ }
  function guard(action){
-  if(pending){action.catch(()=>{});return Promise.resolve({dialog:current()});}
+  // An action that was begun while a dialog waits goes on behind it like the one that opened it.
+  if(pending){detach(action);return Promise.resolve({dialog:current()});}
   return new Promise((resolve,reject)=>{
-   const wake=shown=>{waiters.delete(wake);detached=action.then(value=>value,()=>null);resolve({dialog:shown});};
+   const wake=shown=>{waiters.delete(wake);detach(action);resolve({dialog:shown});};
    waiters.add(wake);
-   action.then(value=>{waiters.delete(wake);resolve({value});},error=>{waiters.delete(wake);reject(error);});
+   action.then(async value=>{waiters.delete(wake);await answered();resolve({value});},error=>{waiters.delete(wake);reject(error);});
   });
  }
  // Lets the action that opened a dialog finish before the next command touches the page, within a bound.
@@ -76,7 +95,7 @@ export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>f
  }
  // Whether the action a dialog interrupted is over. It goes on when the dialog is answered, and nothing else may act beside it.
  const settled=()=>detached===null;
- const take=()=>unreported.splice(0);
+ const take=()=>unreported.splice(0).map(view);
  const status=()=>({pending:current(),recent:recent.map(view)});
 
  async function respond(action,id,text){
@@ -98,7 +117,8 @@ export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>f
   remember(record,action==="accept"?"accepted":"dismissed");
   const finished=await quiesce();
   const facts=finished?.data?.outcome_facts;
-  return {status:"OK",data:{dialog:view(record),...(facts?{outcome_facts:facts}:{})}};
+  // The answer is in; what the action behind the dialog came to is another matter, and may still be open.
+  return {status:"OK",data:{dialog:view(record),...(facts?{outcome_facts:facts}:settled()?{}:{outcome_facts:{action_running:true}})}};
  }
  function dispose(){
   page.off("dialog",onDialog);
@@ -107,8 +127,7 @@ export function createDialogControl(page,{timeoutMs=30000,holdBeforeUnload=()=>f
   const {record,dialog,timer}=pending;
   clearTimeout(timer);
   pending=null;
-  remember(record,"dismissed_on_close");
-  void dialog.dismiss().catch(()=>{});
+  void answer(record,()=>dialog.dismiss(),"dismissed_on_close");
  }
  page.once("close",dispose);
  return Object.freeze({current,guard,quiesce,settled,take,status,respond,dispose});

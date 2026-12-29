@@ -3932,7 +3932,9 @@ fn persist_state(
     let ciphertext = legacy::seal_envelope(key, &aad, &record)?;
     tx.put("session-state", &path, ciphertext)?;
     tx.commit()?;
-    Ok(if partial {
+    // A sign-in with more cookies or storage than is kept is saved without the rest. It may not be enough to come back with.
+    let cut = result["partial"].as_str() == Some("limit_exceeded");
+    Ok(if partial || cut {
         Save::WrittenPartial
     } else {
         Save::Written
@@ -4480,6 +4482,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(kept["cookies"][0]["value"], "two");
+        // More than is kept: what was handed over is saved as it is, and the save is not called complete.
+        let cut = json!({
+            "state":{"cookies":[{"value":"three"}],"origins":[]},
+            "partial":"limit_exceeded",
+            "sessionExpiresAt":now() + 30_000
+        });
+        assert_eq!(
+            persist_state(&store, &key, "alice", "ws_test", &site, cut).unwrap(),
+            Save::WrittenPartial
+        );
+        let restored = restore(&store, &key, "alice", &site, 86_400_000)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["cookies"][0]["value"], "three");
+        assert_eq!(restored["origins"], json!([]));
         // A failed save names its cause when it is one of the known ones.
         assert_eq!(
             known_word(&io::Error::other("snapshot_timeout"), "snapshot_failed"),

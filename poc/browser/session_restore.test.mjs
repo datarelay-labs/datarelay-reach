@@ -25,7 +25,8 @@ test("restore filters cookie domains and exact storage origins, preserving the a
  assert.deepEqual(exact.items,[{origin,...item}]);
  const alternatePort=origin+":8443";
  assert.deepEqual(prepareRestore(state,createExactOriginMatcher(alternatePort),alternatePort),
-  {cookies:state.cookies.slice(0,1),items:[{origin:alternatePort,...item}]});
+  {cookies:state.cookies.slice(0,1),items:[{origin:alternatePort,...item}],dropped:{cookies:0,items:0}});
+ assert.deepEqual(approved.dropped,{cookies:0,items:0},"what is another site's is not missing");
 });
 
 test("restore caps cookie count, localStorage count and UTF-8 value bytes across origins",()=>{
@@ -35,6 +36,7 @@ test("restore caps cookie count, localStorage count and UTF-8 value bytes across
  const counted=prepareRestore({cookies,origins:[storage(origin,entries.slice(0,250)),storage(sibling,entries.slice(250))]},matcher,origin);
  assert.equal(counted.cookies.length,200);
  assert.equal(counted.items.length,500);
+ assert.deepEqual(counted.dropped,{cookies:1,items:1});
  const full={name:"full",value:"é".repeat(512*1024)};
  const bounded=prepareRestore({origins:[storage(origin,[full]),storage(sibling)]},matcher,origin);
  assert.deepEqual(bounded.items.map(({name})=>name),["full"]);

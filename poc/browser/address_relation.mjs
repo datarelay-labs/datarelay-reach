@@ -10,12 +10,19 @@
 export function sameAddress(left, right) {
   try {
     const a = new URL(left), b = new URL(right);
-    const key = url => JSON.stringify([...url.searchParams].map(pair => JSON.stringify(pair)).sort());
+    // Parameters in any order, but the values of one repeated name in the order that was asked.
+    const key = url => JSON.stringify([...new Set(url.searchParams.keys())].sort().map(name => [name, url.searchParams.getAll(name)]));
     return a.origin === b.origin && a.pathname === b.pathname && a.hash === b.hash && key(a) === key(b);
   } catch { return false; }
 }
 
-const keeps = (a, b) => [...b.searchParams].every(([name, value]) => a.searchParams.getAll(name).includes(value));
+// Every value that was asked for is still there, as often and, for one name, in the same order.
+const keeps = (a, b) => [...new Set(b.searchParams.keys())].every(name => {
+  const wanted = b.searchParams.getAll(name);
+  let found = 0;
+  for (const value of a.searchParams.getAll(name)) if (found < wanted.length && value === wanted[found]) found++;
+  return found === wanted.length;
+});
 
 export function relateAddresses(landed, target) {
   try {

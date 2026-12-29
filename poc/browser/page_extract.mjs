@@ -2,7 +2,7 @@
 // They read text, structure and geometry only: form control values, credential fields and hidden content are
 // never read, and no caller-supplied script runs. Costs are proportional to the part of the page requested
 // (about 25 ms per 50 table rows measured), unlike a full accessibility snapshot of a dense page.
-import {withHelpers,withoutSecrets} from "./page_secrets.mjs";
+import {insideSecret,isSecretField,secretTextSelector,shownText,withHelpers,withoutSecrets} from "./page_secrets.mjs";
 
 export const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 export const contentPageSize=20000;
@@ -13,7 +13,7 @@ export const rowLimits=Object.freeze({default:50,max:200});
 const skipSelector="script,style,noscript,template,input,textarea,select,option,[hidden],[aria-hidden='true'],"+credentialSelector;
 
 // The functions below are serialized into the page; they must not close over module scope.
-function pageOverview([skip,credentials,holdMs]){
+function pageOverview([skip,credentials,holdMs,secrets]){
  const started=performance.now();
  let stopped=false;
  const late=()=>stopped||=performance.now()-started>holdMs;
@@ -21,18 +21,15 @@ function pageOverview([skip,credentials,holdMs]){
  const all=[],roots=[document];
  for(let i=0;i<roots.length;i++)for(const element of roots[i].querySelectorAll("*")){all.push(element);if(element.shadowRoot)roots.push(element.shadowRoot);}
  const select=selector=>roots.flatMap(root=>[...root.querySelectorAll(selector)]);
- const skipped=element=>{for(let node=element;node;node=node.getRootNode().host)if(node.closest(skip))return true;return false;};
+ const known=new WeakMap();
+ const skipped=element=>{for(let node=element;node;node=node.getRootNode().host)if(node.closest(skip)||insideSecret(node,secrets,known))return true;return false;};
  const visible=element=>{
   const style=getComputedStyle(element);
   if(style.display==="none"||style.visibility==="hidden")return false;
   const box=element.getBoundingClientRect();
   return box.width>0||box.height>0||element.tagName==="BODY";
  };
- const text=element=>{
-  const copy=element.cloneNode(true);
-  for(const child of copy.querySelectorAll(skip))child.remove();
-  return (copy.textContent??"").replace(/\s+/gu," ").trim().slice(0,160);
- };
+ const text=element=>shownText(element,skip,secrets,known,160);
  const count=selector=>{
   let shown=0,seen=0;
   for(const element of select(selector)){
@@ -84,11 +81,11 @@ function pageOverview([skip,credentials,holdMs]){
  };
 }
 
-function pageContent(root,[skip,holdMs]){
+function pageContent(root,[skip,holdMs,secrets]){
  if(!root.isConnected)return null;
- const none={text:"",links:[],links_truncated:false};
+ const none={text:"",links:[],links_truncated:false},known=new WeakMap();
  for(let node=root;node;node=node.parentElement??node.getRootNode().host){
-  if(node.matches(skip)||getComputedStyle(node).display==="none")return none;
+  if(node.matches(skip)||getComputedStyle(node).display==="none"||insideSecret(node,secrets,known))return none;
  }
  const started=performance.now();
  const lines=[],order=new Map(),anchors=[];
@@ -109,7 +106,7 @@ function pageContent(root,[skip,holdMs]){
    entry.text+=node.nodeValue;
    return;
   }
-  if(node.nodeType!==Node.ELEMENT_NODE||node!==root&&node.matches(skip))return;
+  if(node.nodeType!==Node.ELEMENT_NODE||node!==root&&(node.matches(skip)||node.matches(secrets)&&insideSecret(node,secrets,known)))return;
   const style=getComputedStyle(node);
   if(style.display==="none"||style.opacity==="0"||style.display!=="contents"&&!node.checkVisibility())return;
   if(node.matches("a[href]"))anchors.push(node);
@@ -139,9 +136,7 @@ function pageContent(root,[skip,holdMs]){
  }
  flushRow();
  const links=anchors.slice(0,200).map(element=>{
-  const copy=element.cloneNode(true);
-  for(const child of copy.querySelectorAll(skip))child.remove();
-  const text=(copy.textContent||element.getAttribute("aria-label")||"").replace(/\s+/gu," ").trim().slice(0,120);
+  const text=shownText(element,skip,secrets,known,120)||(element.getAttribute("aria-label")??"").replace(/\s+/gu," ").trim().slice(0,120);
   let href;
   try{href=new URL(element.getAttribute("href"),element.baseURI);}catch{return null;}
   if(!["https:","http:"].includes(href.protocol))return null;
@@ -152,7 +147,12 @@ function pageContent(root,[skip,holdMs]){
  return {text:out.join("\n"),links,links_truncated:anchors.length>200,...(stopped?{stopped}:{})};
 }
 
-function pageRows([skip,{index,start,count,named=null,match=null}]){
+function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hold=false},holdMs,secrets]){
+ const began=performance.now(),known=new WeakMap();
+ // One read holds the page's own thread for so long and no longer. What is left is said, and the next page of the answer goes on
+ // where this one stopped.
+ let stopped=false;
+ const late=(limit=holdMs)=>performance.now()-began>limit;
  const tableSelector="table,[role=table],[role=grid],[role=treegrid],.ag-root";
  const rowSelector="tr,[role=row],.ag-row,.ag-header-row";
  const cellSelector="th,td,[role=cell],[role=gridcell],[role=columnheader],[role=rowheader],.ag-header-cell,.ag-cell";
@@ -169,7 +169,7 @@ function pageRows([skip,{index,start,count,named=null,match=null}]){
   displayed.set(element,shown);
   return shown;
  };
- const eligible=(node,omit=excluded)=>!node.closest(omit)&&visible(node);
+ const eligible=(node,omit=excluded)=>!node.closest(omit)&&visible(node)&&!insideSecret(node,secrets,known);
  // Tables of the document first, then those inside the open shadow trees of its components.
  const roots=[document];
  for(let i=0;i<roots.length;i++)for(const element of roots[i].querySelectorAll("*"))if(element.shadowRoot)roots.push(element.shadowRoot);
@@ -185,7 +185,7 @@ function pageRows([skip,{index,start,count,named=null,match=null}]){
    const parent=node.parentElement;
    // Explicitly referenced accessible text can be visually hidden, but must obey the same
    // sensitive-node and action-control exclusions.
-   if(reference?!parent.closest(excluded):eligible(parent))text+=node.nodeValue;
+   if(reference?!parent.closest(excluded)&&!insideSecret(parent,secrets,known):eligible(parent))text+=node.nodeValue;
   }
   return normalized(text);
  };
@@ -259,12 +259,19 @@ function pageRows([skip,{index,start,count,named=null,match=null}]){
   }
   return right-left>0?{left,right,top:box.top,bottom:box.bottom,width:right-left,height:box.height}:box;
  };
- const readRows=owner=>[...owner.querySelectorAll(rowSelector)].filter(row=>
-  row.closest(tableSelector)===owner&&eligible(row,skip)).map(row=>{
+ const readRows=owner=>{
+  const read=[];
+  let seen=0;
+  for(const row of owner.querySelectorAll(rowSelector)){
+   // Laying hands on every row is what costs most in a very large table; two thirds of the time may go into it.
+   if(++seen%128===0&&late(holdMs*2/3)){stopped=true;break;}
+   if(row.closest(tableSelector)!==owner||!eligible(row,skip))continue;
    const cells=cellsOf(row,owner),rect=visibleRect(row,owner);
-   return {row,cells,pane:row.parentElement,rect,index:row.getAttribute("aria-rowindex"),
-    key:row.getAttribute("data-row-key")??row.getAttribute("data-row-id")??row.getAttribute("row-id")};
-  });
+   read.push({row,cells,pane:row.parentElement,rect,index:row.getAttribute("aria-rowindex"),
+    key:row.getAttribute("data-row-key")??row.getAttribute("data-row-id")??row.getAttribute("row-id")});
+  }
+  return read;
+ };
  const rows=choosing?[]:readRows(table);
  const isColumnHeader=cell=>cell.matches("[role=columnheader],.ag-header-cell")||
   cell.localName==="th"&&cell.getAttribute("scope")!=="row"&&cell.getAttribute("role")!=="rowheader";
@@ -272,6 +279,7 @@ function pageRows([skip,{index,start,count,named=null,match=null}]){
   cells.some(cell=>cell.matches("[role=columnheader],.ag-header-cell"))||
   cells.length>0&&cells.every(isColumnHeader);
  if(choosing)return {status:"OK",tables:tables.length,sizes:tables.slice(0,64).map(owner=>{
+  if(late())return {rows:0,cells:0};
   const own=[...owner.querySelectorAll(rowSelector)].filter(row=>row.closest(tableSelector)===owner&&eligible(row,skip))
    .map(row=>({row,cells:cellsOf(row,owner)}));
   // Rows without a value in them (what a layout or a grid of commands is made of) are no data.
@@ -411,30 +419,61 @@ function pageRows([skip,{index,start,count,named=null,match=null}]){
   return out;
  };
  // Whether a row holds data is decided without its buttons: a row of nothing but commands is not one.
- const body=logical.map(parts=>({parts:parts.sort(byLeft),cells:values(parts,cellText)})).filter(({cells})=>
-  cells.some(Boolean)&&!(declared>0&&repeatedHeader(cells))).map(({parts,cells})=>({parts,
-   cells:cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell))}));
- const total=body.length;
+ const readLogical=parts=>{
+  const cells=values(parts.sort(byLeft),cellText);
+  if(!cells.some(Boolean)||declared>0&&repeatedHeader(cells))return null;
+  return {parts,cells:cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell))};
+ };
  const shaped=({parts,cells},row_index)=>{
   const merged=mergedOf(parts);
   return {row_index,cells,...(merged.length?{merged}:{})};
  };
- // The place of an element in its document, for the one call that takes hold of it.
+ // The place of an element in its document, to ask later whether it still stands there.
  const placeOf=element=>{
   const steps=[];
   for(let node=element;node?.parentElement;node=node.parentElement)
    steps.unshift(`${CSS.escape(node.localName)}:nth-child(${[...node.parentElement.children].indexOf(node)+1})`);
   return element.getRootNode()===document?[":root",...steps.slice(steps[0]?.startsWith("html")?1:0)].join(" > "):null;
  };
- let slice,matched;
+ // Rows are read in their order until the page of the answer is full, and counted on for a moment after that: `total` is exact
+ // unless the time ran out, and then the least there is.
+ const slice=[],elements=[];
+ let matched,total=resume?.row??0,place=resume?.logical??0,next=null,read=0;
+ const step=()=>{
+  if(++read%16===0&&late(next?holdMs/3:holdMs)){stopped=true;return undefined;}
+  return readLogical(logical[place++]);
+ };
  if(match){
   const plain=text=>normalized(text).toLowerCase(),wanted=plain(match.value);
-  const at=columns.flatMap((name,column)=>plain(name)===plain(match.column)?[column]:[]);
-  if(at.length!==1)return {status:at.length?"TARGET_AMBIGUOUS":"NOT_FOUND",tables:tables.length,reason:"column",columns,found:at};
-  const hits=body.flatMap((entry,row_index)=>plain(entry.cells[at[0]]??"")===wanted?[[entry,row_index]]:[]);
-  matched=hits.length;
-  slice=hits.slice(0,count).map(([entry,row_index])=>({...shaped(entry,row_index),place:placeOf(entry.parts[0].row)}));
- }else slice=body.slice(start,start+count).map((entry,offset)=>shaped(entry,start+offset));
+  const column=columns.flatMap((name,position)=>plain(name)===plain(match.column)?[position]:[]);
+  if(column.length!==1)return {status:column.length?"TARGET_AMBIGUOUS":"NOT_FOUND",tables:tables.length,reason:"column",columns,found:column};
+  matched=0;
+  while(place<logical.length){
+   const entry=step();
+   if(entry===undefined)break;
+   if(!entry)continue;
+   if(plain(entry.cells[column[0]]??"")===wanted){
+    matched++;
+    if(slice.length<count){
+     slice.push({...shaped(entry,total),place:placeOf(entry.parts[0].row)});
+     // The very element the cells were read from. Finding it again by its place could find another row after the table was sorted.
+     if(hold)elements.push(entry.parts[0].row);
+    }
+   }
+   total++;
+  }
+ }else while(place<logical.length){
+  const entry=step();
+  if(entry===undefined)break;
+  if(!entry)continue;
+  if(total>=start&&slice.length<count){
+   slice.push(shaped(entry,total));
+   if(slice.length===count)next={logical:place,row:total+1};
+  }
+  total++;
+ }
+ if(!match&&!next&&stopped&&place<logical.length)next={logical:place,row:total};
+ if(next&&!stopped&&total<=next.row)next=null;
  const declaredData=declared>0?Math.max(0,declared-(lead?1:0)):0;
  // A list that only draws the rows in view is much taller than the rows it holds, also when it does not say how many it has.
  const drawnOnly=(()=>{
@@ -455,7 +494,8 @@ function pageRows([skip,{index,start,count,named=null,match=null}]){
   caption:table.caption?textOf(table.caption).slice(0,200)||undefined:undefined,
   columns,rows:slice,rendered_rows:total,
   total_rows:virtualized?Math.max(declaredData,total):total,
-  virtualized
+  virtualized,...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
+  ...(next?{resume:next}:{}),...(hold?{elements}:{})
  };
 }
 
@@ -464,10 +504,13 @@ const revisionOf=async text=>{
  return createHash("sha256").update(text,"utf8").digest("hex").slice(0,16);
 };
 
-const contentInPage=withHelpers(pageContent,withoutSecrets);
+const contentInPage=withHelpers(pageContent,withoutSecrets,isSecretField,insideSecret,shownText);
+const overviewInPage=withHelpers(pageOverview,isSecretField,insideSecret,shownText);
+const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret);
+const askedRows=request=>[skipSelector,request,HOLD_MS,secretTextSelector];
 
 export async function extractOverview(target){
- return target.evaluate(pageOverview,[skipSelector,credentialSelector,HOLD_MS]);
+ return target.evaluate(overviewInPage,[skipSelector,credentialSelector,HOLD_MS,secretTextSelector]);
 }
 
 // Revision-checked text pagination (same contract as the existing Web MCP: revision, offset, next_offset, complete). `frames` are
@@ -476,12 +519,12 @@ export async function extractOverview(target){
 export async function extractContent(target,{offset=0,limit=contentPageSize,revision=null,scoped=false,links:includeLinks=contentLinksDefault,frames=[],unread=0}={}){
  if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>contentPageSize)return {status:"INVALID_INPUT"};
  const own=scoped?target:target.locator("body");
- const result=await own.evaluate(contentInPage,[skipSelector,HOLD_MS],{timeout:HOLD_MS+500});
+ const result=await own.evaluate(contentInPage,[skipSelector,HOLD_MS,secretTextSelector],{timeout:HOLD_MS+500});
  if(!result)return {status:"STALE_REFERENCE",data:{reason:"element_gone"}};
  let {text,links_truncated}=result,stopped=!!result.stopped;
  const links=[...result.links];
  for(const {frame,path,current=()=>true} of frames){
-  const part=current()?await frame.locator("body").evaluate(contentInPage,[skipSelector,HOLD_MS],{timeout:HOLD_MS+500}).catch(()=>null):null;
+  const part=current()?await frame.locator("body").evaluate(contentInPage,[skipSelector,HOLD_MS,secretTextSelector],{timeout:HOLD_MS+500}).catch(()=>null):null;
   if(!part||!current()){unread++;continue;}
   stopped||=!!part.stopped;
   links_truncated||=part.links_truncated||links.length+part.links.length>200;
@@ -507,7 +550,7 @@ export async function chooseTable(target,{frames=[]}={}){
  for(const place of [{frame:target,path:null},...frames]){
   if(place.current?.()===false)continue;
   let found=null;
-  try{found=await place.frame.evaluate(pageRows,[skipSelector,{index:null}]);}
+  try{found=await place.frame.evaluate(rowsInPage,askedRows({index:null}));}
   catch(error){if(!place.path)throw error;}
   if(!found||place.current?.()===false)continue;
   for(const [index,size] of found.sizes.entries())sizes.push({table:before+index,...size});
@@ -519,15 +562,17 @@ export async function chooseTable(target,{frames=[]}={}){
  return {table:best.table,others:held.filter(size=>size!==best).slice(0,8).map(({table,rows,name})=>({table,rows,...(name?{name}:{})}))};
 }
 
-// Tables are numbered through the page and then through its readable child frames.
-export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.default,frames=[],named=null,match=null}={}){
+// Tables are numbered through the page and then through its readable child frames. `resume` is where the page of the answer before
+// this one ended, as it was given with it; `unread` counts the frames nobody could look into.
+export async function extractRows(target,{table=0,cursor=0,resume=null,limit=rowLimits.default,frames=[],named=null,match=null,unread=0}={}){
+ cursor=resume?.row??cursor;
  if(![table,cursor,limit].every(Number.isSafeInteger)||table<0||cursor<0||limit<1||limit>rowLimits.max)return {status:"INVALID_INPUT"};
- if(named!==null||match)return extractMatched(target,{table:named===null?table:null,named,match,limit,frames});
+ if(named!==null||match)return extractMatched(target,{table:named===null?table:null,named,match,limit,frames,unread});
  let result=null,before=0,total=0,at=null;
  for(const place of [{frame:target,path:null},...frames]){
   if(place.current?.()===false)continue;
   let found=null;
-  try{found=await place.frame.evaluate(pageRows,[skipSelector,{index:result?Number.MAX_SAFE_INTEGER:table-before,start:cursor,count:limit}]);}
+  try{found=await place.frame.evaluate(rowsInPage,askedRows({index:result?Number.MAX_SAFE_INTEGER:table-before,start:cursor,count:limit,resume}));}
   catch(error){if(!place.path)throw error;}
   if(!found||place.current?.()===false)continue;
   total+=found.tables;
@@ -535,31 +580,40 @@ export async function extractRows(target,{table=0,cursor=0,limit=rowLimits.defau
   before+=found.tables;
  }
  if(!result)return {status:"NOT_FOUND",tables:total};
- const next=cursor+result.rows.length;
- return {...result,table_index:table,tables:total,...(at?{frame:at}:{}),cursor,next_cursor:next<result.rendered_rows?next:null,complete:next>=result.rendered_rows&&!result.virtualized};
+ return {...result,table_index:table,tables:total,...(at?{frame:at}:{}),cursor,next_cursor:result.resume?.row??null,
+  complete:!result.resume&&!result.virtualized&&!result.incomplete};
 }
 
 // A table by its name, and the rows of it that hold one value in one column. Names and values are compared whole. Exactly one table
-// is meant, wherever it is in the page; what else there is comes with a refusal, for the caller to name it better.
-async function extractMatched(target,{table,named,match,limit,frames}){
+// is meant, wherever it is in the page; what else there is comes with a refusal, for the caller to name it better. A frame that
+// could not be read may hold another one: that is said with the answer, which is then not complete.
+async function extractMatched(target,{table,named,match,limit,frames,unread}){
  let before=0,names=[],found=null;
  for(const place of [{frame:target,path:null},...frames]){
-  if(place.current?.()===false)continue;
-  let part=null;
-  try{part=await place.frame.evaluate(pageRows,[skipSelector,{index:named===null?table-before:null,start:0,count:limit,named,match}]);}
-  catch(error){if(!place.path)throw error;}
-  if(!part||place.current?.()===false)continue;
+  if(place.current?.()===false){unread++;continue;}
+  let part=null,held=null;
+  try{
+   held=await place.frame.evaluateHandle(rowsInPage,askedRows({index:named===null?table-before:null,start:0,count:limit,named,match,hold:!!match}));
+   part=await held.evaluate(({elements,...plain})=>plain);
+  }catch(error){if(!place.path)throw error;}
+  if(!part||place.current?.()===false){unread++;await held?.dispose().catch(()=>{});continue;}
   names.push(...(part.names??[]).map(entry=>({...entry,table:before+entry.table})));
   if(part.status==="OK"||part.reason==="column"||part.status==="TARGET_AMBIGUOUS"){
-   if(found)return {status:"TARGET_AMBIGUOUS",reason:"table",tables:before+part.tables,names:names.slice(0,16)};
-   found={part,before,path:place.path,frame:place.frame};
-  }
+   if(found){
+    await Promise.allSettled([held.dispose(),found.held.dispose()]);
+    return {status:"TARGET_AMBIGUOUS",reason:"table",tables:before+part.tables,names:names.slice(0,16)};
+   }
+   found={part,before,path:place.path,frame:place.frame,held};
+  }else await held.dispose().catch(()=>{});
   before+=part.tables;
  }
- if(!found||found.part.status!=="OK")return {status:found?.part.status??"NOT_FOUND",reason:found?.part.reason??"table",tables:before,
+ const unseen=unread?{frames_unread:unread}:{};
+ if(found&&(found.part.status!=="OK"||!match))await found.held.dispose().catch(()=>{});
+ if(!found||found.part.status!=="OK")return {...unseen,status:found?.part.status??"NOT_FOUND",reason:found?.part.reason??"table",tables:before,
   ...(found?.part.reason==="column"?{columns:found.part.columns}:{names:names.slice(0,16)})};
  const {part}=found,table_index=found.before+part.table_index;
- const next=!match&&part.rows.length<part.rendered_rows?part.rows.length:null;
- return {...part,table_index,tables:before,...(found.path?{frame:found.path}:{}),holder:found.frame,cursor:0,next_cursor:next,
-  complete:match?part.matched<=part.rows.length&&!part.virtualized:next===null&&!part.virtualized};
+ const {resume,...rest}=part;
+ return {...rest,...unseen,...(match?{held:found.held}:resume?{resume}:{}),table_index,tables:before,...(found.path?{frame:found.path}:{}),holder:found.frame,cursor:0,
+  next_cursor:match?null:resume?.row??null,
+  complete:!unread&&!part.incomplete&&!part.virtualized&&(match?part.matched<=part.rows.length:!resume)};
 }

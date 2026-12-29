@@ -2,7 +2,7 @@ import {createHash,randomUUID} from "node:crypto";
 import {readTextDocument} from "./text_document.mjs";
 import {chooseTable,extractContent,extractOverview,extractRows} from "./page_extract.mjs";
 import {callEnded} from "./call_signal.mjs";
-import {isSecretField,withHelpers} from "./page_secrets.mjs";
+import {isSecretField,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
@@ -180,6 +180,9 @@ function readControlInPage(element,{selector,limit,candidate,options=false}){
    ...(combobox?{fallback:fallback||(isSelect?"Unlabelled select":"Unlabelled combobox")}:fallback?{hint:fallback}:{}),...optionData};
 }
 const readControl=withHelpers(readControlInPage,isSecretField);
+const readSecretsInNames=withHelpers(secretsInNames,isSecretField);
+const holdsSecret=withHelpers((element,selector)=>[element,...element.querySelectorAll(selector+",input,textarea")]
+ .some(node=>node.matches("[data-secret]")||isSecretField(node)),isSecretField);
 function addControlDetails(data,detail,selected){
  if(detail?.value!=null)data.value=clean(detail.value);
  if(detail?.secret)data.value_withheld=true;
@@ -266,6 +269,32 @@ const pointBinding=()=>({
 });
 const coversPoint=(box,{x,y})=>box&&box.width>0&&box.height>0&&
  x>=box.x&&y>=box.y&&x<box.x+box.width&&y<box.y+box.height;
+
+// What can be operated and where it lies, at the moment a page was looked at. A point says a place; what the caller means is
+// what was there then.
+function controlsInView(limit){
+ const found=[],roots=[document];
+ const describe=element=>[element.localName,element.getAttribute("role"),element.getAttribute("aria-label")??element.textContent.slice(0,200).replace(/\s+/gu," ").trim()].join("|");
+ for(let i=0;i<roots.length;i++)for(const node of roots[i].querySelectorAll("*")){
+   if(node.shadowRoot)roots.push(node.shadowRoot);
+   if(!node.matches("button,a[href],area[href],input,textarea,select,[role]"))continue;
+   const {x,y,width,height}=node.getBoundingClientRect();
+   if(!width||!height||x>=innerWidth||y>=innerHeight||x+width<=0||y+height<=0)continue;
+   if(found.length>=limit)return {found,complete:false,describe};
+   found.push({node,box:{x,y,width,height},is:describe(node)});
+ }
+ return {found,complete:true,describe};
+}
+// Whether the control under a point is one that lay there when the page was looked at: the same element, or, where the page drew it
+// anew, one of the same kind and name in the same place.
+function wasThere(hit,{view,x,y}){
+ const {control,inFrame}=hit;
+ if(inFrame||!view||!control?.matches("button,a[href],area[href],input,textarea,select,[role]"))return true;
+ const covers=({box})=>x>=box.x-2&&y>=box.y-2&&x<box.x+box.width+2&&y<box.y+box.height+2;
+ const is=view.describe(control),box=control.getBoundingClientRect();
+ const near=entry=>["x","y","width","height"].every(key=>Math.abs(entry.box[key]-box[key])<=2);
+ return !view.complete||view.found.some(entry=>covers(entry)&&(entry.node===control||entry.is===is&&near(entry)));
+}
 
 function pointHit({x,y,selector}){
  let root=document,node,inFrame=false;
@@ -797,7 +826,9 @@ export function createSemanticObserver(page,fileTransfer=false,
  function release(state){
    for(const {handle,pinned,downloadPin} of (state?.pendingRefs??state?.refs)?.values()??[])
      if(handle??pinned??downloadPin)void (handle??pinned??downloadPin).dispose().catch(()=>{});
+   void state?.controls?.dispose().catch(()=>{});
  }
+ const readControls=async()=>{try{return await page.evaluateHandle(controlsInView,4000);}catch{return null;}};
  function invalidate(){
    epoch++;
    release(active);
@@ -1002,9 +1033,10 @@ export function createSemanticObserver(page,fileTransfer=false,
      const chosen=table===undefined&&row_cursor===undefined&&named===null?await chooseTable(page,{frames:readableFrames()}):null;
      if(chosen)index=chosen.table;
      const frames=readableFrames();
-     const result=await extractRows(page,{table:index,cursor:row_cursor===undefined?0:previous.next,limit,frames,named,match});
-     const holder=result.holder;
-     delete result.holder;
+     const result=await extractRows(page,{table:index,resume:row_cursor===undefined?null:previous.next,limit,frames,named,match,unread:isolation.omitted??0});
+     const {holder,held,resume}=result;
+     delete result.holder;delete result.held;delete result.resume;
+     try{
      if(named!==null&&result.status==="OK")index=result.table_index;
      const afterMark=await mutationProbe?.();
      const denial=await finish();
@@ -1016,13 +1048,14 @@ export function createSemanticObserver(page,fileTransfer=false,
        return {status:status==="NOT_FOUND"?"TARGET_NOT_FOUND":status,data:{reason:reason+(status==="TARGET_AMBIGUOUS"?"_ambiguous":"_not_found"),...known}};
      }
      if(result.status!=="OK")return row_cursor===undefined?result:refuse("rows_unreadable");
-     const {status,cursor:_position,next_cursor:next,...data}=result;
+     const {status,cursor:_position,next_cursor:_next,...data}=result;
      // A row that was asked for by its value can be pointed at: to read it as a region, to scroll to it, and to take its picture.
-     if(match)Object.assign(data,await holdRows(data.rows,holder??page,scope,data.frame??[]));
-     const token=next===null?null:randomUUID();
-     rowPage={...context,cursor:token,next,table:index,mark};
+     if(match)Object.assign(data,await holdRows(data.rows,held,holder??page,scope,data.frame??[],match.value));
+     const token=resume?randomUUID():null;
+     rowPage={...context,cursor:token,next:resume??null,table:index,mark};
      return {status,data:{...shown,...data,...(chosen?.others.length?{other_tables:chosen.others}:{}),row_cursor:token,truncated:!data.complete,
        counts:{...counts,tables:data.tables,rows:data.total_rows}}};
+     }finally{await held?.dispose().catch(()=>{});}
    }
    const region=view==="region";
    const previous=contentPage;
@@ -1041,7 +1074,8 @@ export function createSemanticObserver(page,fileTransfer=false,
      // What a lookup found is known by its place and is the very element it found, not by a reference of a page snapshot.
      target=source.selected.locator??refLocator(source.selected.ref,source.selected.frame);
      if(await target.count()!==1||!await target.isVisible()||
-        source.selected.pinned&&!await target.evaluate((node,pin)=>node===pin,source.selected.pinned))return stale();
+        source.selected.pinned&&!await target.evaluate((node,pin)=>node===pin,source.selected.pinned)||
+        !await stillHolds(source.selected))return stale();
    }
    const continuing=!region&&revision!==undefined;
    let result;
@@ -1065,8 +1099,14 @@ export function createSemanticObserver(page,fileTransfer=false,
  }
 
 
- // References to rows a lookup by value found. Each pins its element, and is proven again when it is used.
- async function holdRows(rows,holder,scope,path){
+ // A table that only draws what is in view gives the same element to another row when it is scrolled or sorted. So a row is its
+ // element and the value it was found by: without the value it is another row by now.
+ const holdsValue=(node,value)=>node.isConnected&&node.textContent.replace(/\s+/gu," ").toLowerCase().includes(value);
+ const stillHolds=async selected=>selected.holds===undefined||
+   await selected.pinned.evaluate(holdsValue,selected.holds).catch(()=>false)===true;
+ // References to rows a lookup by value found. Each pins the element its cells were read from (`held`), and is proven again when
+ // it is used. A row that is not there as it was read is listed without a reference.
+ async function holdRows(rows,held,holder,scope,path,value){
    const previous=active,frame=holder===page?page.mainFrame():holder;
    active=null;
    lastCause="superseded";
@@ -1074,15 +1114,22 @@ export function createSemanticObserver(page,fileTransfer=false,
    const revision=randomUUID(),refs=new Map(),out=[];
    const isolation=await protectedView();
    const entry=isolation.denial?null:isolation.entries.find(candidate=>sameScope(candidate.path,path));
-   for(const {place,...row} of rows){
+   const wanted=value.replace(/\s+/gu," ").trim().toLowerCase();
+   for(const [position,{place,...row}] of rows.entries()){
      const locator=place&&entry?frame.locator("css="+place):null;
-     const handle=locator&&await locator.elementHandle({timeout:caps.timeout}).catch(()=>null);
+     let handle=locator&&(await held.evaluateHandle(({elements},at)=>elements[at],position).catch(()=>null))?.asElement();
+     if(handle&&(await locator.count().catch(()=>0)!==1||!await locator.evaluate((node,pin)=>node===pin,handle).catch(()=>false))){
+       void handle.dispose().catch(()=>{});
+       handle=null;
+     }
+     // A value that is not written in the row (an icon's name) cannot be asked for again; the element itself still is.
+     const holds=handle&&await handle.evaluate(holdsValue,wanted).catch(()=>false)?wanted:undefined;
      const identity=await handle?.evaluate(fastElementIdentity,{selector:credentialFields,generic:false,link:false}).catch(()=>null);
      const sources=identity?await handle.evaluate(nameSources,{selector:credentialFields,generic:false,link:false}).catch(()=>null):null;
      if(!identity||sources===null){void handle?.dispose().catch(()=>{});out.push(row);continue;}
      const ref=randomUUID();
      refs.set(ref,{ref:"r"+row.row_index,frame:entry.frame,path:entry.path,version:entry.version,role:"row",nameDigest:digest(""),link:null,
-       clickable:false,name:"",identity:{tag:identity.tag},pinned:handle,locator,expectedName:"",documentId:identity.documentId,sources});
+       clickable:false,name:"",identity:{tag:identity.tag},pinned:handle,holds,locator,expectedName:"",documentId:identity.documentId,sources});
      out.push({...row,ref});
    }
    active={revision,observed:scope(),documentEpoch:epoch,refs,view:"rows",items:[],frameRefs:new Map(),snapshotMs:0,depthLimit:0,visitLimit:0,
@@ -1283,7 +1330,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(!current())return {status:"SURFACE_NOT_OBSERVED"};
      if(!stableIsolation(isolation,after)||imageItems.length&&after.count)return isolationUnavailable();
      if(current()&&sameBinding)
-       active={revision,observed,documentEpoch,refs:new Map(),view,binding,pointFrames,expires:Date.now()+caps.ttlMs};
+       active={revision,observed,documentEpoch,refs:new Map(),view,binding,pointFrames,controls:await readControls(),expires:Date.now()+caps.ttlMs};
      return {status:"OK",data:{...observed,revision,view,...imageData,items:imageItems,truncated:true,reason,counts,
        credential_fields:count,next_cursor:null,hint:viewportScoped?interactiveHint:adaptiveHint,snapshot_ms:snapshotMs,
        ...(since===undefined?{}:{format:"full"})}};
@@ -1358,11 +1405,27 @@ export function createSemanticObserver(page,fileTransfer=false,
        })(),new Promise(resolve=>{timer=setTimeout(resolve,caps.timeout,null);})]);
      }catch{return null;}finally{clearTimeout(timer);void owner?.dispose().catch(()=>{});}
    };
+   const secretsOf=async({frame})=>{
+     let timer;
+     try{
+       const found=await Promise.race([(frame.evaluate?frame:page).evaluate(readSecretsInNames,[secretTextSelector,credentialFields]),
+         new Promise(resolve=>{timer=setTimeout(resolve,caps.timeout,null);})]);
+       return Array.isArray(found)?found:[];
+     }catch{return [];}finally{clearTimeout(timer);}
+   };
+   // A name that is made of what lies in the element does not carry the value of a secret field in it.
+   const withoutSecrets=(value,node,{secrets})=>{
+     if(typeof value!=="string"||!secrets?.length||!node.box)return value;
+     let text=value.replace(/\s+/gu," ");
+     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box)))text=text.replaceAll(secret.text,"[withheld]");
+     return text;
+   };
    const onScreen=(box,{origin})=>box&&origin?{...box,x:box.x+origin.x,y:box.y+origin.y}:null;
    try{
      await Promise.all(entries.map(async entry=>{
        entry.origin=await placeOf(entry);
        entry.boxes=entry.count?await entry.locator.evaluateAll(credentialGeometry,caps.nodes):[];
+       entry.secrets=await secretsOf(entry);
      }));
    }catch{return isolationUnavailable();}
    for(const entry of entries){
@@ -1548,8 +1611,8 @@ export function createSemanticObserver(page,fileTransfer=false,
            const field=locator&&form?await read(readControl,fieldArgs(rawName),"field"):null;
            if(budgetCut){cut();return;}
            const safeRaw=!boxes.length||detail?.safeName;
-           const name=!generic&&safeRaw&&(!form||field?.name)?clean(rawName):"";
-           const text=form?"":clean(generic?detail?.text:safeRaw||!node.box?node.text:"");
+           const name=!generic&&safeRaw&&(!form||field?.name)?clean(form?rawName:withoutSecrets(rawName,node,entry)):"";
+           const text=form?"":clean(withoutSecrets(generic?detail?.text:safeRaw||!node.box?node.text:"",node,entry));
            const shownBox=onScreen(box,entry);
            const item={role,depth,...frameField(path),...(name?{name}:{}),...(text?{text}:{}),
              ...(actionable&&shownBox?{box:shownBox}:{}),...(generic?{clickable:true}:{}),
@@ -1584,7 +1647,7 @@ export function createSemanticObserver(page,fileTransfer=false,
                documentId:identity?.documentId,clickable:generic,name,identity,
                ...(pinned?{pinned,locator:viewportLocator}:{}),
                ...(identity&&safeRaw?{expectedName:rawName}:{}),
-               ...(identity&&generic?{textDigest:digest(text)}:{})};
+               ...(identity&&generic?{textDigest:digest(clean(detail?.text))}:{})};
              seen.add(key);
            }
            if(generic){
@@ -1722,6 +1785,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      }
    }
    const metadata=paged&&readRender?{render:await readRender()}:{};
+   const controls=paged?await readControls():null;
    const sameBinding=sameScope(binding,await readBinding());
    {
      const after=await protectedView();
@@ -1752,7 +1816,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(left.length){counts.not_listed=Object.fromEntries(left);truncated=true;}
    const dependencies=new Set(itemEntries.values());
    const state={revision,observed,documentEpoch,refs,view,items,frameRefs,snapshotMs,domNodes:counts?.dom_nodes,
-     depthLimit,visitLimit,dependencies,pointFrames,binding:sameBinding?binding:null,expires:Date.now()+caps.ttlMs};
+     depthLimit,visitLimit,dependencies,pointFrames,controls,binding:sameBinding?binding:null,expires:Date.now()+caps.ttlMs};
    let pageData={items,truncated};
    if(paged){
      state.pendingRefs=new Map(refs);
@@ -1827,7 +1891,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    // page) asks whether this same element is still shown and still has all that its role and name were computed from.
    let proven=element===selected.pinned&&!(selected.role==="link"&&selected.link===null)?selected.sources:undefined;
    const sameElement=async()=>{
-     if(!valid())return false;
+     if(!valid()||!await stillHolds(selected))return false;
      const [shown,sources]=await Promise.all([element.isVisible(),sourcesOf()]);
      if(!shown||sources===null)return false;
      if(proven===sources)return true;
@@ -1854,7 +1918,10 @@ export function createSemanticObserver(page,fileTransfer=false,
      // Start at the parent to keep role queries bounded on large tables.
      const parent=locator.locator("xpath=..");
      const root=await parent.count()===1?parent:(selected.path.length?frame:page);
-     if(await locator.and(root.getByRole(selected.role,{name:selected.expectedName,exact:true})).count()!==1)return false;
+     const named=locator.and(root.getByRole(selected.role,{name:selected.expectedName,exact:true}));
+     if(await named.count()!==1)return false;
+     // The one control of this name has to be the one that was observed. Another may have taken the name over meanwhile.
+     if(pinned&&!await named.evaluate((node,pin)=>node===pin,pinned))return false;
      if(!selected.fallback)return true;
      const now=await element.evaluate(readControl,controlValueOptions);
      return (now?.fallback??now?.hint)===selected.fallback;
@@ -2093,11 +2160,13 @@ export function createSemanticObserver(page,fileTransfer=false,
          }finally{await node.dispose();}
        }
        if(!pin)return {in_frame:inFrame,enabled};
+       if(state.controls&&!await hit.evaluate(wasThere,{view:state.controls,...point}))return stalePoint();
        const nameData=await hit.evaluate(pointIdentity,credentialFields);
        const control=await hit.getProperty("control");
        let safeName;
        try{
          ({safeName}=await control.evaluate(readProjection,{selector:credentialFields,mixed:!!isolation.count}));
+         safeName&&=!await control.evaluate(holdsSecret,secretTextSelector);
        }finally{await control.dispose();}
        const role=roles.has(nameData.role)||nameData.role==="generic"?nameData.role:undefined;
        const name=safeName?clean(nameData.name):"";

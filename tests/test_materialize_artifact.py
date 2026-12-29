@@ -52,6 +52,27 @@ class MaterializeArtifactTest(unittest.TestCase):
                 m.materialize(records, root / "tampered", root)
             self.assertFalse((root / "tampered").exists())
 
+    def test_the_limits_are_those_of_reach(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # A client that asked for small parts: more of them than 64 MiB in the largest parts would be.
+            whole = bytes(range(256)) * 1200
+            records = [record(root, str(at), whole[at:at + 1024], at, whole) for at in range(0, len(whole), 1024)]
+            self.assertGreater(len(records), 128)
+            out = root / "many"
+            self.assertEqual(m.materialize(records[::-1], out, root)["bytes"], len(whole))
+            self.assertEqual(out.read_bytes(), whole)
+            empty = [record(root, "empty", b"", 0, b"")]
+            self.assertEqual(m.materialize(empty, root / "nothing", root)["bytes"], 0)
+            for total in [m.MAX_FILE + 1, True, -1, "5"]:
+                bad = copy.deepcopy(records)
+                for item in bad:
+                    item["metadata"]["total_bytes"] = total
+                with self.subTest(total=total), self.assertRaises(ValueError):
+                    m.materialize(bad, root / "refused", root)
+            self.assertFalse((root / "refused").exists())
+            self.assertEqual([path.name for path in root.iterdir() if path.is_dir()], [])
+
     def test_status_case_and_whole_single_payload(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

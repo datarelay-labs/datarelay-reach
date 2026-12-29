@@ -22,10 +22,15 @@ test("opaque staged bytes are hashed, read by range, isolated, and kept for rede
    sha256:createHash("sha256").update(bytes).digest("hex")};
  const put=(offset,data)=>store.put({...input,offset,data_base64:data.toString("base64")});
  assert.equal((await put(0,bytes.subarray(0,2))).status,"OK");
- assert.equal((await put(3,bytes.subarray(3))).status,"INVALID_OFFSET");
- assert.deepEqual((await readdir(spool.directory)).sort(),[".isoc-owner","browser"]);
- assert.equal((await put(0,bytes.subarray(0,2))).status,"OK");
+ // A part that does not fit says where the upload stands and takes nothing away. A part that comes again because its answer was
+ // lost is answered as before; other bytes at a place that is taken are refused.
+ const stands={upload_id:input.upload_id,next_offset:2};
+ assert.deepEqual(await put(3,bytes.subarray(3)),{status:"INVALID_OFFSET",data:stands});
+ assert.deepEqual(await put(0,bytes.subarray(0,2)),{status:"OK",data:{...stands,complete:false}});
+ assert.deepEqual(await put(0,Buffer.from([9,9])),{status:"INVALID_INPUT",data:stands});
+ assert.deepEqual(await put(1,bytes.subarray(1,2)),{status:"OK",data:{...stands,complete:false}});
  const {data:item}=await put(2,bytes.subarray(2));
+ assert.deepEqual((await put(2,bytes.subarray(2))).data,item,"the answer to the last part can be asked for again");
  assert.equal(item.name,input.name);
  assert.equal(item.sha256,input.sha256);
  assert.equal((await other.read(item.id)).status,"NOT_OBSERVED");
@@ -203,18 +208,20 @@ test("temporary download accounting includes staged files and transfers reservat
  t.after(()=>{a.close();b.close();});
  const initial=join(first.downloads,"initial");
  await writeFile(initial,Buffer.alloc(8));
- assert.equal(await first.checkTemporary(a.fileUsage,limits),null);
+ assert.deepEqual(await first.checkTemporary(a.fileUsage,limits),{too_large:[],over:false});
  assert.equal((await a.ingest(initial,"initial.bin")).status,"OK");
  assert.deepEqual(first.usage(),{binding:0,global:0});
  const partial=join(second.downloads,"partial.crdownload");
  await writeFile(partial,Buffer.alloc(5));
- assert.equal(await second.checkTemporary(b.fileUsage,limits),"FILE_QUOTA");
+ assert.deepEqual(await second.checkTemporary(b.fileUsage,limits),{too_large:[],over:true});
  await writeFile(partial,Buffer.alloc(9));
- assert.equal(await second.checkTemporary(b.fileUsage,limits),"FILE_TOO_LARGE");
+ assert.deepEqual((await second.checkTemporary(b.fileUsage,limits)).too_large,[partial]);
  await rm(partial);
  await writeFile(join(first.downloads,"partial.crdownload"),Buffer.alloc(3));
  await second.checkTemporary(b.fileUsage,limits);
- assert.equal(await first.checkTemporary(a.fileUsage,limits),"FILE_QUOTA");
+ assert.deepEqual(await first.checkTemporary(a.fileUsage,limits),{too_large:[],over:true});
+ await rm(first.downloads,{recursive:true});
+ assert.equal((await first.checkTemporary(a.fileUsage,limits)).unreadable,true,"a folder nobody can look into is not an empty one");
 });
 
 test("maximum-size staging uses ordered disk chunks and supplies a native path",async t=>{

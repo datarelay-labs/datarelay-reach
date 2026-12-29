@@ -84,7 +84,7 @@ export async function readTextDocument(page,input,response,previous){
    Number.isSafeInteger(before.decodedBytes)&&before.decodedBytes>0?before.decodedBytes:undefined;
  let mode=previous?.mode;
  let source=previous?.source;
- if(source===undefined&&before.state==="complete"&&mode!=="viewer"&&response&&(byteCount??0)<=responseBodyMaxBytes){
+ if(source===undefined&&before.state==="complete"&&mode!=="viewer"&&response&&byteCount!==undefined&&byteCount<=responseBodyMaxBytes){
    // A document response is read from Chromium's retained network body. Playwright's body refetch fallback
    // excludes normal document requests. Avoid even its speculative-prefetch exception.
    const bytes=await boundedRead(async()=>{

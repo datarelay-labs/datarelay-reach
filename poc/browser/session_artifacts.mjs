@@ -69,13 +69,23 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     }
     if(!entry.uses)removeFile(entry);
   }
+  // The room of a file is free when the file is gone. One that cannot be removed for the moment keeps it, and is tried again: with
+  // the next file that goes, before one is refused for want of room, and at the end.
+  const leftBehind=new Set();
+  function erase(item){
+    try{rmSync(item.directory,{recursive:true,force:true});}catch{return false;}
+    globalFileBytes-=item.reserved;
+    fileBytes-=item.reserved;
+    fileItems-=item.items;
+    return true;
+  }
+  function sweep(){for(const item of leftBehind)if(erase(item))leftBehind.delete(item);}
   function removeFile(entry){
     const disk=entry.path?entry:entry.attachment;
     if(!disk)return;
-    rmSync(disk.directory,{recursive:true,force:true});
-    globalFileBytes-=disk.reserved;
-    fileBytes-=disk.reserved;
-    if(entry.path)fileItems--;
+    const item={directory:disk.directory,reserved:disk.reserved,items:entry.path?1:0};
+    if(leftBehind.size)sweep();
+    if(!erase(item))leftBehind.add(item);
   }
   // D6: the source facts are only the page URL and title; any other shape is rejected, never stored.
   function projectSource(source){
@@ -138,24 +148,61 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     if(!spool)return {status:"INVALID_DOWNLOAD"};
     return storeOriginalFile([png],"rdp-frame.png",png.length,sha256,{...evidence,complete:true},scope);
   }
-  function storeDownload(bytes,contract,surface,{original=false}={}){
+  function storeDownload(bytes,contract,surface){
     if(closed)return {status:"AUTH_REQUIRED"};
-    if(original)return storeOriginalDownload(bytes,contract,surface);
     if(typeof surface!=="string"||!surface||!validateDownload(bytes,contract))return {status:"INVALID_DOWNLOAD"};
     return save(bytes,"download",{name:contract.name,mime_type:contract.mime_type,scope:Object.freeze({origin,surface})});
   }
-  function storeOriginalDownload(chunks,{url,kind,mime_type,bytes,sha256},surface){
-    if(!spool||!Number.isSafeInteger(bytes)||bytes<0||bytes>originalDownloadLimit(kind,limits)||
-       !mimeValue(mime_type)||!["image","link"].includes(kind)||typeof surface!=="string"||!surface)
-      return {status:"INVALID_DOWNLOAD"};
+  // An original is written as it comes and never held in memory: `append` until its end, then `finish` or `abort`. Its room is
+  // taken before each part is written, all at once when its length is known, so that several at a time cannot share the same room.
+  // Every step answers with a status; after another one than OK nothing of the file is left.
+  function receiveOriginal({url,kind,mime_type},surface,expected=null){
+    if(closed)return {status:"AUTH_REQUIRED"};
+    const limit=originalDownloadLimit(kind,limits);
+    if(!spool||!mimeValue(mime_type)||!["image","link"].includes(kind)||typeof surface!=="string"||!surface||
+       expected!==null&&(!Number.isSafeInteger(expected)||expected<0))return {status:"INVALID_DOWNLOAD"};
+    if(expected>limit)return {status:"FILE_TOO_LARGE"};
     const destination=new URL(url);
     const source=destination.origin+destination.pathname;
     const leaf=destination.pathname.split("/").at(-1);
     let name=leaf;
     try{name=decodeURIComponent(leaf);}catch{}
     name=safeLeaf(name);
-    return storeOriginalFile(chunks,name,bytes,sha256,{mime_type,mime_source:"response",source,source_kind:kind,complete:true},
-      Object.freeze({origin,surface}));
+    let created;
+    try{created=createEntry(randomUUID(),name);}
+    catch(error){return {status:error?.code==="ENOSPC"?"FILE_QUOTA":"DOWNLOAD_FAILED"};}
+    if(!created.entry)return created;
+    const {entry}=created;
+    const abort=()=>{if(entries.get(entry.id)===entry&&!entry.metadata)remove(entry.id);};
+    const refuse=status=>{abort();return {status};};
+    const step=work=>{
+      // The store was cleared or closed meanwhile: the file is gone with it.
+      if(closed||entries.get(entry.id)!==entry)return {status:"DOWNLOAD_CANCELED"};
+      try{return work();}
+      catch(error){return refuse(error?.code==="ENOSPC"?"FILE_QUOTA":"DOWNLOAD_FAILED");}
+    };
+    const room=bytes=>{
+      if(bytes>limit)return "FILE_TOO_LARGE";
+      if(bytes<=entry.reserved)return "OK";
+      return reserve(entry,Math.min(limit,Math.max(bytes,entry.reserved+4*1024*1024))-entry.reserved);
+    };
+    const first=expected===null?"OK":reserve(entry,expected);
+    if(first!=="OK")return refuse(first);
+    return {status:"OK",abort,
+      append:chunk=>step(()=>{
+        const status=expected!==null&&entry.size+chunk.length>expected?"DOWNLOAD_FAILED":room(entry.size+chunk.length);
+        if(status!=="OK")return refuse(status);
+        append(entry,chunk);
+        return {status:"OK"};
+      }),
+      finish:()=>step(()=>{
+        if(expected!==null&&entry.size!==expected)return refuse("DOWNLOAD_FAILED");
+        if(!entry.size)append(entry,Buffer.alloc(0));
+        const unused=entry.reserved-entry.size;
+        entry.reserved-=unused;fileBytes-=unused;globalFileBytes-=unused;
+        return commit(entry,"download",name,{mime_type,mime_source:"response",source,source_kind:kind,complete:true},
+          entry.hash.digest("hex"),Object.freeze({origin,surface}));
+      })};
   }
   function storeOriginalFile(chunks,name,bytes,sha256,fields,scope){
     let entry;
@@ -224,6 +271,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
   }
   // Gives back delivered files, oldest first, only when that frees enough: a refusal keeps every retry intact.
   function reclaimDelivered(enough,wouldFit){
+    if(leftBehind.size){sweep();if(enough())return true;}
     const delivered=[...entries.values()].filter(entry=>entry.path&&entry.delivered&&entry.metadata&&!entry.uses)
       .sort((left,right)=>left.deliveredAt-right.deliveredAt);
     const freeable=delivered.reduce((sum,entry)=>sum+entry.reserved,0);
@@ -417,25 +465,37 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     const {upload_id:id,name,mime_type,total_bytes,sha256,offset,data_base64}=input??{};
     if(!fileId(id))return {status:"INVALID_INPUT"};
     // Client IDs identify only a staging transaction. Artifact IDs are server generated.
-    let entry=[...entries.values()].find(candidate=>candidate.uploadId===id&&!candidate.metadata);
+    const known=[...entries.values()].find(candidate=>candidate.uploadId===id);
+    let entry=known?.metadata?undefined:known;
+    // What was taken stays taken: a call that does not fit says where the upload stands, and the next right part goes on from
+    // there. Only a file that cannot become the one that was announced is given up.
+    const refuse=status=>({status,...(entry?{data:{upload_id:id,next_offset:entry.size}}:{})});
     const reject=status=>{
       if(entry)remove(entry.id);
       return {status};
     };
     const fields=["upload_id","name","mime_type","total_bytes","sha256","offset","data_base64"];
     if(Object.getPrototypeOf(input)!==Object.prototype||Object.keys(input).length!==fields.length||
-       fields.some(key=>!Object.hasOwn(input,key)))return reject("INVALID_INPUT");
+       fields.some(key=>!Object.hasOwn(input,key)))return refuse("INVALID_INPUT");
     if(typeof name!=="string"||!name||name.length>1024||/[\x00-\x1f\x7f]/u.test(name)||
        !mimeValue(mime_type)||!Number.isSafeInteger(total_bytes)||total_bytes<0||
-       typeof sha256!=="string"||!/^[a-f0-9]{64}$/u.test(sha256)||typeof data_base64!=="string")
-      return reject("INVALID_INPUT");
-    if(total_bytes>Math.min(limits.file,uploadLimit)||data_base64.length>Math.ceil(fileChunk/3)*4)return reject("FILE_TOO_LARGE");
-    if(offset!==(entry?.size??0))return reject("INVALID_OFFSET");
+       typeof sha256!=="string"||!/^[a-f0-9]{64}$/u.test(sha256)||typeof data_base64!=="string"||!Number.isSafeInteger(offset)||offset<0)
+      return refuse("INVALID_INPUT");
+    if(total_bytes>Math.min(limits.file,uploadLimit)||data_base64.length>Math.ceil(fileChunk/3)*4)return refuse("FILE_TOO_LARGE");
     const bytes=Buffer.from(data_base64,"base64");
-    if(bytes.length>fileChunk||offset+bytes.length>total_bytes)return reject("FILE_TOO_LARGE");
-    if(bytes.toString("base64")!==data_base64||(!bytes.length&&total_bytes!==0))return reject("INVALID_INPUT");
+    if(bytes.length>fileChunk||offset+bytes.length>total_bytes)return refuse("FILE_TOO_LARGE");
+    if(bytes.toString("base64")!==data_base64||(!bytes.length&&total_bytes!==0))return refuse("INVALID_INPUT");
     const description=JSON.stringify([name,mime_type,total_bytes,sha256]);
-    if(entry&&entry.description!==description)return reject("INVALID_INPUT");
+    if(known&&known.description!==description)return refuse("INVALID_INPUT");
+    // The answer to a part can get lost, and then the same part comes again. The same bytes at a place that is taken change nothing.
+    const taken=known&&offset+bytes.length<=known.size&&(offset<known.size||!bytes.length&&known.metadata);
+    if(taken){
+      const there=Buffer.alloc(bytes.length);
+      try{if(bytes.length)readRange(known.path,there,offset);}catch{return {status:"ARTIFACT_UNAVAILABLE"};}
+      if(!there.equals(bytes))return refuse("INVALID_INPUT");
+      return {status:"OK",data:known.metadata??{upload_id:id,next_offset:known.size,complete:false}};
+    }
+    if(known?.metadata||offset!==(entry?.size??0))return refuse("INVALID_OFFSET");
     try{
       if(!entry){
         const created=createEntry(randomUUID(),name);
@@ -566,5 +626,5 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     closed=true;
     clear();
   }
-  return Object.freeze({store,storeCaptures,storeDownload,storeRdpEvidence,read,exportEntry,importEntry,dropEntry,list,put,ingest,attachments,clear,close,fileUsage});
+  return Object.freeze({store,storeCaptures,storeDownload,receiveOriginal,storeRdpEvidence,read,exportEntry,importEntry,dropEntry,list,put,ingest,attachments,clear,close,fileUsage});
 }

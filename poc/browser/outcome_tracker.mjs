@@ -107,7 +107,13 @@ const readReadiness=(mark,all)=>`(async()=>{
   endless:(!first.moving||first.endless)&&(!last.moving||last.endless)&&first.layout===last.layout&&before.count===end.count}};
 })()`;
 
-export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now(),mainDocumentResponse=()=>null,onDiagnostic=null}={}){
+// A request of the application that is older than this is still what the page waits for, however long it takes: a report of a
+// minute is a report. Only what is known to stay open is left out: an event stream, and a long poll (the same address that was
+// open for long before, asked again without anybody having acted). Something that was never told to be over ends the waiting
+// after `forgottenMs`.
+const longPollMs=10_000,actedMs=2_000;
+
+export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_000,now=()=>Date.now(),mainDocumentResponse=()=>null,onDiagnostic=null}={}){
  const pending=new Map();
  let lastAppCompletion=null;
  // Preserve the explicit quiet override and the fallback for dispatches whose effects have yet to appear.
@@ -135,6 +141,13 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  const total=activity=>activity?.total??activity?.count;
  const sameProof=(proof,address,activity)=>proof!==null&&proof.url===address&&
   proof.origin===activity?.origin&&proof.total===total(activity);
+ const standing=new WeakSet(),pollers=new Map();
+ const endpoint=request=>{
+  try{const url=new URL(request.url());return request.method()+" "+url.origin+url.pathname;}catch{return null;}
+ };
+ // Whether the page may be waiting for this request.
+ const awaited=(request,started,at=now())=>!standing.has(request)&&
+  (started>=at-staleRequestMs||(isAppRequest(request)||request.resourceType()==="document")&&started>=at-forgottenMs);
  const isAppRequest=request=>["xhr","fetch"].includes(request.resourceType());
  const requestOrigin=request=>{
   try{return typeof request.url==="function"?new URL(request.url()).origin:null;}catch{return undefined;}
@@ -145,11 +158,14 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    isAppRequest(request)&&(origin===null||origin===new URL(address).origin);
  };
  const appPending=(since,address)=>{
-  // An open request older than the stale cutoff no longer blocks readiness.
-  const cutoff=Math.max(since,now()-staleRequestMs);
   for(const [request,started] of pending)
-   if(started>=cutoff&&readinessRequest(request,address))return true;
+   if(started>=since&&awaited(request,started)&&readinessRequest(request,address))return true;
   return false;
+ };
+ // The application's requests that have been running for long, for the caller to know what it waits for.
+ const longRunning=()=>{
+  const at=now(),old=[...pending].filter(([request,started])=>at-started>=staleRequestMs&&awaited(request,started,at)&&readinessRequest(request,page.url()));
+  return old.length?{requests:old.length,oldest_ms:Math.round(Math.max(...old.map(([,started])=>at-started)))}:null;
  };
  const sample=async(task,limitMs)=>{
   let timer,onClose;
@@ -188,6 +204,8 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
  const onRequest=request=>{
   if(ignoredTypes.has(request.resourceType()))return;
   pending.set(request,now());lastRequestAt=now();
+  const poller=isAppRequest(request)?endpoint(request):null;
+  if(poller&&pollers.get(poller)>=longPollMs&&now()-(lastActionAt??-Infinity)>=actedMs)standing.add(request);
   if(readinessRequest(request,page.url()))lastReadinessRequestAt=lastRequestAt;
   // Order, not the clock, says which requests a navigation abandons: several can start in the same millisecond.
   order.set(request,++sequence);
@@ -195,7 +213,19 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   if(frame!==null&&typeof frame==="object")navigating.set(frame,sequence);
   changed();
  };
+ const onResponse=response=>{
+  // An event stream has answered with its first byte and stays open by design.
+  if(!/^text\/event-stream\b/iu.test(response.headers?.()["content-type"]??""))return;
+  standing.add(response.request());
+  changed();
+ };
  const finishRequest=request=>{
+  const started=pending.get(request),poller=started!==undefined&&isAppRequest(request)?endpoint(request):null;
+  if(poller){
+   pollers.delete(poller);
+   pollers.set(poller,now()-started);
+   if(pollers.size>256)pollers.delete(pollers.keys().next().value);
+  }
   if(!pending.delete(request))return;
   lastRequestAt=now();
   if(readinessRequest(request,page.url()))lastReadinessRequestAt=lastRequestAt;
@@ -247,16 +277,15 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
   }
  };
  const onDownload=()=>{lastDownloadAt=now();changed();};
- page.on?.("request",onRequest);page.on?.("requestfinished",onFinished);page.on?.("requestfailed",onFailed);page.on?.("framenavigated",onNavigated);
+ page.on?.("request",onRequest);page.on?.("requestfinished",onFinished);page.on?.("response",onResponse);page.on?.("requestfailed",onFailed);page.on?.("framenavigated",onNavigated);
  page.on?.("download",onDownload);
  for(const event of ["load","domcontentloaded","popup","close","crash"])page.on?.(event,changed);
  const inFlight=()=>{
-  const cutoff=now()-staleRequestMs;
   let count=0;
-  for(const started of pending.values())if(started>=cutoff)count++;
+  for(const [request,started] of pending)if(awaited(request,started))count++;
   return count;
  };
- // The diagnostic uses the same stale cutoff as inFlight and never waits for another sample.
+ // The diagnostic names what is young enough to be the doing of this call, and never waits for another sample.
  function recordCeilingPending(maxMs,activity,dispatchSequence=lastDispatchSequence){
   if(!onDiagnostic||page.isClosed?.())return;
   const at=now(),cutoff=at-staleRequestMs;
@@ -599,7 +628,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,now=()=>Date.now
    for(const child of children)child.off("framenavigated",changed);
   };
  }
- return Object.freeze({mainNavigation:()=>navigating.get(page.mainFrame?.()),watchPopupNavigations,begin,settle,settleDestination,settleNetwork,recordCeilingPending,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
+ return Object.freeze({longRunning,mainNavigation:()=>navigating.get(page.mainFrame?.()),watchPopupNavigations,begin,settle,settleDestination,settleNetwork,recordCeilingPending,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
   eventRevision:()=>revision,
   waitForProbe,invalidate,
   dispatched:mark=>{if(mark){lastActionAt=mark.startedAt;lastDispatchSequence=mark.requestSequence;invalidate();}},dispose});

@@ -2,7 +2,7 @@ import {test} from "node:test";
 import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
 import {existsSync,readdirSync,writeFileSync} from "node:fs";
-import {mkdtemp,rm} from "node:fs/promises";
+import {mkdtemp,rm,readdir} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
@@ -141,11 +141,24 @@ test("original downloads are complete, digest-checked and scoped with a query-fr
  const other=createSessionArtifacts({origin,spool:{directory:spool,usage:()=>({binding:0,global:0})},verify:async()=>({authenticated:true})});
  t.after(()=>{artifacts.close();other.close();});
  const sha256=createHash("sha256").update(png).digest("hex");
- const contract={url:origin+"/a.png?private=query",kind:"image",mime_type:"image/png",bytes:png.length,sha256};
- assert.equal(artifacts.storeDownload([png.subarray(0,-1)],contract,"page",{original:true}).status,"DOWNLOAD_FAILED");
- assert.equal(artifacts.storeDownload([png],{...contract,sha256:"a".repeat(64)},"page",{original:true}).status,"FILE_HASH_MISMATCH");
- assert.deepEqual((await artifacts.list()).data.artifacts,[]);
- const {status,data}=artifacts.storeDownload([png.subarray(0,16),png.subarray(16)],contract,"page",{original:true});
+ const contract={url:origin+"/a.png?private=query",kind:"image",mime_type:"image/png"};
+ const receive=(chunks,expected)=>{
+   const sink=artifacts.receiveOriginal(contract,"page",expected);
+   if(sink.status!=="OK")return sink;
+   for(const chunk of chunks){const taken=sink.append(chunk);if(taken.status!=="OK")return taken;}
+   return sink.finish();
+ };
+ assert.equal(receive([png.subarray(0,-1)],png.length).status,"DOWNLOAD_FAILED");
+ assert.equal(receive([png,png],png.length).status,"DOWNLOAD_FAILED");
+ assert.equal(receive([],9*1024*1024).status,"FILE_TOO_LARGE","an image has a limit of its own");
+ // Without a length the limit is met on the way, and nothing of it stays.
+ assert.equal(receive(Array(9).fill(Buffer.alloc(1024*1024)),null).status,"FILE_TOO_LARGE");
+ assert.deepEqual(artifacts.fileUsage().binding,0);
+ const given=artifacts.receiveOriginal(contract,"page",null);
+ given.append(png);given.abort();
+ assert.deepEqual([artifacts.fileUsage().binding,(await artifacts.list()).data.artifacts,await readdir(spool)],[0,[],[]]);
+ const {status,data}=receive([png.subarray(0,16),png.subarray(16)],null);
+ assert.equal(artifacts.fileUsage().binding,png.length,"only what was written is taken");
  assert.equal(status,"OK");
  assert.deepEqual([data.name,data.bytes,data.sha256,data.mime_type,data.source,data.source_kind,data.complete],
    ["a.png",png.length,sha256,"image/png",origin+"/a.png","image",true]);
@@ -197,7 +210,10 @@ test("an artifact can be exported for the Core without delivery bookkeeping and 
  t.after(()=>{artifacts.close();other.close();});
  const sha256=createHash("sha256").update(png).digest("hex");
  const capture=artifacts.store(png,"dashboard").data;
- const file=artifacts.storeDownload([png],{url:origin+"/a.png",kind:"image",mime_type:"image/png",bytes:png.length,sha256},"page",{original:true}).data;
+ const sink=artifacts.receiveOriginal({url:origin+"/a.png",kind:"image",mime_type:"image/png"},"page",png.length);
+ sink.append(png);
+ const file=sink.finish().data;
+ assert.equal(file.sha256,sha256);
  // A capture is exported as its bytes, a file as the path of its spool file; neither is a delivery.
  const exportedCapture=await artifacts.exportEntry(capture.id);
  assert.equal(exportedCapture.status,"OK");

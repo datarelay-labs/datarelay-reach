@@ -24,7 +24,7 @@ async function run(script,{windowMs=2000,pauseMs=500}={}){
 
 test("a page that stays free of credential fields through the window is quiet",async()=>{
  const {result,scans}=await run([quiet]);
- assert.equal(result,true);
+ assert.equal(result,"quiet");
  assert.equal(scans,5,"first scan, then one every 500 ms for 2000 ms");
 });
 
@@ -37,8 +37,8 @@ test("a credential field at any point fails, and stops scanning at once",async()
 });
 
 test("an inconclusive scan before or inside the window is not evidence of a login form",async()=>{
- assert.equal((await run([unproven,quiet])).result,true,"first scan inconclusive");
- assert.equal((await run([quiet,unproven,unproven,quiet])).result,true,"inconclusive scans in the middle");
+ assert.equal((await run([unproven,quiet])).result,"quiet","first scan inconclusive");
+ assert.equal((await run([quiet,unproven,unproven,quiet])).result,"quiet","inconclusive scans in the middle");
 });
 
 test("an inconclusive scan does not hide a form that appears afterwards",async()=>{
@@ -46,7 +46,7 @@ test("an inconclusive scan does not hide a form that appears afterwards",async()
 });
 
 test("the last scan has to be conclusive; a few more are tried, then it fails closed",async()=>{
- assert.equal((await run([quiet,quiet,quiet,quiet,unproven,quiet])).result,true,"recovers on an extra scan");
+ assert.equal((await run([quiet,quiet,quiet,quiet,unproven,quiet])).result,"quiet","recovers on an extra scan");
  const never=await run([quiet,unproven]);
  assert.equal(never.result,false,"never conclusive: restore is not trusted");
  assert.ok(never.scans<=5+3,"bounded: window scans plus three extra");
@@ -61,12 +61,12 @@ test("a page that has drawn nothing yet proves nothing: it is waited for until i
  const late=[...Array(12).fill(blank),form];
  assert.equal((await run(late)).result,false,"the sign-in drawn after the window is noticed");
  const {result,scans}=await run([...Array(12).fill(blank),quiet]);
- assert.equal(result,true);
+ assert.equal(result,"quiet");
  assert.ok(scans>=14,"what is drawn first is looked at again: "+scans);
 });
 
-test("a page that never draws anything the scan can name is waited for a bounded time and then accepted as before",async()=>{
+test("a page that never draws anything the scan can name is waited for a bounded time and called what it is",async()=>{
  const {result,scans}=await run([blank]);
- assert.equal(result,true);
+ assert.equal(result,"blank","no sign-in form, and nothing that speaks for a sign-in");
  assert.ok(scans<=40,String(scans));
 });

@@ -3,7 +3,7 @@
 import {holdLargeFunctions} from "./held_functions.mjs";
 import {createHash,randomUUID} from "node:crypto";
 import {createBrowserFileTransfer} from "./file_transfer.mjs";
-import {createSessionArtifacts,originalDownloadLimit} from "./session_artifacts.mjs";
+import {createSessionArtifacts} from "./session_artifacts.mjs";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createDialogControl} from "./dialog_control.mjs";
 import {createTabActionGate} from "./tab_action_gate.mjs";
@@ -21,11 +21,37 @@ const unavailable=()=>({authenticated:false,binding_invalid:true});
 const LOGIN_ENDED="login_wait_expired";
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
+// Runs in the page. A database that another page is upgrading does not open; it is counted without its records.
+async function countStoredRecords(){
+  let records=0;
+  const known=await indexedDB.databases();
+  const settled=request=>new Promise(resolve=>{
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=request.onblocked=()=>resolve(null);
+  });
+  for(const {name} of known){
+    const opening=indexedDB.open(name);
+    // It was deleted since the list was made: opening it must not bring an empty one into being.
+    opening.onupgradeneeded=()=>opening.transaction.abort();
+    const database=await settled(opening);
+    if(!database)continue;
+    try{
+      const stores=[...database.objectStoreNames];
+      if(stores.length){
+        const reading=database.transaction(stores,"readonly");
+        for(const count of await Promise.all(stores.map(store=>settled(reading.objectStore(store).count()))))records+=count??0;
+      }
+    }finally{database.close();}
+  }
+  return [known.length,records];
+}
+
 // The universal tunnel leaves HTTPS opaque. Intercept only the marked browser
 // request and stream its response to the private binding via Chromium.
-export async function readOriginalDownload(context,frame,{url,kind},timeout,authorize){
+// `receive` takes the file: called once with its media type and, where it is known, its length, it answers with a sink
+// ({status:"OK",append,finish,abort}) or with why not. The result is what `finish` answered.
+export async function readOriginalDownload(context,frame,{url,kind},timeout,authorize,receive){
   const marker="application/x-isoc-"+randomUUID();
-  const chunks=[],hash=createHash("sha256");
   const failed={status:"DOWNLOAD_FAILED"};
   let cdp,timer,markedRequest,requestSettled=false,finished=false,resolveResult;
   const result=new Promise(resolve=>{resolveResult=resolve;});
@@ -64,7 +90,7 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
         await send("failRequest",{errorReason:"Aborted"});
         return;
       }
-      let stream,value=failed;
+      let stream,sink,value=failed;
       try{
         if(responseStatusCode===401||responseStatusCode===403){value={status:"AUTH_REQUIRED"};return;}
         if(responseStatusCode!==200)return;
@@ -75,29 +101,23 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
         const encoding=headers.get("content-encoding")?.toLowerCase();
         const length=headers.get("content-length");
         const expected=length!==undefined&&(!encoding||encoding==="identity")?Number(length):null;
-        const limit=originalDownloadLimit(kind);
         if(expected!==null&&(!/^\d+$/u.test(length)||!Number.isSafeInteger(expected)))return;
-        if(expected>limit){value={status:"FILE_TOO_LARGE"};return;}
+        const receiving=await receive({url,kind,mime_type},expected);
+        if(receiving.status!=="OK"){value=receiving;return;}
+        sink=receiving;
         ({stream}=await send("takeResponseBodyAsStream"));
-        let bytes=0;
         while(!finished){
           const {data,base64Encoded,eof}=await cdp.send("IO.read",{handle:stream,size:64*1024});
           if(finished)break;
           const chunk=Buffer.from(data,base64Encoded?"base64":"utf8");
-          chunks.push(chunk);
-          bytes+=chunk.length;
-          if(bytes>limit){value={status:"FILE_TOO_LARGE"};return;}
-          if(expected!==null&&bytes>expected)return;
-          hash.update(chunk);
-          if(eof){
-            if(expected===null||bytes===expected)
-              value={chunks,contract:{url,kind,mime_type,bytes,sha256:hash.digest("hex")}};
-            return;
-          }
+          const taken=sink.append(chunk);
+          if(taken.status!=="OK"){value=taken;return;}
+          if(eof){value={status:"OK",finish:sink.finish,abort:sink.abort};sink=null;return;}
         }
       }finally{
+        sink?.abort();
         if(stream)await cdp.send("IO.close",{handle:stream}).catch(()=>{});
-        if(value.contract)await send("fulfillRequest",{responseCode:204,responseHeaders:[],body:""});
+        if(value.finish)await send("fulfillRequest",{responseCode:204,responseHeaders:[],body:""});
         else await send("failRequest",{errorReason:"Aborted"}).catch(()=>{});
         requestSettled=true;
         finish(value);
@@ -113,11 +133,9 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
       }catch{/* The private stream settles the result, including intercepted denials. */}
     },{url,marker,timeout}).catch(()=>finish(failed));
     const outcome=await result;
-    if(!outcome.contract)for(const chunk of chunks)chunk.fill(0);
     return outcome;
   }catch{
     finish(failed);
-    for(const chunk of chunks)chunk.fill(0);
     return failed;
   }finally{
     clearTimeout(timer);
@@ -461,11 +479,12 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     };
     const denial=await authorize();
     if(denial)return denial;
-    const result=await readOriginalDownload(context,frame,target,timeout,authorize);
-    if(!result.contract)return result;
-    try{
-      return await authorize()??artifacts.storeDownload(result.chunks,result.contract,surface,{original:true});
-    }finally{for(const chunk of result.chunks)chunk.fill(0);}
+    const result=await readOriginalDownload(context,frame,target,timeout,authorize,
+      (contract,expected)=>artifacts.receiveOriginal(contract,surface,expected));
+    if(!result.finish)return result;
+    const refused=await authorize();
+    if(refused){result.abort();return refused;}
+    return result.finish();
   }
   const navigation=new Map();
   const tabGate=createTabActionGate();
@@ -593,6 +612,9 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // because the stored state is deleted when the restore fails.
   let restoreRefusal=null;
   const restoreFailure=()=>restoreRefusal;
+  // What the restored page showed. That a page came up is no proof of a sign-in, and an empty one not even of the page.
+  let restoredPage=null;
+  const restoreEvidence=()=>restoredPage===null?{}:{page:restoredPage};
   async function restoreSession(){
     restoreRefusal=null;
     const refuse=reason=>{restoreRefusal=reason;return false;};
@@ -609,6 +631,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         settle:()=>page.waitForLoadState("networkidle",{timeout:3000}).catch(()=>{}),
         sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
       if(!quiet)return refuse("sign_in_form");
+      restoredPage=quiet==="blank"?"blank":"shown";
     }
     // A native page can still be navigating when the proof first runs (an application redirect after load), which destroys the
     // proof's execution context. The page settles before each proof, and a proof that failed only for that reason is made
@@ -660,7 +683,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     if(phase!=="AI"||epoch!==clientEpoch)return {state:null,reason:"superseded"};
     if(ended)return {state:null,reason:"signed_out"};
     try{
-      const {cookies,items}=prepareRestore(state,siteMatcher,origin);
+      const {cookies,items,dropped}=prepareRestore(state,siteMatcher,origin);
+      if(dropped.cookies||dropped.items)partial??="limit_exceeded";
       const origins=new Map();
       for(const {origin,name,value} of items){
         if(!origins.has(origin))origins.set(origin,[]);
@@ -670,7 +694,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       const last=loginEnds(new Map(state.cookies.map(cookie=>[cookieKey(cookie),cookie])))?.last;
       const end=last===undefined?upstreamExpiresAt:last===Infinity?null:last||upstreamExpiresAt;
       return {state:{cookies,...(registeredSite?{upstreamExpiresAt:end,...(upstreamKeys?{upstreamKeys}:{})}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))},
-        ...(partial?{partial}:{})};
+        ...(partial?{partial}:{}),...(dropped.cookies||dropped.items?{dropped}:{})};
     }catch{return {state:null,reason:"state_error"};}
   });
   async function captureState(){return (await captureStateExplained()).state;}
@@ -685,15 +709,14 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     };
     try{
       let indexeddbDatabases=0,indexeddbRecords=0,sessionStorageKeys=0;
-      const state=await within(context.storageState({indexedDB:true}),3000);
-      for(const entry of state.origins??[]){
-        if(!siteMatcher.contains(entry.origin))continue;
-        for(const database of entry.indexedDB??[]){
-          indexeddbDatabases++;
-          for(const store of database.stores??[])indexeddbRecords+=Array.isArray(store.records)?store.records.length:0;
-        }
-      }
       const open=(tabs?tabs.app().map(item=>item.page):[page]).filter(candidate=>!candidate.isClosed()&&onApprovedSite(candidate));
+      // Counted inside the page, one page for each origin: the records themselves, which may be very many, never leave it.
+      const origins=new Map(open.map(candidate=>[new URL(candidate.url()).origin,candidate]));
+      for(const candidate of origins.values()){
+        const [databases,records]=await within(candidate.evaluate(countStoredRecords),3000);
+        indexeddbDatabases+=databases;
+        indexeddbRecords+=records;
+      }
       for(const candidate of open)sessionStorageKeys+=await within(candidate.evaluate(()=>sessionStorage.length),1500).catch(()=>0);
       if(phase!=="AI"||epoch!==clientEpoch)return null;
       return {session_storage_keys:sessionStorageKeys,indexeddb_databases:indexeddbDatabases,indexeddb_records:indexeddbRecords};
@@ -766,7 +789,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    ...(!publicContext?{returnControl,restoreSession,restoreFailure,captureLoginBaseline,captureState,captureStateExplained,storageUsage}:{}),dispose,
+    ...(!publicContext?{returnControl,restoreSession,restoreFailure,restoreEvidence,captureLoginBaseline,captureState,captureStateExplained,storageUsage}:{}),dispose,
     ...(!publicContext?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
     logoutCurrent:async()=>{
     preserve=false;

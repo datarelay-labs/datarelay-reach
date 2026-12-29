@@ -7,7 +7,9 @@
 //
 // An application that starts by asking its server whether the person is still signed in draws nothing until it knows. An empty page
 // ("blank") is therefore no answer either: the window goes on until the page shows something, which is then looked at for
-// `settledMs`, and for at most `blankMs`. A page that stays empty for that long is judged as it is.
+// `settledMs`, and for at most `blankMs`. A page that stays empty for that long is no sign-in form, so the browser may be used; but
+// nothing was seen that speaks for the sign-in either, and the answer says which it was: "quiet" (a page without a sign-in form),
+// "blank" (nothing to see), or false.
 const unprovenDenial=denial=>denial?.data?.credential_isolation==="unavailable";
 const classify=({count=0,denial,blank=false}={})=>denial?(unprovenDenial(denial)?"unproven":"login"):count>0?"login":blank?"blank":"quiet";
 
@@ -28,5 +30,5 @@ export async function waitUntilQuiet({scan,settle,sleep,now=Date.now,windowMs=25
   last=classify(await scan());
   if(last==="login")return false;
  }
- return last==="quiet"||last==="blank";
+ return last==="quiet"||last==="blank"?last:false;
 }

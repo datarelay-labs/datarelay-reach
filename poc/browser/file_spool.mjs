@@ -55,6 +55,8 @@ export async function createFileSpool(root=spoolRoot()){
        temporaryUsage.get(directory)?.delete(path);
        return ()=>reserved.delete(path);
      },
+     // `too_large` names the files that are over the limit of one file; `over` that all of them together are over a shared one;
+     // `unreadable` that nobody can tell.
      async checkTemporary(fileUsage=()=>({binding:0,global:0}),limits=fileLimits){
        try{
          const files=new Map();
@@ -66,11 +68,10 @@ export async function createFileSpool(root=spoolRoot()){
          if(closed)return null;
          for(const path of reserved)files.delete(path);
          temporaryUsage.set(directory,files);
-         if([...files.values()].some(size=>size>limits.file))return "FILE_TOO_LARGE";
+         const too_large=[...files].filter(([,size])=>size>limits.file).map(([path])=>path);
          const temporary=usage(),stored=fileUsage();
-         return temporary.binding+stored.binding>limits.binding||temporary.global+stored.global>limits.global?
-           "FILE_QUOTA":null;
-       }catch{return null;}
+         return {too_large,over:temporary.binding+stored.binding>limits.binding||temporary.global+stored.global>limits.global};
+       }catch{return closed?null:{too_large:[],over:false,unreadable:true};}
      },close(){
      closed=true;
      forgetTemporary();
