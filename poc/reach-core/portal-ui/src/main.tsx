@@ -49,6 +49,7 @@ const purposes: Record<Admin["task"], string> = {
   backup: "Copies of this Reach to go back to.",
   audit: "Who did what, and what was refused.",
   health: "Whether this server and its parts work.",
+  capacity: "Workers, waiting people and limits.",
 };
 
 function TrustedHtml({

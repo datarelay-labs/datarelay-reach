@@ -35,6 +35,7 @@ struct One {
 /// What a status of the registry means to the person.
 pub(super) fn words(status: Status) -> &'static str {
     match status {
+        "CAPACITY_WAIT"=>"Worker capacity is busy. Try again after a short wait.",
         "SITE_BUSY" => "Another change of your applications is under way. Try again in a moment.",
         "LIMIT_EXCEEDED" => "There is no room for more: an account has at most 50 applications.",
         "AUTH_REQUIRED" => "You are signed out of Reach. Sign in again.",

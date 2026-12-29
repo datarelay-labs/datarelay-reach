@@ -88,6 +88,7 @@ fn enter(auth: &MemberAuth, id: &str, password: &str) -> Result<HeaderMap, &'sta
         SignIn::Disabled => Err("disabled"),
         SignIn::Locked { .. } => Err("locked"),
         SignIn::Unavailable => Err("unavailable"),
+        SignIn::Busy => Err("busy"),
         SignIn::SecondFactor(_) | SignIn::Expired => Err("second factor"),
     }
 }

@@ -182,6 +182,11 @@ themselves.
 - **Retention** deletes audit entries and backups after a number of days. Both are off until somebody turns them on.
   Files of Work have fixed times of their own.
 - **Audit** can be searched by action, kind and result. A Group Administrator sees what concerns the own group.
+- **Capacity** shows workers and waiting places by account and class, the last refusal, memory and open files.
+  A Platform Administrator can preview a limit, confirm their password and save it. Refresh after a stale-generation
+  warning. Both reserves must fit the total. The personal limit includes desktops across all groups. Unused places
+  above the reserves are shared. Reducing a limit leaves every running session alone. A save records the new
+  generation in Audit. A waiting place of zero means the line could not accept the request.
 - **System Health** shows the engines, room on the disk and for browsers, the certificate, the newest backup and the address.
 - **Alerts** (on the page System Health; `alerts.rs`). Every minute Reach looks at free space, the public address, the
   certificate, the record of product changes and the age of the newest backup, and sends a message to one webhook, with three

@@ -72,7 +72,7 @@ pub(super) async fn register(State(provider): State<Enrollment>, request: Reques
         let metadata = ClientMetadata { client_id: Uuid::new_v4().to_string(), client_id_issued_at: Some(now), redirect_uris: redirects };
         let mut state = provider.state.lock().unwrap();
         state.reap_clients(now);
-        if state.clients.len() >= 32 { return Err(CAPACITY); }
+        state.make_registration_room();
         state.clients.insert(metadata.client_id.clone(), StoredClient { metadata: metadata.clone(), last_used: now });
         Ok(json_reply(StatusCode::CREATED, json!({
             "client_id": metadata.client_id, "client_id_issued_at": now, "redirect_uris": metadata.redirect_uris,

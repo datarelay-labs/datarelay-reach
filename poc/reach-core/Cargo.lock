@@ -881,6 +881,7 @@ dependencies = [
  "hmac",
  "reach-lease",
  "reach-netproxy",
+ "reach-scheduler",
  "reach-state",
  "reach-sync",
  "serde",
@@ -888,6 +889,7 @@ dependencies = [
  "sha1",
  "sha2",
  "subtle",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tower",
@@ -920,7 +922,9 @@ name = "reach-scheduler"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

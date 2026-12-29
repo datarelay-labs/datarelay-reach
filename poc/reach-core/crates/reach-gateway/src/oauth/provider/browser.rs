@@ -39,7 +39,22 @@ struct State {
     flights: HashMap<(String, Hash), Flight>,
 }
 
+fn make_room<T>(pool: &mut HashMap<Hash, Timed<T>>, source: &str, total: usize) {
+    let local = pool.values().filter(|v| v.source == source).count() >= 8;
+    if local || pool.len() >= total {
+        let oldest = pool
+            .iter()
+            .filter(|(_, v)| !local || v.source == source)
+            .min_by_key(|(_, v)| v.order)
+            .map(|(k, _)| k.clone());
+        if let Some(key) = oldest {
+            pool.remove(&key);
+        }
+    }
+}
 struct Timed<T> {
+    source: String,
+    order: std::time::Instant,
     value: T,
     expires: u64,
 }
@@ -180,9 +195,6 @@ async fn get(
             return reject(StatusCode::SERVICE_UNAVAILABLE);
         }
         state.sweep(now);
-        if state.pending.len() >= 32 {
-            return reject(StatusCode::TOO_MANY_REQUESTS);
-        }
         if let Some(token) = fields.get("resume") {
             if identity.is_none() || fields.len() + ignored.len() != 1 || !opaque(token) {
                 return reject(StatusCode::FORBIDDEN);
@@ -267,9 +279,6 @@ async fn get(
         return reject(StatusCode::SERVICE_UNAVAILABLE);
     }
     state.sweep(now);
-    if state.pending.len() >= 32 {
-        return reject(StatusCode::TOO_MANY_REQUESTS);
-    }
     if let Some(identity) = identity {
         if browser
             .identity(&parts.headers)
@@ -279,9 +288,13 @@ async fn get(
             return reject(StatusCode::FORBIDDEN);
         }
         let member = escape(&identity.0);
+        let source = provider.runtime.account_key(&identity.0);
+        make_room(&mut state.pending, &source, 128);
         state.pending.insert(
             digest(&token),
             Timed {
+                source,
+                order: std::time::Instant::now(),
                 value: (fields, identity),
                 expires: now.saturating_add(APPROVAL_TTL),
             },
@@ -295,18 +308,19 @@ async fn get(
         ]);
         html(StatusCode::OK, Some(&callback), format!("<h1>Connect an AI client to your Reach account</h1>{facts}<p>It will work in Reach as you: with your applications and desktops, and with nothing your account does not have. It gets no password of yours, and it grants no Stellar Cyber permission.</p><form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"request\" value=\"{token}\"><button class=\"main\" type=\"submit\" name=\"decision\" value=\"approve\">Continue</button> <button type=\"submit\" name=\"decision\" value=\"deny\">Cancel</button></form><p class=\"quiet\">Never enter a password or a verification code on this page. You can end the connection at any time under AI clients.</p>"))
     } else {
-        if state.returns.len() >= 256 {
-            return reject(StatusCode::TOO_MANY_REQUESTS);
-        }
         let Some(key) = browser_key(&parts.headers)
             .map(str::to_owned)
             .or_else(|| secret().ok())
         else {
             return reject(StatusCode::SERVICE_UNAVAILABLE);
         };
+        let source = digest(fields.get("client_id").map_or("", String::as_str));
+        make_room(&mut state.returns, &source, 256);
         state.returns.insert(
             digest(&token),
             Timed {
+                source,
+                order: std::time::Instant::now(),
                 value: (fields, digest(&key)),
                 expires: now.saturating_add(RETURN_TTL),
             },
@@ -662,3 +676,7 @@ mod tests {
         assert!(body.contains("<h1>Approval sent</h1><p>Your AI client finishes connecting."));
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/support/capacity_load.rs"]
+mod capacity_load;

@@ -394,11 +394,19 @@ impl MemberAuth {
         // A password takes its time. Everybody else asks this state who is calling meanwhile.
         drop(state);
         let fits = match &secret {
-            Some(secret) => secret.fits(given),
+            Some(secret) => match secret.fits(given, &self.turns, member, false) {
+                Some(ok) => ok,
+                None => return SignIn::Busy,
+            },
             None => {
                 if self.config.passwords {
                     // As long as for a name somebody has.
-                    let _ = accounts::Secret::decoy().fits(given);
+                    if accounts::Secret::decoy()
+                        .fits(given, &self.turns, member, false)
+                        .is_none()
+                    {
+                        return SignIn::Busy;
+                    }
                 }
                 false
             }

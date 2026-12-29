@@ -78,11 +78,20 @@ impl Workers {
                 return Err("OUTCOME_UNKNOWN");
             }
         }
+        let grant = crate::admission::reserve(self.settings.supervisor.scheduler(), member, false)
+            .await
+            .map_err(|_| "CAPACITY_WAIT")?;
+        if !self.connection_current(member) || !self.work_open(member, work) {
+            return Err("AUTH_REQUIRED");
+        }
         let leases = &self.settings.leases;
         let Ok(session) = leases.open_session(member, work) else {
             return Err("LIMIT_EXCEEDED");
         };
-        match self.launch_public(member, work, session.clone()).await {
+        match self
+            .launch_public(member, work, session.clone(), grant)
+            .await
+        {
             Ok(entry) => {
                 let context = entry.context.clone();
                 {
@@ -109,6 +118,7 @@ impl Workers {
         member: &str,
         work: &str,
         session: String,
+        grant: crate::admission::Reserved,
     ) -> Result<PublicLive, &'static str> {
         let settings = &self.settings;
         let supervisor = Arc::clone(&settings.supervisor);
@@ -130,13 +140,14 @@ impl Workers {
             json!({ "port": proxy.address().port(), "username": username, "password": password });
         let opened = tokio::task::spawn_blocking(move || {
             let worker = supervisor
-                .spawn(
+                .spawn_admitted(
                     WorkerKind::Browser,
                     &owner,
                     WorkerLimits {
                         hello_timeout: Duration::from_secs(10),
                         ..WorkerLimits::default()
                     },
+                    grant.start(),
                 )
                 .map_err(|error| match error {
                     reach_supervisor::SpawnError::Refused(_) => "LIMIT_EXCEEDED",

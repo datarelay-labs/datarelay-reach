@@ -96,12 +96,12 @@ export type Task = {
 };
 /** Who administers what here. The server asks again for every call; this only decides what is shown. */
 export type Admin = {
-  task: "hub" | "https" | "users" | "groups" | "password" | "mfa" | "sessions" | "timezone" | "network" | "desktop-networks" | "retention" | "backup" | "audit" | "health";
+  task: "hub" | "https" | "users" | "groups" | "password" | "mfa" | "sessions" | "timezone" | "network" | "desktop-networks" | "retention" | "backup" | "audit" | "capacity" | "health";
   authority: "server" | "team" | "none";
   role: string;
   team?: string;
   timezone?: string;
-  offers: ("network" | "retention" | "backup" | "health" | "support" | "alerts" | "desktops")[];
+  offers: ("network" | "retention" | "backup" | "capacity" | "health" | "support" | "alerts" | "desktops")[];
 };
 export type Model = {
   version: 1;

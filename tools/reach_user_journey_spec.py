@@ -451,10 +451,12 @@ c NEG BR 1 AIO+APAC MW | PH-T05 | If the product shares the choice for the accou
 step("J09.01","LIVE","load","J08.03","SERVED QUIET","dev-core:X measure:X","work artifact","calls=200 human=5 hold=30","""
 a MEA BR B AIO+APAC+DOCS M | U07 FR-14 T10 | One member, real work: p50, p95, p99, calls, bytes, CPU, PSS, processes, files, workers as the baseline
 b MEA BR 1 AIO+APAC+DOCS MW | W11 | One member with 2, 5 and 10 Works, each on its own task
-e NEG BR 1 DEV MN | ARCH-11 S06 U07 | At the limit the newcomer is told to wait; no working session is ended for it
+e NEG BR 1 DEV MN | ARCH-11 S06 U07 | CAPACITY_WAIT gives reason, place and retry_after_s under both floors and a personal limit. The portal agrees. Cancellation frees a place and no running session ends
+c POS PO P DEV M | U07 S06 | Administration Capacity shows memory, files, class and account use and waiters. Confirm the password, preview, save against the generation, check audit, restore and read back
+d NEG PO P DEV M | U07 S06 | A non-platform administrator, a stale generation and floors above total are refused. Lowering the total preserves sessions
 f REC BR 1 DEV MN | U07 T10 | Five minutes after the last close no browser, process, directory or lease of the run is left
 g MEA BR T FIX M | ARCH-02 ARCH-03 ARCH-04 ARCH-05 ARCH-06 ARCH-08 | The fixture measures with their fixed limits, run apart from any other load
-""",skip="POS")
+""")
 step("J09.07","LIVE","load","J09.01","SERVED MEMBERS5 QUIET","dev-core:X measure:X","work artifact","calls=80 human=15 hold=30","""
 a MEA BR B AIO+APAC+DOCS MN | U07 T10 | Five distinct members with Docs, DP and Native API at the same time, measured as in the one-member run
 b NEG BR 1 DEV MN | U07 U15 | No tenant, page, file or sign-in of one member is seen by another during it
@@ -644,7 +646,7 @@ CHANGE_ROUTE = {
 PORTAL_PAGES = {
 "overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b", "target": "J07.01-a",
 "team": "J08.02-a", "password": "J08.01-a", "factor": "J08.07-f", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
-"administration/users": "J08.01-a J08.01-b", "administration/groups": "J08.02-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/health": "J08.07-d",
+"administration/users": "J08.01-a J08.01-b", "administration/groups": "J08.02-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/capacity": "J09.01-c J09.01-d", "administration/health": "J08.07-d",
 "administration/network": "J09.10-a J09.10-c", "administration/desktop-networks": "J07.07-c J07.07-b", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
 }
 PORTAL_ACTIONS = {
@@ -657,7 +659,7 @@ PORTAL_ACTIONS = {
 # Each area of the JSON interface of Administration that is read, and each change that is sent to it.
 ADMIN_API = {
 "read password": "J08.07-c", "read users": "J08.01-a", "read groups": "J08.02-a", "read sessions": "J08.07-c", "read audit": "J08.07-d", "read timezone": "J08.07-c", "read mfa": "J08.07-f",
-"read desktops": "J07.07-a J07.07-b", "read desktop-networks": "J07.07-c J07.07-b", "read network": "J09.10-a", "read retention": "J09.11-b", "read backup": "J09.11-a", "read health": "J08.07-d", "read alerts": "J09.11-e",
+"read desktops": "J07.07-a J07.07-b", "read desktop-networks": "J07.07-c J07.07-b", "read network": "J09.10-a", "read retention": "J09.11-b", "read backup": "J09.11-a", "read capacity": "J09.01-c J09.01-d", "read health": "J08.07-d", "read alerts": "J09.11-e",
 "write password": "J08.07-c", "write confirm": "J09.11-b", "write users/preview": "J08.01-a", "write users/apply": "J08.01-a J08.01-b", "write groups/create": "J08.02-a", "write groups/delete": "J08.02-a",
 "write groups/capability": "J08.02-e J08.02-a", "write groups/end-work": "J08.01-b", "write groups/disconnect": "J08.01-b",
 "write applications/add": "J01.01-b", "write applications/change": "J01.08-a", "write applications/test": "J01.08-e",
@@ -667,7 +669,7 @@ ADMIN_API = {
 "write network/preview": "J09.10-a J09.10-b", "write network/save": "J09.10-a", "write network/apply": "J09.10-a", "write network/confirm": "J09.10-a J09.10-d", "write network/restore": "J09.10-c", "write network/forget": "J09.10-d",
 "write network/import": "J09.10-e", "write network/make": "J09.10-e", "write network/issue": "J09.10-e", "write network/renew": "J09.10-e",
 "write backup/create": "J09.11-a", "write backup/delete": "J09.11-b", "write backup/restore": "J09.11-a J09.11-c", "write backup/export": "J09.11-d", "write backup/upload": "J09.11-d", "write backup/import": "J09.11-d",
-"write retention/save": "J09.11-b", "write retention/run": "J09.11-b", "write alerts/save": "J09.11-e", "write alerts/test": "J09.11-e", "write support/make": "J09.11-e",
+"write capacity/preview": "J09.01-c J09.01-d", "write capacity/save": "J09.01-c J09.01-d", "write retention/save": "J09.11-b", "write retention/run": "J09.11-b", "write alerts/save": "J09.11-e", "write alerts/test": "J09.11-e", "write support/make": "J09.11-e",
 "write sessions/revoke": "J08.07-c", "write timezone": "J08.07-c", "write mfa/start": "J08.07-f", "write mfa/confirm": "J08.07-f", "write mfa/reset": "J08.07-g",
 }
 OPERATOR_COMMANDS = {
@@ -678,7 +680,7 @@ OPERATOR_COMMANDS = {
 CONFIG_KEYS = {
 "J00.01-a": "listen origin state_dir state_startup state_key_file members_file node worker_script worker_manifest_sha256 openssl owner redirects headed",
 "J00.01-e": "native_reads native_write_tenants native_change_actions work_binding rdp", "J09.05-b": "native_builds_file", "J02.01-c": "network", "J02.06-d": "idle_ms session_state",
-"J09.01-e": "max_workers member_workers member_contexts", "J03.04-a": "member_sites", "J08.04-c": "work_sessions work_idle_ms", "J01.03-d": "max_grants max_grants_per_member", "J08.03-e": "work_audit", "J00.02-b": "client_metadata", "J09.10-a": "edge",
+"J09.01-e": "max_workers member_workers member_contexts", "J03.04-a": "member_sites", "J08.04-c": "work_sessions work_idle_ms", "J01.03-d": "max_grants_per_member", "J08.03-e": "work_audit", "J00.02-b": "client_metadata", "J09.10-a": "edge",
 }
 
 # ------------------------------------------------------------------ what the acting person is told (no tool names, no expected answers)

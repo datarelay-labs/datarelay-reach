@@ -610,11 +610,13 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
         answers: Mutex::new(vec![
             Outcome {
                 status: "AUTH_FAILED",
+                capacity: None,
                 retry_in_s: None,
                 budget: budget(1, false),
             },
             Outcome {
                 status: "AUTH_FAILED",
+                capacity: None,
                 retry_in_s: Some(1740),
                 budget: budget(0, true),
             },
@@ -738,6 +740,7 @@ impl Backend for Held {
             self.settled.fetch_add(1, Ordering::Relaxed);
             Outcome {
                 status: "AUTH_FAILED",
+                capacity: None,
                 retry_in_s: None,
                 budget: Some(desktop::Budget {
                     left: 1,

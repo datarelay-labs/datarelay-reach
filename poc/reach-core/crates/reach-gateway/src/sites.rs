@@ -502,3 +502,23 @@ fn portal_registry_rollback() {
         assert!(decode_registry(&serde_json::to_vec(&rows).unwrap()).is_err());
     }
 }
+
+#[test]
+fn capacity_site_registry_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StateStore::open(dir.path().join("state")).unwrap();
+    let rows: Vec<_> = (0..LIMIT)
+        .map(|i| Site {
+            site_id: Uuid::new_v4(),
+            alias: format!("site{i}"),
+            origin: format!("https://site{i}.invalid"),
+            kind: Kind::Generic,
+            account: None,
+            created: iso_date(0),
+            updated: iso_date(0),
+        })
+        .collect();
+    let key = key("person");
+    save(store.begin().unwrap(), &key, &rows).unwrap();
+    assert_eq!(read(&store.begin().unwrap(), &key).unwrap().len(), LIMIT);
+}

@@ -188,6 +188,7 @@ fn public(code: &str) -> &'static str {
         "SESSION_BUSY" => "SESSION_BUSY",
         "ARTIFACT_LIMIT" => "ARTIFACT_LIMIT",
         "AUTH_REQUIRED" => "AUTH_REQUIRED",
+        "CAPACITY_WAIT" => "CAPACITY_WAIT",
         "SESSION_LIMIT" => "SESSION_LIMIT",
         "VIEWER_UNAVAILABLE" => "VIEWER_UNAVAILABLE",
         _ => "TARGET_UNAVAILABLE",

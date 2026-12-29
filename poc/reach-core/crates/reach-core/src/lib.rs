@@ -1,4 +1,5 @@
 //! Single-process Reach Core assembly.
+mod admission;
 mod alerts;
 mod artifacts;
 mod capacity;
@@ -249,16 +250,10 @@ fn assemble_with(
     // browser workers and the desktop workers draw on this one budget.
     let scheduler = Arc::new(
         Scheduler::new(scheduler_limits(config.max_workers)?, LinuxUsageReader)?
-            // A member's browsers are counted across all of its work sessions: a registered-site browser each and a
-            // public one per work session; the work session's own limit is the lease manager's per-connection one.
-            .with_member_workers(config.member_workers.map_or_else(
-                || config.member_contexts.unwrap_or(16) + config.work_sessions.unwrap_or(12),
-                |limit| {
-                    limit.max(
-                        config.member_contexts.unwrap_or(16) + config.work_sessions.unwrap_or(12),
-                    )
-                },
-            ))
+            .with_identity({
+                let auth = auth.clone();
+                move |key| auth.credential_of(key).0
+            })
             .with_memory_stress(StressLimits::default()),
     );
     let owner = config
@@ -322,6 +317,15 @@ fn assemble_with(
     )?);
     auth.seal_factors_with(&state_key);
     let sign_ins = auth.attach(store.clone())?;
+    admission::initialize(
+        &store,
+        &scheduler,
+        config
+            .member_workers
+            .or(config.member_contexts)
+            .unwrap_or(4),
+        config.rdp.as_ref().map(|r| (r.capacity, r.member_capacity)),
+    )?;
     observe::event(
         "portal_sign_ins_restored",
         &[
@@ -476,7 +480,6 @@ fn assemble_with(
             session_periodic_ms: config.session_state.periodic_ms,
             // A site needs a browser of its own, so no more sites than the member may hold browsers.
             site_capacity: config.member_sites.unwrap_or(3).min(4),
-            member_contexts: config.member_contexts.unwrap_or(16),
         },
         stopping.clone(),
     );
@@ -547,7 +550,7 @@ fn assemble_with(
         Discovery::new(&format!("{}/mcp", config.origin), metadata.is_some()).map_err(invalid)?,
         CallbackPolicy::new(&config.redirects).map_err(invalid)?,
     );
-    enrollment_config.max_grants = config.max_grants.unwrap_or(config::DEFAULT_GRANTS);
+    enrollment_config.max_grants = reach_gateway::oauth::MAX_GRANTS;
     enrollment_config.max_grants_per_member = config
         .max_grants_per_member
         .unwrap_or(config::DEFAULT_GRANTS_PER_MEMBER);

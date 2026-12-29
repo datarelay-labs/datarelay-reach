@@ -287,10 +287,10 @@ fn invalid_grants() -> io::Error {
 impl GrantSnapshot {
     fn validate(&self) -> io::Result<()> {
         let valid = self.saved_at <= JS_SAFE
-            && self.clients.len() <= 512
-            && self.grants.len() <= 256
-            && self.refresh.len() <= 1024
-            && self.spent.len() <= 32_768
+            && self.clients.len() <= MAX_GRANTS + 512
+            && self.grants.len() <= MAX_GRANTS
+            && self.refresh.len() <= MAX_GRANTS * 4
+            && self.spent.len() <= MAX_GRANTS * 128
             && self.clients.iter().all(|client| {
                 let metadata = &client.metadata;
                 valid_id(&metadata.client_id)

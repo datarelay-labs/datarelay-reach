@@ -540,7 +540,7 @@ fn members(count: usize) {
     // The Core serves four OAuth grants unless `max_grants` says more, so five or ten members, each with a connection,
     // need it; below that nothing is set and the same test can drive an older Core build for a comparison.
     let extra = if count > 4 {
-        json!({"max_grants": 20, "max_workers": 40})
+        json!({"max_workers": 40})
     } else {
         json!({})
     };

@@ -70,6 +70,7 @@ pub enum SiteActivation {
     LimitExceeded,
     OutcomeUnknown,
     ReauthUnavailable,
+    Capacity(&'static str),
     SiteBusy,
     SiteUnavailable,
     ViewerUnavailable,
@@ -86,6 +87,7 @@ impl SiteActivation {
             Self::LimitExceeded => "LIMIT_EXCEEDED",
             Self::OutcomeUnknown => "OUTCOME_UNKNOWN",
             Self::ReauthUnavailable => "REAUTH_UNAVAILABLE",
+            Self::Capacity(reason) => reason,
             Self::SiteBusy => "SITE_BUSY",
             Self::SiteUnavailable => "SITE_UNAVAILABLE",
         }
@@ -1050,6 +1052,7 @@ fn answered(
                 "The username and the password do not go together. Check both. After several failed tries, signing in with that name pauses for a short time.",
             ),
         },
+SignIn::Busy=>{let mut reply=refused(StatusCode::TOO_MANY_REQUESTS,"Busy","Password checks are busy. Try again in 2 seconds.");reply.headers_mut().insert(header::RETRY_AFTER,HeaderValue::from_static("2"));reply}
         SignIn::Locked { retry_after_ms } => {
             let seconds = retry_after_ms.div_ceil(1000).max(1);
             let what = if attempt.is_some() || retry_after_ms > console.auth.config.lockout_ms {
@@ -1295,6 +1298,8 @@ impl Console {
             &format!(
                 "<h1>{title}</h1><p>{}</p>{}<p><a href=\"{PREFIX}/\">Applications</a></p>",
                 applications::words(match status {
+                    "class_full" | "over_share" | "personal_limit" | "memory"
+                    | "memory_pressure" | "files" | "cpu" | "usage_unavailable" => "CAPACITY_WAIT",
                     "SITE_BUSY" => "SITE_BUSY",
                     "LIMIT_EXCEEDED" => "LIMIT_EXCEEDED",
                     "AUTH_REQUIRED" => "AUTH_REQUIRED",

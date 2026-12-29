@@ -120,6 +120,9 @@ fn reply(answer: Answer) -> Response {
         Ok(value) => (StatusCode::OK, value),
         Err(why) => {
             let mut told = json!({"error": why.code, "message": why.message});
+            if why.code == "BUSY" {
+                told["retry_after_s"] = json!(2);
+            }
             if let Some(hint) = why.hint {
                 told["hint"] = json!(hint);
             }
@@ -294,6 +297,11 @@ pub(super) fn parsed<T: for<'de> Deserialize<'de>>(input: Value) -> Result<T, Re
 
 fn proof(why: Proof) -> Refused {
     match why {
+        Proof::Busy => Refused::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "BUSY",
+            "Password checks are busy. Try again in 2 seconds.",
+        ),
         Proof::Locked { retry_after_ms } => Refused::new(
             StatusCode::TOO_MANY_REQUESTS,
             "PAUSED",

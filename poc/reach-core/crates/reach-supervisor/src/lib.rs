@@ -165,12 +165,24 @@ impl<R: UsageReader + Send + Sync + 'static> Supervisor<R> {
         member: &str,
         limits: WorkerLimits,
     ) -> Result<WorkerHandle, SpawnError> {
+        let grant = self.admit(kind, member).map_err(SpawnError::Refused)?;
+        self.spawn_admitted(kind, member, limits, grant)
+    }
+    pub fn spawn_admitted(
+        &self,
+        kind: WorkerKind,
+        member: &str,
+        limits: WorkerLimits,
+        mut grant: reach_scheduler::Grant,
+    ) -> Result<WorkerHandle, SpawnError> {
         let launch = match kind {
             WorkerKind::Browser => self.config.browser.as_ref(),
             WorkerKind::Rdp => self.config.rdp.as_ref(),
         }
-        .ok_or(SpawnError::NotConfigured(kind))?;
-        let mut grant = self.scheduler.admit(member).map_err(SpawnError::Refused)?;
+        .ok_or_else(|| {
+            grant.release();
+            SpawnError::NotConfigured(kind)
+        })?;
         let Some(generation) = next_generation() else {
             grant.observe_cleanup(Cleanup::ConfirmedGone);
             return Err(SpawnError::GenerationExhausted);

@@ -214,6 +214,18 @@ struct State {
     flights: HashMap<String, Flight>,
 }
 
+impl State {
+    fn can_fetch(&self, url: &Url) -> bool {
+        self.flights.len() < MAX_FLIGHTS
+            && self
+                .flights
+                .keys()
+                .filter_map(|id| Url::parse(id).ok())
+                .filter(|other| other.host_str() == url.host_str())
+                .count()
+                < 2
+    }
+}
 impl MetadataResolver {
     pub fn new(
         callbacks: CallbackPolicy,
@@ -253,7 +265,7 @@ impl MetadataResolver {
             if let Some(flight) = state.flights.get(id) {
                 flight.clone()
             } else {
-                if state.flights.len() >= MAX_FLIGHTS {
+                if !state.can_fetch(&url) {
                     return None;
                 }
                 let (sender, receiver) = watch::channel(None);
@@ -528,4 +540,16 @@ mod tests {
         bad_header.extend_from_slice(b"\r\n\r\n");
         assert!(read_response(bad_header.as_slice()).is_err());
     }
+}
+
+#[test]
+fn capacity_one_host_cannot_fill_metadata_flights() {
+    let mut state = State::default();
+    for i in 0..2 {
+        state
+            .flights
+            .insert(format!("https://slow.invalid/{i}"), watch::channel(None).1);
+    }
+    assert!(!state.can_fetch(&Url::parse("https://slow.invalid/next").unwrap()));
+    assert!(state.can_fetch(&Url::parse("https://other.invalid/next").unwrap()));
 }

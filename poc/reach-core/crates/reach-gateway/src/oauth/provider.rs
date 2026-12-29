@@ -29,7 +29,7 @@ use uuid::Uuid;
 const TOKEN_WINDOW_MS: u64 = 900_000;
 const MAX_SPENT: usize = 4096;
 /// The most connections a service may be configured to hold.
-pub const MAX_GRANTS: usize = 200;
+pub const MAX_GRANTS: usize = crate::member::accounts::MAX_ACCOUNTS * 64;
 const STORED_SPENT: usize = 64;
 const CLIENT_IDLE: u64 = 3600;
 
@@ -95,6 +95,12 @@ pub enum GrantEnd {
 }
 
 pub trait EnrollmentRuntime: Send + Sync {
+    fn account_count(&self) -> Option<usize> {
+        None
+    }
+    fn account_key(&self, key: &str) -> String {
+        key.to_owned()
+    }
     // The integration supplies the unchanged native human-consent and member proof boundaries.
     fn approve<'a>(&'a self, request: Approval<'a>) -> BoxFuture<'a, bool>;
     fn validate<'a>(
@@ -188,6 +194,7 @@ struct Code {
 }
 
 struct Flight {
+    order: std::time::Instant,
     client: String,
     cancellation: CancellationToken,
 }
@@ -698,21 +705,36 @@ impl Enrollment {
         let cancellation = CancellationToken::new();
         {
             let mut state = self.state.lock().unwrap();
-            let active = if self.config.allow_replacement {
-                0
-            } else {
-                state.grants.len()
-            };
             if state.storage_failed
-                || state.approvals.len() >= self.config.max_grants
-                || active + state.codes.len() + state.approvals.len() + state.exchanges.len()
-                    >= self.config.max_grants
+                || (!self.config.allow_replacement && state.grants.len() >= self.connection_limit())
+                || state.codes.len() + state.exchanges.len() >= self.connection_limit()
             {
                 return Err(CAPACITY);
+            }
+            // Consent still in progress never occupies an account's grant.
+            let same = state
+                .approvals
+                .values()
+                .filter(|f| f.client == client)
+                .count()
+                >= 8;
+            if same || state.approvals.len() >= 128 {
+                if let Some(id) = state
+                    .approvals
+                    .iter()
+                    .filter(|(_, f)| !same || f.client == client)
+                    .min_by_key(|(_, f)| f.order)
+                    .map(|(id, _)| *id)
+                {
+                    if let Some(f) = state.approvals.remove(&id) {
+                        f.cancellation.cancel();
+                    }
+                }
             }
             state.approvals.insert(
                 owner,
                 Flight {
+                    order: std::time::Instant::now(),
                     client: client.to_owned(),
                     cancellation: cancellation.clone(),
                 },
@@ -799,13 +821,14 @@ impl Enrollment {
                     "Grant binding mismatch",
                 ));
             }
-            if state.storage_failed || state.grants.len() >= self.config.max_grants {
+            if state.storage_failed || state.grants.len() >= self.connection_limit() {
                 return Err(CAPACITY);
             }
             let code = state.codes.remove(&hash).unwrap();
             state.exchanges.insert(
                 code.owner,
                 Flight {
+                    order: std::time::Instant::now(),
                     client: client.to_owned(),
                     cancellation: cancellation.clone(),
                 },
@@ -832,7 +855,7 @@ impl Enrollment {
         let mut state = self.state.lock().unwrap();
         if cancellation.is_cancelled()
             || state.storage_failed
-            || state.grants.len() >= self.config.max_grants
+            || state.grants.len() >= self.connection_limit()
         {
             return Err(PROOF);
         }
@@ -1144,6 +1167,35 @@ impl ProviderState {
         Some(grant.record)
     }
 
+    // A dynamic registration without consent is disposable. Active clients
+    // must remain resolvable for refresh and for the lifetime of a code.
+    fn make_registration_room(&mut self) {
+        let protected = self
+            .codes
+            .values()
+            .map(|r| &r.client)
+            .chain(
+                self.approvals
+                    .values()
+                    .chain(self.exchanges.values())
+                    .map(|r| &r.client),
+            )
+            .chain(self.grants.values().map(|r| &r.record.client))
+            .collect::<std::collections::HashSet<_>>();
+        let pending = self
+            .clients
+            .iter()
+            .filter(|(id, _)| !protected.contains(id));
+        if pending.clone().count() >= 32 {
+            if let Some(oldest) = pending
+                .min_by_key(|(_, client)| client.last_used)
+                .map(|(id, _)| id.clone())
+            {
+                self.clients.remove(&oldest);
+            }
+        }
+    }
+
     fn reap_clients(&mut self, now: u64) {
         let active = self
             .codes
@@ -1234,9 +1286,6 @@ impl ProviderState {
             }
         }
         for mut record in snapshot.grants {
-            if self.grants.len() >= config.max_grants {
-                break;
-            }
             if record.expires <= now
                 || record.hard <= now
                 || !(self.clients.contains_key(&record.client)
@@ -1464,9 +1513,19 @@ impl Enrollment {
     }
 
     /// Why no further connection of this member would be made, if so. Asked before the person approves one.
+    fn connection_limit(&self) -> usize {
+        self.runtime
+            .account_count()
+            .map_or(self.config.max_grants, |n| {
+                n.saturating_mul(self.config.max_grants_per_member)
+                    .min(self.config.max_grants)
+            })
+    }
     fn full(&self, member: &str) -> Option<Full> {
+        let account = self.runtime.account_key(member);
+        let member = account.as_str();
         let state = self.state.lock().unwrap();
-        if !self.config.allow_replacement && state.grants.len() >= self.config.max_grants {
+        if !self.config.allow_replacement && state.grants.len() >= self.connection_limit() {
             return Some(Full::Everybody);
         }
         let held = state
@@ -1494,8 +1553,18 @@ impl Enrollment {
             .filter(|client| client.len() <= 2048)
             .unwrap_or_default();
         let mut state = self.state.lock().unwrap();
-        let limits = &mut state.rate;
         if kind == Some("authorization_code") {
+            if let Some(owner) = fields
+                .and_then(|f| f.get("code"))
+                .filter(|value| opaque(value))
+                .and_then(|value| state.codes.get(&digest(value)))
+                .filter(|record| record.client == client && record.expires > now / 1000)
+                .map(|r| r.owner)
+            {
+                drop(state);
+                return self.charge("login", Some(format!("code:{owner}")), 120, TOKEN_WINDOW_MS);
+            }
+            let limits = &mut state.rate;
             return limits.service.entry("login").or_default().charge(
                 "login",
                 120,

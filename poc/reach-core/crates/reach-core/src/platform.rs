@@ -1124,7 +1124,7 @@ impl Server {
 
 impl Platform for Server {
     fn offers(&self) -> Vec<&'static str> {
-        let mut areas = vec!["retention", "backup", "health", "support"];
+        let mut areas = vec!["retention", "backup", "health", "capacity", "support"];
         if self.curl.is_some() {
             areas.push("alerts");
         }
@@ -1137,6 +1137,7 @@ impl Platform for Server {
     fn read<'a>(&'a self, area: &'a str) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             match area {
+                "capacity" => Ok(self.workers.settings.supervisor.scheduler().report()),
                 "network" => self.network().await,
                 "retention" => self.retention().await,
                 "backup" => self.backups().await,
@@ -1156,6 +1157,12 @@ impl Platform for Server {
     ) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             match area {
+                "capacity" if action == "preview" => {
+                    crate::admission::change(self, asker, action, input).await
+                }
+                "capacity" if action == "save" => {
+                    crate::admission::change(self, asker, action, input).await
+                }
                 "network" => self.change_network(asker, action, input).await,
                 "retention" => self.change_retention(asker, action, input).await,
                 "backup" => self.change_backups(asker, action, input).await,

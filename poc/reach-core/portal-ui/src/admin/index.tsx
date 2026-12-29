@@ -1,3 +1,4 @@
+import {Capacity} from "./capacity";
 import type { ReactNode } from "react";
 import {
   AdministrationHub, createStandardAdministrationTasks, type AdministrationCoreTask, type AdministrationExtensionGroup, type StandardAdministrationTaskBindings,
@@ -60,6 +61,8 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
     id: "reach.groups", label: "Groups", description: "The users of a group, what they may use, and what each has registered and open.",
     availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/groups" },
   };
+  const capacity = {...groups, id:"reach.capacity", label:"Capacity", description:"Running workers, waiting people and limits.", target:{kind:"path" as const,path:HOME+"/capacity"}};
+  const extra = admin.authority === "server" && admin.offers.includes("capacity") ? [capacity] : [];
   const networks = {
     id: "reach.desktop-networks", label: "Remote Desktop networks", description: "The addresses Reach may open desktops at. A change holds at once, without a restart.",
     availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/desktop-networks" },
@@ -70,13 +73,13 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
   };
   return [{
     id: "reach.own", title: "Reach", description: "What only this product has.",
-    tasks: admin.authority === "none" ? [status] : admin.authority === "server" && admin.offers.includes("desktops") ? [groups, networks, status] : [groups, status],
+    tasks: admin.authority === "none" ? [status] : admin.authority === "server" && admin.offers.includes("desktops") ? [...extra, groups, networks, status] : [...extra, groups, status],
   }];
 }
 
 const PAGES: Record<Exclude<Admin["task"], "hub">, (props: { admin: Admin }) => ReactNode> = {
   https: Https, network: Network, "desktop-networks": DesktopNetworks, users: Users, groups: Groups, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
-  retention: Retention, backup: Backup, audit: Audit, health: HealthPage,
+  retention: Retention, backup: Backup, audit: Audit, health: HealthPage, capacity: Capacity,
 };
 
 export function Administration({ admin }: { admin: Admin }) {

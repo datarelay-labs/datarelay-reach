@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "e0a5e1b3aaf1fdcdaeadb4568ce737aab4421d6ef8c61da0c3edd22f81fcb525",
+ "plan_sha256": "395fcbcf49d6bbd70a201ca9413aefe2826ab2d813b93ef042e2fd86d5c66d74",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -403,6 +403,8 @@
   {"cell": "J09-01-B_ANY_APAC", "assertion": "J09.01-b", "client": "ANY", "target": "APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-B_ANY_DOCS", "assertion": "J09.01-b", "client": "ANY", "target": "DOCS", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-E_ANY_DEV", "assertion": "J09.01-e", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
+  {"cell": "J09-01-C_PERSON_DEV", "assertion": "J09.01-c", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
+  {"cell": "J09-01-D_PERSON_DEV", "assertion": "J09.01-d", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-F_ANY_DEV", "assertion": "J09.01-f", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-G_TECH_FIX", "assertion": "J09.01-g", "client": "TECH", "target": "FIX", "level": "L2", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-Z_ANY_DEV", "assertion": "J09.01-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},

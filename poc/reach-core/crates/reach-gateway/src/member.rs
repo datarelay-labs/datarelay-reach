@@ -32,6 +32,8 @@ pub struct MemberAuth {
     changing: Arc<Mutex<()>>,
     /// Held while the sign-ins are written, so that a later state is never overwritten by an earlier one.
     saving: Arc<Mutex<()>>,
+    /// Password work is slow on purpose, so it is done a few at a time.
+    turns: Arc<accounts::slots::Turns>,
 }
 
 #[derive(Clone)]
@@ -80,6 +82,7 @@ pub struct MemberReload {
 }
 
 pub enum SignIn {
+    Busy,
     Accepted(HeaderValue),
     /// The name and the password do not go together.
     Denied,
@@ -162,6 +165,7 @@ impl MemberAuth {
             })),
             changing: Arc::default(),
             saving: Arc::default(),
+            turns: Arc::default(),
         })
     }
 

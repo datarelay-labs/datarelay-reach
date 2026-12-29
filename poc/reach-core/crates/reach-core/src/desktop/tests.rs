@@ -131,8 +131,8 @@ fn targets_refuse_every_unsafe_or_malformed_entry() {
         target("Lab", "10.0.0.5", &["rick"]),
         target("lab", "10.0.0.6", &["tester2"]),
     ]));
-    // More than sixteen targets, or no allow-list, or a malformed block.
-    let many: Vec<Value> = (0..17)
+    // More targets than are kept, or no allow-list, or a malformed block.
+    let many: Vec<Value> = (0..=registry::LIMIT)
         .map(|n| target(&format!("t{n}"), "10.0.0.5", &["rick"]))
         .collect();
     assert!(!accepted(many));
@@ -2312,7 +2312,8 @@ fn host_budget(
             },
             reach_scheduler::LinuxUsageReader,
         )
-        .unwrap(),
+        .unwrap()
+        .with_member_workers(max_workers),
     )
 }
 

@@ -330,8 +330,14 @@ impl EnrollmentRuntime for CoreRuntime {
         })
     }
 
+    fn account_count(&self) -> Option<usize> {
+        Some(self.auth.account_count())
+    }
+    fn account_key(&self, key: &str) -> String {
+        self.auth.credential_of(key).0
+    }
     fn member_key(&self, extra: &str) -> Option<String> {
-        parse(extra).map(|(member, _)| member)
+        parse(extra).map(|(member, _)| self.auth.credential_of(&member).0)
     }
 
     fn persist_grant(&self, connection: Uuid) -> bool {
@@ -400,7 +406,12 @@ impl BindingRuntime for CoreRuntime {
                 None => None,
             };
             let (name, links) = (call.name, call.resource_links);
-            let reply = self.dispatch(call).await;
+            let reply = crate::admission::answer(
+                call.cancellation.clone(),
+                call.deadline,
+                self.dispatch(call),
+            )
+            .await;
             if links {
                 artifacts::linked(name, reply)
             } else {

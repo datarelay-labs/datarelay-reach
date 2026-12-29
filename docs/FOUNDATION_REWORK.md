@@ -99,14 +99,15 @@ Clock: the floor compares with the largest time the store has seen, never with a
 | FW-102 | A sign-in, its saving and the return of control are not separate facts for every caller | `session_saved`, S-4, S-9 of the audit of 12-24 | DEFECT | CHECK |
 | FW-103 | Sign-ins of several Works for one site at the same time | S-9 repaired in part | DEFECT | CHECK |
 | FW-104 | Words that promise read-only while the Browser writes | documents and tool texts | DEFECT | no such text in the portal, the tools or the product pages (searched 2026-12-29) |
-| FW-201 | `member_workers` can only raise a sum of other limits, so the set value is not the limit | `lib.rs` `with_member_workers(max(contexts + works))` | DEFECT | CONFIRMED |
-| FW-202 | Browser and RDP use one budget without a floor; desktops are not counted for the person | `reach-scheduler` `admit_additional`, `refusal_for` | DEFECT | CONFIRMED |
-| FW-203 | No fairness and no line: first come takes all | `reach-scheduler` `refusal_for` | DEFECT | CONFIRMED |
-| FW-204 | 40 connections for the server by default, 200 at most, eight for a person | `config.rs`, `oauth/provider.rs` `MAX_GRANTS` | DEFECT | CONFIRMED |
-| FW-205 | Four hashing slots for everybody, waiting without end or order, one thread each | `accounts.rs` `Slots` | DEFECT | CONFIRMED |
-| FW-206 | Registered desktops of the file at most 16; accounts at most 256 | `desktop.rs`, `accounts.rs` | DEFECT / LIMIT | CONFIRMED |
-| FW-207 | Client metadata: eight fetches, 128 kept, for everybody | `client_metadata.rs` | LIMIT | CHECK |
-| FW-208 | Capacity cannot be seen or changed in full in Administration | `administration`, `platform.rs` | DEFECT | CHECK |
+| FW-201 | `member_workers` can only raise a sum of other limits, so the set value is not the limit | `lib.rs` `with_member_workers(max(contexts + works))` | DEFECT | BUILT |
+| FW-202 | Browser and RDP use one budget without a floor; desktops are not counted for the person | `reach-scheduler` `admit_additional`, `refusal_for` | DEFECT | BUILT |
+| FW-203 | No fairness and no line: first come takes all | `reach-scheduler` `refusal_for` | DEFECT | BUILT |
+| FW-204 | 40 connections for the server by default, 200 at most, eight for a person | `config.rs`, `oauth/provider.rs` `MAX_GRANTS` | DEFECT | BUILT |
+| FW-205 | Four hashing slots for everybody, waiting without end or order, one thread each | `accounts.rs` `Slots` | DEFECT | BUILT |
+| FW-206 | Registered desktops of the file at most 16; accounts at most 256 | `desktop.rs`, `accounts.rs` | DEFECT / LIMIT | BUILT |
+| FW-207 | Client metadata: eight fetches, 128 kept, for everybody | `client_metadata.rs` | LIMIT | BUILT |
+| FW-208 | Capacity cannot be seen or changed in full in Administration | `administration`, `platform.rs` | DEFECT | BUILT |
+| FW-209 | The store refuses more than 32 connections and 64 clients, below the default of 40: the 33rd AI client of a server cannot be saved | `reach-state` `legacy.rs` `grant_snapshot` | DEFECT | BUILT |
 | FW-301 | `file_put` declares 512 KiB, the Core refuses a body above 64 KiB, and so does the web server before it | `runtime.rs` `file_staging: false`, `mcp.rs` `NORMAL_BODY`, `reach-edge` `render.rs` and `nginx.example.conf` `client_max_body_size 64k` | DEFECT | BUILT |
 | FW-302 | An original that was not obtained can read like success | download, export and capture answers | DEFECT | CHECK |
 | FW-303 | Desktop text 512 characters, browser text another limit, documents a third | `desktop/control.rs` `MAX_TEXT_CODE_POINTS` | DEFECT | CONFIRMED in part |
