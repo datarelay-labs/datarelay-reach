@@ -1054,8 +1054,9 @@ async function viewer_isolation() {
   check("A keeps its page and tenant", holds(await sees(left, a, page), "alpha"));
   check("A keeps its artifact", Boolean(artifact) && textOf(await call(left, "artifact_list")).includes(artifact));
   const nextA = await control(left), nextViewer = await resolve(nextA);
-  check("a new takeover invalidates earlier handoffs", nextViewer && nextViewer !== viewerA &&
-    !await resolve(urlA) && !await resolve(urlB));
+  check("a new takeover has a link of its own, and the earlier ones stay invalid", nextA !== urlA &&
+    scope(nextA) !== scope(urlA) && !await resolve(urlA) && !await resolve(urlB));
+  check("it opens the one viewer A's browser has for as long as it lives, and never B's", nextViewer === viewerA && nextViewer !== viewerB);
   if (nextViewer) check("A returns the new viewer", [200, 204].includes((await post(nextViewer + "return")).status));
   const survivor = browsers();
   check("A alone before B restores", survivor.length === 1);
