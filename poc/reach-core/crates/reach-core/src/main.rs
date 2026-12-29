@@ -267,6 +267,27 @@ async fn serve() -> io::Result<Ended> {
         println!("Native intent history compatible and authenticated");
         return Ok(Ended::Stopped);
     }
+    if arguments
+        .first()
+        .is_some_and(|name| name == "security-level")
+    {
+        println!("{}", reach_core::SECURITY_LEVEL);
+        return Ok(Ended::Stopped);
+    }
+    if arguments
+        .first()
+        .is_some_and(|name| name == "check-restrictions")
+    {
+        let [config] = &arguments[1..] else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "usage: reach-core check-restrictions CONFIG",
+            ));
+        };
+        reach_core::check_restrictions(&Config::load(Path::new(config))?)?;
+        println!("Every restriction in the state is honoured");
+        return Ok(Ended::Stopped);
+    }
     let mut arguments = arguments.into_iter();
     let config = match (arguments.next(), arguments.next()) {
         (Some(path), None) => Config::load(Path::new(&path))?,
@@ -399,6 +420,8 @@ async fn main() -> ExitCode {
                     || name == "backup-state"
                     || name == "check-config"
                     || name == "check-native-history"
+                    || name == "check-restrictions"
+                    || name == "security-level"
                     || name == "provision-native-history"
             }) {
                 eprintln!("State command refused: {error}");

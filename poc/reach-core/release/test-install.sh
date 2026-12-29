@@ -69,6 +69,8 @@ url=${*: -1}
 # The Core of a version that is marked broken answers nothing.
 version=$(sed -n 's/^version=//p' "$REACH_ROOT/opt/reach/current/VERSION" 2>/dev/null)
 [[ -e $W/on.reach-core.service && $version != "${BROKEN:-}" ]] || { printf 000; exit 7; }
+# The installer is ended as kill -9 does, once this version answers.
+if [[ $version == "${CUT_WHEN_UP:-}" ]]; then exec 9>&-; kill -9 "$(cat "$W/pid")"; fi
 case $url in
   */health) printf '{"status":"ok","draining":false,"sessions":{"with_person":0,"desktops":%s,"signed_in":1,"saved":1}}' "${DESKTOPS:-0}" ;;
   *) printf 200 ;;
@@ -256,6 +258,15 @@ for ((at = 1; at <= steps; at++)); do
   check "update killed at step $at: it serves" serving 1.1.0
   check "update killed at step $at: what was set is kept" [ "$(setting core.json c.max_workers)" = 7 ]
 done
+
+# The update had come up, only its last step was cut off. What was done since, a withdrawal among it, is not taken back.
+installed
+CUT_WHEN_UP=1.1.0 reach 1.1.0 upgrade || true
+check "an update is cut off when it serves already" [ -e "$REACH_ROOT/var/lib/reach-install.step" ]
+echo withdrawn >"$REACH_ROOT/var/lib/reach/state/since"
+ends 0 "updated again after it had come up" 1.1.0 upgrade
+check "it serves" serving 1.1.0
+check "what was done since is there" grep -qx withdrawn "$REACH_ROOT/var/lib/reach/state/since"
 
 # ---- Removing, and what is kept ----------------------------------------------------------------------------------------------------
 installed

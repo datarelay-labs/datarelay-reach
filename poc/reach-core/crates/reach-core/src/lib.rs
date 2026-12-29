@@ -49,7 +49,21 @@ pub fn check_native_history(config: &Config) -> std::io::Result<()> {
     let store = reach_state::StateStore::open_existing(&metadata)?;
     let native = migrate::maintenance_key(config)?;
     let txn = store.begin_read()?;
+    native.verify_state(&txn)?;
     native.verify(&txn)
+}
+
+/// Goes up by one with every release that closes a hole an earlier one had. Going back to a release with a lower number is
+/// refused unless the operator says that it has to be.
+pub const SECURITY_LEVEL: u32 = 1;
+
+/// Whether this release may serve the state as it is: the key is the one of the state, and every restriction that was set in
+/// it is one this release honours. A release that does not know the command does not honour any.
+pub fn check_restrictions(config: &Config) -> std::io::Result<()> {
+    let store = reach_state::StateStore::open_existing(config.state_dir.join("metadata"))?;
+    let key = migrate::maintenance_key(config)?;
+    let txn = store.begin_read()?;
+    key.verify_state(&txn)
 }
 use reach_compose::CoreDecisions;
 use reach_gateway::{
@@ -327,6 +341,17 @@ fn assemble_with(
         },
         |txn| migrate::verify_startup_history(&config.state_startup, &platform_key, txn),
     );
+    // Under another key nothing that was sealed opens, and a release that does not know a restriction would pass over it:
+    // both are looked at before anything of the state is used, or taken for useless and removed.
+    {
+        let mut txn = store.begin()?;
+        platform_key.verify_state(&txn)?;
+        if !reach_state::native_intent::NativeIntentKey::state_is_bound(&txn)? {
+            platform_key.verify_if_present(&txn)?;
+            platform_key.bind_state(&mut txn)?;
+            txn.commit()?;
+        }
+    }
     let native_builds = Arc::new(native_builds::NativeBuilds::load(
         config.native_builds_file.clone(),
         &config.worker_script,

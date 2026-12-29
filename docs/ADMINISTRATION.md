@@ -86,9 +86,7 @@ opens nothing but a page that asks for the code, for three minutes and in that b
 once, also over a restart; eight wrong ones pause the factor for five minutes. Turning it on signs the person's other browsers
 out; AI connections and Work go on. The key is sealed under a key derived from the key of the state; of the recovery codes only
 digests are kept. Whoever lost the app is reset by an administrator (*Reset authenticator* at the user in User Management, with the own password
-again) or on the server with `reach-core account reset-mfa`. A release from before this one does not ask for the code: going
-back to it turns the second factor off until the next upgrade.
-
+again) or on the server with `reach-core account reset-mfa`. 
 The same place shows when the account was made and last signed in.
 
 The invitation codes are not used for new people, and there is no page to join a group with a code. A person of before
@@ -102,11 +100,21 @@ has to be moved, and nobody is signed out:
   the first one on the server (`reach-core account grant-admin`).
 - The roster file (`members_file`) is read for the people it names. A new server has an empty one: `[]`.
 
-**Going back to the release before** (`rollback-core.sh --previous-release`) works on the same state. That release knows
-nothing of accounts: the invitation codes of before are good again, accounts made since cannot sign in, and everybody
-signs in once more. Nothing is lost by it; after the next upgrade the accounts, their passwords and their applications
-are there as they were. Give the address of before back first (Administration > Network), and take the address service
-away with `edge.sh remove`: the release before reads its address from its own configuration.
+**Going back to the release before** works on the state as it is now, not on an old copy. So accounts, passwords, second
+factors, ended connections and the record of native changes stay as they are. What a release does not know it would pass
+over, and what was withdrawn would be open again. That is prevented in three places:
+
+- Whoever sets a restriction (the networks and the applications of *Application access*, the desktops and their networks,
+  the review after a recovery) leaves its name in the state, in the same step. A release that does not honour one of the
+  names does not start on that state, and does not restore a backup over it.
+- `rollback-core.sh --previous-release` and a deploy that failed ask the release before whether it honours them. One that
+  does not, or does not know the question, is refused with exit 6, and what serves goes on. This cannot be waived.
+- A release has a number for its security fixes (`reach-core security-level`). Going back to a lower one is refused unless
+  the operator adds `--accept-older-security`.
+
+On a customer's server `reach-install upgrade` goes back only when the new version did not come up, and an older version is
+never installed over a newer one. What people ended while the new version was up stays ended. An update that was cut off after the new version
+had come up is finished, not taken back.
 
 ## Remote desktops
 

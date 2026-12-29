@@ -65,6 +65,30 @@ pub(crate) fn decrypt(key: &[u8; 32], aad: &[u8], bytes: &[u8]) -> io::Result<Ve
         .map_err(|_| invalid("encrypted state authentication failed"))
 }
 
+/// Opens an envelope whose associated data is not at hand. Only for one that lies in a record which was authenticated as a
+/// whole under the same key: the tag of the envelope itself is not looked at.
+pub(crate) fn open_authenticated(
+    key: &[u8; 32],
+    bytes: &[u8],
+) -> io::Result<zeroize::Zeroizing<Vec<u8>>> {
+    check_envelope(bytes)?;
+    let nonce: [u8; 12] = bytes[1..13].try_into().expect("checked envelope length");
+    let sealed = &bytes[13..bytes.len() - 16];
+    // What GCM makes of zeros is the stream it adds to a text.
+    let stream = zeroize::Zeroizing::new(
+        Aes256Gcm::new(key.into())
+            .encrypt(&nonce.into(), vec![0; sealed.len()].as_slice())
+            .map_err(|_| invalid("encrypted state authentication failed"))?,
+    );
+    Ok(zeroize::Zeroizing::new(
+        sealed
+            .iter()
+            .zip(stream.iter())
+            .map(|(a, b)| a ^ b)
+            .collect(),
+    ))
+}
+
 pub fn seal_envelope(key: &[u8; 32], aad: &[u8], value: &Value) -> io::Result<Vec<u8>> {
     validate_plaintext(aad, value)?;
     let plaintext = serde_json::to_vec(value)?;

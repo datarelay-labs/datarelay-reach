@@ -195,9 +195,30 @@ State directory (mode 0700): `metadata/` (grants, registered sites, saved sign-i
 
 The Core state key (`state_key_file`, `/etc/reach-core/session-state.key` on dev, 32 bytes, mode 0600, owned by the service user) is the root of the at-rest keys: the saved sign-in store and the evidence store each derive their own key from it by a domain-separated SHA-256, and every evidence file adds a random per-file salt. The key file is outside the state directory, so a copy of the state directory alone (including the deploy backups) cannot be opened.
 
-- Back up the key file separately from the state directory and keep both backups access-restricted. Restoring evidence needs the data and the key from the same installation.
-- Losing the key makes every kept artifact undecryptable: at the next start each is discarded with `evidence_discarded reason=does not open` (tested). Saved sign-ins are derived from the same key and would not decrypt either (not tested). Nothing is recovered by guessing.
-- Changing the key is treated as losing the old one; there is no key rotation command. Plan a rotation as: wait for the 24 h lifetime of kept artifacts or accept their loss, and have members sign in again.
+- The state is tied to its key. With another key file, or none, the Core does not start and says so; nothing that is sealed is taken for useless and removed. Put the right key back, or recover from a backup file.
+- A backup file (*Administration > Backup & Restore > Download*, format 2, sealed with a passphrase) holds the state and the key it was sealed with. It is what a lost or a leaked key is answered with. Kept evidence is not in it.
+- **A recovery always makes a new key.** `reach-install recover FILE` opens the file with its passphrase, seals everything again under a random key and writes only that one. The former key opens and signs nothing on the recovered server. In detail:
+
+| What | After a recovery |
+|---|---|
+| Accounts, passwords, groups | as in the backup; everybody except the administrator who made the file waits for review and cannot sign in until released |
+| Authenticator apps | go on; the recovery codes do not, each person makes new ones |
+| Connections of AI clients, open Works, signed-in browsers | ended |
+| Saved sign-ins to applications | sealed again; one that did not open is left out, and the person signs in there |
+| Record of native changes | every record stays. No request ID of before is accepted. A change whose outcome was not known still keeps its object from being changed again |
+| Count of desktop sign-ins that failed | not known, so desktop sign-ins wait until the longest limit has passed |
+
+**The key is lost, or the state is.** On an empty server: `./reach-install recover FILE --host NAME`.
+
+**The key got into other hands, and the server runs.**
+
+1. Download a backup in Administration, and keep its passphrase apart from it.
+2. Stop Reach (`systemctl stop reach-core reach-edge`) and move `/var/lib/reach` and `/etc/reach` to a place only root reads. The copy is the evidence of what happened; it is not used again.
+3. `./reach-install recover FILE --host NAME`.
+4. Whoever had the key *and* a copy of the state could read the secrets of the authenticator apps and the saved sign-ins. Unless a copy of the state can be ruled out, reset the authenticator of everybody when they are released, sign out of the applications there, and delete backup files that were made before.
+5. Release the people one by one, and connect the AI clients again.
+
+There is no change of the key while the Core serves.
 - The key is never logged or placed in a document.
 
 ## 7. Artifact backup and recovery

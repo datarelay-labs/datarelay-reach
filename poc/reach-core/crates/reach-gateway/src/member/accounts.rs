@@ -155,6 +155,11 @@ pub fn verify(txn: &Txn) -> io::Result<()> {
     Book::verify(txn)
 }
 
+/// Everybody the state knows an account of.
+pub fn people(txn: &Txn) -> io::Result<Vec<String>> {
+    Ok(Book::load(txn)?.accounts.into_keys().collect())
+}
+
 fn is_digest(text: &str) -> bool {
     text.len() == 64
         && text
@@ -783,7 +788,7 @@ pub fn quarantine(
     txn: &mut Txn,
     files: &[MemberRecord],
     admin: &str,
-    key: &[u8; 32],
+    (from, to): (&[u8; 32], &[u8; 32]),
 ) -> io::Result<()> {
     let encoded = txn
         .get(NAMESPACE, KEY)?
@@ -815,11 +820,15 @@ pub fn quarantine(
             .or_insert_with(|| Account::adopted(&hash));
     }
     for (id, a) in &mut book.accounts {
-        if a.mfa.as_ref().is_some_and(|f| !mfa::opens(f, id, key)) {
-            return Err(io::Error::other("account second factor unavailable"));
+        if let Some(factor) = &a.mfa {
+            a.mfa = Some(
+                mfa::reseal(factor, id, from, to)
+                    .ok_or_else(|| io::Error::other("account second factor unavailable"))?,
+            );
         }
         a.recovery_review = id != admin;
     }
+    reach_state::guard::mark(txn, "recovery-review")?;
     book.save(txn)
 }
 

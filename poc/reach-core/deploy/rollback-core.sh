@@ -24,6 +24,12 @@ if [[ ${1:-} == --previous-release ]]; then
   [[ ($ROOM == 1 || $(port_connections) -eq 0) && ! -e $E2E_MARKER ]] || die "busy; refusing rollback" 3
   check_session_risk
   previous_ready || die "previous set incompatible with current state; refusing rollback" 6
+  # Its fixes go with the release that serves. That is a decision, and never the default.
+  serving=$(security_level "$RELEASE_DIR/reach-core")
+  before=$(security_level "$RELEASE_DIR/reach-core.$OLD")
+  if ((before < serving)) && [[ ${2:-} != --accept-older-security ]]; then
+    die "the release before lacks security fixes this one has (level $before, now $serving); refusing rollback. If it has to be, say --accept-older-security" 6
+  fi
   if [[ $ROOM == 1 ]]; then drain_core; fi
   check_session_risk
   [[ ($ROOM == 1 || $(port_connections) -eq 0) && ! -e $E2E_MARKER ]] || die "busy after verification" 3

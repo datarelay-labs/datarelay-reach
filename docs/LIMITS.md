@@ -102,10 +102,11 @@ answer says how many bytes arrived.
   `https://<address>/health` from another machine. The support file holds health, settings and the last 100 audit entries, and never
   pages, files or registered applications.
 - **The key of the state** (`session-state.key`) opens saved sign-ins, second factors and the record of changes. Without it the
-  state is lost; a sealed backup file holds it. It is not replaced while the server runs: to change it, recover from a backup file
-  on a new server, where everybody is let in anew.
+  state is lost; a sealed backup file holds it. It is not replaced while the server runs: a recovery from a backup file makes a new
+  one, and everybody is let in anew ([how](REACH_OPERATIONS.md#6-encryption-key-management)).
 - **An earlier version** is not put over a newer one. A rollback after an update brings back the version before and the state of
-  that moment, and never people, access or networks that were taken away since.
+  that moment, and never people, access or networks that were taken away since. Where the version before would not honour a
+  restriction that was set since, the update is not taken back; the way on is a newer version.
 
 ## What needs a restart
 

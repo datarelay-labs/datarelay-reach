@@ -425,6 +425,14 @@ upgrade() {
   if [[ $(marked step) == upgrade ]]; then
     say "The last update was cut off."
     from=$(marked from) backup=$(marked backup)
+    # When what was installed serves, people may have worked with it, and withdrawn things, for a long time since. That stays.
+    if [[ $(readlink -f "$CURRENT") == "$(marked to)" ]] && wait_until_serves; then
+      unmark
+      tidy "$from"
+      say "$(version_of "$CURRENT") had come up and serves."
+      upgrade
+      return
+    fi
     [[ -d $from ]] || die "The version before is missing: $from" 5
     WHY="it was cut off"
     go_back "$from" "$backup"

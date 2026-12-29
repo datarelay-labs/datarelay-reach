@@ -11,6 +11,8 @@ use uuid::Uuid;
 #[path = "lifecycle.rs"]
 mod lifecycle;
 use lifecycle::{seconds, RequestClock};
+#[path = "rekey.rs"]
+mod rekey;
 
 const NS: &str = "native-intents";
 pub(super) fn namespace_present(txn: &Txn) -> bool {
@@ -977,6 +979,15 @@ fn stage_archive(
     prepared: PreparedArchive,
     key: &NativeIntentKey,
 ) -> io::Result<Txn> {
+    stage_archive_in(&mut txn, prepared, key)?;
+    Ok(txn)
+}
+
+fn stage_archive_in(
+    txn: &mut Txn,
+    prepared: PreparedArchive,
+    key: &NativeIntentKey,
+) -> io::Result<()> {
     use sha2::Digest;
     let PreparedArchive { mut hot, cold, .. } = prepared;
     let mut manifest = serde_json::Map::new();
@@ -1022,10 +1033,9 @@ fn stage_archive(
     if encoded.len() > MAX_BYTES || total.saturating_add(encoded.len()) > MAX_HISTORY_BYTES {
         return Err(invalid("native intent history too large"));
     }
-    let clock = RequestClock::read(&txn)?;
+    let clock = RequestClock::read(txn)?;
     txn.put(NS, HISTORY_MAC, clock.tag(key, &encoded))?;
-    txn.put(NS, FILE, encoded)?;
-    Ok(txn)
+    txn.put(NS, FILE, encoded)
 }
 
 /// Ledger ownership only, not a work-session registry or execution authority.

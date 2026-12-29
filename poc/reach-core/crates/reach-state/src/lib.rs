@@ -57,6 +57,7 @@ macro_rules! sizing_phase {
     }};
 }
 
+pub mod guard;
 #[cfg(test)]
 mod head_witness_candidate;
 pub mod native_intent;
@@ -1335,6 +1336,9 @@ impl Txn {
     }
 
     pub fn put(&mut self, namespace: &str, key: &str, bytes: Vec<u8>) -> io::Result<()> {
+        if let Some(restriction) = guard::set_by(namespace, key) {
+            guard::mark(self, restriction)?;
+        }
         let path = relative(namespace, key)?;
         if self
             .tree

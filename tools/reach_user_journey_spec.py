@@ -690,7 +690,7 @@ ADMIN_API = {
 "write sessions/revoke": "J08.07-c", "write timezone": "J08.07-c", "write mfa/start": "J08.07-f", "write mfa/confirm": "J08.07-f", "write mfa/reset": "J08.07-g",
 }
 OPERATOR_COMMANDS = {
-"check-config": "J00.01-a J00.01-c", "backup-state": "J09.04-e", "recover": "J09.11-g", "restore-state": "J09.06-d", "migrate-state": "J09.09-a", "provision-native-history": "J04.05-b", "check-native-history": "J04.05-b",
+"check-config": "J00.01-a J00.01-c", "backup-state": "J09.04-e", "recover": "J09.11-g", "restore-state": "J09.06-d", "migrate-state": "J09.09-a", "provision-native-history": "J04.05-b", "check-native-history": "J04.05-b", "check-restrictions": "J09.06-c", "security-level": "J09.04-b",
 "native-builds list": "J09.05-a", "native-builds candidate": "J09.05-c", "native-builds approve": "J09.05-c", "native-builds withdraw": "J09.05-b", "team list": "J08.01-b", "account list": "J08.01-b", "account create": "J08.01-a", "account grant-admin": "J08.07-b", "account reset-password": "J08.01-b", "account reset-mfa": "J08.07-g", "edge.sh": "J09.10-a", "team bootstrap": "J08.01-a",
 "native-writes": "J04.05-g J04.05-h", "deploy.sh": "J09.04-b", "deploy-core.sh": "J09.04-b J09.04-c", "rollback-core.sh": "J09.04-b", "provision-native-history.sh": "J04.05-b",
 }

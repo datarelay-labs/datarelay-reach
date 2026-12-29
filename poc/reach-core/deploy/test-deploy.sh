@@ -230,6 +230,9 @@ case $1 in
     [[ -e $T/reject_history ]] && exit 1
     [[ -e $T/reject_previous_history && $0 == *1111111111111111111111111111111111111111 ]] && exit 1
     echo "Native intent history compatible and authenticated" ;;
+  # Where a test says so, the first release is one from before these questions: it knows neither.
+  check-restrictions) [[ ! -e $T/pass_over && ! ( -e $T/old_first && $0 == *1111111111111111111111111111111111111111 ) ]] ;;
+  security-level) [[ ! ( -e $T/old_first && $0 == *1111111111111111111111111111111111111111 ) ]] || exit 2; echo 1 ;;
   migrate-state) [[ -e $T/fail_migrate ]] && exit 1; mkdir -p "$4" "$CORE_STATE/state/metadata"; echo migrated ;;
   backup-state) [[ -e $T/fail_backup ]] && exit 1; mkdir -p "$3"; echo backed-up ;;
   provision-native-history)
@@ -605,6 +608,33 @@ run_deploy $SHA2
 touch "$T/fail_first"
 run_rollback --previous-release
 ok "a release of before that does not start: exit 4, and the one that was serving serves again" bash -c "[[ $RC == 4 && $(cat "$T/rel/current-sha") == $SHA2 && -e $S/active.reach-core-dev.service && ! -e $T/rel/switch.json ]]"
+
+echo "== what was withdrawn stays withdrawn"
+SHA3=3333333333333333333333333333333333333333
+setup
+touch "$T/old_first"
+run_deploy $SHA1
+run_deploy $SHA2
+run_rollback --previous-release
+ok "a release with fewer security fixes: refused with exit 6, and the Core goes on" bash -c "[[ $RC == 6 && $(cat "$T/rel/current-sha") == $SHA2 ]] && grep -q 'lacks security fixes' $T/out"
+ok "nothing was stopped for it" active reach-core-dev.service
+guard=$T/core-state/state/metadata/state-guard
+mkdir -p "$guard"
+echo tag >"$guard/key"
+run_rollback --previous-release --accept-older-security
+ok "it is done when the operator says so" bash -c "[[ $RC == 0 && $(cat "$T/rel/current-sha") == $SHA1 ]]"
+run_deploy $SHA2
+echo 1 >"$guard/application-access"
+run_rollback --previous-release --accept-older-security
+ok "a restriction the release before does not know: refused with exit 6 whatever the operator says" bash -c "[[ $RC == 6 && $(cat "$T/rel/current-sha") == $SHA2 ]] && grep -q 'application-access' $T/out"
+ok "and the Core goes on" active reach-core-dev.service
+touch "$T/pass_over"
+run_deploy $SHA3
+ok "nor is a release taken that would pass over it" bash -c "[[ $RC != 0 && $(cat "$T/rel/current-sha") == $SHA2 ]]"
+rm -f "$T/pass_over" "$T/old_first"
+run_rollback --previous-release
+ok "a release before that honours it and has the same fixes serves again" bash -c "[[ $RC == 0 && $(cat "$T/rel/current-sha") == $SHA1 ]]"
+ok "the restriction is still in the state" test -s "$guard/application-access"
 
 echo "== native intent rollback boundary"
 setup

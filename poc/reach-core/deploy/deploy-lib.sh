@@ -395,8 +395,32 @@ verify_loaded() {
   [[ $loaded == "$rev" && $(unit_show MainPID "$CORE_UNIT") == "$pid" ]]
 }
 
+# Restrictions that were set in the state (application access, desktop networks, people under review after a recovery): a
+# release that does not know one would pass over it, and what was withdrawn would be open again. Each leaves its name in the
+# state; a release says itself whether it honours them all, and one that does not know the question honours none.
+restrictions_honoured() { # BINARY CONFIG
+  local state left
+  state=$(jq -er .state_dir "$2") || return 1
+  [[ -d $state/metadata/state-guard ]] || return 0
+  left=$(find "$state/metadata/state-guard" -type f ! -name key -printf '%f ') || return 1
+  [[ -n $left ]] || return 0
+  as_aella "$1" check-restrictions "$2" >/dev/null 2>&1 || {
+    log "this release would pass over restrictions that were set since: $left" >&2
+    return 1
+  }
+}
+
+# How far the security fixes of a release go. One from before there was a number has none.
+security_level() { # BINARY
+  local level
+  level=$(as_aella "$1" security-level 2>/dev/null) || level=0
+  [[ $level =~ ^[0-9]+$ ]] || level=0
+  printf '%s\n' "$level"
+}
+
 history_check() {
   unset HISTORY
+  restrictions_honoured "$1" "$2" || return 1
   case $(native_history_state "$2") in
     absent) HISTORY=absent ;;
     present)

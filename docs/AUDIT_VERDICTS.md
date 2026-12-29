@@ -2,7 +2,7 @@
 
 The owner's audit of 2026-12-29 names 151 items of Reach, beside the work on the viewer (UI-R01) and the least version of Node.js. This page has one row for each. [FOUNDATION_REWORK](FOUNDATION_REWORK.md) has the design behind them, [LIMITS](LIMITS.md) what stays as it is, [AUDIT_REMEDIATION](AUDIT_REMEDIATION.md) the earlier register.
 
-126 REPAIRED, 14 LIMIT, 6 SCOPE, 4 PARTLY, 1 NO DEFECT.
+128 REPAIRED, 14 LIMIT, 4 PARTLY, 4 SCOPE, 1 NO DEFECT.
 
 - **REPAIRED**: the cause is gone and the test in the last column shows what holds now. It says nothing about a real product, a real Windows or a new server, unless the row does.
 - **PARTLY**: repaired as far as a test can show it. What is left is named in the row.
@@ -157,8 +157,8 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 |---|---|---|---|---|
 | R01 | Changes of networks without a restart | REPAIRED | For desktops and for applications. What a restart is still for is in [LIMITS](LIMITS.md) | `access/tests.rs`, `public_soc_opened_for_one_work` |
 | R02 | Settings that are read at the start | PARTLY | How many work at once, networks, names, certificates, builds and writes change while it runs | The rest is in [LIMITS](LIMITS.md) |
-| R06 | The key of the state | SCOPE | Its loss is covered by a backup with a passphrase. There is no command to change the key | [LIMITS](LIMITS.md) |
-| R07 | An older release is an older protection | SCOPE | Going back is for a failed update. It asks for the same history of changes and a Node.js above the floor | [LIMITS](LIMITS.md), `test-deploy.sh` |
+| R06 | The key of the state could not be replaced: a recovery wrote the former one back, and a wrong key deleted evidence | REPAIRED | `migrate.rs` `recover`, `reach-state/src/rekey.rs`, `guard.rs`, `mfa.rs`: a recovery makes a new key and seals everything again under it; with another key the Core does not start and removes nothing. Procedure for a lost and for a leaked key in [REACH_OPERATIONS](REACH_OPERATIONS.md#6-encryption-key-management) | `empty_machine_recovery_quarantines_roster_and_keeps_the_floor`, `a_new_key_keeps_every_record_and_still_refuses_a_second_change_of_an_uncertain_target`, `a_factor_goes_under_a_new_key_without_its_recovery_codes`, `a_wrong_key_and_an_unknown_restriction_stop_the_start_before_anything_is_touched` |
+| R07 | An older release passed over restrictions it does not know, and going back to fewer security fixes was not refused | REPAIRED | `guard.rs`: a restriction leaves its name in the state, and a release that does not honour it does not start on it. `deploy-lib.sh`, `rollback-core.sh`: the release before is asked first; fewer security fixes only on the word of the operator. `reach-install`: an update that had come up is finished and not taken back. Accounts, second factors, ended connections and the record of changes always stay as they are now | `a_wrong_key_and_an_unknown_restriction_stop_the_start_before_anything_is_touched`, `what_was_ended_after_the_backup_stays_ended`, `an_unreadable_grant_store_never_revives_backup_connections`, `test-deploy.sh` (what was withdrawn stays withdrawn), `test-install.sh` (updated again after it had come up) |
 | B08 | RDS Broker and other modes of RDP | SCOPE | Not supported | [LIMITS](LIMITS.md) |
 | B09 | Sound, several monitors, RemoteApp, drives | SCOPE | Not a part of the product (owner, 2026-12-29) | [LIMITS](LIMITS.md) |
 | B10 | Sign-ins with client certificates, Kerberos and the like | SCOPE | Not supported | [LIMITS](LIMITS.md) |

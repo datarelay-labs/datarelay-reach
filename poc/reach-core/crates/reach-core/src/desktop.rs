@@ -1093,6 +1093,14 @@ pub(crate) struct Manager {
     sink: Mutex<observe::Sink>,
 }
 
+/// What was tried on a server that is recovered elsewhere is not known there: see `policy::forget`.
+pub(crate) fn forget_attempts(
+    txn: &mut reach_state::Txn,
+    limits: Option<&crate::config::AuthPolicyConfig>,
+) -> io::Result<()> {
+    policy::forget(txn, &Policies::from_config(limits, None)?, epoch_ms())
+}
+
 impl Manager {
     /// The manager of a running Core: the failed-attempt record is kept in `store` (and survives a restart), and
     /// the account names in it are hashed under a key derived from `state_key`.

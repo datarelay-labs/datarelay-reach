@@ -587,6 +587,15 @@ impl LedgerStore for StateLedger {
     }
 }
 
+/// What a recovered server knows of the attempts of before: nothing. The names in the record were hashed under the former key,
+/// and what was tried after the backup is not in it. So it is as if the record was lost.
+pub(crate) fn forget(txn: &mut reach_state::Txn, policies: &Policies, now: u64) -> io::Result<()> {
+    for key in txn.keys(NAMESPACE)? {
+        txn.delete(NAMESPACE, &key)?;
+    }
+    txn.put(NAMESPACE, FILE, Ledger::lost(policies, now).save()?)
+}
+
 /// A store that keeps nothing between runs, for tests (and, handed on, for a test's restart).
 #[cfg(test)]
 #[derive(Default)]

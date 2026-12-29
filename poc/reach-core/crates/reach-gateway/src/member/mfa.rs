@@ -221,12 +221,22 @@ fn unseal(key: &[u8; 32], id: &str, sealed: &str) -> Option<Zeroizing<Vec<u8>>> 
         .map(Zeroizing::new)
 }
 
-pub(super) fn opens(factor: &Factor, id: &str, state_key: &[u8; 32]) -> bool {
+fn sealing_key(state_key: &[u8; 32]) -> Zeroizing<[u8; 32]> {
     let mut hash = Sha256::new();
     hash.update(b"reach-mfa-key-v1");
     hash.update(state_key);
-    let key = Zeroizing::new(<[u8; 32]>::from(hash.finalize()));
-    unseal(&key, id, &factor.secret).is_some()
+    Zeroizing::new(hash.finalize().into())
+}
+
+/// Puts the factor of an account under another key of the state. The app of the person goes on; the recovery codes do not,
+/// because only digests of them under the former key are known. `None` when the former key does not open the factor.
+pub(super) fn reseal(factor: &Factor, id: &str, from: &[u8; 32], to: &[u8; 32]) -> Option<Factor> {
+    let secret = unseal(&sealing_key(from), id, &factor.secret)?;
+    Some(Factor {
+        secret: seal(&sealing_key(to), id, &secret)?,
+        recovery: vec![],
+        ..factor.clone()
+    })
 }
 
 fn browser(headers: &HeaderMap) -> Hash {
@@ -312,10 +322,7 @@ impl State {
 impl MemberAuth {
     /// Gives the key factors are sealed under. Without one nobody can turn a factor on, and nobody who has one gets in.
     pub fn seal_factors_with(&self, state_key: &[u8; 32]) {
-        let mut hash = Sha256::new();
-        hash.update(b"reach-mfa-key-v1");
-        hash.update(state_key);
-        self.state.lock().unwrap().desk.key = Some(Zeroizing::new(hash.finalize().into()));
+        self.state.lock().unwrap().desk.key = Some(sealing_key(state_key));
     }
 
     /// Takes the code that belongs to a right password, and signs the browser in.
@@ -749,4 +756,21 @@ mod tests {
         assert!(unseal(&[8; 32], "rick", &sealed).is_none());
         assert!(unseal(&[7; 32], "rick", "short").is_none());
     }
+}
+
+#[test]
+fn a_factor_goes_under_a_new_key_without_its_recovery_codes() {
+    let (from, to) = ([1; 32], [2; 32]);
+    let factor = Factor {
+        secret: seal(&sealing_key(&from), "ann", b"the secret of the app").unwrap(),
+        last: 7,
+        recovery: vec!["digest".into()],
+        since: 1,
+    };
+    let moved = reseal(&factor, "ann", &from, &to).unwrap();
+    let opened = |key: &[u8; 32]| unseal(&sealing_key(key), "ann", &moved.secret);
+    assert_eq!(opened(&to).unwrap().as_slice(), b"the secret of the app");
+    assert!(opened(&from).is_none());
+    assert_eq!((moved.last, moved.recovery.len()), (7, 0));
+    assert!(reseal(&factor, "ann", &to, &from).is_none());
 }

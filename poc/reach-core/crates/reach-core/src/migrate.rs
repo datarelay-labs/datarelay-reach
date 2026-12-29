@@ -140,6 +140,8 @@ fn keep_what_was_ended(
     restored: &mut Txn,
     files: &Files<'_>,
 ) -> io::Result<()> {
+    // A restriction of a later release cannot be carried by one that does not know it.
+    reach_state::guard::honoured(now)?;
     let connections = grants.carry(now, restored)?;
     let works = WorkRegistry::carry(now, restored, crate::now())?;
     // A write that was sent stays on record, and one that was closed stays closed.
@@ -212,8 +214,10 @@ pub fn provision_native_history(config: &Config, backup: &Path) -> io::Result<()
     let metadata = config.state_dir.join("metadata");
     require_private_dir(&metadata)?;
     let key = maintenance_key(config)?;
-    check_session_key(&metadata.join("session-state"), &key_bytes(config)?)?;
     let store = instance.open_metadata(false)?;
+    if !NativeIntentKey::state_is_bound(&*store.begin_read()?)? {
+        check_session_key(&metadata.join("session-state"), &key_bytes(config)?)?;
+    }
     store.snapshot_backup_checked(backup, |txn| {
         if NativeIntentKey::provisioned(txn) {
             return Err(invalid("native intent namespace already exists"));
@@ -230,6 +234,7 @@ pub(crate) fn verify_startup_history(
     key: &NativeIntentKey,
     txn: &reach_state::Txn,
 ) -> io::Result<()> {
+    key.verify_state(txn)?;
     reach_gateway::member::team::Directory::verify(txn)?;
     reach_gateway::member::accounts::verify(txn)?;
     if *mode == StateStartup::ExistingNative {
@@ -292,7 +297,45 @@ fn has_saved_sign_ins(directory: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Puts the saved sign-ins under the new key. One that the former key does not open, or whose application or person is gone,
+/// is left out: the person signs in there again.
+fn reseal_sign_ins(
+    txn: &mut Txn,
+    members: &[String],
+    from: &[u8; 32],
+    to: &[u8; 32],
+) -> io::Result<(usize, usize)> {
+    use reach_state::legacy;
+    let (mut kept, mut left_out) = (0, 0);
+    for path in txn.keys("session-state")? {
+        let again = (|| {
+            let (person, site) = path.strip_suffix(".enc")?.split_once('/')?;
+            let member = members.iter().find(|m| legacy::member_hash(m) == person)?;
+            let sites = txn
+                .get("registered-sites", &format!("{person}.json"))
+                .ok()??;
+            let sites: Vec<serde_json::Value> = serde_json::from_slice(sites).ok()?;
+            let origin = sites.iter().find(|s| s["site_id"] == site)?["origin"].as_str()?;
+            let aad = legacy::saved_sign_in_aad(member, site, origin).ok()?;
+            let sealed = txn.get("session-state", &path).ok()??;
+            let state = legacy::open_envelope(from, &aad, sealed).ok()?;
+            legacy::seal_envelope(to, &aad, &state).ok()
+        })();
+        if let Some(sealed) = again {
+            txn.put("session-state", &path, sealed)?;
+            kept += 1;
+        } else {
+            txn.delete("session-state", &path)?;
+            left_out += usize::from(path.ends_with(".enc"));
+        }
+    }
+    Ok((kept, left_out))
+}
+
 /// Only publish a fully checked candidate. No portable file replaces a live installation.
+///
+/// The recovered server gets a key of its own. The one in the backup file opens what is in that file once more, here, and
+/// nothing afterwards: it may be the reason for the recovery.
 pub fn recover(config: &Config, file: &Path, pass: &str) -> io::Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     if !crate::parcel::PASSPHRASE.contains(&pass.chars().count()) {
@@ -313,15 +356,30 @@ pub fn recover(config: &Config, file: &Path, pass: &str) -> io::Result<()> {
     let backup = stage.path().join("backup");
     let (_, admin, key) = crate::parcel::unpack(fs::File::open(file)?, pass, &backup)
         .map_err(|_| invalid("cannot authenticate format 2 backup"))?;
-    let native = NativeIntentKey::from_state_key(&key);
+    let former = NativeIntentKey::from_state_key(&key);
+    let mut new_key = Zeroizing::new([0; 32]);
+    getrandom::fill(&mut new_key[..]).map_err(|_| invalid("no random key"))?;
+    let native = NativeIntentKey::from_state_key(&new_key);
+    let mut sign_ins = (0, 0);
     let candidate = stage.path().join("metadata");
     let store = StateStore::open(&candidate)?;
     store.recover_empty(&backup, |txn| {
-        verify_startup_history(&config.state_startup, &native, txn)?;
+        verify_startup_history(&config.state_startup, &former, txn)?;
         if NativeIntentKey::provisioned(txn) {
+            former.rekey(&native, txn)?;
             native.recover_floor(txn)?;
         }
-        reach_gateway::member::accounts::quarantine(txn, &roster.members, &admin, &key)?;
+        native.bind_state(txn)?;
+        reach_gateway::member::accounts::quarantine(
+            txn,
+            &roster.members,
+            &admin,
+            (&key, &new_key),
+        )?;
+        let members = reach_gateway::member::accounts::people(txn)?;
+        sign_ins = reseal_sign_ins(txn, &members, &key, &new_key)?;
+        let limits = config.rdp.as_ref().and_then(|rdp| rdp.auth_policy.as_ref());
+        crate::desktop::forget_attempts(txn, limits)?;
         for ns in [
             "oauth",
             "grant-display",
@@ -345,7 +403,7 @@ pub fn recover(config: &Config, file: &Path, pass: &str) -> io::Result<()> {
         .write(true)
         .mode(0o600)
         .open(&config.state_key_file)?;
-    out.write_all(&key[..])?;
+    out.write_all(&new_key[..])?;
     out.sync_all()?;
     fs::File::open(
         config
@@ -355,7 +413,15 @@ pub fn recover(config: &Config, file: &Path, pass: &str) -> io::Result<()> {
     )?
     .sync_all()?;
     fs::rename(candidate, config.state_dir.join("metadata"))?;
-    fs::File::open(&config.state_dir)?.sync_all()
+    fs::File::open(&config.state_dir)?.sync_all()?;
+    crate::observe::event(
+        "state_recovered",
+        &[
+            ("sign_ins", &sign_ins.0),
+            ("sign_ins_left_out", &sign_ins.1),
+        ],
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -538,9 +604,13 @@ mod tests {
             serde_json::to_vec(&json!({"accounts":{"admin":account},"deleted":{}})).unwrap(),
         )
         .unwrap();
-        assert!(
-            reach_gateway::member::accounts::quarantine(&mut tx, &[], "admin", &[7; 32]).is_err()
-        );
+        assert!(reach_gateway::member::accounts::quarantine(
+            &mut tx,
+            &[],
+            "admin",
+            (&[7; 32], &[8; 32])
+        )
+        .is_err());
     }
 
     #[test]
@@ -560,6 +630,33 @@ mod tests {
             serde_json::to_vec(&json!({"accounts":{"admin":account},"deleted":{}})).unwrap(),
         )
         .unwrap();
+        // Alice has a saved sign-in, and something of hers was sealed under a key nobody has.
+        let person = reach_state::legacy::member_hash("alice");
+        let (site, lost) = (
+            "badc2123-f643-464d-826a-07f803b8bb54",
+            "cadc2123-f643-464d-826a-07f803b8bb54",
+        );
+        let place = |id: &str| format!("{person}/{id}.enc");
+        let aad =
+            reach_state::legacy::saved_sign_in_aad("alice", site, "https://app.example").unwrap();
+        let sealed = |key: &[u8; 32]| {
+            let state = json!({"savedAt":1,"state":{"cookies":[]}});
+            reach_state::legacy::seal_envelope(key, &aad, &state).unwrap()
+        };
+        let row = |id: &str| {
+            json!({"site_id":id,"alias":id,"origin":"https://app.example","kind":"generic",
+                "created":"2026-01-01T00:00:00.000Z","updated":"2026-01-01T00:00:00.000Z"})
+        };
+        tx.put(
+            "registered-sites",
+            &format!("{person}.json"),
+            serde_json::to_vec(&json!([row(site), row(lost)])).unwrap(),
+        )
+        .unwrap();
+        tx.put("session-state", &place(site), sealed(&[7; 32]))
+            .unwrap();
+        tx.put("session-state", &place(lost), sealed(&[9; 32]))
+            .unwrap();
         tx.commit().unwrap();
         let backup = f.root.path().join("portable");
         store.snapshot_backup(&backup).unwrap();
@@ -579,7 +676,25 @@ mod tests {
         f.config.state_key_file = f.root.path().join("new-key");
         recover(&f.config, &path, pass).unwrap();
         let new = opened(&f);
+        // The server has a key of its own now, and the former one opens and signs nothing on it.
+        let own: [u8; 32] = fs::read(&f.config.state_key_file)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert_ne!(own, [7; 32]);
+        let former = key;
+        let key = NativeIntentKey::from_state_key(&own);
+        assert!(former.mint_request(&new).is_err());
         assert!(key.check_request(&new, request).is_err());
+        {
+            let tx = new.begin_read().unwrap();
+            assert!(verify_startup_history(&f.config.state_startup, &former, &tx).is_err());
+            verify_startup_history(&f.config.state_startup, &key, &tx).unwrap();
+            let kept = tx.get("session-state", &place(site)).unwrap().unwrap();
+            assert!(reach_state::legacy::open_envelope(&own, &aad, kept).is_ok());
+            assert!(reach_state::legacy::open_envelope(&[7; 32], &aad, kept).is_err());
+            assert_eq!(tx.keys("session-state").unwrap(), [place(site)]);
+        }
         let fresh = key.mint_request(&new).unwrap();
         key.check_request(&new, fresh).unwrap();
         let tx = new.begin_read().unwrap();
@@ -607,6 +722,45 @@ mod tests {
         assert!(matches!(sign_in(), SignIn::Accepted(_)));
         assert!(auth.recovery_review().is_empty());
         assert!(recover(&f.config, &path, pass).is_err());
+    }
+
+    /// The key file of another server beside the state: nothing is taken for useless and removed, the start is refused. And a
+    /// state that holds a restriction this release does not know is neither served nor put over by an older one.
+    #[test]
+    fn a_wrong_key_and_an_unknown_restriction_stop_the_start_before_anything_is_touched() {
+        let f = fixture([7; 32], Some([7; 32]));
+        let (backup, _) = backed_up(&f);
+        let start = || {
+            crate::assemble(
+                Config::load(&f.path).unwrap(),
+                "127.0.0.1:4000".parse().unwrap(),
+            )
+            .map(drop)
+            .map_err(|error| error.to_string())
+        };
+        start().unwrap();
+        let everything = || {
+            let store = opened(&f);
+            let tx = store.begin_read().unwrap();
+            tx.keys("session-state").unwrap().len()
+        };
+        let before = everything();
+        fs::write(&f.config.state_key_file, [8; 32]).unwrap();
+        assert!(start().unwrap_err().contains("not the key of this state"));
+        assert!(crate::check_restrictions(&f.config).is_err());
+        assert_eq!(everything(), before);
+        fs::write(&f.config.state_key_file, [7; 32]).unwrap();
+        start().unwrap();
+        crate::check_restrictions(&f.config).unwrap();
+        let store = opened(&f);
+        let mut tx = store.begin().unwrap();
+        reach_state::guard::mark(&mut tx, "of-a-later-release").unwrap();
+        tx.commit().unwrap();
+        drop(store);
+        assert!(start().unwrap_err().contains("of-a-later-release"));
+        assert!(crate::check_restrictions(&f.config).is_err());
+        assert!(restore_state(&f.config, &backup).is_err());
+        assert!(start().is_err(), "the restriction is still there");
     }
 
     #[test]
