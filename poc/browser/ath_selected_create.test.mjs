@@ -99,10 +99,11 @@ test("a rule over traffic looks where the caller says, in every body that is bui
  assert.deepEqual(w.posts,[]);
 });
 
-test("an accepted create without a logical ID is named by the one new row only",async t=>{
+test("a name match without a logical ID is only an observation",async t=>{
  const w=world(t);w.answerId=false;
  const plan=await w.plan();
- assert.deepEqual(await w.create(plan),{status:"NATIVE_CREATION_RECEIPT",data:{id:"new-1"}});
+ // A concurrent session could have created this row.
+ assert.deepEqual(await w.create(plan),{status:"OUTCOME_UNKNOWN",data:{observed_id:"new-1"}});
  assert.equal(w.posts.length,1);
  for(const change of [s=>({...s,created_user:"someone"}),s=>({...s,name:"Else"}),s=>({...s,cust_id:"all-tenants"})]){
   const x=world(t);x.answerId=false;x.mutateSaved=change;

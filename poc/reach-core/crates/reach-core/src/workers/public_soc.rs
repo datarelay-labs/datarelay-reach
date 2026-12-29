@@ -69,6 +69,8 @@ fn planned(doc: &Value) -> Option<(Option<Uuid>, String, String)> {
     Some((request, operation, object))
 }
 
+use crate::native::analysis_segments;
+
 impl Workers {
     pub(crate) async fn public_soc(
         &self,
@@ -106,6 +108,11 @@ impl Workers {
         if !self.settings.works.current(scope) {
             return crate::work::ended(&scope.work);
         }
+        if recover && page.is_empty() && p.get("request_id").is_some() {
+            let result =
+                tokio::task::block_in_place(|| self.recorded_result(scope, site, tenant, op, p));
+            return self.finish_native_scope(scope, result.unwrap_or_else(status));
+        }
         let policy = &self.settings.native_writes;
         let connection = self.settings.works.connection_of(scope).unwrap_or_default();
         let wanted = |operation: &str, object: String| Wanted {
@@ -117,35 +124,44 @@ impl Workers {
             operation: operation.to_owned(),
             object,
         };
-        // Where the configuration does not open the tenant, the operator may have opened a write for this very Work.
-        let opened = if policy.tenant(tenant) {
-            Vec::new()
-        } else {
-            let mut opened = tokio::task::block_in_place(|| {
-                openings::of_work(&self.settings.store, &scope.member, &scope.work, now())
-            })
-            .unwrap_or_default();
-            opened.retain(|o| o.site == site && o.tenant == tenant && o.connection == connection);
-            opened
-        };
+        let openings = tokio::task::block_in_place(|| {
+            openings::of_work(&self.settings.store, &scope.member, &scope.work, now())
+        });
+        let mut unknown = openings.is_err();
+        let mut opened = openings.unwrap_or_default();
+        opened.retain(|o| o.site == site && o.tenant == tenant && o.connection == connection);
         let enabled = policy.tenant(tenant) || !opened.is_empty();
+        if unknown && write && !recover {
+            return status("OUTCOME_UNKNOWN");
+        }
         if write && !recover && !enabled {
             let plan = self.stored_plan(scope, site, tenant, p).await;
             let known = plan.is_some();
             let (request, operation, object) =
                 plan.unwrap_or_else(|| (None, write_of(op).to_owned(), "unknown".to_owned()));
             let wanted = wanted(&operation, object);
-            let why = policy.decide(&self.settings.store, &wanted).err();
+            let Ok(decision) = policy.decide(&self.settings.store, &wanted) else {
+                return status("OUTCOME_UNKNOWN");
+            };
+            let why = decision.err();
             return self.turn_away(request, &wanted, known, why.unwrap_or(Refusal::NotOpen));
         }
         // A write is sent only after its intent is recorded. Without any provisioned history nothing can be sent, so
         // say that instead of an unknown outcome. Recovery keeps the unknown answer: a lost history proves nothing.
-        let provisioned = !(enabled || recover)
-            || tokio::task::block_in_place(|| {
-                self.settings.store.begin_read().map_or(true, |txn| {
-                    reach_state::native_intent::NativeIntentKey::provisioned(&txn)
-                })
-            });
+        let history = tokio::task::block_in_place(|| -> std::io::Result<bool> {
+            use reach_state::native_intent::NativeIntentKey;
+            let txn = self.settings.store.begin_read()?;
+            if !NativeIntentKey::provisioned(&txn) {
+                return Ok(false);
+            }
+            NativeIntentKey::from_state_key(&self.settings.state_key).verify(&txn)?;
+            Ok(true)
+        });
+        unknown |= history.is_err();
+        if history.is_err() && write {
+            return status("OUTCOME_UNKNOWN");
+        }
+        let provisioned = history.unwrap_or(false);
         if write && !provisioned {
             return if recover {
                 status("OUTCOME_UNKNOWN")
@@ -271,11 +287,32 @@ impl Workers {
                 }
                 _ => None,
             };
+            let build = pin.control.native_build.lock().unwrap().clone();
+            let evaluate = |target: &Wanted| -> Option<bool> {
+                if unknown {
+                    return None;
+                }
+                if !enabled {
+                    return Some(false);
+                }
+                let (hash, candidate) = build.as_ref()?;
+                if *candidate
+                    || !self.settings.native_builds.admits(
+                        &pin.record.origin,
+                        hash,
+                        &target.operation,
+                    )
+                {
+                    return Some(false);
+                }
+                Some(policy.decide(&self.settings.store, target).ok()?.is_ok())
+            };
             if let Some(target) = &target {
-                // What the product build does not admit is closed whatever the tenant's setting is.
-                let admitted = answer["data"]["build_admits_change"] != false;
-                let open =
-                    admitted && enabled && policy.decide(&self.settings.store, target).is_ok();
+                let open = if answer["data"]["build_admits_change"] == false {
+                    Some(false)
+                } else {
+                    evaluate(target)
+                };
                 answer["data"]["write_enabled"] = json!(open);
                 answer["data"]["write_target"] = native_writes::target(target);
             }
@@ -285,21 +322,31 @@ impl Workers {
                         native_writes::object(native_writes::COMMENT, p)
                     }
                     "soc.alert.detail" => native_writes::object("alert.tag", p),
-                    _ => target.map(|target| target.object),
+                    _ => target.map(|t| t.object),
                 };
-                let mut open = if enabled {
-                    policy.operations(tenant)
-                } else {
-                    Vec::new()
-                };
-                // An opening is for one object, so only the answer about that object says so.
-                open.extend(
+                let mut words = policy.operations(tenant);
+                words.extend(
                     opened
                         .iter()
-                        .filter(|o| enabled && Some(&o.object) == about.as_ref())
+                        .filter(|o| Some(&o.object) == about.as_ref())
                         .map(|o| o.operation.clone()),
                 );
-                answer["data"]["writeback"] = crate::native::writeback_capabilities(&open);
+                words.sort();
+                words.dedup();
+                let mut uncertain = unknown;
+                words.retain(|word| {
+                    match evaluate(&wanted(word, about.clone().unwrap_or_default())) {
+                        Some(open) => open,
+                        None => {
+                            uncertain = true;
+                            false
+                        }
+                    }
+                });
+                answer["data"]["writeback"] = crate::native::writeback_capabilities(&words);
+                if uncertain {
+                    answer["data"]["writeback"]["state"] = json!("unknown");
+                }
             }
             answer["data"]["provenance_scope"] = json!({"work_session":scope.work,"selected_tenant_id":tenant,"operation":op,
                 "request_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(args).expect("JSON request")))});
@@ -337,6 +384,65 @@ impl Workers {
 
     /// Settle a request of this member by its ID, from the Work that sent it or, once that one has ended, from another.
     /// The current Work supplies all authority; the history supplies what was sent.
+    fn recorded_result(
+        &self,
+        scope: &Scope,
+        site: &str,
+        tenant: &str,
+        op: &str,
+        p: &Value,
+    ) -> Result<Value, &'static str> {
+        use reach_state::native_intent::{NativeIntentKey, NativeLedgerOwner, SettlementSnapshot};
+        let request = crate::native::request_id(&p["request_id"]).ok_or("INVALID_INPUT")?;
+        let store = &self.settings.store;
+        let key = NativeIntentKey::from_state_key(&self.settings.state_key);
+        key.check_request(store, request)
+            .map_err(|_| "INVALID_INPUT")?;
+        let row = origins::find(store, &scope.member, site, request)
+            .map_err(|_| "OUTCOME_UNKNOWN")?
+            .ok_or("NOT_OBSERVED")?;
+        let operation = row.trail.operation.as_deref().ok_or("OUTCOME_UNKNOWN")?;
+        if row.trail.tenant.as_deref() != Some(tenant)
+            || match op {
+                "change.apply" => matches!(
+                    operation,
+                    native_writes::COMMENT | native_writes::ATH_CREATE
+                ),
+                _ => operation != write_of(op),
+            }
+            || row.work != scope.work
+                && self
+                    .settings
+                    .works
+                    .is_open(&scope.member, &row.work)
+                    .map_err(|_| "OUTCOME_UNKNOWN")?
+        {
+            return Err("FORBIDDEN");
+        }
+        let owner = NativeLedgerOwner::work(&scope.member, site, &row.work)
+            .map_err(|_| "OUTCOME_UNKNOWN")?;
+        let mut data = json!({"request_id":request,"confirmed":"earlier","readback":"VERIFIED"});
+        match key
+            .settlement_snapshot(store, request, owner)
+            .map_err(|_| "OUTCOME_UNKNOWN")?
+        {
+            SettlementSnapshot::Verified(id) => {
+                if let Some(id) = id {
+                    data[if operation == "ath.run" {
+                        "run_id_sha256"
+                    } else {
+                        "id"
+                    }] = json!(id);
+                }
+                Ok(json!({"status":"OK","data":data}))
+            }
+            SettlementSnapshot::Cancelled => Err("CANCELLED"),
+            _ => Ok(
+                json!({"status":"OUTCOME_UNKNOWN","data":{"request_id":request,"effect":"unknown"}}),
+            ),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn recover_request(
         &self,
@@ -462,8 +568,9 @@ impl Workers {
         let policy = &self.settings.native_writes;
         let turned = |why| Err(self.turn_away(Some(request), &wanted, true, why));
         let opening = match policy.decide(store, &wanted) {
-            Ok(opening) => opening,
-            Err(why) => return turned(why),
+            Ok(Ok(opening)) => opening,
+            Ok(Err(why)) => return turned(why),
+            Err(_) => return Err(status("OUTCOME_UNKNOWN")),
         };
         let origin = Origin {
             request,
@@ -526,8 +633,10 @@ impl Workers {
                 Settled::Cancelled if code == "UPSTREAM_REFUSED" => {
                     (Outcome::RefusedByProduct, Some(code), None)
                 }
-                Settled::Cancelled | Settled::Absent => (Outcome::NotSent, Some(code), None),
-                Settled::Open => (Outcome::Unknown, Some("OUTCOME_UNKNOWN"), None),
+                Settled::Cancelled => (Outcome::NotSent, Some(code), None),
+                Settled::Absent | Settled::Open => {
+                    (Outcome::Unknown, Some("OUTCOME_UNKNOWN"), None)
+                }
             };
             if recover {
                 origins::checked(store, request, now()).ok()?;
@@ -861,14 +970,8 @@ impl Workers {
                 answer["data"]["assigned_id"] = assigned;
                 answer["data"]["name"] = done["name"].clone();
             }
-            // Right after our own request the later run is ours. A recovery comes at any time and may see someone else's.
-            // The product does not record who started one, and the answer says so then.
             if !run.is_null() {
-                if p["recover_only"] == true {
-                    answer["data"]["started_by_this_request"] = json!("unknown");
-                } else {
-                    answer["data"]["observed_run"] = run;
-                }
+                answer["data"]["observed_run"] = run;
             }
         } else if answer["status"] == "VERIFIED" {
             answer["data"]["name"] = doc["parameters"]["name"].clone();
@@ -957,45 +1060,90 @@ impl Workers {
             }
             "soc.analysis.admit" => {
                 let target = source(&p["target"]).ok_or("INVALID_INPUT")?;
-                let analysis = self
-                    .native_soc_analysis_artifact(
-                        scope,
-                        site,
-                        page,
-                        tenant,
-                        &target,
-                        &sources()?,
-                        &serde_json::to_vec(&p["analysis"]).map_err(|_| "INVALID_INPUT")?,
-                        bounds.clone(),
-                    )
+                let collections = sources()?;
+                let parts = analysis_segments(&p["analysis"])?;
+                let total = parts.len();
+                let mut completed = Vec::new();
+                for (index, part) in parts.iter().enumerate() {
+                    let mut receipts = json!({"number":index+1,"count":part["alerts"].as_array().map_or(0,Vec::len)});
+                    let result: Result<(), Value> = async {
+                        check().map_err(status)?;
+                        let analysis = self
+                            .native_soc_analysis_artifact(
+                                scope,
+                                site,
+                                page,
+                                tenant,
+                                &target,
+                                &collections,
+                                &serde_json::to_vec(part).map_err(|_| status("INVALID_INPUT"))?,
+                                bounds.clone(),
+                            )
+                            .await;
+                        if analysis["status"] != "OK" {
+                            return Err(analysis);
+                        }
+                        receipts["analysis"] = analysis["data"].clone();
+                        check().map_err(status)?;
+                        let a = source(&analysis["data"])
+                            .ok_or_else(|| status("ARTIFACT_UNAVAILABLE"))?;
+                        let review = self
+                            .native_soc_analysis_review_artifact(
+                                scope,
+                                site,
+                                page,
+                                tenant,
+                                &a,
+                                bounds.clone(),
+                            )
+                            .await;
+                        if review["status"] != "OK" {
+                            return Err(review);
+                        }
+                        receipts["review"] = review["data"].clone();
+                        check().map_err(status)?;
+                        let r = source(&review["data"])
+                            .ok_or_else(|| status("ARTIFACT_UNAVAILABLE"))?;
+                        let handoff = self
+                            .native_soc_reviewed_handoff(
+                                scope,
+                                site,
+                                page,
+                                tenant,
+                                &a,
+                                &r,
+                                bounds.clone(),
+                            )
+                            .await;
+                        if handoff["status"] != "OK" {
+                            return Err(handoff);
+                        }
+                        receipts["handoff"] = handoff["data"].clone();
+                        Ok(())
+                    }
                     .await;
-                if analysis["status"] != "OK" {
-                    return Ok(analysis);
+                    if let Err(mut failure) = result {
+                        if receipts.get("analysis").is_some() || !completed.is_empty() {
+                            failure["data"]["completed_segments"] = json!(completed);
+                            failure["data"]["current_segment"] = receipts;
+                            failure["data"]["segment_count"] = json!(total);
+                            failure["data"]["alert_count"] =
+                                json!(p["analysis"]["alerts"].as_array().map_or(0, Vec::len));
+                        }
+                        return Ok(failure);
+                    }
+                    completed.push(receipts);
                 }
-                check()?;
-                let a = source(&analysis["data"]).ok_or("ARTIFACT_UNAVAILABLE")?;
-                let review = self
-                    .native_soc_analysis_review_artifact(
-                        scope,
-                        site,
-                        page,
-                        tenant,
-                        &a,
-                        bounds.clone(),
-                    )
-                    .await;
-                if review["status"] != "OK" {
-                    return Ok(review);
-                }
-                check()?;
-                let r = source(&review["data"]).ok_or("ARTIFACT_UNAVAILABLE")?;
-                let handoff = self
-                    .native_soc_reviewed_handoff(scope, site, page, tenant, &a, &r, bounds.clone())
-                    .await;
-                if handoff["status"] != "OK" {
-                    return Ok(handoff);
-                }
-                json!({"status":"OK","data":{"analysis":analysis["data"],"review":review["data"],"handoff":handoff["data"],"provenance":"external_analysis","native_verdict":false,"effect":"none"}})
+                let mut data = if total == 1 {
+                    completed.remove(0)
+                } else {
+                    json!({"segments":completed,"segment_count":total,
+                    "alert_count":p["analysis"]["alerts"].as_array().map_or(0,Vec::len)})
+                };
+                data["provenance"] = json!("external_analysis");
+                data["native_verdict"] = json!(false);
+                data["effect"] = json!("none");
+                json!({"status":"OK","data":data})
             }
             "soc.case.comment.plan" => {
                 let a = source(&p["analysis"]).ok_or("INVALID_INPUT")?;
@@ -1127,6 +1275,25 @@ impl Workers {
 mod interrupted_tests {
     use super::*;
 
+    #[test]
+    fn analysis_segments_cover_the_inventory_once() {
+        for count in [65, 257, 1000] {
+            let rows = (0..count)
+                .map(|id| json!({"alert":{"id":id.to_string(),"index":"aella-ser-test"}}))
+                .collect::<Vec<_>>();
+            let parts = analysis_segments(&json!({"alerts":rows})).unwrap();
+            assert!(parts
+                .iter()
+                .all(|p| p["alerts"].as_array().unwrap().len() <= 64));
+            assert_eq!(
+                parts
+                    .iter()
+                    .flat_map(|p| p["alerts"].as_array().unwrap().iter().cloned())
+                    .collect::<Vec<_>>(),
+                rows
+            );
+        }
+    }
     #[test]
     fn a_browser_lost_to_the_deadline_is_reported_as_the_deadline() {
         let soon = Instant::now() + Duration::from_millis(900);

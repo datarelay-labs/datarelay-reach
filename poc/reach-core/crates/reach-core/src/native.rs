@@ -14,15 +14,15 @@ pub(crate) use ath_observation::{
 };
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
 pub(crate) use soc::{
-    case_comment_room, load_alert_comment_observation, load_alert_comment_observation_page,
-    load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
-    load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
-    load_period_source_followup, load_selected_report_period, load_soc_handoff,
-    load_source_followup, original_events_of, original_evidence, package_from_receipts,
-    read_admitted_analysis, valid_ser_source_batch, valid_source_bundle, verify_soc_handoff,
-    writeback_capabilities, AlertCommentObservation, AnalysisSource, NativeSourceWitness, SocRead,
-    SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT, INLINE_ANALYSIS_REVIEW_LIMIT,
-    MAX_SER_SOURCE_BATCH, SOURCES_AT_ONCE,
+    analysis_segments, case_comment_room, load_alert_comment_observation,
+    load_alert_comment_observation_page, load_alert_comment_observations, load_alert_comment_plans,
+    load_analysis_review, load_case_comment_plan, load_case_evidence_prefix,
+    load_original_reference_projection, load_period_source_followup, load_selected_report_period,
+    load_soc_handoff, load_source_followup, original_events_of, original_evidence,
+    package_from_receipts, read_admitted_analysis, valid_ser_source_batch, valid_source_bundle,
+    verify_soc_handoff, writeback_capabilities, AlertCommentObservation, AnalysisSource,
+    NativeSourceWitness, SocRead, SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT,
+    INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH, SOURCES_AT_ONCE,
 };
 
 use crate::{
@@ -1209,7 +1209,12 @@ async fn public_answer(
             );
         }
     }
-    if unnamed && operation.is_some() {
+    if unnamed
+        && args["parameters"]["recover_only"] == true
+        && args["parameters"].get("request_id").is_some()
+    {
+        args.as_object_mut().unwrap().remove("page_id");
+    } else if unnamed && operation.is_some() {
         if let Err(answer) = pages::ready_site(plane, member, site).await {
             return answer;
         }
@@ -1374,6 +1379,26 @@ mod tests {
         match reply {
             BindingReply::Status(value) => value,
             _ => panic!("expected status"),
+        }
+    }
+
+    #[tokio::test]
+    async fn durable_request_lookup_does_not_open_or_select_a_page() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        for fake in [
+            Fake::new(vec![dp.clone()]),
+            Fake::new(vec![dp.clone()])
+                .with_live(true, false, &dp)
+                .with_pages(&["one", "two"]),
+        ] {
+            let args = json!({"site_id":dp.site_id,"operation_id":"change.apply","parameters":{"selected_tenant_id":"t","request_id":Uuid::new_v4(),"recover_only":true}});
+            let reply = result(
+                public_read("execute_operation", &fake, &test_scope(), args, bounds()).await,
+            );
+            // The test plane has no ledger. Only the durable handler returns this without selecting a page.
+            assert_eq!(reply["status"], "ROUTE_UNAVAILABLE");
+            let world = fake.world.lock().unwrap();
+            assert!(world.opened.is_empty() && world.page_calls.is_empty());
         }
     }
 

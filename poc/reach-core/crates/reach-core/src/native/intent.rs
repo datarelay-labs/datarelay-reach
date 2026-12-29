@@ -1906,7 +1906,12 @@ impl ScheduleExecution<'_> {
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
         }
-        if expected_plan.is_some_and(|expected| expected != &body["data"]) {
+        if let Some(expected) = expected_plan.filter(|expected| **expected != body["data"]) {
+            let before = &expected["context"]["dependencies"];
+            let after = &body["data"]["context"]["dependencies"];
+            if kind == WriteKind::ObjectChange && before != after {
+                return json!({"status":"REVISION_CHANGED","data":{"reason":"query_revision_changed","planned":before,"observed":after,"effect":"none"}});
+            }
             return status("REVISION_CHANGED");
         }
         // The effect reads the whole Case once more, sends, and the comment is then read back. With less time than
@@ -2016,6 +2021,12 @@ impl ScheduleExecution<'_> {
             return status("PENDING");
         }
         let data = &effect["data"];
+        if data["evaluator_status"] == "OUTCOME_UNKNOWN" && self.current(transport).await {
+            if let Some(id) = data["observed_id"].as_str().filter(|id| valid_id(id)) {
+                // Observations do not become assigned IDs or free the target.
+                return json!({"status":"OUTCOME_UNKNOWN","data":{"observed_id":id,"started_by_this_request":"unknown"}});
+            }
+        }
         // The product answered this exact request with a refusal, and the page then read the object unchanged. Both
         // together are proof of no effect. A refusal alone is not.
         if data["evaluator_status"] == "UPSTREAM_REFUSED"
@@ -2077,7 +2088,7 @@ impl ScheduleExecution<'_> {
                 None
             }
             WritePlan::ObjectChange(p)
-                if !object_change::creates(&p.parameters)
+                if !object_change::needs_receipt(&p.parameters)
                     && data.as_object().is_some_and(|o| o.len() == 2)
                     && matches!(
                         data["evaluator_status"].as_str(),
@@ -2087,7 +2098,7 @@ impl ScheduleExecution<'_> {
                 None
             }
             WritePlan::ObjectChange(p)
-                if object_change::creates(&p.parameters)
+                if object_change::needs_receipt(&p.parameters)
                     && data.as_object().is_some_and(|o| o.len() == 3)
                     && data["evaluator_status"] == "NATIVE_CREATION_RECEIPT" =>
             {
@@ -2306,14 +2317,6 @@ impl ScheduleExecution<'_> {
         };
         let comment = matches!(plan, WritePlan::CaseComment(_));
         let found = witness["assigned_id"].as_str().filter(|_| comment);
-        if let (None, Some(id)) = (assigned_id, found) {
-            if !matches!(
-                self.ledger.mark_native_creation_found(self.key, intent, id),
-                Ok(true)
-            ) {
-                return status("PENDING");
-            }
-        }
         let Ok(digest) = self.ledger.evidence_digest(self.key, intent, &witness) else {
             return status("PENDING");
         };
@@ -2326,6 +2329,9 @@ impl ScheduleExecution<'_> {
                     "other_comments_unchanged":witness["other_comments_unchanged"]}})
             }
             Ok(Settlement::Verified | Settlement::AlreadyVerified) => match assigned_id {
+                Some(_) if observed_run.is_some() => {
+                    json!({"status":"VERIFIED","data":{"observed_run":observed_run}})
+                }
                 Some(id) => json!({"status":"VERIFIED","data":{"id":id}}),
                 None => match observed_run {
                     Some(run) => json!({"status":"VERIFIED","data":{"observed_run":run}}),
@@ -4604,7 +4610,7 @@ fn valid_selected_query_review(p: &Value, body: &Value) -> bool {
 fn comment_witness(p: &Value, d: &Value, assigned_id: Option<&str>, result: &Value) -> bool {
     let found = &result["data"];
     found["assigned_id"].as_str().is_some_and(valid_id)
-        && assigned_id.is_none_or(|id| found["assigned_id"] == id)
+        && assigned_id.is_some_and(|id| found["assigned_id"] == id)
         && found["other_comments_unchanged"].is_boolean()
         && *result
             == json!({"status":"OK","data":{"id":p["id"],"assigned_id":found["assigned_id"],

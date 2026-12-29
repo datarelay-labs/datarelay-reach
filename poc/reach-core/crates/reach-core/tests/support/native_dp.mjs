@@ -276,7 +276,8 @@ const server=https.createServer({key,cert},async(req,res)=>{
      else if(req.method==="POST")athRun={run_id:"run-"+athChanges,start_ts:athChanges};
      else{const body=JSON.parse(text);if(body.cust_id!=="tenant-a")return json({},400);athRows[0]={...athRows[0],...body};}
      if(athChangeLost){athChangeLost=false;return json({},503);}
-     return json({data:{status:200}});
+     // A positive run fixture needs the product's correlation ID.
+     return json({data:{status:200,...(req.method==="POST"?{run_id:athRun.run_id}:{})}});
    }
    const types="/api/custom_security_events";
    if(commentFixture&&req.method==="GET"&&req.url==="/api/custom_security_event_name_check?display_name=Reach%20lab%20type")return json({data:{exists:labType!==null}});

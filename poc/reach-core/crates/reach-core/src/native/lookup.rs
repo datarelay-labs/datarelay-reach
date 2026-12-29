@@ -279,11 +279,18 @@ fn counted(p: &Value, d: &Value) -> bool {
         && d["window_start"] == start
         && d["window_end"] == end
         && d["match_observed"] == json!(total > 0)
-        && d["total_is_a_minimum"].is_boolean()
+        && d["total_is_a_minimum"]
+            == json!(partial || segments.iter().any(|s| s["at_least"] == true))
         && (d["whole_window_count"].is_null() || entire.is_some() && !partial)
         && d["completeness"] == completeness
         && (!ath
             || match whole(&d["minimum_hits"]) {
+                Some(hits)
+                    if total < hits
+                        && (d["total_is_a_minimum"] == true || completeness == "differs") =>
+                {
+                    d["threshold_met"].is_null()
+                }
                 Some(hits) => d["threshold_met"] == json!(total >= hits),
                 None => d["minimum_hits"].is_null() && d["threshold_met"].is_null(),
             })
@@ -386,6 +393,13 @@ mod tests {
         partial["data"]["next_start"] = json!(70);
         partial["data"]["whole_window_count"] = Value::Null;
         partial["data"]["completeness"] = json!("partial");
+        // A gap makes the observed sum a lower bound even without a capped segment.
+        partial["data"]["total_is_a_minimum"] = json!(true);
+        assert!(valid_result(&p, &partial));
+        partial["data"]["minimum_hits"] = json!(4);
+        partial["data"]["threshold_met"] = json!(false);
+        assert!(!valid_result(&p, &partial));
+        partial["data"]["threshold_met"] = Value::Null;
         assert!(valid_result(&p, &partial));
         partial["data"]["completeness"] = json!("counted_by_segments");
         assert!(!valid_result(&p, &partial));

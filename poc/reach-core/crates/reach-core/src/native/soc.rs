@@ -5,11 +5,11 @@ use std::collections::{HashMap, HashSet};
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 mod analysis;
 pub(crate) use analysis::{
-    case_comment_room, load_alert_comment_observation, load_alert_comment_observation_page,
-    load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
-    load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
-    load_period_source_followup, load_selected_report_period, load_soc_handoff,
-    load_source_followup, original_events_of, original_evidence, original_input,
+    analysis_segments, case_comment_room, load_alert_comment_observation,
+    load_alert_comment_observation_page, load_alert_comment_observations, load_alert_comment_plans,
+    load_analysis_review, load_case_comment_plan, load_case_evidence_prefix,
+    load_original_reference_projection, load_period_source_followup, load_selected_report_period,
+    load_soc_handoff, load_source_followup, original_events_of, original_evidence, original_input,
     package_from_receipts, public_analysis_fault, read_admitted_analysis, valid_public_analysis,
     valid_ser_source_batch, valid_source_bundle, verify_soc_handoff, writeback_capabilities,
     AlertCommentObservation, AnalysisSource, NativeSourceWitness, SourceFollowup,
@@ -1318,6 +1318,11 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
             ) && d["selected_tenant_id"] == p["selected_tenant_id"]
                 && d["coverage"] == "tenant_filtered_window"
                 && case_page(p, d)
+                && d["items"].as_array().is_some_and(|rows| {
+                    rows.windows(2).all(|pair| {
+                        pair[0]["created_at"].as_u64() >= pair[1]["created_at"].as_u64()
+                    })
+                })
                 && d["execution_authority"] == "unverified"
                 && d["items"].as_array().is_some_and(|rows| {
                     rows.len() <= 50
@@ -1345,6 +1350,9 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                                 && severity(&r["severity"])
                                 && num(&r["score"])
                                 && time(&r["created_at"])
+                                && r["created_at"].as_u64()
+                                    >= d["window"]["from_created_at"].as_u64()
+                                && r["created_at"].as_u64() <= d["window"]["to_created_at"].as_u64()
                                 && r["cust_id"] == p["selected_tenant_id"]
                                 && matches!(
                                     r["organization_evidence"].as_str(),
@@ -2137,6 +2145,20 @@ mod tests {
             "coverage":"tenant_filtered_window","completeness":"unverified","pagination":"unstable_snapshot","snapshot":"non_atomic","execution_authority":"unverified"}});
         assert!(valid_result("internal.soc.selected_cases", p, &body));
         let op = "internal.soc.selected_cases";
+        let mut outside = body.clone();
+        outside["data"]["items"][0]["created_at"] = json!(86400001);
+        assert!(!valid_result(op, p, &outside));
+        let mut reversed = body.clone();
+        let mut later = body["data"]["items"][0].clone();
+        later["_id"] = json!("case-2");
+        later["created_at"] = json!(1001);
+        reversed["data"]["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(later);
+        reversed["data"]["observed_count"] = json!(2);
+        reversed["data"]["total"] = json!(2);
+        assert!(!valid_result(op, p, &reversed));
         for (more, legacy) in [(false, "complete_for_window"), (true, "partial")] {
             let mut result = body.clone();
             if more {

@@ -9773,28 +9773,23 @@ async fn public_fixture(
             by_id["request_id"] = json!(Uuid::new_v4());
             let v = again("soc.case.comment.write", by_id.clone()).await;
             assert_eq!(v["status"], "NOT_OBSERVED", "{v}");
-            by_id["request_id"] = request;
-            for confirmed in [Value::Null, json!("earlier")] {
+            by_id["request_id"] = request.clone();
+            // Neither a worker lost before the response nor a later matching comment supplies the DP receipt.
+            for _ in 0..2 {
                 let v = again("soc.case.comment.write", by_id.clone()).await;
-                assert_eq!(v["status"], "OK", "{v}");
-                assert_eq!(v["data"]["id"], "fixture-ai-comment", "{v}");
-                assert_eq!(v["data"]["readback"], "VERIFIED", "{v}");
-                assert_eq!(v["data"]["confirmed"], confirmed, "{v}");
+                assert_eq!(v["status"], "OUTCOME_UNKNOWN", "{v}");
+                assert_eq!(v["data"]["request_id"], request);
+                assert!(v["data"].get("readback").is_none());
             }
         }).await,
-        // The product answered with an error although it had saved the comment. The Case itself settles it.
+        // An identical comment can be written from a different session.
         "lost" => {
-            assert_eq!(answer["status"], "OK", "{answer}");
-            assert_eq!(answer["data"]["id"], "fixture-ai-comment");
-            assert_eq!(answer["data"]["other_comments_unchanged"], true);
-            assert_eq!(submit().await["status"], "REQUEST_ID_IN_USE");
-            // Asked again by its plan, the confirmed comment is told as confirmed: never as a request nobody has
-            // seen, which would invite writing it a second time.
-            let mut recover = write.clone();
-            recover["recover_only"] = json!(true);
-            let v = execute("soc.case.comment.write", recover).await;
-            assert_eq!(v["status"], "OK", "{v}");
-            assert!(!v.to_string().contains("NOT_OBSERVED"), "{v}");
+            assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");
+            assert_eq!(answer["data"]["observed_id"], "fixture-ai-comment");
+            assert_eq!(submit().await["status"], "OUTCOME_UNKNOWN");
+            let mut recover=write.clone();
+            recover["recover_only"]=json!(true);
+            assert_eq!(execute("soc.case.comment.write",recover).await["status"],"OUTCOME_UNKNOWN");
         }
         _ => {
             assert_eq!(answer["status"], "OUTCOME_UNKNOWN", "{answer}");

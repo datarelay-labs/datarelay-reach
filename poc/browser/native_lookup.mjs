@@ -58,7 +58,7 @@ function previewValid(p,d){
  if(at!==reached||sum!==d.reported_total)return false;
  const whole=d.whole_window_count,partial=d.next_start!==undefined||gaps.length>0;
  return d.completeness===(partial?"partial":whole===null?"counted_by_segments":whole===sum?"verified":"differs")&&
-  (d.kind!=="ath"||(d.minimum_hits===null?d.threshold_met===null:d.threshold_met===(sum>=d.minimum_hits)));
+  (d.kind!=="ath"||(d.minimum_hits===null?d.threshold_met===null:d.threshold_met===(sum>=d.minimum_hits?true:partial||parts.some(s=>s.at_least)||d.completeness==="differs"?null:false)));
 }
 
 /* ---- Runs inside the signed-in page. Self-contained: Playwright serializes it without this module's scope. */
@@ -363,10 +363,10 @@ export async function lookupPage({origin,expected,binding,approvedBuilds,lookup,
  const last=await queryOf(id);
  if(last.refusal)return last.refusal;
  if(await digest(definitionOf(last.q))!==await digest(definitionOf(first.q)))return answer("REVISION_CHANGED");
- const partial=next_start!==undefined||missing.length>0,met=w?w.minimum===null?null:sum>=w.minimum:null;
+ const partial=next_start!==undefined||missing.length>0,met=w?.minimum==null?null:sum>=w.minimum?true:partial||floor||independent!==null&&independent!==sum?null:false;
  const spent=segments.reduce((n,s)=>n+s.end-s.start+1,0);
  return done({kind:lookup.kind,id:lookup.id,name:w?w.definition.name:words(first.q.name)??id,query:{id,name:words(first.q.name)??id,scope:scopeOf(first.q)},data_source,
-  window_start:start,window_end:end,reported_total:sum,match_observed:sum>0,total_is_a_minimum:floor,time_basis:"event_time",
+  window_start:start,window_end:end,reported_total:sum,match_observed:sum>0,total_is_a_minimum:floor||partial,time_basis:"event_time",
   completeness:partial?"partial":independent===null?"counted_by_segments":independent===sum?"verified":"differs",whole_window_count:partial?null:independent,
   segments,...(missing.length?{gaps:missing}:{}),...(next_start===undefined?{}:{next_start}),requests,
   ...(w?{minimum_hits:w.minimum,interval_minutes:w.minutes,threshold_met:met,threshold_basis:"whole_window",

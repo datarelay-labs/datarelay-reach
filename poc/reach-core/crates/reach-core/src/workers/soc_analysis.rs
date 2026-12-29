@@ -10,6 +10,20 @@ use crate::native::{
 };
 use sha2::{Digest, Sha256};
 
+// The scope and all input receipts are part of the step. Observation times
+// assigned by the server are excluded so a retry can find the first receipt.
+fn step_key(value: &Value) -> String {
+    let mut input = value.clone();
+    if let Some(fields) = input.as_object_mut() {
+        fields.remove("observed_at_ms");
+        fields.remove("prepared_at_ms");
+    }
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&input).expect("JSON"))
+    )
+}
+
 enum SocHandoff<'a> {
     Create {
         source: &'a AnalysisSource<'a>,
@@ -757,6 +771,17 @@ impl Workers {
                     )
                 })?
             } else {
+                if matches!(delivery, ReviewDelivery::Store) {
+                    let key = step_key(&review.receipt_body(site, page, tenant, &allocation));
+                    if let Some(data) = artifacts.lock().unwrap().generated_step(&key) {
+                        check()?;
+                        return Ok(crate::pages::annotate(
+                            json!({"status":"OK","data":data}),
+                            site,
+                            Some(page),
+                        ));
+                    }
+                }
                 let target = || {
                     Self::read_pinned_native_observation(
                         &transport,
@@ -777,8 +802,9 @@ impl Workers {
                     review.verify_target(&body)
                 };
                 strict_target(target().await)?;
-                Self::recheck_soc_sources(&transport, tenant, page, &review.witnesses, &bounds)
-                    .await?;
+                for segment in review.witnesses.chunks(DURABLE_ANALYSIS_REVIEW_LIMIT) {
+                    Self::recheck_soc_sources(&transport, tenant, page, segment, &bounds).await?;
+                }
                 if matches!(delivery, ReviewDelivery::Store) {
                     strict_target(target().await)?;
                     check()?;
@@ -788,10 +814,11 @@ impl Workers {
                     let mut report = review.receipt_body(site, page, tenant, &allocation);
                     report["observed_at_ms"] = json!(now());
                     let reply = tokio::task::block_in_place(|| {
-                        artifacts
-                            .lock()
-                            .unwrap()
-                            .store_generated_json(&report, check)
+                        artifacts.lock().unwrap().store_generated_step(
+                            &step_key(&report),
+                            &report,
+                            check,
+                        )
                     });
                     reply
                         .data
@@ -801,9 +828,12 @@ impl Workers {
                     review.reviewed()
                 }
             };
-            check()?;
-            if !transport.current().await {
-                return Err("ROUTE_UNAVAILABLE");
+            // Once committed, the receipt survives a deadline in the next stage.
+            if !matches!(delivery, ReviewDelivery::Store) {
+                check()?;
+                if !transport.current().await {
+                    return Err("ROUTE_UNAVAILABLE");
+                }
             }
             Ok(crate::pages::annotate(
                 json!({"status":"OK","data":data}),
@@ -928,7 +958,7 @@ impl Workers {
                     artifacts
                         .lock()
                         .unwrap()
-                        .store_generated_json(&value, check)
+                        .store_generated_step(&step_key(&value), &value, check)
                 });
                 reply
                     .data
@@ -1277,7 +1307,7 @@ impl Workers {
             room = case_comment_room(&package);
             package["work_session"] = json!(scope.work);
             package["work_generation"] = json!(scope.generation);
-            store.store_generated_json(&package, check)
+            store.store_generated_step(&step_key(&package), &package, check)
         });
         let answer = match reply.data {
             Some(mut data) if reply.status == "OK" => {

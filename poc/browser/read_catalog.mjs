@@ -2413,7 +2413,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                    typeof interval!=="string"||!/^[1-9][0-9]{0,14}m$/.test(interval)||!bounded(conf.trigger.timezone)||
                    !exact(conf.condition,["always"])||!exact(conf.condition.always,[])||
                    !exact(search,["reference","time_range","indices","aggs"])||
-                   !Array.isArray(search.indices)||search.indices.length!==1||search.indices[0]!=="aella-ser-*"||!exact(search.aggs,[])||
+                   !Array.isArray(search.indices)||search.indices.length<1||search.indices.length>8||
+                   new Set(search.indices).size!==search.indices.length||!search.indices.every(v=>typeof v==="string"&&/^aella-[a-z0-9_]{2,32}-\*$/.test(v))||!exact(search.aggs,[])||
                    JSON.stringify(canonical(search.time_range))!==JSON.stringify(canonical({range:{write_time:{
                      gte:"{{ctx.trigger.scheduled_time}}||-"+interval,lte:"{{ctx.trigger.scheduled_time}}"}}}))||
                    !plain(metadata)||metadata.query_id!==query_id||metadata.interval?.type!=="m"||metadata.interval?.value!==Number(interval.slice(0,-1))||
@@ -2426,7 +2427,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 if(!ident(actionId)||!exact(metadata.actions,[actionId])||!plain(predicate)||!bounded(predicate.name)||
                    metadata.actions[actionId]!==predicate.name||predicate.type!=="compare_value"||
                    predicate.condition_value_path!=="hits.total.value"||predicate.input_comparator!=="gte"||
-                   predicate.input_value_type!=="number"||!positive(predicate.input_value)||
+                   !["number","long"].includes(predicate.input_value_type)||!positive(predicate.input_value)||
                    !exact(action,["condition","event","deduplication","transform"])||
                    !exact(action.condition,["compare"])||!exact(action.condition.compare,["ctx.payload.hits.total.value"])||
                    !exact(action.condition.compare["ctx.payload.hits.total.value"],["gte"])||
@@ -4422,12 +4423,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               return {status:await caseRelationRevision(row,tenant,relation.refs)===m.relation_revision?"OK":"REVISION_CHANGED"};
             };
             if(mode==="reconcile"){
-              // The plan and the send both refuse a Case that already holds this analysis, so one comment by this person with
-              // exactly this text can only be the one that was sent. Two are never taken for one. None is no proof of anything:
-              // the caller keeps the outcome unknown.
+              // Another session can submit identical text. Only the receipt identifies this comment.
               const found=rows.filter(sameComment);
               if(found.length>1)return {status:"CONFLICT"};
-              if(found.length!==1)return {status:"NOT_OBSERVED"};
+              if(found.length!==1||found[0]._id!==m.assigned_id)return {status:"NOT_OBSERVED"};
               // What other people did to the Case since does not undo the comment. It is reported and not judged.
               const others=await digest(order(rows.filter(row=>row!==found[0])));
               const finalMembership=await membership();
@@ -4466,9 +4465,16 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 return now.status===200&&Array.isArray(now.body?.data)&&await digest(order(now.body.data))===comments_revision&&await sameIdentity()?
                   {status:"UPSTREAM_REFUSED",data:{reason:created.refusal}}:{status:"OUTCOME_UNKNOWN"};
               }
-              if(!await sameIdentity()||![200,201].includes(created.status)||typeof item?._id!=="string"||
-                 !/^[A-Za-z0-9_-]{1,128}$/.test(item._id)||seen.has(item._id)||!sameComment(item))
+              if(!await sameIdentity())return {status:"OUTCOME_UNKNOWN"};
+              if(![200,201].includes(created.status)||typeof item?._id!=="string"||
+                 !/^[A-Za-z0-9_-]{1,128}$/.test(item._id)||seen.has(item._id)||!sameComment(item)){
+                const later=await read(target,262144);
+                const matches=later.status===200&&Array.isArray(later.body?.data)?later.body.data.filter(row=>row?.case_id===id&&sameComment(row)):[];
+                const found=matches.length===1?matches[0]._id:null;
+                if(typeof found==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(found)&&!seen.has(found)&&
+                   (await membership()).status==="OK"&&await sameIdentity())return {status:"OUTCOME_UNKNOWN",data:{observed_id:found}};
                 return {status:"OUTCOME_UNKNOWN"};
+              }
               // Commit the assigned ID to the existing durable creation
               // receipt path, then perform separate independent readback.
               return {status:"NATIVE_CREATION_RECEIPT",data:{id:item._id}};
@@ -5991,16 +5997,12 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             }
             if(![200,201].includes(response.status))return {status:"OUTCOME_UNKNOWN"};
             const valid=id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
-            let id=response.body?.data?.id;
+            const id=response.body?.data?.id;
             if(!valid(id)){
-              // The accepted request may answer without the logical ID. The name was
-              // absent before it, so exactly one new row of this account names it.
-              // The separate readback still has to match the whole definition.
-              const known=new Set(before.rows.map(row=>row.id)),now=await inventory();
-              const fresh=now.status==="OK"?now.rows.filter(row=>row.name===name&&!known.has(row.id)):[];
-              if(fresh.length!==1||fresh[0].cust_id!==tenant||fresh[0].created_user!==expected||!valid(fresh[0].id))
-                return {status:"OUTCOME_UNKNOWN"};
-              id=fresh[0].id;
+              const now=await inventory();
+              const observed=now.status==="OK"?now.rows.filter(row=>row.name===name&&row.cust_id===tenant&&row.created_user===expected&&valid(row.id)):[];
+              if(observed.length===1&&(await confirmed()).status==="OK")return {status:"OUTCOME_UNKNOWN",data:{observed_id:observed[0].id}};
+              return {status:"OUTCOME_UNKNOWN"};
             }
             if((await confirmed()).status!=="OK")return {status:"OUTCOME_UNKNOWN"};
             return {status:"NATIVE_CREATION_RECEIPT",data:{id}};
@@ -6911,6 +6913,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const row=hit?._source;
             if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>previous)return {status:"UPSTREAM_ERROR"};
             if(row.tenantid!==selected)return {status:"FORBIDDEN"};
+            const minimum=alertList.parameters.min_score;
+            if(minimum!==undefined&&(!Number.isFinite(row.event_score)||row.event_score<minimum))return {status:"UPSTREAM_ERROR"};
             previous=row.timestamp;
             const out={timestamp:row.timestamp,tenantid:row.tenantid};
             // A search answers with the name of the index behind; the Alert itself is addressed by the dated one it carries.
@@ -7398,6 +7402,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isFinite(row.score)||
                 Math.abs(row.score)>Number.MAX_SAFE_INTEGER||!Number.isSafeInteger(row.created_at)||row.created_at<0)return {status:"UPSTREAM_ERROR"};
               seen.add(row._id);
+              if(caseWindow&&(row.created_at<caseWindow.from_created_at||row.created_at>(items.at(-1)?.created_at??caseWindow.to_created_at)))
+                return {status:"UPSTREAM_ERROR"};
               // The number the product shows for a Case. One it does not give is said to be missing, never made up.
               const number=Number.isSafeInteger(row.ticket_id)&&row.ticket_id>=0?row.ticket_id:null;
               items.push({_id:row._id,...(selectedCase?{case_number:number}:{}),name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at,

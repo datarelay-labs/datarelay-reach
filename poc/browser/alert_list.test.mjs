@@ -60,6 +60,16 @@ test("the Alerts of a tenant come newest first, with their number and a way to e
  assert.equal(none.status,"OK");
  assert.deepEqual([none.data.total,none.data.items,none.data.has_more],[0,[],false]);
 });
+test("a minimum score requires a returned score at or above it",async t=>{
+ const dp=await open(t,"72c8920","https://poc-apac.stellarcyber.cloud");
+ for(const event_score of [49,undefined,null]){
+  dp.hits=[row("a",end-3,{event_score})];
+  assert.equal((await dp.list({min_score:50})).status,"UPSTREAM_ERROR");
+ }
+ dp.hits=[row("a",end-3,{event_score:50})];
+ assert.equal((await dp.list({min_score:50})).status,"OK");
+});
+
 test("a wrong tenant, order, number or build is refused, never passed on",async t=>{
  const dp=await open(t,"72c8920","https://poc-apac.stellarcyber.cloud");
  const good=dp.hits;

@@ -150,7 +150,7 @@ export function deriveChange(p,snapshot,account){
    changeActions[p.object].includes("clone")?"shared_by_all_tenants_clone_it_to_change_a_copy":"shared_by_all_tenants":
    before.cust_id===tenant?"runs_for_more_than_this_tenant":"belongs_to_another_tenant");
   const id=ath?aux?.logical_id:p.id,route=root+"/"+encodeURIComponent(id),scoped=route+"?cust_id="+encodeURIComponent(tenant);
-  const revision=p.action==="create"?changeDigest({absent:p.name}):changeDigest(before);
+  const revision=p.action==="create"?changeDigest({absent:p.name}):changeDigest(ath?{before,dependencies:context.dependencies}:before);
   let method="PUT",path=route,body=null,desired;
   if(p.object==="case"){
    if((p.remove??[]).some(t=>!before.tags.includes(t)))refuse("NOT_OBSERVED");
@@ -242,17 +242,17 @@ export function changeRecovery(value){
  const change=changeInput(value.change),s=value.scope,run=value.run;
  if(!change||!only(s,scopeKeys)||!["definition_revision","desired_revision","build_revision","identity_binding","registry_revision"].every(k=>hex(s[k]))||
     value.selected_tenant_id!==change.selected_tenant_id||s.tenant_id!==change.selected_tenant_id||!text(s.organization_id,256)||!s.organization_id||
-    (creating(change)?!identifier(value.assigned_id)||value.assigned_id===change.id:Object.hasOwn(value,"assigned_id"))||
+    (change.action==="run"?!hex(value.assigned_id):creating(change)?!identifier(value.assigned_id)||value.assigned_id===change.id:Object.hasOwn(value,"assigned_id"))||
     (change.action==="run"?!validRun(run)||changeDigest({run_after:run})!==s.desired_revision:run!==null))return null;
  return {change,scope:s,run,assigned_id:value.assigned_id??null};
 }
 /** True only when the object now is exactly what the plan said, or is gone, or ran once more. */
-export function changeWitnessed({change,scope,run},snapshot){
+export function changeWitnessed({change,scope,run,assigned_id},snapshot){
  if(change.action==="delete")return snapshot.before===null&&snapshot.context.absent===true&&changeDigest({deleted:change.id})===scope.desired_revision;
  if(snapshot.before===null)return false;
  if(change.action==="run"){
   const now=snapshot.context.run;
-  return changeDigest(snapshot.before)===scope.definition_revision&&now!==null&&(run===null||now.start_ts>run.start_ts&&now.run_id_sha256!==run.run_id_sha256);
+  return changeDigest({before:snapshot.before,dependencies:snapshot.context.dependencies})===scope.definition_revision&&now!==null&&now.run_id_sha256===assigned_id&&(run===null||now.start_ts>run.start_ts&&now.run_id_sha256!==run.run_id_sha256);
  }
  return changeDigest(snapshot.before)===scope.desired_revision;
 }
@@ -437,13 +437,19 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
     }
    }
   }
-  const queryId=needs.query_id??(needs.run&&before?before.conf.input?.search?.reference:null);
-  if(typeof queryId==="string"){
-   const r=await request("/api/queries/"+encodeURIComponent(queryId)),q=r.body?.data;
-   if(r.status===404)return {status:"NOT_OBSERVED"};
-   if(r.status!==200||q?.id!==queryId||q.type!=="query"||typeof q.name!=="string")return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
-   if(!own(q))return {status:"FORBIDDEN",reason:"query_belongs_to_another_tenant"};
-   context.query={id:q.id,name:q.name};
+  if(ath&&before){
+   const reference=before.conf.input?.search?.reference;
+   const ids=[...new Set([...before.query_ids,reference,needs.query_id].filter(id=>id!=null))].sort();
+   context.dependencies=[];
+   for(const id of ids){
+    if(typeof id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(id))return {status:"DEFINITION_UNSUPPORTED"};
+    const r=await request("/api/queries/"+encodeURIComponent(id)),q=r.body?.data;
+    if(r.status===404)return {status:"NOT_OBSERVED"};
+    if(r.status!==200||q?.id!==id||q.type!=="query"||typeof q.name!=="string")return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
+    if(!own(q))return {status:"FORBIDDEN",reason:"query_belongs_to_another_tenant"};
+    context.dependencies.push({id,revision:await digest(q)});
+    if(id===(needs.query_id??(needs.run?reference:null)))context.query={id,name:q.name};
+   }
   }
   // An ATH may only raise a type that exists for this tenant. The one it raises already needs no second look.
   if(needs.alert_type!=null&&before!==null&&before.custom_sec_events[0]!==needs.alert_type){
@@ -476,7 +482,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  // The exact object of the plan, checked again immediately before the one request.
  const {scope}=effect;
  if(scope.build_revision!==revision||scope.organization_id!==organization||(change.action==="create"?seen.before!==null:
-    seen.before===null||await digest(seen.before)!==scope.definition_revision)||
+    seen.before===null||await digest(ath?{before:seen.before,dependencies:seen.context.dependencies}:seen.before)!==scope.definition_revision)||
     change.action==="run"&&await digest({run_after:seen.context.run})!==scope.desired_revision||
     change.action==="delete"&&seen.context.in_use)return answer("REVISION_CHANGED");
  const last=await identity();
@@ -485,7 +491,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   const r=await request(effect.path,{method:effect.method,body:effect.body_json,marker:effect.marker,timeout:change.action==="run"?65000:8000});
   if([400,409,422].includes(r.status)&&r.body!==null){
    // The product refused this exact request. That is final only when the object is read again and nothing changed.
-   const now=await observe(),kept=now.status==="OK"&&(change.action==="create"?now.before===null:now.before!==null&&await digest(now.before)===scope.definition_revision)&&
+   const now=await observe(),kept=now.status==="OK"&&(change.action==="create"?now.before===null:now.before!==null&&await digest(ath?{before:now.before,dependencies:now.context.dependencies}:now.before)===scope.definition_revision)&&
     (change.action!=="run"||await digest({run_after:now.context.run})===scope.desired_revision);
    if(!kept||await identity()!=="OK")return answer("OUTCOME_UNKNOWN");
    const said=["message","error","errors","detail","details","data"].map(k=>r.body[k]).filter(v=>v!==undefined&&v!==null&&v!=="").map(v=>typeof v==="string"?v:JSON.stringify(v));
@@ -495,15 +501,20 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   // The bulk reply is 200 even when the one record in it was refused.
   if(change.action==="run"&&Number(r.body?.data?.status)>=400||alert&&r.body?.data?.errors)return answer("OUTCOME_UNKNOWN");
   if(await identity()!=="OK")return answer("OUTCOME_UNKNOWN");
+  if(change.action==="run"){
+   const id=r.body?.data?.run_id;
+   if(typeof id==="string"&&id)return answer("NATIVE_CREATION_RECEIPT",{id:await digest(id)});
+   const observed=await latestRun(seen.aux.logical_id,seen.before.name);
+   return observed.run&&await identity()==="OK"?answer("OUTCOME_UNKNOWN",{observed_id:observed.run.run_id_sha256}):answer("OUTCOME_UNKNOWN");
+  }
   if(!["create","clone"].includes(change.action))return answer("OK");
   const valid=id=>typeof id==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
-  let id=type?r.body?.data?.name:r.body?.data?.id;
+  const id=type?r.body?.data?.name:r.body?.data?.id;
   if(type&&!valid(id))return answer("OUTCOME_UNKNOWN");
   if(!valid(id)){
-   // The reply may omit the logical ID. The name was absent before, so exactly one new row of this tenant carries it.
-   const now=await list(),fresh=now.status==="OK"?now.rows.filter(row=>row.name===change.name&&row.cust_id===tenant&&!seen.ids.includes(row.id)):[];
-   if(fresh.length!==1||!valid(fresh[0].id))return answer("OUTCOME_UNKNOWN");
-   id=fresh[0].id;
+   const now=await list();
+   const matches=now.status==="OK"?now.rows.filter(row=>row.name===change.name&&row.cust_id===tenant&&own(row)&&valid(row.id)&&!seen.ids.includes(row.id)):[];
+   return matches.length===1&&await identity()==="OK"?answer("OUTCOME_UNKNOWN",{observed_id:matches[0].id}):answer("OUTCOME_UNKNOWN");
   }
   return answer("NATIVE_CREATION_RECEIPT",{id});
  }catch{return answer("OUTCOME_UNKNOWN");}

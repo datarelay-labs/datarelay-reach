@@ -201,6 +201,37 @@ impl NativeBuilds {
         Ok(count)
     }
 
+    pub(crate) fn admits(&self, origin: &str, build: &str, operation: &str) -> bool {
+        let rows = self.builds.lock().unwrap();
+        let matches = |b: &&Build| b.build_sha256 == build && b.origins.iter().any(|o| o == origin);
+        if rows
+            .iter()
+            .filter(matches)
+            .any(|b| b.stage == Stage::Withdrawn)
+        {
+            return false;
+        }
+        if let Some(b) = rows.iter().find(matches) {
+            return b.stage == Stage::Approved && b.allow.iter().any(|word| word == operation);
+        }
+        static SHIPPED: std::sync::OnceLock<Document> = std::sync::OnceLock::new();
+        SHIPPED
+            .get_or_init(|| {
+                serde_json::from_str(include_str!("../../../../browser/build_approvals.json"))
+                    .expect("shipped approvals")
+            })
+            .builds
+            .iter()
+            .any(|b| {
+                b.build_sha256 == build
+                    && b.stage == Stage::Approved
+                    && (b.origins.is_empty() || b.origins.iter().any(|o| o == origin))
+                    && b.allow
+                        .iter()
+                        .any(|word| word == "everything" || word == operation)
+            })
+    }
+
     /// The entries for one site, as its worker takes them.
     pub(crate) fn wire(&self, origin: &str) -> Value {
         let builds = self.builds.lock().unwrap();
@@ -290,7 +321,23 @@ pub fn command(config: &Config, request: Request<'_>) -> io::Result<()> {
         .native_builds_file
         .as_deref()
         .ok_or_else(|| invalid("native_builds_file is not configured"))?;
-    let mut builds = read(path)?;
+    // Lock a stable sibling because publishing replaces the file inode.
+    let mut lock = path.as_os_str().to_owned();
+    lock.push(".lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(lock)?;
+    lock.lock()?;
+    let original = read(path)?;
+    let mut builds = original.clone();
+    let detach = |rows: &mut Vec<Build>, build: &str, origin: &str| {
+        for row in rows.iter_mut().filter(|r| r.build_sha256 == build) {
+            row.origins.retain(|o| o != origin);
+        }
+        rows.retain(|r| !r.origins.is_empty());
+    };
     let store = StateStore::open_existing(config.state_dir.join("metadata"))?;
     let same = |entry: &Build, build: &str, origin: &str| {
         entry.build_sha256 == build && entry.origins.iter().any(|value| value == origin)
@@ -321,9 +368,22 @@ pub fn command(config: &Config, request: Request<'_>) -> io::Result<()> {
             origin,
             label,
         } => {
-            if builds.iter().any(|entry| same(entry, build, origin)) {
+            if builds
+                .iter()
+                .any(|entry| same(entry, build, origin) && entry.stage != Stage::Withdrawn)
+            {
                 return Err(invalid("this build has an entry for this address already"));
             }
+            // A new review must observe fresh reads at this address.
+            let mut txn = store.begin()?;
+            let key = format!("{build}.json");
+            if let Some(bytes) = txn.get(NAMESPACE, &key)? {
+                let mut observed: Trial = serde_json::from_slice(bytes)?;
+                observed.reads.remove(origin);
+                txn.put(NAMESPACE, &key, serde_json::to_vec(&observed)?)?;
+                txn.commit()?;
+            }
+            detach(&mut builds, build, origin);
             builds.push(Build {
                 build_sha256: build.to_owned(),
                 label: label.to_owned(),
@@ -348,9 +408,10 @@ pub fn command(config: &Config, request: Request<'_>) -> io::Result<()> {
                 .filter(|name| !reads.contains_key(**name))
                 .copied()
                 .collect::<Vec<_>>();
-            let entry = builds
-                .iter_mut()
+            let mut entry = builds
+                .iter()
                 .find(|entry| same(entry, build, origin) && entry.stage != Stage::Withdrawn)
+                .cloned()
                 .ok_or_else(|| invalid("this build is no candidate at this address"))?;
             if !missing.is_empty() {
                 return Err(io::Error::new(
@@ -367,9 +428,12 @@ pub fn command(config: &Config, request: Request<'_>) -> io::Result<()> {
                 .map(str::to_owned)
                 .collect();
             entry.verified = Some(reads);
+            detach(&mut builds, build, origin);
+            entry.origins = vec![origin.to_owned()];
+            builds.push(entry);
         }
         Request::Withdraw { build, origin } => {
-            builds.retain(|entry| !same(entry, build, origin));
+            detach(&mut builds, build, origin);
             builds.push(Build {
                 build_sha256: build.to_owned(),
                 label: "withdrawn".to_owned(),
@@ -380,6 +444,9 @@ pub fn command(config: &Config, request: Request<'_>) -> io::Result<()> {
                 verified: None,
             });
         }
+    }
+    if read(path)? != original {
+        return Err(invalid("native builds changed during review"));
     }
     write(path, builds)
 }
@@ -489,6 +556,10 @@ mod tests {
         assert_eq!(entry["allow"], json!(["alert.read", "ath.create"]));
         assert!(entry.get("verified").is_none());
         assert_eq!(read(&file).unwrap()[0].verified.as_ref().unwrap().len(), 4);
+        let mut shared = read(&file).unwrap();
+        let other = "https://dp2.example.com";
+        shared[0].origins.push(other.to_owned());
+        write(&file, shared).unwrap();
         command(
             &config,
             Request::Withdraw {
@@ -499,6 +570,37 @@ mod tests {
         .unwrap();
         in_force.reload().unwrap();
         assert_eq!(in_force.wire(DP)[0]["stage"], "withdrawn");
+        assert!(!in_force.admits(DP, &sha, "ath.create"));
+        assert!(in_force.admits(other, &sha, "ath.create"));
+        command(
+            &config,
+            Request::Candidate {
+                build: &sha,
+                origin: DP,
+                label: "review",
+            },
+        )
+        .unwrap();
+        in_force.reload().unwrap();
+        assert_eq!(in_force.wire(DP)[0]["stage"], "candidate");
+        assert!(approve(vec!["case.comment"]).is_err());
+        for operation in TRIAL {
+            note(&store, &sha, DP, operation, 10).unwrap();
+        }
+        approve(vec!["case.comment"]).unwrap();
+        in_force.reload().unwrap();
+        assert!(in_force.admits(DP, &sha, "case.comment"));
+        assert!(!in_force.admits(DP, &sha, "ath.create"));
+        assert!(in_force.admits(other, &sha, "ath.create"));
+        command(
+            &config,
+            Request::Withdraw {
+                build: &sha,
+                origin: DP,
+            },
+        )
+        .unwrap();
+        in_force.reload().unwrap();
         // A damaged file changes nothing in a running Core.
         fs::write(&file, "{}").unwrap();
         assert!(in_force.reload().is_err());
