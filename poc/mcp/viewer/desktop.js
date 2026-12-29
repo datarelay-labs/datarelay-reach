@@ -119,7 +119,11 @@ screen.addEventListener("pointerdown",event=>{
   calm();
   settle();
   const p = sourcePoint(event);
-  if (!p) return;
+  if (!p) {
+    // Control has just come, and what the person aims at is still the AI's last picture.
+    if (!geometry) say(waitingForImage);
+    return;
+  }
   if (event.pointerType === "touch") {
     drop();
     if (event.isPrimary) finger = {id:event.pointerId,x:event.clientX,y:event.clientY,last:p,down:false};

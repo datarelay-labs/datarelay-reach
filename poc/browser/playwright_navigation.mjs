@@ -1699,6 +1699,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
               ...(!witnessesReady?["semantic_witness"]:[])
             ];
             const remaining=until-performance.now();
+            // The time ran out just after a sample that was cut short: the next round goes by the one before it.
+            if(remaining<=0&&tracker&&!signals.activity&&seen?.navigation===navigation)continue;
             const met=readinessLevels.indexOf(reached)>=readinessLevels.indexOf(requested);
             const needsWitness=input.level===undefined||requested==="task_semantic";
             if(leftTarget)return changed;
