@@ -14,6 +14,8 @@ const said=page=>page.evaluate(()=>{
  return {control:document.getElementById("control").textContent,state:document.getElementById("bar").dataset.control,link:document.getElementById("bar").dataset.link,
   over:shown("notice")?document.getElementById("notice-title").textContent:null,buttons:["more","return","take","close"].filter(shown),address:document.getElementById("target").title};
 });
+// The first picture under the person's control is there: what they aim at is what they see.
+const aimed=page=>page.waitForFunction(()=>!document.getElementById("send").disabled);
 const until=async(page,ready,ms=20000)=>{const end=Date.now()+ms;for(;;){const view=await said(page);if(ready(view))return view;if(Date.now()>end)return null;await page.waitForTimeout(40);}};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -103,7 +105,7 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  assert.deepEqual([mine.control,mine.buttons],["Your control",["more","return","close"]]);
  const box=await page.locator("#screen").boundingBox();
  const at=(x,y)=>[box.x+x*box.width/1600,box.y+y*box.height/900];
- await page.waitForTimeout(400);
+ await aimed(page);
  await page.mouse.click(...at(500,300));
  await page.keyboard.type("hello ");
  // An input method builds the syllable in the field; the desktop is given the differences.
@@ -144,12 +146,13 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  await page.waitForFunction(()=>{const it=document.getElementById("screen");return it.naturalWidth===1280&&it.naturalHeight===1024;});
  await page.click("#take");
  assert.ok(await until(page,view=>view.state==="held"));
+ await aimed(page);
  const now=await page.locator("#screen").boundingBox();
  assert.ok(Math.abs(now.width/now.height-1280/1024)<0.02);
  await page.mouse.click(now.x+500*now.width/1280,now.y+300*now.height/1024);
  for(let i=0;i<60&&desk.inputs.length<sent+2;i++)await pause(50);
- const aimed=desk.inputs.at(-1);
- assert.ok(Math.abs(aimed.x-500)<=2&&Math.abs(aimed.y-300)<=2,JSON.stringify(aimed));
+ const landed=desk.inputs.at(-1);
+ assert.ok(Math.abs(landed.x-500)<=2&&Math.abs(landed.y-300)<=2,JSON.stringify(landed));
  await page.click("#return");
  assert.ok(await until(page,view=>view.state==="watching"));
  await desk.screen.setViewportSize({width:1600,height:900});
@@ -176,7 +179,7 @@ test("dark, on a phone, by touch; and an end is told with its cause",async()=>{
  const row=await page.evaluate(()=>["text","send","key-Enter","key-Escape"].map(id=>{const box=document.getElementById(id).getBoundingClientRect();return [Math.round(box.width),box.right<=innerWidth,Math.round(box.top)];}));
  assert.ok(row[0][0]>200&&row.every(([,inside])=>inside)&&row[2][2]===row[3][2]&&row[2][2]>row[0][2],JSON.stringify(row));
  const before=desk.inputs.length,box=await page.locator("#screen").boundingBox();
- await page.waitForTimeout(400);
+ await aimed(page);
  await page.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
  await page.waitForTimeout(300);
  assert.deepEqual(desk.inputs.slice(before).map(input=>input.action),["down","up"]);
