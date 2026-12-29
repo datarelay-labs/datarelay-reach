@@ -219,6 +219,14 @@ fn unseal(key: &[u8; 32], id: &str, sealed: &str) -> Option<Zeroizing<Vec<u8>>> 
         .map(Zeroizing::new)
 }
 
+pub(super) fn opens(factor: &Factor, id: &str, state_key: &[u8; 32]) -> bool {
+    let mut hash = Sha256::new();
+    hash.update(b"reach-mfa-key-v1");
+    hash.update(state_key);
+    let key = Zeroizing::new(<[u8; 32]>::from(hash.finalize()));
+    unseal(&key, id, &factor.secret).is_some()
+}
+
 fn browser(headers: &HeaderMap) -> Hash {
     digest(
         headers

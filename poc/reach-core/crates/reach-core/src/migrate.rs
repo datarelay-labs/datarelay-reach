@@ -90,9 +90,7 @@ pub fn migrate_state(config: &Config, legacy: &Path, backup: &Path) -> io::Resul
 /// The state as it was is not kept, so take a backup first when it matters.
 ///
 /// What people ended after the backup was taken stays ended: connections, team memberships, work sessions, saved sign-ins
-/// and the record of failed desktop sign-ins stay as they are now. Those that cannot be read any more come from the backup
-/// like everything else, and the event `state_restored` says which (`carried=false`): what was ended after that backup has
-/// to be ended again.
+/// and the record of failed desktop sign-ins stay as they are now. Unreadable access state stops publication.
 pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
     require_private_dir(&config.state_dir)?;
     let instance = lock_state(&config.state_dir)?;
@@ -104,6 +102,7 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
         &config.state_startup,
         &key,
         backup,
+        config.roster()?.desktop.as_ref(),
     )
 }
 
@@ -113,44 +112,52 @@ pub(crate) fn restore_into(
     mode: &StateStartup,
     key: &NativeIntentKey,
     backup: &Path,
+    roster: Option<&crate::config::DesktopRoster>,
 ) -> io::Result<()> {
     let grants = GrantStore::new(store.clone(), "oauth".to_owned());
-    store.restore_backup_carrying(
+    store.restore_preserving_native(
         backup,
+        key,
         |txn| verify_startup_history(mode, key, txn),
-        |now, restored| keep_what_was_ended(&grants, now, restored),
+        |now, restored| keep_what_was_ended(&grants, now, restored, roster),
     )?;
     retire_registrations(store)
 }
 
-fn keep_what_was_ended(grants: &GrantStore, now: &Txn, restored: &mut Txn) -> io::Result<()> {
+fn keep_what_was_ended(
+    grants: &GrantStore,
+    now: &Txn,
+    restored: &mut Txn,
+    roster: Option<&crate::config::DesktopRoster>,
+) -> io::Result<()> {
     let connections = grants.carry(now, restored)?;
     let works = WorkRegistry::carry(now, restored, crate::now())?;
     // A write that was sent stays on record, and one that was closed stays closed.
     reach_lease::origins::carry(now, restored)?;
     reach_lease::openings::carry(now, restored)?;
-    let teams = match now.get("team", "directory.json")? {
-        None => false,
-        Some(bytes) => {
-            let sound = serde_json::from_slice::<Directory>(bytes).is_ok();
-            if sound {
-                restored.put("team", "directory.json", bytes.to_vec())?;
-            }
-            sound
-        }
-    };
+    Directory::verify(now)?;
+    reach_gateway::member::accounts::verify(now)?;
+    let teams = now.get("team", "directory.json")?.is_some();
+    crate::desktop::carry_access(now, restored, roster)?;
     // Who may sign in and what was administered goes back as little as a membership does: a password that was changed, an
     // account that was disabled or deleted, and the record of it.
     for namespace in [
+        "team",
+        "registered-sites",
         reach_gateway::member::accounts::NAMESPACE,
         reach_gateway::member::journal::NAMESPACE,
         "session-state",
         "desktop-attempts",
         reach_gateway::member::sign_in::NAMESPACE,
     ] {
-        if !now.keys(namespace)?.is_empty() {
-            restored.copy_namespace(now, namespace)?;
+        if now
+            .keys(namespace)?
+            .iter()
+            .any(|k| !now.is_sound(namespace, k))
+        {
+            return Err(invalid("current access state is unreadable"));
         }
+        restored.copy_namespace(now, namespace)?;
     }
     crate::observe::event(
         "state_restored",
@@ -272,6 +279,72 @@ fn has_saved_sign_ins(directory: &Path) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Only publish a fully checked candidate. No portable file replaces a live installation.
+pub fn recover(config: &Config, file: &Path, pass: &str) -> io::Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    if !crate::parcel::PASSPHRASE.contains(&pass.chars().count()) {
+        return Err(invalid("invalid recovery passphrase length"));
+    }
+    let roster = config.roster()?;
+    private_dir(&config.state_dir)?;
+    let _instance = lock_state(&config.state_dir)?;
+    for entry in fs::read_dir(&config.state_dir)? {
+        if entry?.file_name() != "core.lock" {
+            return Err(invalid("recovery requires an empty state directory"));
+        }
+    }
+    if config.state_key_file.try_exists()? {
+        return Err(invalid("recovery refuses to replace an existing key"));
+    }
+    let stage = tempfile::tempdir_in(&config.state_dir)?;
+    let backup = stage.path().join("backup");
+    let (_, admin, key) = crate::parcel::unpack(fs::File::open(file)?, pass, &backup)
+        .map_err(|_| invalid("cannot authenticate format 2 backup"))?;
+    let native = NativeIntentKey::from_state_key(&key);
+    let candidate = stage.path().join("metadata");
+    let store = StateStore::open(&candidate)?;
+    store.recover_empty(&backup, |txn| {
+        verify_startup_history(&config.state_startup, &native, txn)?;
+        if NativeIntentKey::provisioned(txn) {
+            native.recover_floor(txn)?;
+        }
+        reach_gateway::member::accounts::quarantine(txn, &roster.members, &admin, &key)?;
+        for ns in [
+            "oauth",
+            "grant-display",
+            "reach-lease",
+            reach_gateway::member::sign_in::NAMESPACE,
+        ] {
+            for name in txn.keys(ns)? {
+                if ns == "reach-lease" && name == "native-origins.json" {
+                    continue;
+                }
+                txn.delete(ns, &name)?;
+            }
+        }
+        Ok(())
+    })?;
+    let view = store.begin_read()?;
+    verify_startup_history(&config.state_startup, &native, &view)?;
+    drop(view);
+    let mut out = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&config.state_key_file)?;
+    out.write_all(&key[..])?;
+    out.sync_all()?;
+    fs::File::open(
+        config
+            .state_key_file
+            .parent()
+            .ok_or_else(|| invalid("invalid key path"))?,
+    )?
+    .sync_all()?;
+    fs::rename(candidate, config.state_dir.join("metadata"))?;
+    fs::File::open(&config.state_dir)?.sync_all()
 }
 
 #[cfg(test)]
@@ -441,6 +514,80 @@ mod tests {
     }
 
     #[test]
+    fn recovery_refuses_an_account_without_factor_state(){
+        let f=fixture([7;32],Some([7;32]));
+        let _=backed_up(&f);
+        let store=opened(&f);
+        let mut tx=store.begin().unwrap();
+        let account=json!({"seed":"a".repeat(64),"secret":{"code":"b".repeat(64)},"must_change":true,"server_admin":true,
+            "disabled":null,"engines_off":[],"created":1,"password_at":1,"credential":1});
+        tx.put("accounts","accounts.json",serde_json::to_vec(&json!({"accounts":{"admin":account},"deleted":{}})).unwrap()).unwrap();
+        assert!(reach_gateway::member::accounts::quarantine(&mut tx,&[],"admin",&[7;32]).is_err());
+    }
+
+    #[test]
+    fn empty_machine_recovery_quarantines_roster_and_keeps_the_floor() {
+        let mut f = fixture([7; 32], Some([7; 32]));
+        let _ = backed_up(&f);
+        let store = opened(&f);
+        let key = NativeIntentKey::from_state_key(&[7; 32]);
+        key.provision_new(&store).unwrap();
+        let request = key.mint_request(&store).unwrap();
+        let mut tx = store.begin().unwrap();
+        let account = json!({"seed":"a".repeat(64),"secret":{"code":"b".repeat(64)},"must_change":true,"server_admin":true,"mfa":null,
+            "disabled":null,"engines_off":[],"created":1,"password_at":1,"credential":1});
+        tx.put(
+            "accounts",
+            "accounts.json",
+            serde_json::to_vec(&json!({"accounts":{"admin":account},"deleted":{}})).unwrap(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let backup = f.root.path().join("portable");
+        store.snapshot_backup(&backup).unwrap();
+        let path = f.root.path().join("sealed");
+        let pass = "fixture passphrase";
+        crate::parcel::pack(
+            &backup,
+            1,
+            "admin",
+            pass,
+            &[7; 32],
+            fs::File::create(&path).unwrap(),
+        )
+        .unwrap();
+        assert!(recover(&f.config, &path, pass).is_err());
+        f.config.state_dir = f.root.path().join("empty-machine");
+        f.config.state_key_file = f.root.path().join("new-key");
+        recover(&f.config, &path, pass).unwrap();
+        let new = opened(&f);
+        assert!(key.check_request(&new, request).is_err());
+        let fresh = key.mint_request(&new).unwrap();
+        key.check_request(&new, fresh).unwrap();
+        let tx = new.begin_read().unwrap();
+        assert!(tx.keys("oauth").unwrap().is_empty());
+        assert!(tx.get("reach-lease", "works.json").unwrap().is_none());
+        let data: serde_json::Value =
+            serde_json::from_slice(tx.get("accounts", "accounts.json").unwrap().unwrap()).unwrap();
+        assert_eq!(data["accounts"]["alice"]["recovery_review"], true);
+        assert_eq!(data["accounts"]["admin"]["recovery_review"], false);
+        drop(tx);
+        use reach_gateway::member::{self,MemberAuth,SignIn};
+        let roster=f.config.roster().unwrap();
+        let auth=MemberAuth::new(member::Config::new(f.config.origin.clone()),&roster.members).unwrap();
+        auth.attach(new.clone()).unwrap();
+        let mut headers=axum::http::HeaderMap::new();
+        headers.insert("origin",f.config.origin.parse().unwrap());
+        let sign_in=||auth.sign_in(&headers,"alice","fixture-invitation-1234567890123456");
+        assert!(matches!(sign_in(),SignIn::Disabled));
+        assert!(auth.release_recovered("alice","alice").is_err());
+        auth.release_recovered("admin","alice").unwrap();
+        assert!(matches!(sign_in(),SignIn::Accepted(_)));
+        assert!(auth.recovery_review().is_empty());
+        assert!(recover(&f.config, &path, pass).is_err());
+    }
+
+    #[test]
     fn what_was_ended_after_the_backup_stays_ended() {
         let f = fixture([7; 32], Some([7; 32]));
         let (backup, [closed, open]) = backed_up(&f);
@@ -491,8 +638,7 @@ mod tests {
             tx.get("desktop-attempts", "ledger").unwrap(),
             Some(&b"locked"[..])
         );
-        // What nobody ended is what the backup is for.
-        assert!(tx.get("registered-sites", &registry).unwrap().is_some());
+        assert!(tx.get("registered-sites", &registry).unwrap().is_none());
     }
 
     #[test]
@@ -615,6 +761,10 @@ mod tests {
         assert!(restore_state(&fixture.config, &adopted).is_err());
         assert_eq!(fs::read(&grants).unwrap(), b"changed after the switch");
         drop(running);
+        // Which connections were ended since cannot be told: none comes back, and the restore is not refused for it.
+        restore_state(&fixture.config, &adopted).unwrap();
+        assert!(!grants.exists());
+        fs::write(&grants, GRANTS).unwrap();
         restore_state(&fixture.config, &adopted).unwrap();
         assert_eq!(fs::read(&grants).unwrap(), GRANTS);
         // A backup that does not exist is refused and changes nothing.
@@ -846,6 +996,7 @@ mod tests {
             before
         );
         fs::write(&fixture.config.state_key_file, [7; 32]).unwrap();
+        fs::write(&grants, GRANTS).unwrap();
         restore_state(&fixture.config, &backup).unwrap();
         assert_eq!(fs::read(&grants).unwrap(), GRANTS);
         assert_eq!(
@@ -874,6 +1025,7 @@ mod tests {
         assert_eq!(fs::read(&grants).unwrap(), b"must remain unchanged");
         assert_eq!(fs::read(&mac).unwrap(), wrong_mac);
         fs::write(&mac, &original_mac).unwrap();
+        fs::write(&grants, GRANTS).unwrap();
         restore_state(&fixture.config, &backup).unwrap();
         // Corrupt but syntactically valid native bytes may not be certified.
         let mut tampered: serde_json::Value = serde_json::from_slice(&before).unwrap();
@@ -908,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn a_state_backup_taken_by_the_core_restores_what_a_failed_upgrade_damaged() {
+    fn an_unreadable_grant_store_never_revives_backup_connections() {
         let fixture = fixture([7; 32], Some([7; 32]));
         migrate_state(
             &fixture.config,
@@ -932,9 +1084,9 @@ mod tests {
         let inside = fixture.config.state_dir.join("metadata/inside");
         assert!(backup_state(&fixture.config, &inside).is_err());
         assert!(!inside.exists());
-        // The upgrade damages a sealed file; the backup puts it back byte for byte.
+        // The backup cannot tell which connections were revoked since.
         fs::write(&grants, b"damaged by the upgrade").unwrap();
         restore_state(&fixture.config, &taken).unwrap();
-        assert_eq!(fs::read(&grants).unwrap(), GRANTS);
+        assert!(!grants.exists());
     }
 }

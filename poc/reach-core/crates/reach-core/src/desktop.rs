@@ -2389,6 +2389,7 @@ mod mcp;
 mod networks;
 mod policy;
 mod registry;
+pub(crate) use registry::{carry_access,recovery_desktops};
 #[cfg(test)]
 mod tests;
 mod view;

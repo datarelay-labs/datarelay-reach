@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "@datarelay-labs/foundation";
 import type { Admin } from "../model";
 import { read, write } from "./api";
-import { Check, Facts, Field, Panel, save, submitted, Sure, Text, Told, useArea, useWork } from "./parts";
+import { Check, Facts, Field, Panel, submitted, Sure, Text, Told, useArea, useWork } from "./parts";
 import { clock, size } from "./time";
 
 type Backups = {
+  contents: [string, boolean][];
   backups: { id: string; created: string; actor: string; kind: string; bytes: number; files: number }[];
   limit: number; waiting: boolean; directory: string;
   lastRestore: null | { good: boolean; id: string; time: string; text: string };
@@ -34,7 +35,7 @@ export function Backup({ admin }: { admin: Admin }) {
   return (
     <>
       <Panel title="Backups on this server"
-        intro="A backup holds the accounts, teams, registered applications, saved sign-ins, AI connections and settings of this Reach. Captured files, the address and its certificates are not in it.">
+        intro={state?.contents.map(([item, included]) => (included ? "Included in the download — " : "Excluded — ") + item).join(". ") ?? "Loading backup contents…"}>
         <Told said={said} />
         {error && <p role="alert">{error}</p>}
         {state?.lastRestore && (
@@ -59,17 +60,29 @@ export function Backup({ admin }: { admin: Admin }) {
                   </div>
                   <Button variant="secondary" disabled={busy} aria-expanded={leaving === backup.id} onClick={() => setLeaving(leaving === backup.id ? "" : backup.id)}>Download</Button>
                   <Sure label="Restore" disabled={busy}
-                    question="Registered applications and settings go back to how they were then. Accounts, teams, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back. Reach starts again, and open browsers and desktops end. The present state is backed up first."
+                    question="Access to registered applications and desktops stays as it is now. Accounts, teams, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back. Reach starts again, and open browsers and desktops end. The present state is backed up first."
                     run={() => void work(async () => { await write("backup/restore", { id: backup.id }); setRestarting(true); })} />
                   <Sure label="Delete" question="This backup cannot be brought back." disabled={busy}
                     run={() => void work(async () => { await write("backup/delete", { id: backup.id }); await load(); return { tone: "success", text: "The backup was deleted." }; })} />
                   {leaving === backup.id && (
                     <Passphrase again label="Download file" busy={busy} hint="12 to 128 characters. Without it the file cannot be opened, and nobody can tell you what it was."
                       run={(passphrase) => void work(async () => {
-                        const file = await write<{ name: string; data: string }>("backup/export", { id: backup.id, passphrase });
-                        save(file.name, file.data);
+                        const name = 'reach-' + backup.id + '.reachbackup';
+                        const handle = await (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }).showSaveFilePicker?.({ suggestedName: name });
+                        if (!handle) throw new Error("This browser cannot stream to disk. Use a browser with the File System Access API.");
+                        const sink = await handle.createWritable();
+                        type Part = { download: string; at: number; bytes: number; data: string };
+                        try {
+                          let part = await write<Part>("backup/export", { id: backup.id, passphrase });
+                          for (;;) {
+                            await sink.write(Uint8Array.from(atob(part.data), c => c.charCodeAt(0)));
+                            if (part.at === part.bytes) break;
+                            part = await write<Part>("backup/export", { download: part.download, at: part.at });
+                          }
+                          await sink.close();
+                        } catch (error) { await sink.abort().catch(() => {}); throw error; }
                         setLeaving("");
-                        return { tone: "success", text: `${file.name} was downloaded. Keep the file and the passphrase in different places.` };
+                        return { tone: "success", text: `${name} was downloaded. Keep the file and the passphrase in different places.` };
                       })} />
                   )}
                 </li>
@@ -119,10 +132,10 @@ function BringIn({ loaded, time, full }: { loaded: () => Promise<unknown>; time:
   const field = useRef<HTMLInputElement>(null);
   const bring = (passphrase: string) => work(async () => {
     if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
+
     let upload: string | null = null;
-    for (let at = 0; at < bytes.length || at === 0; at += PART) {
-      const done: { upload: string } = await write("backup/upload", { upload, at, data: encoded(bytes.subarray(at, at + PART)) });
+    for (let at = 0; at < file.size || at === 0; at += PART) {
+      const done: { upload: string } = await write("backup/upload", { upload, at, data: encoded(new Uint8Array(await file.slice(at, at + PART).arrayBuffer())) });
       upload = done.upload;
     }
     const { imported } = await write<{ imported: { created: string; fits: boolean } }>("backup/import", { upload, passphrase });

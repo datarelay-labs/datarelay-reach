@@ -55,6 +55,7 @@ pub struct Config {
     #[serde(default)]
     pub(crate) state_startup: StateStartup,
     pub(crate) state_key_file: PathBuf,
+    pub(crate) native_uncertain_per_person: Option<usize>,
     pub(crate) members_file: PathBuf,
     pub(crate) node: PathBuf,
     pub(crate) worker_script: PathBuf,
@@ -486,6 +487,14 @@ impl Config {
     }
 
     fn validate(mut self) -> io::Result<Self> {
+        if self
+            .native_uncertain_per_person
+            .is_some_and(|n| !(1..=128).contains(&n))
+        {
+            return Err(invalid(
+                "native_uncertain_per_person must be between 1 and 128",
+            ));
+        }
         if let Some(edge) = &self.edge {
             if !edge.socket.is_absolute() || !edge.origin_file.is_absolute() {
                 return Err(invalid("invalid edge paths"));

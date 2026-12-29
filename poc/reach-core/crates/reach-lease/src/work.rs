@@ -312,13 +312,15 @@ impl WorkRegistry {
         }
     }
 
-    /// For a backup that is being restored: a work session that was closed after the backup was taken stays closed. When
-    /// there are none here, or they cannot be read, the backup's are used (`false`).
+    /// For a backup that is being restored: a work session that was closed after the backup was taken stays closed.
+    /// Where they cannot be read any more, none goes on (`false`).
     pub fn carry(now: &Txn, restored: &mut Txn, at: u64) -> io::Result<bool> {
-        let Ok(Some(bytes)) = now.get(NAMESPACE, KEY) else {
-            return Ok(false);
+        let Some(bytes)=now.get(NAMESPACE,KEY)? else{
+            restored.delete(NAMESPACE,KEY)?;
+            return Ok(true);
         };
         let Ok(current) = Self::decode(Some(bytes)) else {
+            restored.delete(NAMESPACE, KEY)?;
             return Ok(false);
         };
         let old = restored.get(NAMESPACE, KEY)?.map(<[u8]>::to_vec);

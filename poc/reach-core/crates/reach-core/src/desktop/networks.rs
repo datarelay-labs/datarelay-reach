@@ -159,6 +159,38 @@ pub(super) struct Followed {
 }
 
 impl Followed {
+    pub(super) fn from_roster(roster: Option<&DesktopRoster>) -> io::Result<Self> {
+        let allowed = roster.map(|r| r.allow_cidrs.clone()).unwrap_or_default();
+        let file = Self {
+            file: allowed.clone(),
+            allowed,
+        };
+        file.checked()?;
+        Ok(file)
+    }
+
+    fn checked(&self) -> io::Result<Allowed> {
+        Allowed::as_written(self.allowed.iter())
+            .ok_or_else(|| io::Error::other("invalid desktop network"))
+    }
+
+    pub(super) fn intersect(&mut self, old: &Self) -> io::Result<()> {
+        let live = self.checked()?;
+        let before = old.checked()?;
+        let mut both = Allowed::default();
+        for a in &live.0 {
+            for b in &before.0 {
+                if a.covers(b) {
+                    both.insert(*b);
+                } else if b.covers(a) {
+                    both.insert(*a);
+                }
+            }
+        }
+        self.allowed = both.texts();
+        Ok(())
+    }
+
     /// Those that can be read. One that cannot allows nothing.
     pub(super) fn networks(&self) -> Allowed {
         let mut networks = Allowed::default();
@@ -448,6 +480,20 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn restore_intersects_nested_and_disjoint_networks() {
+        let mut live = Followed {
+            allowed: vec!["10.0.0.0/8".into(), "192.168.2.0/24".into()],
+            file: vec![],
+        };
+        let old = Followed {
+            allowed: vec!["10.1.0.0/16".into(), "172.16.0.0/16".into()],
+            file: vec![],
+        };
+        live.intersect(&old).unwrap();
+        assert_eq!(live.allowed, ["10.1.0.0/16"]);
     }
 
     #[test]

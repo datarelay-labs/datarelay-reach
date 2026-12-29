@@ -169,16 +169,18 @@ themselves.
 
 ## Backup, retention, records and health
 
-- **Backup & Restore** writes a checked copy of the state on the server. A restore brings registered applications and settings
-  back. Accounts, groups, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back.
-  The present state is copied first, and Reach starts again. Captured files, the key of the state, the address and its
-  certificates are not in a backup ([REACH_OPERATIONS](REACH_OPERATIONS.md#7-artifact-backup-and-recovery)).
-- **Backup files.** A backup can be downloaded as one file and brought in again. The file is sealed with a passphrase of 12 to
-  128 characters that nobody else knows (Argon2id, AES-256-GCM; `parcel.rs`), because a backup holds what opens saved sign-ins.
-  Bringing one in checks it and adds it to the list; restoring stays a step of its own. A backup can be restored only while the
-  record of changes sent to products is the one it was made with. So one from before the last such change, and one of another
-  Reach, is taken in and said to be of no use here now. The key of the state is in no backup: keep it apart, as
-  [REACH_OPERATIONS](REACH_OPERATIONS.md) says.
+- **Backup & Restore** writes a checked local snapshot. Restore keeps the current record of product changes,
+  accounts and second factors, memberships, registered sites, desktops and pins. It intersects saved desktop networks
+  with current access. An older snapshot can be used after another product change. Damaged access state can prevent restore.
+- **Backup files.** Format 2 wraps the state key and seals the snapshot with Argon2id and AES-256-GCM.
+  Choose a passphrase of 12 to 128 characters. Keep it separately. Download needs a browser with the File System Access API.
+  The server transfers encrypted parts in order. Import verifies the file before listing it. Format 1 is refused.
+  Evidence, retired Native segments, external configuration, the roster and edge credentials need separate protection.
+  A local snapshot alone does not replace a portable export.
+- **Recovery review.** The platform administrator who exported the snapshot must be present and enabled in it.
+  Other restored accounts wait for review. The administration JSON for `backup` lists pending accounts and registered
+  desktop data. After checking access, post `{"id":"member-id"}` to `backup/review`. Disabled accounts stay disabled.
+  The `backup/trial` action takes a backup ID and restores its metadata in isolation. This does not test a new machine.
 - **Retention** deletes audit entries and backups after a number of days. Both are off until somebody turns them on.
   Files of Work have fixed times of their own.
 - **Audit** can be searched by action, kind and result. A Group Administrator sees what concerns the own group.

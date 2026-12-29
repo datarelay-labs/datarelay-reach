@@ -886,21 +886,34 @@ impl StateStore {
         self.backup(dir.as_ref(), &txn.tree)
     }
 
-    /// Whether the backup, which has to be whole, could be put back now: the record of changes sent to products has to be
-    /// the one of this state (see `restore_backup_carrying`).
+    /// Structural eligibility only. Core authenticates both snapshots under the restore lock.
     pub fn backup_fits(&self, dir: impl AsRef<Path>) -> io::Result<bool> {
         let restored = verified_backup(dir.as_ref())?;
         validate(&restored)?;
         let now = self.begin_read()?;
-        let namespace = Path::new("native-intents");
-        let same = now
-            .tree
-            .iter()
-            .filter(|(path, _)| path.starts_with(namespace))
-            .eq(restored
-                .iter()
-                .filter(|(path, _)| path.starts_with(namespace)));
-        Ok(same)
+        Ok(native_intent::namespace_present(&now)
+            || !restored.keys().any(|p| p.starts_with("native-intents")))
+    }
+
+    /// New installation only. Verify the entire backup before exposing a mutable
+    /// candidate. The callback must authenticate and quarantine it before publication.
+    pub fn recover_empty(
+        &self,
+        dir: &Path,
+        prepare: impl FnOnce(&mut Txn) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut txn = self.begin()?;
+        if txn.tree.len() != 1 {
+            return Err(invalid("recovery requires empty metadata"));
+        }
+        let tree = verified_backup(dir)?;
+        validate(&tree)?;
+        if has_continuity_marker(&tree) {
+            return Err(invalid("unsupported recovery protocol"));
+        }
+        txn.tree = std::sync::Arc::new(tree);
+        prepare(&mut txn)?;
+        self.publish(&txn.tree, None, || Ok(()))
     }
 
     pub fn restore_backup(&self, dir: impl AsRef<Path>) -> io::Result<()> {
@@ -923,6 +936,26 @@ impl StateStore {
     pub fn restore_backup_carrying(
         &self,
         dir: impl AsRef<Path>,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+        carry: impl FnOnce(&Txn, &mut Txn) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.restore_inner(dir, None, check, carry)
+    }
+
+    pub fn restore_preserving_native(
+        &self,
+        dir: impl AsRef<Path>,
+        key: &native_intent::NativeIntentKey,
+        check: impl FnOnce(&Txn) -> io::Result<()>,
+        carry: impl FnOnce(&Txn, &mut Txn) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.restore_inner(dir, Some(key), check, carry)
+    }
+
+    fn restore_inner(
+        &self,
+        dir: impl AsRef<Path>,
+        key: Option<&native_intent::NativeIntentKey>,
         check: impl FnOnce(&Txn) -> io::Result<()>,
         carry: impl FnOnce(&Txn, &mut Txn) -> io::Result<()>,
     ) -> io::Result<()> {
@@ -954,12 +987,13 @@ impl StateStore {
         // A missing or divergent ledger requires separate recovery; an old
         // backup alone cannot prove that no later effect occurred.
         let namespace = Path::new("native-intents");
-        if !current
-            .iter()
-            .filter(|(path, _)| path.starts_with(namespace))
-            .eq(restored
+        if key.is_none()
+            && !current
                 .iter()
-                .filter(|(path, _)| path.starts_with(namespace)))
+                .filter(|(path, _)| path.starts_with(namespace))
+                .eq(restored
+                    .iter()
+                    .filter(|(path, _)| path.starts_with(namespace)))
         {
             return Err(invalid("backup would change native intent history"));
         }
@@ -974,6 +1008,25 @@ impl StateStore {
         };
         let current = view(lock.try_clone()?, current);
         let mut snapshot = view(lock, restored);
+        if let Some(key) = key {
+            key.verify_if_present(&current)?;
+            key.verify_if_present(&snapshot)?;
+            if native_intent::namespace_present(&snapshot)
+                && !native_intent::namespace_present(&current)
+            {
+                return Err(invalid("live native history missing"));
+            }
+            let tree = std::sync::Arc::make_mut(&mut snapshot.tree);
+            tree.retain(|p, _| !p.starts_with(namespace));
+            tree.extend(
+                current
+                    .tree
+                    .iter()
+                    .filter(|(p, _)| p.starts_with(namespace))
+                    .map(|(p, e)| (p.clone(), e.clone())),
+            );
+            snapshot.native_json.get_mut().unwrap().clear();
+        }
         check(&snapshot)?;
         carry(&current, &mut snapshot)?;
         if snapshot

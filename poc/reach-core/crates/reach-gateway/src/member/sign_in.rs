@@ -429,6 +429,9 @@ impl MemberAuth {
             // The account changed while the password was looked at.
             _ => return SignIn::Denied,
         }
+        if state.account(member).is_some_and(|a| a.recovery_review) {
+            return SignIn::Disabled;
+        }
         if state.account(member).is_some_and(|a| a.mfa.is_some()) {
             return state.challenge(headers, member, now);
         }

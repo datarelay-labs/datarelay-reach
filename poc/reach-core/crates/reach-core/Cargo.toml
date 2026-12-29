@@ -6,6 +6,7 @@ rust-version = "1.89"
 publish = false
 
 [dependencies]
+tempfile = "=3.27.0"
 aes-gcm.workspace = true
 argon2 = { version = "=0.5.3", default-features = false, features = ["alloc"] }
 getrandom = "=0.4.3"
@@ -37,5 +38,4 @@ zeroize = "=1.9.0"
 [dev-dependencies]
 reach-gateway = { path = "../reach-gateway", features = ["testing"] }
 worker-protocol.workspace = true
-tempfile = "=3.27.0"
 tower = { version = "=0.5.3", features = ["util"] }
