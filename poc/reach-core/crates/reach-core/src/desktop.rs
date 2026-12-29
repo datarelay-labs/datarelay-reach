@@ -152,6 +152,17 @@ impl Row {
             None => self.id.clone(),
         }
     }
+    /// The desktop as the pages for the person name it.
+    pub(crate) fn target(&self, session: uuid::Uuid) -> desktop_login::Target {
+        desktop_login::Target {
+            id: self.key(),
+            alias: self.alias.clone(),
+            session: Some(session),
+            fingerprint_prefix: self.fingerprint_prefix().to_owned(),
+            authority: self.authority(),
+        }
+    }
+
     pub(crate) fn bind(self: &Arc<Self>, scope: Option<&reach_lease::work::Scope>) -> Arc<Self> {
         match scope {
             None => self.clone(),
@@ -929,18 +940,39 @@ impl Env for SessionEnv {
 }
 
 struct Entry {
+    id: uuid::Uuid,
+    taking: AtomicBool,
     notify: Notify,
     state: Mutex<Session>,
     /// Held while an input or a hand-over is in flight, so what reaches the worker keeps its order.
     order: Arc<tokio::sync::Mutex<()>>,
     /// Inputs that were taken in and wait for their turn, at most `MAX_PENDING_INPUTS`.
     waiting: std::sync::atomic::AtomicUsize,
+    /// One picture is made at a time. The AI waits for the one that is being made for a viewer; a viewer never waits, and never keeps
+    /// the AI waiting for more than that one.
+    looking: Mutex<()>,
+    /// Requests of the AI for this desktop that are running now.
+    asked: std::sync::atomic::AtomicUsize,
     /// Somebody wants to move control or end the session: inputs that still wait make way.
     moving: std::sync::atomic::AtomicUsize,
     /// Captured frames, kept as artifacts for as long as the session lives.
     store: Mutex<Option<ArtifactStore<SessionEnv>>>,
     /// What the AI has seen of the desktop through the MCP tools (revisions and the surface it acts on).
     observed: Mutex<mcp::Observed>,
+}
+
+/// A request of the AI that is under way.
+pub(crate) struct Asked(Arc<Entry>);
+
+tokio::task_local! {
+    // Only the admitted tool future is bound. A lookup outside it (for example a viewer) has its own admission.
+    static ADMITTED: Option<uuid::Uuid>;
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.0.asked.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Entry {
@@ -952,10 +984,14 @@ impl Entry {
         sink: observe::Sink,
     ) -> Arc<Self> {
         Arc::new(Self {
+            id: uuid::Uuid::new_v4(),
+            taking: AtomicBool::new(false),
             notify: Notify::new(),
             order: Default::default(),
             waiting: Default::default(),
             moving: Default::default(),
+            looking: Mutex::new(()),
+            asked: Default::default(),
             store: Mutex::new(None),
             observed: Mutex::new(mcp::Observed::default()),
             state: Mutex::new(Session {
@@ -1083,6 +1119,7 @@ pub(crate) struct Manager {
     counts: Arc<Counts>,
     /// Sessions that are over and whose worker or directory is not confirmed as gone. Each still holds its place.
     left: Mutex<Vec<Arc<Entry>>>,
+    retire_view: std::sync::OnceLock<Arc<dyn Fn(uuid::Uuid) + Send + Sync>>,
     inner: Mutex<Inner>,
     /// Byte counters the session artifact stores share (with the browser sessions, once the Core has assembled).
     usage: Mutex<Arc<SharedUsage>>,
@@ -1237,6 +1274,7 @@ impl Manager {
             limits: Mutex::new((IDLE, LIFETIME)),
             counts: Arc::default(),
             left: Mutex::default(),
+            retire_view: Default::default(),
             inner: Mutex::default(),
             usage: Mutex::new(Arc::default()),
             evidence: Mutex::default(),
@@ -1334,6 +1372,94 @@ impl Manager {
         others.iter().any(|entry| entry.session().state == "active")
     }
 
+    fn entry(&self, member: &str, row: &Arc<Row>) -> Option<Arc<Entry>> {
+        if !self.targets.allows(member, row) {
+            return None;
+        }
+        self.lock()
+            .sessions
+            .get(&(member.to_owned(), row.key()))
+            .filter(|entry| {
+                ADMITTED
+                    .try_with(|id| *id == Some(entry.id))
+                    .unwrap_or(true)
+            })
+            .cloned()
+    }
+
+    /// Counts a request of the AI for the desktop for as long as it is held.
+    pub(crate) fn asked(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+    ) -> Result<Option<Asked>, &'static str> {
+        let Some(entry) = self
+            .lock()
+            .sessions
+            .get(&(member.to_owned(), row.key()))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        // Count before checking admission. A takeover closes admission before counting.
+        entry.asked.fetch_add(1, Ordering::SeqCst);
+        let asked = Asked(entry);
+        if asked.0.taking.load(Ordering::SeqCst) {
+            return Err("HUMAN_CONTROL");
+        }
+        Ok(Some(asked))
+    }
+
+    /// How the desktop stands for whoever looks at it.
+    pub(crate) fn standing(
+        &self,
+        expected: Option<uuid::Uuid>,
+        member: &str,
+        row: &Arc<Row>,
+    ) -> reach_gateway::desktop_viewer::Standing {
+        use reach_gateway::desktop_viewer::{Controller, Standing};
+        let entry = self
+            .lock()
+            .sessions
+            .get(&(member.to_owned(), row.key()))
+            .cloned();
+        let Some(entry) = entry else {
+            return Standing::Ended("closed");
+        };
+        if Some(entry.id) != expected {
+            return Standing::Ended("closed");
+        }
+        if entry.taking.load(Ordering::SeqCst) {
+            return Standing::Taking;
+        }
+        let working = entry.asked.load(Ordering::Acquire) > 0;
+        let (idle, lifetime) = *self.limits.lock().unwrap();
+        let now = (self.clock)();
+        let session = entry.session();
+        if session.state == "disconnected" || session.cancelled {
+            return Standing::Ended(match session.reason {
+                Some("idle" | "prepared_idle") => "idle",
+                Some("lifetime") => "expired",
+                Some("closed") => "closed",
+                Some("core_shutdown") => "restart",
+                _ => "lost",
+            });
+        }
+        let unused = now.saturating_sub(session.touched);
+        let left = idle
+            .saturating_sub(unused)
+            .min(lifetime.saturating_sub(now.saturating_sub(session.started)));
+        Standing::Live {
+            controller: session.gate.controller().map(|now| Controller {
+                owner: now.owner.name(),
+                epoch: now.epoch,
+            }),
+            working,
+            idle_s: unused / 1000,
+            keeps_s: left / 1000,
+        }
+    }
+
     pub(crate) fn state(
         &self,
         member: &str,
@@ -1426,6 +1552,9 @@ impl Manager {
     /// The session keeps its worker and its place until that is confirmed. So somebody who ends it at the same time waits for
     /// the same end, and what could not be confirmed is tried again (`tick`) and gives its place back then.
     fn retire_entry(self: &Arc<Self>, entry: &Arc<Entry>, disconnect: bool) -> bool {
+        if let Some(retire) = self.retire_view.get() {
+            retire(entry.id);
+        }
         let live = entry.session().live.clone();
         if let Some(mut store) = entry.store.lock().unwrap().take() {
             store.close();
@@ -2414,6 +2543,7 @@ impl Desktop {
             auth.clone(),
             Arc::new(view::ViewBackend::new(targets.clone(), manager.clone())),
         );
+        let _ = manager.retire_view.set(view.retirement());
         Self {
             targets,
             manager,
@@ -2433,10 +2563,6 @@ impl Desktop {
     }
 
     pub(crate) async fn tool(&self, member: &str, name: &str, arguments: &Value) -> Value {
-        #[cfg(test)]
-        if name == "desktop_login" {
-            self.login_calls.lock().unwrap().push(self.scope.clone());
-        }
         let invalid_input = || json!({"status": "INVALID_INPUT"});
         let empty = arguments.is_null() || arguments.as_object().is_some_and(|map| map.is_empty());
         if !self
@@ -2452,7 +2578,11 @@ impl Desktop {
             let mut rows: Vec<Value> = Vec::new();
             for target in self.targets.for_member(member) {
                 let row = &target.bind(self.scope.as_ref());
-                self.reclaim(member, row).await;
+                // Control that is on its way to the person is not taken back, and the desktops are told as they stand.
+                let asked = self.manager.asked(member, row);
+                if let Ok(Some(admitted)) = &asked {
+                    self.reclaim(member, row, admitted.0.id).await;
+                }
                 let (state, last_result) = self.manager.state(member, row);
                 let control = self
                     .manager
@@ -2482,35 +2612,46 @@ impl Desktop {
             return json!({"status": "TARGET_UNAVAILABLE"});
         };
         let row = row.bind(self.scope.as_ref());
-        let target = desktop_login::Target {
-            id: row.key(),
-            alias: row.alias.clone(),
-            fingerprint_prefix: row.fingerprint_prefix().to_owned(),
-            authority: row.authority(),
+        let Ok(_asked) = self.manager.asked(member, &row) else {
+            return json!({"status":"HUMAN_CONTROL"});
         };
         if name == "desktop_login" {
-            return match self.login.issue(member, target).await {
-                Issue::Login { url, expires_in_s } => {
-                    #[cfg(test)]
-                    {
-                        *self.issued_digest.lock().unwrap() = Some(Sha256::digest(&url).into());
-                    }
-                    let mut answer = json!({"status": "AUTH_REQUIRED", "login_url": url, "expires_in_s": expires_in_s});
-                    if self.manager.open_elsewhere(member, &row) {
-                        answer["data"] = json!({"open_in_another_work_session": true,
-                            "note": "This desktop is open in another work session. Unless Windows allows several sessions per account, signing in with the same account ends that one: use another account, or close it there first."});
-                    }
-                    answer
-                }
-                Issue::Status(result) => match result.retry_in_s {
-                    Some(seconds) => json!({"status": result.status, "retry_in_s": seconds}),
-                    None => json!({"status": result.status}),
-                },
-            };
+            return self.login_target(member, &row).await;
         }
         self.login.clear(member, Some(&row.key()));
         self.view.clear(member, Some(&row.key()));
         json!({"status": self.manager.close(member, &row).await})
+    }
+
+    // The caller has already admitted the whole request, including any forced sign-in.
+    async fn login_target(&self, member: &str, row: &Arc<Row>) -> Value {
+        #[cfg(test)]
+        self.login_calls.lock().unwrap().push(self.scope.clone());
+        let target = desktop_login::Target {
+            id: row.key(),
+            alias: row.alias.clone(),
+            session: None,
+            fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+            authority: row.authority(),
+        };
+        match self.login.issue(member, target).await {
+            Issue::Login { url, expires_in_s } => {
+                #[cfg(test)]
+                {
+                    *self.issued_digest.lock().unwrap() = Some(Sha256::digest(&url).into());
+                }
+                let mut answer = json!({"status": "AUTH_REQUIRED", "login_url": url, "expires_in_s": expires_in_s});
+                if self.manager.open_elsewhere(member, row) {
+                    answer["data"] = json!({"open_in_another_work_session": true,
+                            "note": "This desktop is open in another work session. Unless Windows allows several sessions per account, signing in with the same account ends that one: use another account, or close it there first."});
+                }
+                answer
+            }
+            Issue::Status(result) => match result.retry_in_s {
+                Some(seconds) => json!({"status": result.status, "retry_in_s": seconds}),
+                None => json!({"status": result.status}),
+            },
+        }
     }
 }
 

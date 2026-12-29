@@ -14,7 +14,7 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 
 | ID | What was asked for | Verdict | What was done | Shown by |
 |---|---|---|---|---|
-| UI-R01 | A viewer that feels like a browser on a laptop, light and dark, with sign-in, keys, and control that is taken and given back | REPAIRED | `poc/mcp/native_login_view.mjs` and the files made from it | `viewer_flow.fixture.test.mjs`: laptop sizes, light and dark, a lost click, a lost connection. On a real product: NOT_RUN |
+| UI-R01 | A viewer that feels like a browser on a laptop, light and dark, with sign-in, keys, and control that is taken and given back | REPAIRED | `poc/mcp/viewer/`: one page for browser and desktop, where the person goes on watching after returning control ([LIVE_VIEWER](LIVE_VIEWER.md)) | `a_person_watches_the_ai_takes_control_and_returns_it_in_one_viewer`; `viewer_flow.fixture.test.mjs`: laptop sizes, light and dark, a lost click, a lost connection. On a real product: NOT_RUN |
 | Node.js | Nothing runs on a Node.js without its security fixes | REPAIRED | `node_floor.json`: 22.24.0, 24.24.0, 26.15.1. The Core, every worker, the release tools and CI ask it, before anything is stopped. The archive for customers brings its own | `a_node_below_the_security_floor_or_of_an_unknown_line_is_refused_by_name`, `an_outdated_node_is_found_before_anything_is_stopped` |
 
 ## Safety and correctness (47)
@@ -37,7 +37,7 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 | R16-01 | Nothing ended expired grants in a running Core | REPAIRED | `reach-core/src/lib.rs`: it runs with the Core and ends with it | `one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_signs_nobody_out` runs it and ends it |
 | R18-01 | An approval of a hunting rule did not cover the query it uses | REPAIRED | `object_change.mjs`, `object_change.rs`: the content of every dependency is a part of the plan | `a change of the object, or a run, after the plan stops the request` |
 | R18-08 | Text for a desktop stayed for the next person at the browser | REPAIRED | `desktopDraft.ts`, `drafts.ts`: a draft belongs to a person and goes at the sign-in | `another sign-in in this tab cannot inherit a desktop draft even with the same display name` |
-| R20-01 | After a lost click, keys went to the field before | REPAIRED | `native_login_view.mjs`: what follows an unknown click is not sent | `what is typed behind a click nobody can account for is not sent anywhere` |
+| R20-01 | After a lost click, keys went to the field before | REPAIRED | `viewer/browser.js`: what follows an unknown click is not sent | `what is typed behind a click nobody can account for is not sent anywhere` |
 | R20-03 | A sign-out with a wrong argument ended the public browser | REPAIRED | `tools.rs`: it ends nothing | `invalid_logout_keeps_the_only_public_browser` |
 | R20-04 | Of several accounts at one address the first was taken | REPAIRED | `tools.rs`, `publicweb.rs`: refused until one is named, or the one this Work has open | `one_address_with_several_accounts_is_never_chosen_for_the_caller` |
 | R12-01 | Room was made by ending a browser that was at work | REPAIRED | `workers.rs`: a browser with a call under way is never taken | `a_browser_nobody_uses_ends_by_itself_and_comes_back_signed_in`, `a_public_browser_with_a_call_is_not_idle` |
@@ -96,7 +96,7 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 | R9-06 | An empty page was called a restored sign-in | REPAIRED | `restore_quiet.mjs` | `restore_quiet.test.mjs` |
 | R12-05 | The record of failed desktop sign-ins was miscounted | REPAIRED | `desktop/policy.rs` | `a_success_settles_its_own_attempt_and_not_one_that_is_still_under_way` |
 | R14-10 | A sign-in that was cut to size was called complete | REPAIRED | `session_restore.mjs`, `workers.rs`: `saved_partial` | `a_truncated_save_is_restorable_but_incomplete`, `session_restore.test.mjs` |
-| R20-02 | One lost message kept the viewer shut | REPAIRED | `native_login_view.mjs` | `the word that the first picture was shown is said again until it arrives` |
+| R20-02 | One lost message kept the viewer shut | REPAIRED | `viewer/browser.js` | `the word that the first picture was shown is said again until it arrives` |
 | R09 | The number of workers was not the number that was set | REPAIRED | `admission.rs`: one limit, changed in Administration | `the_configured_personal_limit_refuses_only_that_person`, `capacity_preview_save_conflict_and_restart` |
 | R9-02 | Ended write approvals took the room of new ones | REPAIRED | `reach-lease/src/openings.rs` | tests of `openings.rs` |
 | R10-02 | A second connection replaced the consent page of the first | REPAIRED | `oauth/provider/browser.rs` | `reach-gateway/tests/browser_contract.rs` |
@@ -104,7 +104,7 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 | R16-07 | A failed Native call left its page handle behind | REPAIRED | `registered_native_reads.mjs` | `each failed inventory releases its page handle` |
 | R7-03 | The files of an ended Work ended at ten | REPAIRED | `workers.rs`: every one is listed | `all_downloads_of_an_ended_work_are_listed_and_readable` |
 | R10-07 | One file that is too large ended the others | REPAIRED | `file_transfer.mjs` | `one download that is too large ends alone, and one that nobody can measure ends in time` |
-| R11-04 | Text for a desktop went on over an unknown state | REPAIRED | `desktop_viewer.js`: one line of changes | `gen_desktop_viewer.test.mjs`. Korean input on a real Windows: NOT_RUN |
+| R11-04 | Text for a desktop went on over an unknown state | REPAIRED | `viewer/desktop.js`: one line of changes | `gen_desktop_viewer.test.mjs`. Korean input on a real Windows: NOT_RUN |
 | R15-06 | One ending Work made the whole list of files fail | REPAIRED | `runtime/portal.rs` | `runtime/portal/tests.rs` |
 | R17-03 | A hunting rule could be made and not read | REPAIRED | `read_catalog.mjs` | `the selected rule comes back through definition detail with its hit threshold` |
 | R18-10 | An address that lost a repeated parameter was “kept” | REPAIRED | `address_relation.mjs` | `repeated values retain both order and multiplicity` |

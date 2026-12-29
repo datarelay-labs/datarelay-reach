@@ -113,7 +113,7 @@ for(const [width,height] of desktops)for(const scheme of width===1366?["light","
   assert.deepEqual(await view.locator("#screen").boundingBox(),before);
   // 3. Take control with the keyboard alone, then type into the page.
   await view.locator("#take").focus();await view.keyboard.press("Enter");
-  assert.deepEqual(await said(view),{control:"You have control",state:"held"});
+  assert.deepEqual(await said(view),{control:"Your control",state:"held"});
   assert.equal(await view.locator("#take").isVisible(),false);
   assert.equal(await view.evaluate(()=>document.activeElement.id),"capture");
   assert.deepEqual(await view.locator("#screen").boundingBox(),before,"taking control moves nothing");
@@ -212,7 +212,7 @@ test("a lost connection is said, keeps its place and comes back",{timeout:60000}
  await view.waitForFunction(()=>document.getElementById("control").textContent==="Reconnecting",null,{timeout:10000});
  if(shots)await view.screenshot({path:join(shots,"1366x768-light-7-reconnecting.png")});
  await view.context().setOffline(false);
- await view.waitForFunction(()=>document.getElementById("control").textContent==="You have control",null,{timeout:15000});
+ await view.waitForFunction(()=>document.getElementById("control").textContent==="Your control",null,{timeout:15000});
 });
 
 for(const failure of ["409","lost reply"])

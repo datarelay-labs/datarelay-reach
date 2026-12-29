@@ -399,6 +399,11 @@ impl Gate {
         if self.owner.is_none() || self.owner == Some(to) {
             return Vec::new();
         }
+        self.advance(to)
+    }
+
+    /// A different window is a different controller even for the same person.
+    pub(super) fn advance(&mut self, to: Actor) -> Vec<u64> {
         self.owner = Some(to);
         self.epoch += 1;
         self.drain()

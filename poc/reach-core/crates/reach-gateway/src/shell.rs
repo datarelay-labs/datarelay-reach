@@ -9,15 +9,10 @@ pub(crate) const LOOK: &str = "; style-src 'self'; img-src 'self'";
 
 /// A page around `body`, which starts with its `<h1>`; `<meta>` elements before it go into the head. The title is the heading's.
 pub(crate) fn document(body: &str) -> String {
-    framed(body, "")
+    framed(body)
 }
 
-/// A page whose content uses the whole width, as a desktop does.
-pub(crate) fn wide(body: &str) -> String {
-    framed(body, " class=\"wide\"")
-}
-
-fn framed(body: &str, class: &str) -> String {
+fn framed(body: &str) -> String {
     let (mut head, mut rest) = (String::new(), body);
     while let Some(end) = rest
         .strip_prefix("<meta ")
@@ -42,7 +37,7 @@ fn framed(body: &str, class: &str) -> String {
     let (icon, logo) = brand
         .split_once('>')
         .map_or(("", brand), |(link, logo)| (link, logo));
-    format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{head}<title>{title}</title>{icon}><link rel=\"stylesheet\" href=\"{CSS_PATH}\"></head><body><header class=\"bar\">{logo}<span>DataRelay Reach</span></header><main{class}>{rest}</main></body></html>")
+    format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">{head}<title>{title}</title>{icon}><link rel=\"stylesheet\" href=\"{CSS_PATH}\"></head><body><header class=\"bar\">{logo}<span>DataRelay Reach</span></header><main>{rest}</main></body></html>")
 }
 
 /// What the page is about, as names and values. Values are escaped here.
@@ -80,6 +75,5 @@ mod tests {
             body.contains("<dt>Target</dt><dd>a&lt;b</dd></dl>"),
             "{body}"
         );
-        assert!(wide("<h1>x</h1>").contains("<main class=\"wide\"><h1>x</h1></main>"));
     }
 }

@@ -5,11 +5,14 @@
 //! use. The link is not a credential for the desktop: every request needs the member's session as well as the
 //! link and the page's own proof, so a link that leaks opens nothing. The desktop's own sign-in is never typed
 //! here (that is the Native Login's job); the viewer sends what the person does with the pointer and keyboard.
+//!
+//! The page is the one a browser has (`mcp/viewer`). A viewer that only watches has no right to act: the right is the session's,
+//! given when the person takes control in that viewer, and gone when control goes back.
 use crate::{
     desktop_login::{opaque, Target},
     member::{console::escape, MemberAuth},
     private_body,
-    viewer::reply,
+    viewer::{attempt, desktop_asset, remember, reply, Attempt, Moved},
 };
 use axum::{
     extract::{Path, Request, State},
@@ -23,14 +26,19 @@ use futures_util::future::BoxFuture;
 use reach_sync::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 use subtle::ConstantTimeEq;
+use tokio_util::sync::CancellationToken;
 
 pub const PREFIX: &str = "/native-login/desktop-view";
 /// How long a viewer may sit unused before the person is taken to have left it.
 const IDLE_MS: u64 = 600_000;
 const INPUT_LIMIT: usize = 4096;
-const SCRIPT: &str = include_str!("desktop_viewer.js");
+/// How many viewers of one person are kept at once; the one used longest ago makes way.
+const VIEWERS: usize = 8;
 type Hash = [u8; 32];
 
 /// Who controls the desktop, and how many hand-overs it has seen.
@@ -49,6 +57,22 @@ pub struct Picture {
     pub controller: Option<Controller>,
 }
 
+/// How a desktop stands, for whoever looks at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Taking,
+    Live {
+        controller: Option<Controller>,
+        /// A request of the AI for this desktop is running at this moment.
+        working: bool,
+        /// Seconds since anybody used it.
+        idle_s: u64,
+        /// How long it still stays open when nobody uses it.
+        keeps_s: u64,
+    },
+    Ended(&'static str),
+}
+
 pub enum Frame {
     /// The picture the viewer shows is still the desktop's picture.
     NotModified,
@@ -60,9 +84,13 @@ pub enum Frame {
 /// What the viewer needs from the Core. The implementation decides whether the member may use the desktop and
 /// whether the desktop is there; the viewer never sees the worker.
 pub trait Backend: Send + Sync {
+    /// The desktop the member may look at by this name, if it is open.
+    fn target(&self, member: &str, id: &str) -> Option<Target>;
+    fn standing(&self, member: &str, target: &Target) -> Standing;
     /// Gives control of the desktop to the person.
     fn take<'a>(
         &'a self,
+        withdraw: CancellationToken,
         member: &'a str,
         target: &'a Target,
     ) -> BoxFuture<'a, Result<Controller, &'static str>>;
@@ -77,6 +105,8 @@ pub trait Backend: Send + Sync {
         member: &'a str,
         target: &'a Target,
         since: Option<u64>,
+        // The person has control and is there: the desktop is in use. Whoever only watches does not keep it open.
+        used: bool,
     ) -> BoxFuture<'a, Frame>;
     /// Sends the person's input, as the controller of the epoch the viewer saw. `OK` when the desktop took it;
     /// otherwise a fixed word for why not (`UNKNOWN` when it may have).
@@ -104,11 +134,18 @@ struct Session {
     proof: Option<(Hash, Hash)>,
     /// Control is still on its way to the person: nobody has the link yet.
     pending: bool,
+    taking: Option<(Attempt, CancellationToken)>,
+    withdrawn: std::collections::VecDeque<Attempt>,
+    generation: u64,
+    /// This viewer has control, not only the picture.
+    held: bool,
+    /// The desktop is over, and why; kept so that the open page can say it.
+    ended: Option<&'static str>,
 }
 
 impl Session {
     fn shows(&self, member: &str, target: &str) -> bool {
-        self.member == member && self.target.id == target
+        self.ended.is_none() && self.member == member && self.target.id == target
     }
 }
 
@@ -116,9 +153,33 @@ impl Session {
 pub struct DesktopViewer {
     auth: MemberAuth,
     backend: Arc<dyn Backend>,
-    sessions: Arc<Mutex<HashMap<Hash, Session>>>,
+    book: Arc<Mutex<Book>>,
     turns: Arc<Mutex<Turns>>,
 }
+
+#[derive(Default)]
+struct Book {
+    sessions: HashMap<Hash, Session>,
+    kept: HashSet<Kept>,
+}
+
+impl Book {
+    fn end(&mut self, matches: impl Fn(&str, &str, Option<uuid::Uuid>) -> bool) {
+        for own in self.sessions.values_mut() {
+            if matches(&own.member, &own.target.id, own.target.session) {
+                if let Some((_, taking)) = &own.taking {
+                    taking.cancel();
+                }
+                own.held = false;
+                own.ended.get_or_insert("closed");
+            }
+        }
+        self.kept
+            .retain(|(owner, id, session)| !matches(owner, id, *session));
+    }
+}
+
+type Kept = (String, String, Option<uuid::Uuid>);
 
 /// The desktops whose control moves now, of a person each. To the person and back to the AI are one after the other, so that a
 /// hand-back never reaches the control somebody has just been given.
@@ -129,27 +190,32 @@ impl DesktopViewer {
         Self {
             auth,
             backend,
-            sessions: Arc::default(),
+            book: Arc::default(),
             turns: Arc::default(),
         }
     }
 
+    fn gate(&self, member: &str, target: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.turns.lock().unwrap();
+        turns.retain(|_, gate| Arc::strong_count(gate) > 1);
+        turns
+            .entry((member.to_owned(), target.to_owned()))
+            .or_default()
+            .clone()
+    }
     async fn turn(&self, member: &str, target: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let gate = {
-            let mut turns = self.turns.lock().unwrap();
-            turns.retain(|_, gate| Arc::strong_count(gate) > 1);
-            turns
-                .entry((member.to_owned(), target.to_owned()))
-                .or_default()
-                .clone()
-        };
-        gate.lock_owned().await
+        self.gate(member, target).lock_owned().await
     }
 
     pub fn router(&self) -> Router {
         Router::new()
             .route(&format!("{PREFIX}/app.js"), get(script))
+            .route(&format!("{PREFIX}/view.css"), get(style))
+            .route(&format!("{PREFIX}/watch/{{target}}"), get(watch))
             .route(&format!("{PREFIX}/{{token}}"), get(open))
+            .route(&format!("{PREFIX}/{{token}}/state"), get(state))
+            .route(&format!("{PREFIX}/{{token}}/take"), post(take))
+            .route(&format!("{PREFIX}/{{token}}/leave"), post(leave))
             .route(&format!("{PREFIX}/{{token}}/frame"), get(picture))
             .route(&format!("{PREFIX}/{{token}}/input"), post(input))
             .route(&format!("{PREFIX}/{{token}}/return"), post(give_back))
@@ -164,7 +230,8 @@ impl DesktopViewer {
         // The link is on the books before control moves: a desktop the person holds without any viewer is one they left, and an AI
         // call that found it so in between would take it back from under the link that is about to be handed out.
         let key = digest(&token);
-        self.sessions().insert(
+        let _turn = self.turn(member, &target.id).await;
+        self.book().sessions.insert(
             key,
             Session {
                 member: member.into(),
@@ -173,26 +240,41 @@ impl DesktopViewer {
                 expires: self.auth.clock_ms().saturating_add(IDLE_MS),
                 proof: None,
                 pending: true,
+                taking: None,
+                withdrawn: Default::default(),
+                generation: 0,
+                held: false,
+                ended: None,
             },
         );
-        let _turn = self.turn(member, &target.id).await;
-        let taken = self.backend.take(member, &target).await;
+        let taken = self
+            .backend
+            .take(CancellationToken::new(), member, &target)
+            .await;
         let controller = {
-            let mut sessions = self.sessions();
+            let mut book = self.book();
+            let sessions = &mut book.sessions;
             match taken {
                 // The member may have been revoked while control was moving; the desktop goes back to the AI then.
-                // The same when the desktop was closed meanwhile, which took this link off the books. A link made before this one ends;
-                // one that is being made now ends this one when it is done.
+                // The same when the desktop was closed meanwhile, which took this link off the books. A link made before this one that
+                // nobody opened ends, an open viewer goes on watching; a link that is being made now takes control over from this one
+                // when it is done.
                 Ok(controller)
                     if self.auth.desktop_access(member).as_ref() == Some(&fingerprint)
-                        && sessions.contains_key(&key) =>
+                        && sessions.get(&key).is_some_and(|own| own.ended.is_none()) =>
                 {
                     sessions.retain(|own, held| {
-                        *own == key || held.pending || !held.shows(member, &target.id)
+                        *own == key
+                            || held.pending
+                            || held.proof.is_some()
+                            || held.target.session != target.session
+                            || !held.shows(member, &target.id)
                     });
                     if let Some(own) = sessions.get_mut(&key) {
                         own.pending = false;
                     }
+                    self.give_right(&mut book, &key);
+                    self.moved("control_taken", member, &target, ("ai", "person"), "ok");
                     Ok(controller)
                 }
                 taken => {
@@ -216,58 +298,133 @@ impl DesktopViewer {
         })
     }
 
-    /// Gives control back to the AI, unless the person has the desktop in another viewer or is about to get one.
-    async fn release(&self, member: &str, target: &Target) -> Result<(), &'static str> {
-        let _turn = self.turn(member, &target.id).await;
-        self.let_go(member, target).await
+    /// The one viewer that may act is this one now.
+    fn give_right(&self, book: &mut Book, key: &Hash) {
+        let sessions = &mut book.sessions;
+        let Some((member, target, session_id)) = sessions.get(key).map(|own| {
+            (
+                own.member.clone(),
+                own.target.id.clone(),
+                own.target.session,
+            )
+        }) else {
+            return;
+        };
+        for (other, session) in sessions.iter_mut() {
+            if session.shows(&member, &target) && session.target.session == session_id {
+                session.held = other == key;
+                if session.held {
+                    session.generation += 1;
+                }
+            }
+        }
+        book.kept.remove(&(member, target, session_id));
     }
 
-    /// The same for whoever has the turn.
+    fn moved(
+        &self,
+        action: &'static str,
+        member: &str,
+        target: &Target,
+        (from, to): (&'static str, &'static str),
+        result: &'static str,
+    ) {
+        Moved {
+            action,
+            member,
+            work: target.id.split(':').next().unwrap_or_default(),
+            target: &target.alias,
+            from,
+            to,
+            result,
+        }
+        .note(&self.auth);
+    }
+
+    /// A take may be waiting for this very AI request. In that case leave it the turn.
+    pub async fn reclaim(&self, member: &str, target: &Target) {
+        if let Ok(_turn) = self.gate(member, &target.id).try_lock_owned() {
+            let _ = self.let_go(member, target).await;
+        }
+    }
+
+    /// Only automatic cleanup may silently defer to a holder or a reservation.
     async fn let_go(&self, member: &str, target: &Target) -> Result<(), &'static str> {
-        if self.holds(member, &target.id) {
+        if self.holds_session(member, target) {
             return Ok(());
         }
         self.backend.give_back(member, target).await.map(|_| ())
     }
 
-    /// Whether the member has a viewer for the desktop that has not been left, closed or expired.
+    /// Whether the member has control of the desktop by a viewer or a link that is still good, or kept it when they left.
     pub fn holds(&self, member: &str, target: &str) -> bool {
-        self.sessions()
-            .values()
-            .any(|held| held.shows(member, target))
+        self.backend
+            .target(member, target)
+            .is_some_and(|current| self.holds_session(member, &current))
+    }
+
+    fn holds_session(&self, member: &str, target: &Target) -> bool {
+        let book = self.book();
+        book.sessions.values().any(|own| {
+            (own.held || own.pending || own.taking.is_some())
+                && own.shows(member, &target.id)
+                && own.target.session == target.session
+        }) || book
+            .kept
+            .contains(&(member.to_owned(), target.id.clone(), target.session))
     }
 
     /// Ends the member's viewer for one desktop, or for all of them.
     pub fn clear(&self, member: &str, target: Option<&str>) {
-        self.sessions.lock().unwrap().retain(|_, held| {
-            held.member != member || target.is_some_and(|id| held.target.id != id)
-        });
+        self.book
+            .lock()
+            .unwrap()
+            .end(|owner, id, _| owner == member && target.is_none_or(|t| t == id));
+    }
+
+    /// The manager outlives individual viewers. Keep no strong path back to its backend.
+    pub fn retirement(&self) -> Arc<dyn Fn(uuid::Uuid) + Send + Sync> {
+        let book = Arc::downgrade(&self.book);
+        Arc::new(move |id| {
+            if let Some(book) = book.upgrade() {
+                book.lock()
+                    .unwrap()
+                    .end(|_, _, session| session == Some(id));
+            }
+        })
     }
 
     pub fn close(&self) {
-        self.sessions.lock().unwrap().clear();
+        let mut book = self.book.lock().unwrap();
+        book.end(|_, _, _| true);
+        book.sessions.clear();
     }
 
-    fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<Hash, Session>> {
+    fn book(&self) -> std::sync::MutexGuard<'_, Book> {
         let now = self.auth.clock_ms();
-        let mut sessions = self.sessions.lock().unwrap();
-        sessions.retain(|_, held| held.expires > now);
-        sessions
+        let mut book = self.book.lock().unwrap();
+        let Book { sessions, kept } = &mut *book;
+        sessions.retain(|_, own| {
+            if own.expires > now || own.taking.is_some() {
+                return true;
+            }
+            if own.held && own.proof.is_some() && own.ended.is_none() {
+                kept.insert((
+                    own.member.clone(),
+                    own.target.id.clone(),
+                    own.target.session,
+                ));
+            }
+            false
+        });
+        book
     }
 
     /// Who is asking, and for which desktop: the member's console session, this link, and the proof the page was
     /// given when it was opened must all agree. A request from another site, or without them, is refused.
     fn access(&self, headers: &HeaderMap, token: &str, post: bool) -> Result<Access, Response> {
-        let session = self.auth.browser_session(headers);
-        let refused = |cookie: Option<HeaderValue>| {
-            let mut response = invalid();
-            if let Some(cookie) = cookie {
-                response.headers_mut().append(header::SET_COOKIE, cookie);
-            }
-            Err(response)
-        };
-        let Some((member, key, cookie)) = session else {
-            return refused(None);
+        let Some((member, key)) = self.auth.lookup_browser(headers) else {
+            return Err(invalid());
         };
         let site = single(headers, "sec-fetch-site");
         let same_site = headers.get("sec-fetch-site").is_none() || site == Some("same-origin");
@@ -279,10 +436,11 @@ impl DesktopViewer {
             opaque(token),
             same_site && (!post || self.auth.same_origin(headers)),
         ) else {
-            return refused(Some(cookie));
+            return Err(invalid());
         };
         let now = self.auth.clock_ms();
-        let mut sessions = self.sessions();
+        let mut book = self.book();
+        let sessions = &mut book.sessions;
         let Some(held) = sessions.get_mut(&digest(token)).filter(|held| {
             held.member == member
                 && self.auth.desktop_access(&member).as_ref() == Some(&held.member_fingerprint)
@@ -290,21 +448,69 @@ impl DesktopViewer {
                     bool::from(expected_key.ct_eq(&key)) && bool::from(expected_proof.ct_eq(&proof))
                 })
         }) else {
-            return refused(Some(cookie));
+            return Err(invalid());
         };
         held.expires = now.saturating_add(IDLE_MS);
         Ok(Access {
             member,
             target: held.target.clone(),
-            cookie,
+            held: held.held,
+            generation: held.generation,
+            ended: held.ended,
         })
+    }
+}
+
+impl DesktopViewer {
+    /// With the turn held, only the same opening of the same holder may return or keep it.
+    fn relinquish(
+        &self,
+        headers: &HeaderMap,
+        token: &str,
+        access: &Access,
+        keep: bool,
+    ) -> Result<(), Box<Response>> {
+        let current = self.live(headers, token)?;
+        let mut book = self.book();
+        let Some(own) = book.sessions.get_mut(&digest(token)).filter(|own| {
+            access.held
+                && current.held
+                && own.held
+                && own.ended.is_none()
+                && own.generation == access.generation
+        }) else {
+            return Err(Box::new(data(200, json!({"status":"NOT_CONTROLLER"}))));
+        };
+        own.held = false;
+        if keep {
+            book.kept.insert((
+                access.member.clone(),
+                access.target.id.clone(),
+                access.target.session,
+            ));
+        }
+        Ok(())
+    }
+
+    fn renew(&self, headers: &HeaderMap) -> Option<HeaderValue> {
+        self.auth.renew(headers).map(|(_, cookie)| cookie)
+    }
+
+    fn live(&self, headers: &HeaderMap, token: &str) -> Result<Access, Box<Response>> {
+        let access = self.access(headers, token, true).map_err(Box::new)?;
+        if access.ended.is_some() {
+            return Err(Box::new(invalid()));
+        }
+        Ok(access)
     }
 }
 
 struct Access {
     member: String,
     target: Target,
-    cookie: HeaderValue,
+    held: bool,
+    generation: u64,
+    ended: Option<&'static str>,
 }
 
 fn digest(value: &str) -> Hash {
@@ -338,7 +544,7 @@ fn hardened(mut response: Response, csp: &'static str) -> Response {
     response
 }
 
-const PAGE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'";
+const PAGE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; form-action 'none'";
 const PLAIN_CSP: &str =
     "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; style-src 'self'; img-src 'self'";
 
@@ -347,18 +553,14 @@ fn page(code: u16, csp: &'static str, body: &str) -> Response {
         reply(
             code,
             "text/html; charset=utf-8",
-            if csp == PAGE_CSP {
-                crate::shell::wide(body)
-            } else {
-                crate::shell::document(body)
-            },
+            crate::shell::document(body),
         ),
         csp,
     )
 }
 
 fn invalid() -> Response {
-    page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1><p>This link has ended: it was not opened in time, control was handed back, or the desktop was closed.</p><p>Ask your AI for a new link.</p>")
+    page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1><p>This link has ended: it was not opened in time, or the desktop was closed.</p><p>Open the desktop in Reach, or ask your AI for a new link.</p>")
 }
 
 fn data(code: u16, value: Value) -> Response {
@@ -368,15 +570,297 @@ fn data(code: u16, value: Value) -> Response {
     )
 }
 
-fn finish(mut response: Response, cookie: HeaderValue) -> Response {
-    response.headers_mut().append(header::SET_COOKIE, cookie);
+fn finish(mut response: Response, cookie: impl Into<Option<HeaderValue>>) -> Response {
+    if let Some(cookie) = cookie.into() {
+        response.headers_mut().append(header::SET_COOKIE, cookie);
+    }
     response
 }
 
 async fn script() -> Response {
     hardened(
-        reply(200, "text/javascript; charset=utf-8", SCRIPT),
+        reply(
+            200,
+            "text/javascript; charset=utf-8",
+            desktop_asset("desktopScript"),
+        ),
         "default-src 'none'",
+    )
+}
+
+async fn style() -> Response {
+    hardened(
+        reply(200, "text/css; charset=utf-8", desktop_asset("css")),
+        "default-src 'none'",
+    )
+}
+
+/// The person looks on while the AI works: a viewer of their own for a desktop that is open. It has no control.
+async fn watch(
+    State(view): State<DesktopViewer>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let Some((member, _)) = view.auth.lookup_browser(request.headers()) else {
+        return page(200, PLAIN_CSP, "<h1>Sign in to Reach first</h1><p>Then open the desktop again.</p><p><a href=\"/native-login/member/portal\">Open Reach</a></p>");
+    };
+    let issued = view
+        .auth
+        .desktop_access(&member)
+        .and_then(|fingerprint| Some((fingerprint, view.backend.target(&member, &id)?, random()?)));
+    let Some((fingerprint, target, token)) = issued else {
+        return invalid();
+    };
+    {
+        let mut book = view.book();
+        let sessions = &mut book.sessions;
+        let mut own: Vec<_> = sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.member == member
+                    && !session.held
+                    && !session.pending
+                    && session.taking.is_none()
+            })
+            .map(|(key, session)| (session.expires, *key))
+            .collect();
+        own.sort_unstable();
+        let over = (own.len() + 1).saturating_sub(VIEWERS);
+        for (_, key) in own.into_iter().take(over) {
+            sessions.remove(&key);
+        }
+        sessions.insert(
+            digest(&token),
+            Session {
+                member,
+                member_fingerprint: fingerprint,
+                target,
+                expires: view.auth.clock_ms().saturating_add(IDLE_MS),
+                proof: None,
+                pending: false,
+                taking: None,
+                withdrawn: Default::default(),
+                generation: 0,
+                held: false,
+                ended: None,
+            },
+        );
+    }
+    let mut response = hardened(
+        Response::builder()
+            .status(303)
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        "default-src 'none'",
+    );
+    if let Ok(place) = HeaderValue::from_str(&format!("{PREFIX}/{token}")) {
+        response.headers_mut().insert(header::LOCATION, place);
+    }
+    response
+}
+
+/// Who has control, whether the AI works, and why the desktop is over: what the page says, and no picture.
+async fn state(
+    State(view): State<DesktopViewer>,
+    Path(token): Path<String>,
+    request: Request,
+) -> Response {
+    let access = match view.access(request.headers(), &token, false) {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
+    let standing = match (
+        access.ended,
+        view.backend.standing(&access.member, &access.target),
+    ) {
+        // The desktop was closed, and it may be known why.
+        (Some(closed), Standing::Live { .. } | Standing::Taking) => Standing::Ended(closed),
+        (_, standing) => standing,
+    };
+    let value_is_live = matches!(standing, Standing::Live { .. });
+    let value = match standing {
+        Standing::Taking => json!({"control":"taking","mine":false,"working":true}),
+        Standing::Ended(reason) => json!({"control": "none", "ended": reason}),
+        Standing::Live {
+            controller,
+            working,
+            idle_s,
+            keeps_s,
+        } => {
+            let control = match controller.map(|now| now.owner) {
+                Some("human") => "person",
+                Some(_) => "ai",
+                None => "none",
+            };
+            json!({"control": control, "mine": access.held && control == "person", "working": working,
+                "idle_s": idle_s, "keeps_s": keeps_s, "epoch": controller.map_or(0, |now| now.epoch)})
+        }
+    };
+    finish(
+        data(200, value),
+        (access.held && value_is_live)
+            .then(|| view.renew(request.headers()))
+            .flatten(),
+    )
+}
+
+/// The person takes control in this viewer. What the AI sent before has its answer first; what waited is not sent.
+async fn take(
+    State(view): State<DesktopViewer>,
+    Path(token): Path<String>,
+    request: Request,
+) -> Response {
+    let access = match view.live(request.headers(), &token) {
+        Ok(access) => access,
+        Err(response) => return *response,
+    };
+    let key = digest(&token);
+    let Some(id) = attempt(request.headers()) else {
+        return invalid();
+    };
+    let withdraw = CancellationToken::new();
+    {
+        let mut book = view.book();
+        let sessions = &mut book.sessions;
+        let Some(own) = sessions.get_mut(&key).filter(|own| own.ended.is_none()) else {
+            return invalid();
+        };
+        if own.taking.is_some() || own.withdrawn.contains(&id) {
+            return data(409, json!({"refused":"busy"}));
+        }
+        own.taking = Some((id, withdraw.clone()));
+    }
+    // A dropped connection withdraws the request. If the worker already has it, still record its answer.
+    let _cancel = withdraw.clone().drop_guard();
+    tokio::spawn(finish_take(
+        view,
+        token,
+        access,
+        withdraw,
+        request.headers().clone(),
+    ))
+    .await
+    .unwrap_or_else(|_| invalid())
+}
+
+async fn finish_take(
+    view: DesktopViewer,
+    token: String,
+    access: Access,
+    withdraw: CancellationToken,
+    headers: HeaderMap,
+) -> Response {
+    let key = digest(&token);
+    // Another window may be waiting for the AI in its turn. A wish that is withdrawn does not stand in line behind it.
+    let _turn = tokio::select! {
+        biased;
+        _ = withdraw.cancelled() => {
+            if let Some(own) = view.book().sessions.get_mut(&key) {
+                own.taking = None;
+            }
+            return data(409, json!({"refused": "unavailable"}));
+        }
+        turn = view.turn(&access.member, &access.target.id) => turn,
+    };
+    let taken = if withdraw.is_cancelled() || view.live(&headers, &token).is_err() {
+        Err("WITHDRAWN")
+    } else {
+        view.backend
+            .take(withdraw, &access.member, &access.target)
+            .await
+    };
+    let there = {
+        let mut book = view.book();
+        let sessions = &mut book.sessions;
+        if let Some(own) = sessions.get_mut(&key) {
+            own.taking = None;
+        }
+        let there = taken.is_ok()
+            && view.auth.desktop_access(&access.member).is_some()
+            && sessions.get(&key).is_some_and(|own| own.ended.is_none());
+        if there {
+            view.give_right(&mut book, &key);
+        }
+        there
+    };
+    let result = match taken {
+        Err(code) => code,
+        Ok(_) if there => "ok",
+        Ok(_) => "CANCELLED",
+    };
+    view.moved(
+        "control_taken",
+        &access.member,
+        &access.target,
+        ("ai", if there { "person" } else { "ai" }),
+        result,
+    );
+    if there {
+        return finish(data(200, json!({"status": "OK"})), view.renew(&headers));
+    }
+    if result == "CANCELLED" {
+        let _ = view.let_go(&access.member, &access.target).await;
+    }
+    data(
+        409,
+        json!({"refused": if result=="BUSY" {"busy"} else {"unavailable"}}),
+    )
+}
+
+/// The person closes the viewer and keeps control: the AI stays paused until they come back.
+async fn leave(
+    State(view): State<DesktopViewer>,
+    Path(token): Path<String>,
+    request: Request,
+) -> Response {
+    let access = match view.live(request.headers(), &token) {
+        Ok(access) => access,
+        Err(response) => return *response,
+    };
+    let key = digest(&token);
+    if request.headers().contains_key("x-viewer-withdraw") {
+        if single(request.headers(), "x-viewer-withdraw") != Some("1") {
+            return invalid();
+        }
+        let Some(id) = attempt(request.headers()) else {
+            return invalid();
+        };
+        {
+            let mut book = view.book();
+            let Some(own) = book.sessions.get_mut(&key) else {
+                return invalid();
+            };
+            remember(&mut own.withdrawn, id);
+            if let Some((_, cancel)) = own.taking.as_ref().filter(|(pending, _)| *pending == id) {
+                cancel.cancel();
+            }
+        }
+        // The desktop may have been asked already: its answer comes first, then it is said who has control.
+        while view
+            .book()
+            .sessions
+            .get(&key)
+            .and_then(|own| own.taking.as_ref())
+            .is_some_and(|(pending, _)| *pending == id)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        return state(State(view.clone()), Path(token), request).await;
+    }
+    let _turn = view.turn(&access.member, &access.target.id).await;
+    if let Err(response) = view.relinquish(request.headers(), &token, &access, true) {
+        return *response;
+    }
+    view.moved(
+        "control_kept",
+        &access.member,
+        &access.target,
+        ("person", "person"),
+        "ok",
+    );
+    finish(
+        data(200, json!({"status": "OK"})),
+        view.renew(request.headers()),
     )
 }
 
@@ -386,12 +870,12 @@ async fn open(
     request: Request,
 ) -> Response {
     let headers = request.headers();
-    let session = view.auth.browser_session(headers);
+    let session = view.auth.lookup_browser(headers);
     if !opaque(&token) {
         return invalid();
     }
     let path = format!("{PREFIX}/{token}");
-    let Some((member, key, cookie)) = session else {
+    let Some((member, key)) = session else {
         let bounced = url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
             .filter(|(name, _)| name == "b")
             .map(|(_, value)| value)
@@ -413,27 +897,37 @@ async fn open(
         );
     };
     let Some(proof) = random() else {
-        return finish(invalid(), cookie);
+        return invalid();
     };
     let alias = {
-        let mut sessions = view.sessions();
+        let mut book = view.book();
+        let sessions = &mut book.sessions;
         let Some(held) = sessions.get_mut(&digest(&token)).filter(|held| {
-            held.member == member
+            held.ended.is_none()
+                && held.member == member
                 && view.auth.desktop_access(&member).as_ref() == Some(&held.member_fingerprint)
         }) else {
-            return finish(invalid(), cookie);
+            return invalid();
         };
         held.proof = Some((key, digest(&proof)));
         held.expires = view.auth.clock_ms().saturating_add(IDLE_MS);
-        escape(&held.target.alias)
+        let (alias, target) = (escape(&held.target.alias), held.target.id.clone());
+        // The person comes back to what they kept.
+        let session = held.target.session;
+        let kept = book.kept.contains(&(member.clone(), target, session));
+        if kept {
+            view.give_right(&mut book, &digest(&token));
+        }
+        alias
     };
+    // The name is written once in the page, already escaped, and the proof is of this opening alone.
+    let html = desktop_asset("desktopHtml")
+        .replace("REACH_BASE", PREFIX)
+        .replace("REACH_PROOF", &proof)
+        .replace("REACH_NAME", &alias);
     finish(
-        page(
-            200,
-            PAGE_CSP,
-            &format!("<meta name=\"viewer-proof\" content=\"{proof}\"><h1 id=\"name\">{alias}</h1><p id=\"state\">Connecting</p><div id=\"stage\"><canvas id=\"screen\" width=\"640\" height=\"480\"></canvas><textarea id=\"capture\" rows=\"1\" aria-label=\"Keyboard input for the desktop\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\"></textarea></div><p>Tap or click the picture, then type. What you type goes straight to the desktop.</p><p><button id=\"key-Enter\" type=\"button\">Enter</button><button id=\"key-Backspace\" type=\"button\">Backspace</button><button id=\"key-Tab\" type=\"button\">Tab</button><button id=\"key-Escape\" type=\"button\">Esc</button></p><p><button id=\"return\" class=\"main\" type=\"button\">Return control</button></p><form id=\"type\"><label for=\"text\">Or write it here and send it</label><input id=\"text\" autocomplete=\"off\" autocapitalize=\"off\" autocorrect=\"off\" spellcheck=\"false\" enterkeyhint=\"send\"><button id=\"send\">Send text</button></form><script src=\"{PREFIX}/app.js\"></script>"),
-        ),
-        cookie,
+        hardened(reply(200, "text/html; charset=utf-8", html), PAGE_CSP),
+        view.renew(headers),
     )
 }
 
@@ -459,12 +953,15 @@ async fn picture(
         Ok(access) => access,
         Err(response) => return response,
     };
+    if access.ended.is_some() {
+        return data(409, json!({"status": "NOT_READY"}));
+    }
     let Ok(since) = since(request.uri().query()) else {
-        return finish(data(400, json!({"status": "INVALID_INPUT"})), access.cookie);
+        return data(400, json!({"status": "INVALID_INPUT"}));
     };
     let response = match view
         .backend
-        .frame(&access.member, &access.target, since)
+        .frame(&access.member, &access.target, since, access.held)
         .await
     {
         Frame::NotModified => hardened(
@@ -494,7 +991,11 @@ async fn picture(
             response
         }
     };
-    finish(response, access.cookie)
+    let renew = access.held && response.status().is_success();
+    finish(
+        response,
+        renew.then(|| view.renew(request.headers())).flatten(),
+    )
 }
 
 async fn input(
@@ -521,7 +1022,7 @@ async fn input(
         Err(response) => return response,
     };
     let Ok(bytes) = private_body::read(body, INPUT_LIMIT).await else {
-        return finish(data(400, json!({"status": "INVALID_INPUT"})), access.cookie);
+        return data(400, json!({"status": "INVALID_INPUT"}));
     };
     let parsed = serde_json::from_slice::<Value>(&bytes.0).ok();
     drop(bytes);
@@ -532,13 +1033,27 @@ async fn input(
         .and_then(|fields| fields.get("epoch"))
         .and_then(Value::as_u64);
     let (Some(message), Some(epoch)) = (message, epoch) else {
-        return finish(data(400, json!({"status": "INVALID_INPUT"})), access.cookie);
+        return data(400, json!({"status": "INVALID_INPUT"}));
     };
+    // The body may have waited while a different window took control.
+    let _turn = view.turn(&access.member, &access.target.id).await;
+    let current = match view.live(&parts.headers, &token) {
+        Ok(current) => current,
+        Err(response) => return *response,
+    };
+    if !access.held || !current.held || current.generation != access.generation {
+        return data(200, json!({"status": "NOT_CONTROLLER"}));
+    }
     let status = view
         .backend
         .input(&access.member, &access.target, epoch, &message["input"])
         .await;
-    finish(data(200, json!({"status": status})), access.cookie)
+    finish(
+        data(200, json!({"status": status})),
+        (status == "OK")
+            .then(|| view.renew(&parts.headers))
+            .flatten(),
+    )
 }
 
 async fn give_back(
@@ -546,14 +1061,40 @@ async fn give_back(
     Path(token): Path<String>,
     request: Request,
 ) -> Response {
-    let access = match view.access(request.headers(), &token, true) {
+    let access = match view.live(request.headers(), &token) {
         Ok(access) => access,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
-    // This viewer, and no other, ends whatever becomes of the hand-back: a desktop that could not be handed back is not one the
-    // person should keep a window on.
-    view.sessions().remove(&digest(&token));
-    let result = view.release(&access.member, &access.target).await;
-    let status = result.map_or_else(|code| code, |_| "OK");
-    finish(data(200, json!({"status": status})), access.cookie)
+    let key = digest(&token);
+    let _turn = view.turn(&access.member, &access.target.id).await;
+    if let Err(response) = view.relinquish(request.headers(), &token, &access, false) {
+        return *response;
+    }
+    let result = view.backend.give_back(&access.member, &access.target).await;
+    if result.is_err() {
+        // Control did not move: it is still the person's, here, for as long as there is a desktop.
+        if let Some(own) = view
+            .book()
+            .sessions
+            .get_mut(&key)
+            .filter(|own| own.ended.is_none())
+        {
+            own.held = true;
+        }
+    }
+    let status = result.as_ref().map_or_else(|code| *code, |_| "OK");
+    view.moved(
+        "control_returned",
+        &access.member,
+        &access.target,
+        ("person", if result.is_ok() { "ai" } else { "person" }),
+        if result.is_ok() { "ok" } else { status },
+    );
+    finish(
+        data(200, json!({"status": status})),
+        result
+            .is_ok()
+            .then(|| view.renew(request.headers()))
+            .flatten(),
+    )
 }

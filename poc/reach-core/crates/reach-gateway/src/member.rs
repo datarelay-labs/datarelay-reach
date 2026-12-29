@@ -255,6 +255,13 @@ impl MemberAuth {
         (self.config.clock)()
     }
 
+    pub(crate) fn lookup_browser(&self, headers: &HeaderMap) -> Option<(String, Hash)> {
+        Some((
+            self.identify(headers)?,
+            digest(console_token(headers)?.as_bytes()),
+        ))
+    }
+
     pub(crate) fn browser_session(
         &self,
         headers: &HeaderMap,

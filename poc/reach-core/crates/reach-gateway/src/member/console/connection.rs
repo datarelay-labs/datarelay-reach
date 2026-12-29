@@ -88,6 +88,8 @@ const CHECK: &str = "Check status";
 const AGAIN: &str = "Sign in again";
 const START: &str = "Start sign-in";
 const VIEW: &str = "Open trusted viewer";
+/// A look at what the AI does. It takes nothing from it.
+const WATCH: &str = "Watch AI";
 fn state(status: &'static str, reason: &str, next_action: &'static str) -> State {
     State {
         status,
@@ -128,13 +130,20 @@ impl State {
     }
     fn html(&self, key: &str, work: Option<&str>) -> String {
         let a = &self.target_auth;
-        let action = if let Some(url) = &self.viewer {
+        let viewer = |url: &str, label: &str| {
             format!(
-                r#"<a data-viewer="{}" href="{}" target="_blank" rel="noopener">{}</a>"#,
+                r#"<a data-viewer="{}" href="{}" target="_blank" rel="noopener">{label}</a>"#,
                 escape(&work.map_or_else(|| key.to_owned(), |id| format!("{key}:{id}"))),
                 escape(url),
-                self.next_action
             )
+        };
+        let watch = self
+            .viewer
+            .as_deref()
+            .filter(|_| self.next_action != VIEW)
+            .map_or_else(String::new, |url| format!("<p>{}</p>", viewer(url, WATCH)));
+        let action = if let Some(url) = self.viewer.as_deref().filter(|_| watch.is_empty()) {
+            viewer(url, VIEW)
         } else if matches!(self.next_action, CHECK | "Refresh") {
             format!(
                 r#"<a href="{PREFIX}/?app={}">{}</a>"#,
@@ -145,7 +154,7 @@ impl State {
             escape(self.next_action)
         };
         format!(
-            "<p>{} · {} · {} · {action}</p><p>{} · Control {} · Save {} · {}</p>",
+            "<p>{} · {} · {} · {action}</p>{watch}<p>{} · Control {} · Save {} · {}</p>",
             self.label(),
             escape(&self.reason),
             self.progress.unwrap_or(""),
@@ -220,8 +229,9 @@ fn browser(phase: &'static str, viewer: Option<String>) -> State {
     }
     if matches!(phase, "login_required" | "human") {
         s.target_auth.control_owner = "Human".into();
-        s.viewer = viewer;
     }
+    // Whoever has control, the person may look: the way in is there for as long as the browser is.
+    s.viewer = viewer;
     if matches!(phase, "ready" | "saved_live" | "saving" | "incomplete") {
         s.target_auth.evidence =
             "You returned control; Reach has not verified the account on the site".into();
@@ -450,7 +460,11 @@ impl Connection {
                     .iter()
                     .find(|d| d.id == t.id && d.work == w.id && d.generation == w.generation)
                 {
-                    works.push(row(data, w, desktop(d)));
+                    let mut s = desktop(d);
+                    s.viewer = Some(&d.viewer)
+                        .filter(|path| path.starts_with(crate::desktop_viewer::PREFIX))
+                        .cloned();
+                    works.push(row(data, w, s));
                 }
             }
         }
@@ -732,8 +746,27 @@ mod tests {
             assert!(s.html("app", None).contains("private-test-viewer"));
         }
     }
+    #[test]
+    fn what_the_ai_has_open_can_be_watched_and_only_that() {
+        let url = "/native-login/private-test-viewer/";
+        for phase in ["saved_live", "saving", "restored", "open"] {
+            let html = browser(phase, Some(url.into())).html("app", Some("ws"));
+            assert!(html.contains(&format!(
+                r#"<a data-viewer="app:ws" href="{url}" target="_blank" rel="noopener">Watch AI</a>"#
+            )));
+            // What is asked of the person stays what it was.
+            assert!(!html.contains(VIEW), "{phase}");
+        }
+        for phase in ["human", "login_required"] {
+            let html = browser(phase, Some(url.into())).html("app", None);
+            assert!(html.contains(VIEW) && !html.contains(WATCH), "{phase}");
+        }
+        assert!(!browser("saved", None).html("app", None).contains(WATCH));
+    }
+
     fn desk(value: &str) -> Desktop {
         Desktop {
+            viewer: String::new(),
             id: "d".into(),
             alias: "Desk".into(),
             work: "work".into(),

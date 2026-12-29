@@ -1,5 +1,5 @@
 import {writeFileSync} from "node:fs";
-import {brand, siteReasons, addressWarning, expiredHtml, genericLoginHtml, loginHtml, loginCss, loginScriptFor, viewerHeartbeatMs} from "../../mcp/native_login_view.mjs";
+import {brand, siteReasons, addressWarning, expiredHtml, genericLoginHtml, loginHtml, loginCss, loginScriptFor, liveHtml, liveScript, desktopHtml, desktopScript, viewerHeartbeatMs} from "../../mcp/native_login_view.mjs";
 
 export async function viewerAssets() {
   const fixture = JSON.stringify({
@@ -10,6 +10,7 @@ export async function viewerAssets() {
     script: loginScriptFor("/REACH_VIEW_CONTINUATION"),
     genericScript: loginScriptFor("/REACH_VIEW_CONTINUATION", true),
     secondaryScript: loginScriptFor(null, true),
+    liveHtml, liveScript, desktopHtml, desktopScript,
     heartbeatMs: viewerHeartbeatMs,
   }) + "\n";
   return fixture;

@@ -183,6 +183,17 @@ async function refreshed(connection) {
   return { ok: true, connection: { ...connection, bearer: issued.access_token, refresh: issued.refresh_token ?? connection.refresh, session: null, id: 0 } };
 }
 
+/** The same connection with a fresh access token, in place. */
+async function renew(chat, name) {
+  const renewed = await refreshed(chat);
+  if (!renewed.ok) return false;
+  Object.assign(chat, renewed.connection);
+  const init = await rpc(chat, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name, version: "1" } });
+  chat.session = init.headers["mcp-session-id"] ?? null;
+  await rpc(chat, "notifications/initialized", undefined, true);
+  return true;
+}
+
 // ---- what the host says about the Core's browsers -------------------------------------------------------------------------
 
 const CORE = Number(env.REACH_CORE_PID || 0);
@@ -636,12 +647,7 @@ async function longDay(chats, pages, count, minutes) {
         let from = Date.now(), answer = await call();
         if (answer.http === 401) {
           // The access token ended: the client refreshes, as clients do, and goes on under the same grant.
-          const renewed = await refreshed(chat);
-          if (!renewed.ok) { wrong.push(`${kind}: refresh refused`); return; }
-          Object.assign(chat, renewed.connection);
-          const init = await rpc(chat, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "driver-long", version: "1" } });
-          chat.session = init.headers["mcp-session-id"] ?? null;
-          await rpc(chat, "notifications/initialized", undefined, true);
+          if (!await renew(chat, "driver-long")) { wrong.push(`${kind}: refresh refused`); return; }
           renewals += 1; from = Date.now(); answer = await call();
         }
         calls += 1;
@@ -1048,8 +1054,9 @@ async function viewer_isolation() {
   check("A keeps its page and tenant", holds(await sees(left, a, page), "alpha"));
   check("A keeps its artifact", Boolean(artifact) && textOf(await call(left, "artifact_list")).includes(artifact));
   const nextA = await control(left), nextViewer = await resolve(nextA);
-  check("a new takeover invalidates earlier handoffs", nextViewer && nextViewer !== viewerA &&
-    !await resolve(urlA) && !await resolve(urlB));
+  check("a new takeover has a link of its own, and the earlier ones stay invalid", nextA !== urlA &&
+    scope(nextA) !== scope(urlA) && !await resolve(urlA) && !await resolve(urlB));
+  check("it opens the one viewer A's browser has for as long as it lives, and never B's", nextViewer === viewerA && nextViewer !== viewerB);
   if (nextViewer) check("A returns the new viewer", [200, 204].includes((await post(nextViewer + "return")).status));
   const survivor = browsers();
   check("A alone before B restores", survivor.length === 1);
@@ -1349,7 +1356,263 @@ async function public_site() {
   check("another client uses that sign-in and asks nobody", reused.ok && !reused.login, words(reused.last?.data));
 }
 
-const scenarios = { public_site, handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, eleven, idle_end, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+/** One viewer for as long as the browser lives: the person watches, takes control in the middle of the AI's work, returns it and goes on watching. */
+async function live_viewer() {
+  const { personsWindows, said, until } = await import("./viewer_window.mjs");
+  const roster = JSON.parse(env.REACH_MEMBERS);
+  const [me, other] = roster;
+  const windows = await personsWindows({ addr: ADDR, origin: ORIGIN });
+  const shots = env.REACH_SHOTS;
+  const shot = async (page, name) => { if (shots) await page.screenshot({ path: `${shots}/${name}.png` }); };
+  const ai = await connect("live", me);
+  ai.work = (await openWork(ai, "Watched")).id;
+  const opening = await tool(ai, "site_login", { site_id: ai.site });
+  const context = await windows.window(me.cookie);
+  let page = await context.newPage();
+  const faults = [];
+  page.on("pageerror", error => faults.push(String(error)));
+  page.on("console", message => { if (message.type() === "error" && !/status of (404|409|412|425)|ERR_INCOMPLETE_CHUNKED/u.test(message.text())) faults.push(message.text()); });
+  await page.goto(opening.data.login_url);
+  const offered = await until(page, view => view.state === "offered" && view.link === "live");
+  check("the sign-in link opens the viewer with the AI paused", offered?.control === "AI is paused" && offered.buttons.includes("take") && offered.buttons.includes("close"), words(offered ?? await said(page)));
+  await shot(page, "01-offered");
+  const address = page.url();
+  await page.click("#take");
+  await page.waitForFunction(() => !document.getElementById("return").disabled, null, { timeout: 20000 });
+  check("one click is control", (await said(page)).control === "Your control", words(await said(page)));
+  await page.click("#return");
+  const watching = await until(page, view => view.state === "watching" && view.link === "live");
+  check("after the hand-back the same page goes on, watching", watching && !watching.over && page.url() === address && !watching.buttons.includes("return") && !watching.buttons.includes("more"), words(await said(page)));
+
+  // ① The AI works and the picture follows it, for as long as is asked.
+  const seconds = Number(env.REACH_WATCH_S ?? 20);
+  const moving = pageOf(await navigate(ai, undefined, "/moving"));
+  check("the AI goes on without a second sign-in", Boolean(moving), "no page");
+  await until(page, view => view.link === "live");
+  const began = Date.now(), seen = new Set(), lost = [];
+  let worked = 0, refused = 0, fresh = Date.now();
+  while (Date.now() - began < seconds * 1000) {
+    // An access token is good for ten minutes, and a client renews it before that.
+    if (Date.now() - fresh > 240_000) { check("the client renews its access token while it is watched", await renew(ai, "driver-watched")); fresh = Date.now(); }
+    if (succeeded(await observe(ai, undefined, moving, "compact"))) worked += 1; else refused += 1;
+    const view = await said(page);
+    seen.add(view.picture);
+    if (view.link !== "live" || view.over || view.state !== "watching") lost.push(view);
+    await pause(500);
+  }
+  metric("watch_s", seconds); metric("watch_pictures", seen.size); metric("watch_ai_calls", worked);
+  check("and every call of the AI is answered", refused === 0, `${refused} of ${worked + refused}`);
+  check(`the picture stays alive for ${seconds} s while the AI works`, lost.length === 0 && seen.size > seconds / 2, words({ lost: lost.slice(0, 2), pictures: seen.size }));
+  await shot(page, "02-watching");
+
+  // Whoever watches has nothing to act with, whatever is sent.
+  const notes = pageOf(await navigate(ai, undefined, "/notes"));
+  const size = async () => /Window \d+x\d+/u.exec(textOf(await observe(ai, undefined, notes, "compact")))?.[0];
+  const before = await size();
+  const sent = await page.evaluate(async () => Object.fromEntries(await Promise.all([["input", { kind: "text", text: "no" }], ["input", { kind: "click", x: 50, y: 50 }], ["viewport", { width: 1200, height: 700 }], ["return", {}], ["switch", { id: "00000000-0000-4000-8000-000000000000" }], ["cancel", {}]]
+    .map(async ([path, body], index) => [`${index} ${path}`, (await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status]))));
+  check("input, size, tabs, hand-back and cancel of a watcher are refused", Object.values(sent).every(code => code === 409), words(sent));
+  await page.setViewportSize({ width: 1100, height: 640 });
+  await page.mouse.click(300, 300); await page.keyboard.type("no");
+  await pause(700);
+  check("a watcher's window changes nothing of the page", Boolean(before) && await size() === before && textOf(await observe(ai, undefined, notes, "compact")).includes("Holds nothing"), `${before} ${await size()}`);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const quiet = await page.evaluate(async () => { const answer = await fetch("state"); return answer.status; });
+  const plain = await request("GET", new URL("state", address).pathname, { headers: { cookie: me.cookie } });
+  check("looking on does not renew the person's session", quiet === 200 && !plain.headers["set-cookie"], words(plain.headers));
+
+  const delayed = await page.evaluate(async () => {
+    const headers = { "content-type": "application/json", "x-reach-page": page, "x-viewer-attempt": crypto.randomUUID() };
+    const left = await fetch("leave", { method: "POST", headers: { ...headers, "x-viewer-withdraw": "1" }, body: "{}" });
+    const take = await fetch("take", { method: "POST", headers, body: "{}" });
+    return [left.status, take.status, (await (await fetch("state")).json()).control];
+  });
+  check("a withdrawal that arrives first prevents the delayed takeover", delayed[0] === 200 && delayed[1] === 409 && delayed[2] === "ai", words(delayed));
+
+  // Leaving during a pending takeover withdraws it without interrupting the running request.
+  const inFlight = navigate(ai, undefined, "/slow");
+  await until(page, view => view.control === "AI working", 3000);
+  await page.click("#take");
+  check("a pending takeover can be withdrawn", await until(page, view => view.state === "taking", 2000));
+  await page.click("#close");
+  check("closing confirms the AI kept control", (await until(page, view => view.over))?.over === "Viewer closed");
+  check("withdrawal leaves both the running and next AI request intact", succeeded(await inFlight) && succeeded(await observe(ai, undefined, undefined, "compact")));
+  await page.goto(address);
+  await until(page, view => view.state === "watching" && view.link === "live");
+
+  // ② Control is taken while a request of the AI runs.
+  const old = await observe(ai, undefined, notes, "semantic");
+  const slow = navigate(ai, undefined, "/slow");
+  await until(page, view => view.control === "AI working", 3000);
+  await shot(page, "03-ai-working");
+  await page.click("#take");
+  const taking = await until(page, view => view.state === "taking", 2000);
+  check("taking control is shown while the AI's request ends", taking?.control === "Taking control" && !taking.buttons.includes("return"), words(taking));
+  await shot(page, "04-taking");
+  const refusedWhile = await observe(ai, undefined, notes, "compact");
+  const arrived = await slow;
+  check("the AI's running request has its own answer", succeeded(arrived), textOf(arrived).slice(0, 300));
+  check("and a new one is told that the person has control", /HUMAN_CONTROL/u.test(textOf(refusedWhile)), textOf(refusedWhile).slice(0, 300));
+  const mine = await until(page, view => view.state === "held" && view.link === "live");
+  check("then control is the person's", mine?.control === "Your control" && mine.buttons.includes("return") && !mine.buttons.includes("take"), words(mine ?? await said(page)));
+  const paused = await observe(ai, undefined, undefined, "compact");
+  check("the AI stays out until control is returned", /HUMAN_CONTROL/u.test(textOf(paused)), textOf(paused).slice(0, 300));
+  check("on the page it had, not on the site's front page", (await said(page)).address === new URL(env.REACH_FIXTURE_ORIGIN).origin, words(await said(page)));
+  await page.waitForFunction(() => !document.getElementById("return").disabled, null, { timeout: 20000 });
+  await shot(page, "05-your-control");
+  // ③ and it goes back, in the same page.
+  await page.click("#return");
+  check("returning control keeps the page watching", await until(page, view => view.state === "watching" && view.link === "live"), words(await said(page)));
+  const kept = await observe(ai, undefined, undefined, "compact");
+  check("the AI finds the page the person left", textOf(kept).includes("Arrived late"), textOf(kept).slice(0, 300));
+  const ref = /"ref":"([^"]+)"/u.exec(words(old.data))?.[1];
+  const stale = await tool(ai, "browser_act_ref", { site_id: ai.site, page_id: pageOf(old), revision: old.data.revision ?? old.data?.data?.revision, ref, kind: "click" });
+  check("what it saw before control moved is no longer good", !succeeded(stale), textOf(stale).slice(0, 300));
+
+  // The person writes, Korean too, and the AI reads it on the same page.
+  const paper = pageOf(await navigate(ai, undefined, "/notes"));
+  await page.click("#take");
+  await until(page, view => view.state === "held" && view.link === "live");
+  await page.waitForFunction(() => !document.getElementById("return").disabled, null, { timeout: 20000 });
+  await pause(800);
+  const box = await page.locator("#screen").boundingBox();
+  await page.mouse.click(box.x + 120, box.y + 130);
+  await page.keyboard.type("hello ");
+  await page.keyboard.insertText("한글");
+  await pause(500);
+  await page.click("#return");
+  await until(page, view => view.state === "watching" && view.link === "live");
+  const read = textOf(await observe(ai, undefined, paper, "compact"));
+  check("what the person wrote is on the page the AI goes on with", read.includes("Holds hello 한글"), read.slice(0, 400));
+  check("and the page has its size back", await (async () => (/Window \d+x\d+/u.exec(read)?.[0]) === before)(), `${before} ${/Window \d+x\d+/u.exec(read)?.[0]}`);
+
+  // ④ Closing while watching ends the viewer and nothing else; the Portal leads back to the very same session.
+  await page.click("#close");
+  const closed = await until(page, view => view.over);
+  check("closing says so and leaves the session", closed?.over === "Viewer closed", words(closed));
+  await shot(page, "06-closed");
+  check("the AI works without a viewer", succeeded(await observe(ai, undefined, paper, "compact")));
+  const portal = await context.newPage();
+  await portal.goto(`${ORIGIN}/native-login/member/?app=${ai.site}`);
+  await portal.waitForTimeout(1500);
+  await shot(portal, "07-portal");
+  check("the Portal offers to watch the AI in this Work", await portal.getByRole("button", { name: /Watch AI/u }).count() === 1, (await portal.evaluate(() => document.body.innerText)).slice(0, 500));
+  const [again] = await Promise.all([context.waitForEvent("page"), portal.getByRole("button", { name: /Watch AI/u }).click({ timeout: 5000 })]);
+  await page.close();
+  page = again;
+  const reopened = await until(page, view => view.state === "watching" && view.link === "live");
+  check("Watch AI in the Portal opens the same live session", reopened && page.url() === address, `${page.url()} ${words(await said(page))}`);
+
+  // Closing with control asks; the AI does not get it by the window being closed.
+  await page.click("#take");
+  await until(page, view => view.state === "held" && view.link === "live");
+  await page.click("#close");
+  check("closing with control asks what becomes of it", await page.locator("#leave").isVisible());
+  await shot(page, "08-leave");
+  await page.click("#leave-stay");
+  check("and one may stay", !await page.locator("#leave").isVisible() && (await said(page)).state === "held");
+  await page.click("#close");
+  await page.click("#leave-pause");
+  // A window that another page opened closes itself; any other says what became of it.
+  for (let i = 0; i < 60 && !page.isClosed(); i++) await pause(50);
+  check("closing closes the window the Portal opened", page.isClosed());
+  await pause(3000);
+  check("and gets no control by itself", /HUMAN_CONTROL/u.test(textOf(await observe(ai, undefined, undefined, "compact"))));
+  page = await context.newPage();
+  await portal.reload();
+  check("the Portal says that the person has control", await portal.getByRole("button", { name: "Open trusted viewer" }).count() >= 1, (await portal.evaluate(() => document.body.innerText)).slice(0, 700));
+  await page.goto(address);
+  const back = await until(page, view => view.state === "offered" && view.link === "live");
+  check("the person comes back to the control they kept", back, words(await said(page)));
+  await page.waitForFunction(() => !document.getElementById("return").disabled, null, { timeout: 20000 });
+  await page.click("#close");
+  await page.click("#leave-return");
+  const gone = await until(page, view => view.over);
+  check("returning and closing is one step", /Control returned/u.test(gone?.over ?? ""), words(gone ?? await said(page)));
+  check("and the AI goes on", succeeded(await observe(ai, undefined, undefined, "compact")));
+
+  // Two windows: the newer one has the picture, and the older says so instead of taking it back for ever.
+  await Promise.all([page.waitForNavigation(), page.click("#again")]);
+  await until(page, view => view.state === "watching" && view.link === "live");
+  const phone = await windows.window(me.cookie, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  const small = await phone.newPage();
+  await small.goto(address);
+  check("a second window shows the session", await until(small, view => view.state === "watching" && view.link === "live"), words(await said(small)));
+  await shot(small, "09-phone");
+  check("and the first says where it went", (await until(page, view => view.over))?.over === "Open in another window", words(await said(page)));
+
+  // Another person, and a link of nobody.
+  const stranger = async path => (await request("GET", path, { headers: { cookie: other.cookie } })).status;
+  const own = new URL(address).pathname;
+  check("another person gets nothing of it", (await Promise.all(["", "state", "stream", "tabs", "ready"].map(part => stranger(own + part)))).every(code => code === 404));
+  check("nor by asking for control", (await request("POST", `${own}take`, { headers: { cookie: other.cookie, "content-type": "application/json" }, body: "{}" })).status === 404);
+  const seenByOther = await request("GET", "/native-login/member/portal", { headers: { cookie: other.cookie } });
+  check("nor finds a way to it", !seenByOther.text.includes(own));
+
+  // A line that is slow slows the pictures down, never the AI.
+  const speed = async () => { const at = []; const target = pageOf(await navigate(ai, undefined, "/moving")); for (let i = 0; i < 12; i++) at.push((await observe(ai, undefined, target, "compact")).ms); return at.sort((a, b) => a - b)[6]; };
+  const free = await speed();
+  windows.slow(20_000);
+  const held = await speed();
+  metric("ai_call_ms_viewer", free); metric("ai_call_ms_slow_viewer", held);
+  check("a slow viewer does not hold the AI up", held < free * 2 + 150, `${free} ${held}`);
+  windows.slow();
+
+  // ⑤ The Work ends: the page says so.
+  await tool(ai, "work_close", { work_session: ai.work });
+  const over = await until(small, view => view.over, 20000);
+  check("a Work that ends is told as that", over?.over === "Work ended", words(over ?? await said(small)));
+  await shot(small, "10-work-ended");
+  check("the page made no mistake of its own", faults.length === 0, words(faults));
+  await windows.close();
+}
+
+/** What a watcher costs the AI: the same calls with nobody looking and with a viewer open, in turns. */
+async function live_viewer_cost() {
+  const { personsWindows, until } = await import("./viewer_window.mjs");
+  const [me] = JSON.parse(env.REACH_MEMBERS);
+  const windows = await personsWindows({ addr: ADDR, origin: ORIGIN });
+  const ai = await connect("cost", me);
+  ai.work = (await openWork(ai, "Cost")).id;
+  const signed = await signInAsThePerson(ai);
+  check("signed in", signed.ok && (await readySite(ai)).ok, words(signed));
+  const portal = await request("GET", "/native-login/member/", { headers: { cookie: me.cookie } });
+  const url = /data-viewer="[^"]*:ws_[^"]*" href="([^"]+)"/u.exec(portal.text)?.[1];
+  check("the Portal names the viewer", Boolean(url), "no link");
+  const context = await windows.window(me.cookie);
+  const rounds = { without: [], with: [] }, load = { without: [], with: [] };
+  const seconds = Number(process.hrtime.bigint && 100);
+  for (const mode of ["without", "with", "without", "with", "without", "with"]) {
+    const page = mode === "with" ? await context.newPage() : null;
+    if (page) { await page.goto(url); await until(page, view => view.link === "live"); }
+    const [live] = browsers();
+    const start = Date.now(), ticks = live?.ticks ?? 0, core = processTable().get(CORE)?.ticks ?? 0, down = windows.bytes.down;
+    let done = 0;
+    for (let i = 0; i < 12; i++) {
+      for (const path of ["/moving", "/notes"]) {
+        const went = await navigate(ai, undefined, path);
+        const saw = await observe(ai, undefined, pageOf(went), "compact");
+        rounds[mode].push(went.ms, saw.ms);
+        done += Number(succeeded(went)) + Number(succeeded(saw));
+      }
+    }
+    const took = Date.now() - start, [now] = browsers();
+    load[mode].push({ took, done, cpu: ((now?.ticks ?? 0) - ticks) / seconds / (took / 1000), core: ((processTable().get(CORE)?.ticks ?? 0) - core) / seconds / (took / 1000), pss: pssKb(now?.tree ?? []) / 1024, kbps: (windows.bytes.down - down) / 1024 / (took / 1000) });
+    await page?.close();
+    await pause(500);
+  }
+  const at = (list, share) => [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))];
+  const mean = (list, key) => list.reduce((sum, entry) => sum + entry[key], 0) / list.length;
+  for (const mode of ["without", "with"]) {
+    metric(`${mode}_p50_ms`, at(rounds[mode], 0.5)); metric(`${mode}_p95_ms`, at(rounds[mode], 0.95)); metric(`${mode}_calls`, rounds[mode].length);
+    metric(`${mode}_total_ms`, mean(load[mode], "took")); metric(`${mode}_done`, load[mode].reduce((sum, entry) => sum + entry.done, 0));
+    for (const key of ["cpu", "core", "pss", "kbps"]) metric(`${mode}_${key}`, mean(load[mode], key));
+  }
+  check("every call completes, watched or not", load.with.every(entry => entry.done === 48) && load.without.every(entry => entry.done === 48), words(load));
+  await windows.close();
+}
+
+const scenarios = { live_viewer, live_viewer_cost, public_site, handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, eleven, idle_end, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

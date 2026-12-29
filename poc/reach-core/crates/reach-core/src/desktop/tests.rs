@@ -2355,6 +2355,7 @@ async fn the_gateway_backend_acts_only_on_the_members_own_desktops() {
     let shown = desktop_login::Target {
         id: jump.id.clone(),
         alias: jump.alias.clone(),
+        session: None,
         fingerprint_prefix: jump.fingerprint_prefix().to_owned(),
         authority: jump.authority(),
     };
@@ -4509,7 +4510,7 @@ async fn the_person_sees_and_drives_the_desktop_in_their_viewer_and_hands_it_bac
         .await["status"],
         "HUMAN_CONTROL"
     );
-    // Handing it back ends the viewer and gives the desktop to the AI at the next epoch.
+    // Handing it back gives the desktop to the AI at the next epoch, and the same viewer goes on watching.
     let back = view(
         &h,
         "POST",
@@ -4529,14 +4530,35 @@ async fn the_person_sees_and_drives_the_desktop_in_their_viewer_and_hands_it_bac
         })
     );
     assert!(!h.desktop.view.holds("rick", &row.id));
-    let gone = view(
+    let watched = view(
         &h,
         "GET",
         &format!("{path}/frame"),
         asking(&cookie, &proof, None),
     )
     .await;
-    assert_eq!(gone.code, 400);
+    assert_eq!(watched.code, 200);
+    // To look on renews nobody's session.
+    assert!(!watched.headers.contains_key("set-cookie"));
+    // It acts no more, at the old epoch or the new one, and the desktop is not even asked.
+    for epoch in [1, 2] {
+        let refused = view(
+            &h,
+            "POST",
+            &format!("{path}/input"),
+            asking(
+                &cookie,
+                &proof,
+                Some(json!({"epoch": epoch, "input": {"type": "input_text", "text": "late"}})),
+            ),
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&refused.body).unwrap(),
+            json!({"status": "NOT_CONTROLLER"})
+        );
+    }
+    assert_eq!(requests_of(&probe, "input_text").len(), 1);
     assert_ne!(
         drive(
             &h,
@@ -4654,11 +4676,23 @@ async fn a_link_alone_opens_nothing_and_only_the_member_it_was_made_for_can_use_
         .await;
         assert_eq!(seen.code, 400, "{query}");
     }
-    // Asking for control again makes a new link; the old one is dead.
+    // Asking for control again makes a new link, and control goes with it: the page of the old one only watches.
     let (newer, _) = opened(&h, &rick).await;
     assert_ne!(newer, path);
     let seen = view(&h, "GET", &frame, asking(&rick, &proof, None)).await;
-    assert_eq!(seen.code, 400);
+    assert_eq!(seen.code, 200);
+    let seen = view(
+        &h,
+        "POST",
+        &input,
+        asking(&rick, &proof, Some(message.clone())),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&seen.body).unwrap()["status"],
+        "NOT_CONTROLLER"
+    );
+    assert!(requests_of(&probe, "input_text").is_empty());
     assert!(h.desktop.view.holds("rick", &row.id));
     // Closing the desktop ends the viewer with it.
     let _ = h
@@ -4724,6 +4758,106 @@ async fn control_the_person_never_used_or_left_goes_back_to_the_ai() {
         assert_eq!(seen.code, 204);
     }
     assert!(h.desktop.view.holds("rick", &row.id));
+    // A page that went without a word had control: the AI does not get it for that. Only the person gives it back.
+    advance(601_000);
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert_eq!(listed["desktops"][0]["control"], "human", "{listed}");
+    assert_eq!(
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": 50})
+        )
+        .await["status"],
+        "HUMAN_CONTROL"
+    );
+    // They come back by the way the Portal shows, to the control they had, and return it there.
+    let place = view(
+        &h,
+        "GET",
+        &format!("/native-login/desktop-view/watch/{}", row.key()),
+        Ask {
+            cookie: Some(&cookie),
+            ..Ask::default()
+        },
+    )
+    .await;
+    assert_eq!(place.code, 303);
+    let path = place.headers["location"].to_str().unwrap().to_owned();
+    let page = view(
+        &h,
+        "GET",
+        &path,
+        Ask {
+            cookie: Some(&cookie),
+            ..Ask::default()
+        },
+    )
+    .await;
+    let proof = proof_of(&page);
+    let state = |seen: Seen| serde_json::from_slice::<Value>(&seen.body).unwrap();
+    let now = state(
+        view(
+            &h,
+            "GET",
+            &format!("{path}/state"),
+            asking(&cookie, &proof, None),
+        )
+        .await,
+    );
+    assert_eq!(
+        (&now["control"], &now["mine"]),
+        (&json!("person"), &json!(true))
+    );
+    let back = state(
+        view(
+            &h,
+            "POST",
+            &format!("{path}/return"),
+            asking(&cookie, &proof, None),
+        )
+        .await,
+    );
+    assert_eq!(back["status"], "OK");
+    let now = state(
+        view(
+            &h,
+            "GET",
+            &format!("{path}/state"),
+            asking(&cookie, &proof, None),
+        )
+        .await,
+    );
+    assert_eq!(
+        (&now["control"], &now["mine"], &now["working"]),
+        (&json!("ai"), &json!(false), &json!(false))
+    );
+    // Looking on keeps nobody's desktop open: it is as unused as it was.
+    let left = now["keeps_s"].as_u64().unwrap();
+    for _ in 0..4 {
+        advance(60_000);
+        assert!(
+            view(
+                &h,
+                "GET",
+                &format!("{path}/frame"),
+                asking(&cookie, &proof, None)
+            )
+            .await
+            .code
+                == 200
+        );
+    }
+    let now = state(
+        view(
+            &h,
+            "GET",
+            &format!("{path}/state"),
+            asking(&cookie, &proof, None),
+        )
+        .await,
+    );
+    assert_eq!(now["keeps_s"].as_u64().unwrap(), left - 240);
     // The desktop ending while the person looks is said, once, and the viewer is not a way back to it.
     h.manager.close("rick", &row).await;
     let ended = view(
@@ -5061,6 +5195,7 @@ fn target_of(h: &Harness, alias: &str) -> desktop_login::Target {
     desktop_login::Target {
         id: row.id.clone(),
         alias: row.alias.clone(),
+        session: None,
         fingerprint_prefix: row.fingerprint_prefix().to_owned(),
         authority: row.authority(),
     }
@@ -5439,6 +5574,7 @@ async fn a_link_whose_work_has_ended_says_so() {
                 desktop_login::Target {
                     id: row.key(),
                     alias: "Lab".into(),
+                    session: None,
                     fingerprint_prefix: "0123456789ab".into(),
                     authority: row.authority(),
                 },
@@ -5520,4 +5656,184 @@ async fn team_removal_closes_active_desktop_and_pending_ticket() {
     );
     assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
     assert!(h.auth.access("rick", Some("blue")).is_some());
+}
+
+#[tokio::test]
+async fn live_desktop_target_ends_with_its_session() {
+    use reach_gateway::desktop_viewer::{Backend, Standing};
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    active(&h, "Jump").await;
+    assert!(matches!(
+        backend.standing("rick", &target),
+        Standing::Ended("closed")
+    ));
+    assert!(matches!(
+        backend.frame("rick", &target, None, false).await,
+        reach_gateway::desktop_viewer::Frame::Failed("NOT_READY")
+    ));
+    assert!(backend.give_back("rick", &target).await.is_err());
+    assert_eq!(
+        backend
+            .input(
+                "rick",
+                &target,
+                0,
+                &json!({"type":"input_text","text":"old"})
+            )
+            .await,
+        "NOT_READY"
+    );
+    assert!(backend
+        .take(tokio_util::sync::CancellationToken::new(), "rick", &target)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn live_desktop_new_window_invalidates_the_previous_epoch() {
+    use reach_gateway::desktop_viewer::Backend;
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    let first = backend
+        .take(tokio_util::sync::CancellationToken::new(), "rick", &target)
+        .await
+        .unwrap();
+    let next = backend
+        .take(tokio_util::sync::CancellationToken::new(), "rick", &target)
+        .await
+        .unwrap();
+    assert!(next.epoch > first.epoch);
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Human, first.epoch, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotController)
+    );
+}
+
+#[tokio::test]
+async fn live_desktop_take_waits_for_the_whole_request() {
+    use reach_gateway::desktop_viewer::Backend;
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    let running = h.manager.asked("rick", &row).unwrap();
+    let take = backend.take(tokio_util::sync::CancellationToken::new(), "rick", &target);
+    tokio::pin!(take);
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut take)
+        .await
+        .is_err());
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Delivered
+    );
+    assert_eq!(
+        backend.standing("rick", &target),
+        reach_gateway::desktop_viewer::Standing::Taking
+    );
+    assert_eq!(
+        h.desktop
+            .tool("rick", "desktop_close", &json!({"target":"Jump"}))
+            .await["status"],
+        "HUMAN_CONTROL"
+    );
+    for name in ["browser_observe", "site_request_control"] {
+        assert_eq!(
+            drive(&h, name, json!({"site_id":"Jump"})).await["status"],
+            "HUMAN_CONTROL"
+        );
+    }
+    drop(running);
+    assert!(take.await.is_ok());
+}
+
+#[tokio::test]
+async fn live_desktop_withdrawal_does_not_interrupt_the_ai_or_move_control() {
+    use reach_gateway::desktop_viewer::Backend;
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    let running = h.manager.asked("rick", &row).unwrap().unwrap();
+    let withdraw = tokio_util::sync::CancellationToken::new();
+    let take = backend.take(withdraw.clone(), "rick", &target);
+    tokio::pin!(take);
+    assert!(tokio::time::timeout(Duration::from_millis(50), &mut take)
+        .await
+        .is_err());
+    withdraw.cancel();
+    assert_eq!(take.await, Err("WITHDRAWN"));
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Delivered
+    );
+    drop(running);
+    let link = drive(&h, "site_request_control", json!({"site_id":"Jump"})).await;
+    assert_eq!(link["status"], "OK");
+}
+
+#[tokio::test]
+async fn live_desktop_admission_never_follows_a_replacement() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let admitted = h.manager.asked("rick", &row).unwrap().unwrap();
+    let old = admitted.0.id;
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    for session in [Some(old), None] {
+        ADMITTED
+            .scope(session, async {
+                let controller = h.manager.controller("rick", &row);
+                let input = h
+                    .manager
+                    .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+                    .await;
+                assert_eq!(
+                    (controller, input),
+                    (None, Delivery::Rejected(control::Rejection::NotReady))
+                );
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_picture_made_while_control_moves_is_nobodys() {
+    let h = harness(4, 2);
+    let moves: Arc<Mutex<Option<Arc<Entry>>>> = Arc::default();
+    let seen = moves.clone();
+    h.fake.script(
+        Script::standard().handling(move |probe, operation, args, id| {
+            if operation == "capture" {
+                if let Some(entry) = seen.lock().unwrap().take() {
+                    entry.session().gate.advance(Actor::Human);
+                }
+            }
+            well_behaved(probe, operation, args, id)
+        }),
+    );
+    let row = active(&h, "Jump").await;
+    let (entry, live) = h.manager.active("rick", &row).unwrap();
+    *moves.lock().unwrap() = Some(entry.clone());
+    let view = || h.manager.view((entry.clone(), live.clone()), None, false);
+    assert!(matches!(view().await, drive::View::Failed("BUSY")));
+    let drive::View::Frame(seen) = view().await else {
+        panic!("the next picture is made");
+    };
+    assert_eq!(seen.controller, entry.session().gate.controller());
 }

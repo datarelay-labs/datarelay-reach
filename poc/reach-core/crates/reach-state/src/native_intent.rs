@@ -3556,18 +3556,16 @@ mod tests {
     // production signing/mutation interface. Root and part are replaced
     // within the same ordinary StateStore transaction.
     fn inject_signed_part(store: &StateStore, key: &NativeIntentKey, name: &str, raw: Vec<u8>) {
-        use hmac::Mac;
         use sha2::Digest;
         let mut t = store.begin().unwrap();
         let mut root: Value = serde_json::from_slice(t.get(NS, FILE).unwrap().unwrap()).unwrap();
         root["archive"][name] = json!(format!("{:x}", Sha256::digest(&raw)));
         let encoded = serde_json::to_vec(&root).unwrap();
-        let mut mac = key.mac(b"reach/native-intent/history/v1");
-        mac.update(&encoded);
+        // Signed as the store signs it, with the clock it has: only the parts differ.
+        let tag = RequestClock::read(&t).unwrap().tag(key, &encoded);
         t.put(NS, name, raw).unwrap();
         t.put(NS, FILE, encoded).unwrap();
-        t.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())
-            .unwrap();
+        t.put(NS, HISTORY_MAC, tag).unwrap();
         t.commit().unwrap();
     }
 

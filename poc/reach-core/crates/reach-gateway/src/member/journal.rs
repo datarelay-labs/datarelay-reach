@@ -11,6 +11,10 @@ const KEY: &str = "journal.json";
 /// Refusals have a bound of their own, so that repeating one does not push what was done out of the journal.
 const DONE: usize = 5000;
 const REFUSED: usize = 500;
+/// Control of a browser or a desktop going from the AI to a person and back. It happens many times a day, so it has a bound of its
+/// own too and pushes nothing else out.
+pub const CONTROL: &str = "control";
+const CONTROLS: usize = 2000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Event {
@@ -19,7 +23,7 @@ pub struct Event {
     pub actor: String,
     /// `account_created`, `network_applied`, …
     pub action: String,
-    /// `account`, `team`, `network`, `certificate`, `backup`, `retention` or `sign_in`.
+    /// `account`, `team`, `network`, `certificate`, `backup`, `retention`, `control` or `sign_in`.
     pub kind: String,
     pub target: String,
     /// The team whose administrators may read it. Without one only platform administrators do.
@@ -86,11 +90,16 @@ pub fn append(txn: &mut Txn, now: u64, entry: Entry<'_>) -> io::Result<String> {
         success: entry.success,
         summary: bounded(&entry.summary, 500),
     });
-    for (success, limit) in [(true, DONE), (false, REFUSED)] {
-        let count = book.events.iter().filter(|e| e.success == success).count();
+    let class = |event: &Event| match (event.kind == CONTROL, event.success) {
+        (true, _) => 0,
+        (_, true) => 1,
+        _ => 2,
+    };
+    for (own, limit) in [(0, CONTROLS), (1, DONE), (2, REFUSED)] {
+        let count = book.events.iter().filter(|e| class(e) == own).count();
         let mut extra = count.saturating_sub(limit);
         book.events.retain(|event| {
-            let old = event.success == success && extra > 0;
+            let old = class(event) == own && extra > 0;
             extra -= usize::from(old);
             !old
         });

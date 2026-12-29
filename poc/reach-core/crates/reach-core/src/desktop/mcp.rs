@@ -213,16 +213,6 @@ impl ArtifactSource for SessionArtifacts<'_> {
 }
 
 impl Manager {
-    fn entry(&self, member: &str, row: &Arc<Row>) -> Option<Arc<Entry>> {
-        if !self.targets.allows(member, row) {
-            return None;
-        }
-        self.lock()
-            .sessions
-            .get(&(member.to_owned(), row.key()))
-            .cloned()
-    }
-
     /// One operation on the frames of a desktop: the session's own while it lasts, and what the member asked to keep of them
     /// (`Retain`), which moves on into the member's evidence store and is all that is left once the session ended. `None`
     /// while there is nothing of either.
@@ -237,11 +227,7 @@ impl Manager {
         }
         let vault = self.evidence();
         let site = row.id.as_str();
-        let entry = self
-            .lock()
-            .sessions
-            .get(&(member.to_owned(), row.key()))
-            .cloned();
+        let entry = self.entry(member, row);
         let mut guard = entry.as_ref().map(|entry| entry.store.lock().unwrap());
         let live = guard.as_mut().and_then(|guard| guard.as_mut());
         match (vault, live) {
@@ -525,7 +511,29 @@ impl Desktop {
                 return Some(status("AMBIGUOUS_SITE"));
             }
         }
-        self.reclaim(member, &row).await;
+        let asked = match self.manager.asked(member, &row) {
+            Ok(asked) => asked,
+            Err(code) => return Some(status(code)),
+        };
+        let session = asked.as_ref().map(|guard| guard.0.id);
+        // A link also needs admission, but the transfer must not wait for its own request.
+        let _asked = asked.filter(|_| name != "site_request_control");
+        ADMITTED
+            .scope(session, self.dispatch(member, name, map, row, session))
+            .await
+    }
+
+    async fn dispatch(
+        &self,
+        member: &str,
+        name: &str,
+        map: &Map<String, Value>,
+        row: Arc<Row>,
+        session: Option<uuid::Uuid>,
+    ) -> Option<BindingReply> {
+        if let Some(id) = session {
+            self.reclaim(member, &row, id).await;
+        }
         let rest: Map<String, Value> = map
             .iter()
             .filter(|(key, _)| key.as_str() != "site_id")
@@ -607,20 +615,14 @@ impl Desktop {
         })
     }
 
-    /// A desktop the person controls without a viewer they have not left is one nobody is driving: it goes back to
-    /// the AI, so that a link that was never opened, or a page that was closed, cannot hold the desktop for good.
-    pub(crate) async fn reclaim(&self, member: &str, row: &Arc<Row>) {
-        let abandoned = self
+    /// Only an abandoned desktop can go back to the AI. The viewer checks reservations under the desktop turn.
+    pub(crate) async fn reclaim(&self, member: &str, row: &Arc<Row>, id: uuid::Uuid) {
+        if self
             .manager
             .controller(member, row)
             .is_some_and(|controller| controller.owner == Actor::Human)
-            && !self.view.holds(member, &row.key());
-        if abandoned {
-            let _ = self.manager.transfer(member, row, Actor::Ai).await;
-            // The person asked for it again while it went back: it is theirs.
-            if self.view.holds(member, &row.key()) {
-                let _ = self.manager.transfer(member, row, Actor::Human).await;
-            }
+        {
+            self.view.reclaim(member, &row.target(id)).await;
         }
     }
 
@@ -637,13 +639,10 @@ impl Desktop {
         if let Err(refused) = self.active(member, row) {
             return refused;
         }
-        let target = reach_gateway::desktop_login::Target {
-            id: row.key(),
-            alias: row.alias.clone(),
-            fingerprint_prefix: row.fingerprint_prefix().to_owned(),
-            authority: row.authority(),
+        let Some((entry, _)) = self.manager.active(member, row) else {
+            return status("NOT_READY");
         };
-        match self.view.issue(member, target).await {
+        match self.view.issue(member, row.target(entry.id)).await {
             Ok(issued) => BindingReply::Status(json!({
                 "status": "OK", "site_id": row.id, "kind": "desktop", "control": "human",
                 "control_url": issued.url,
@@ -702,9 +701,7 @@ impl Desktop {
             self.login.clear(member, Some(&row.key()));
             self.manager.close(member, row).await;
         }
-        let answer = self
-            .tool(member, "desktop_login", &json!({"target": row.id}))
-            .await;
+        let answer = self.login_target(member, row).await;
         if answer["status"] == "ACTIVE" {
             return BindingReply::Status(json!({
                 "status": "OK", "site_id": row.id, "kind": "desktop", "auth_state": "ready",

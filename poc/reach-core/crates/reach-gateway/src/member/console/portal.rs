@@ -190,6 +190,8 @@ pub struct Desktop {
     pub state: String,
     pub login: Option<&'static str>,
     pub control: String,
+    /// Where the person looks at it while it is open. Never serialized, like a browser's.
+    pub viewer: String,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1786,6 +1788,7 @@ fn administration_counts_targets_not_work_rows_and_names_the_deployed_engines() 
         // Two Work sessions each see all three targets: six rows, still three targets.
         desktops: (0..6)
             .map(|i| Desktop {
+                viewer: String::new(),
                 result: None,
                 id: format!("t{i}"),
                 alias: "x".into(),
@@ -1867,6 +1870,7 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         ],
     });
     data.desktops.push(Desktop {
+        viewer: String::new(),
         result: None,
         id: "t1".into(),
         alias: "Lab <PC>".into(),
@@ -1878,6 +1882,7 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         control: "none".into(),
     });
     data.desktops.push(Desktop {
+        viewer: String::new(),
         result: None,
         id: "t2".into(),
         alias: "Idle".into(),
@@ -1988,6 +1993,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                         }],
                         desktop_targets: self.desktop_targets(&a.member),
                         desktops: vec![Desktop {
+                            viewer: String::new(),
                             result: None,
                             id: "desk-alice".into(),
                             alias: "Office <own>".into(),

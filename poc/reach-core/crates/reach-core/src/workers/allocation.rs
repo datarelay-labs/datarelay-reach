@@ -29,7 +29,7 @@ impl Workers {
                 _running: Operation::begin(&entry.control),
             }
         };
-        pin.current(self).await.then_some(pin)
+        (pin._running.admitted() && pin.current(self).await).then_some(pin)
     }
 }
 

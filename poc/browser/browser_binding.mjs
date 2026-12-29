@@ -347,17 +347,17 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      try{await onRestoreResult?.(restored?{outcome:"RESTORED",...binding.restoreEvidence?.()}:{outcome:"FAILED",reason});}catch{}
      if(restored||signal?.aborted)requireActive();
    }
-   const reauthenticate=async (verify,onViewerSignal)=>{
+   const reauthenticate=async (verify,onViewerSignal,{keep=false,page:wanted=null}={})=>{
    requireActive();
-   if(!binding.beginReauthentication())throw Error("Native reauthentication unavailable");
+   if(!binding.beginReauthentication({keep}))throw Error("Native reauthentication unavailable");
    mode="HUMAN";
    loginResourceFailed=false;
    loginRetries=0;
    clearTimeout(loginRetryTimer);loginRetryTimer=null;loginRetryPending=false;
    recentFailures.length=0;
-   const candidate=tabs?.app()[0]?.page??tabs?.list()[0]?.page??page;
+   const candidate=(keep&&wanted&&tabs?.find(wanted)?wanted:null)??tabs?.app()[0]?.page??tabs?.list()[0]?.page??page;
    loginPage=candidate;
-   if(new URL(candidate.url()).origin!==target.origin)
+   if(!keep&&new URL(candidate.url()).origin!==target.origin)
      await candidate.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});
    requireActive();
    await binding.captureLoginBaseline();

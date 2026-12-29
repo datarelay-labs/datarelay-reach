@@ -272,7 +272,7 @@ pub(crate) async fn ready_site(
     let id = site.site_id.to_string();
     let id = id.as_str();
     let live = plane.live_site(member, id).await;
-    if let Some(state) = live.as_ref().filter(|live| !live.ready) {
+    if let Some(state) = live.as_ref().filter(|live| !live.ready || live.taking) {
         return Err(reply(json!({
             "status": "HUMAN_CONTROL", "site_id": id, "control_url": state.human_link(plane),
         })));

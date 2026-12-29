@@ -302,6 +302,15 @@ impl MemberPortal {
                         state: state.into(),
                         login,
                         control: control.into(),
+                        viewer: if state == "active" {
+                            format!(
+                                "{}/watch/{}",
+                                reach_gateway::desktop_viewer::PREFIX,
+                                bound.key()
+                            )
+                        } else {
+                            String::new()
+                        },
                     });
                 }
             }
@@ -604,6 +613,9 @@ impl Portal for MemberPortal {
             data.console_browsers.clear();
             for browser in data.works.iter_mut().flat_map(|work| &mut work.browsers) {
                 browser.viewer.clear();
+            }
+            for desktop in &mut data.desktops {
+                desktop.viewer.clear();
             }
             self.check_team(a, owner)?;
             Ok(data)

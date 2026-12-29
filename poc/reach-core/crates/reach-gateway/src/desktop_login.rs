@@ -35,6 +35,8 @@ pub struct Target {
     pub id: String,
     pub alias: String,
     pub fingerprint_prefix: String,
+    /// Only a viewer names an already running session.
+    pub session: Option<uuid::Uuid>,
     /// Which place this was when the link was made (its address and certificate, as one digest). The Core signs in there only.
     pub authority: String,
 }
@@ -756,6 +758,15 @@ async fn attempt(
             ("Place", &place.to_string()),
         ]));
     }
+    if code == "ACTIVE" {
+        // The person goes on to look at the desktop they signed in to, without a second sign-in.
+        let place = crate::member::console::escape(&format!(
+            "{}/watch/{}",
+            crate::desktop_viewer::PREFIX,
+            target.id
+        ));
+        body = format!("<meta http-equiv=\"refresh\" content=\"3;url={place}\">{body}<p><a class=\"main\" href=\"{place}\">Watch the desktop</a></p>");
+    }
     if let Some((path, csrf)) = &again {
         body.push_str(&login_form(
             &target.alias,
@@ -813,13 +824,13 @@ fn result_html(
 ) -> String {
     if code == "ACTIVE" {
         return format!(
-            "<h1>Connected</h1>{}{}<p class=\"quiet\">You can close this tab. The desktop stays open for that work.</p>",
+            "<h1>Connected</h1>{}{}<p class=\"quiet\">The desktop stays open for that work when you close this tab.</p>",
             crate::shell::facts(&[
                 ("Desktop", alias),
                 ("State", "Connected"),
                 ("Who has control", "Your AI client"),
             ]),
-            crate::shell::next("go back to your AI client and go on. To use the desktop yourself, ask it for a link."),
+            crate::shell::next("go back to your AI client and go on. Here you can watch it work, and take control whenever you want."),
         );
     }
     let cause = match code {

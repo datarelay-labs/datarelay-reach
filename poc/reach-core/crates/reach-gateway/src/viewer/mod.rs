@@ -1,5 +1,7 @@
+mod live;
 mod socket;
 
+pub use live::{Facts, Holder, LiveSource, Moved};
 pub use socket::{Frame, SocketDriver, ViewerStream};
 
 use axum::{
@@ -28,6 +30,10 @@ use uuid::Uuid;
 const BASE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 const PAGE_CSP: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self'; form-action 'none'";
 const BODY_LIMIT: usize = 12 * 1024;
+/// How often somebody who looks at a live session is asked for again while the picture stands still.
+const LIVE_CHECK: Duration = Duration::from_secs(1);
+/// How long a page that showed a session can still ask why it ended.
+const ENDED_IS_TOLD: Duration = Duration::from_secs(600);
 
 pub trait AuthorizeOwner: Send + Sync {
     fn authorize_owner<'a>(&'a self, request: &'a Parts) -> BoxFuture<'a, Option<String>>;
@@ -45,7 +51,27 @@ pub trait AuthorizeOwner: Send + Sync {
 }
 
 #[derive(Clone, Default)]
-struct CookieRenewal(Arc<Mutex<Option<HeaderValue>>>);
+struct CookieRenewal(Arc<Mutex<bool>>);
+
+pub(crate) type Attempt = (Uuid, Uuid);
+
+pub(crate) fn attempt(headers: &HeaderMap) -> Option<Attempt> {
+    let id = |name: &str| {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next()?.to_str().ok()?.parse::<Uuid>().ok()?;
+        values.next().is_none().then_some(value)
+    };
+    Some((id("x-reach-page")?, id("x-viewer-attempt")?))
+}
+
+pub(crate) fn remember(history: &mut std::collections::VecDeque<Attempt>, attempt: Attempt) {
+    if !history.contains(&attempt) {
+        if history.len() == 32 {
+            history.pop_front();
+        }
+        history.push_back(attempt);
+    }
+}
 
 pub enum DriverCall {
     Readiness,
@@ -125,6 +151,8 @@ pub struct LeaseOptions {
 struct Entry {
     options: LeaseOptions,
     driver: Arc<dyn ViewerDriver>,
+    /// The session outlives the person's control of it: the same viewer shows it before, during and after.
+    live: Option<Arc<live::LiveView>>,
     created: Instant,
     reported_ready: Mutex<Option<bool>>,
 }
@@ -167,6 +195,11 @@ pub(crate) fn site_reason(code: &str) -> &'static str {
     ASSETS["siteReasons"][code]
         .as_str()
         .unwrap_or("The site is unavailable.")
+}
+
+/// The files of the desktop's page, which is the browser's page with another source of pictures.
+pub(crate) fn desktop_asset(name: &'static str) -> &'static str {
+    ASSETS[name].as_str().unwrap()
 }
 
 pub(crate) fn brand() -> &'static str {
@@ -241,6 +274,25 @@ impl Viewer {
         options: LeaseOptions,
         driver: Arc<dyn ViewerDriver>,
     ) -> Result<Lease, &'static str> {
+        self.lease(options, driver, None)
+    }
+
+    /// A viewer for as long as the session lives. The driver of a person who has control is put in with [`Lease::hold`].
+    pub fn attach_live(
+        &self,
+        options: LeaseOptions,
+        source: Arc<dyn LiveSource>,
+    ) -> Result<Lease, &'static str> {
+        let live = live::LiveView::new(source);
+        self.lease(options, live.clone(), Some(live))
+    }
+
+    fn lease(
+        &self,
+        options: LeaseOptions,
+        driver: Arc<dyn ViewerDriver>,
+        live: Option<Arc<live::LiveView>>,
+    ) -> Result<Lease, &'static str> {
         let mut lifetime = driver.lifetime();
         let valid_origin = options.site_origin.as_ref().is_none_or(|origin| {
             origin.strip_prefix("https://").is_some_and(|host| {
@@ -262,13 +314,19 @@ impl Viewer {
         let entry = Arc::new(Entry {
             options,
             driver,
+            live,
             created: Instant::now(),
             reported_ready: Mutex::new(None),
         });
         leases.entries.insert(id, entry.clone());
         let entries = Arc::downgrade(&self.leases);
+        // A page that is open when its session ends is told why; nothing else of the session is left by then.
+        let told = entry.live.is_some();
         tokio::spawn(async move {
             while *lifetime.borrow_and_update() && lifetime.changed().await.is_ok() {}
+            if told {
+                tokio::time::sleep(ENDED_IS_TOLD).await;
+            }
             if let Some(entries) = entries.upgrade() {
                 entries.lock().unwrap().entries.remove(&id);
             }
@@ -303,21 +361,19 @@ impl Viewer {
         }
     }
 
+    /// The entry the person who asks owns, ended or not. Nothing is renewed by it.
+    async fn owned(&self, id: Uuid, request: &Parts) -> Option<Arc<Entry>> {
+        let entry = self.leases.lock().unwrap().entries.get(&id)?.clone();
+        (self.authorize.authorize_owner(request).await? == entry.options.owner).then_some(entry)
+    }
+
     async fn admitted(&self, id: Uuid, request: &Parts, initial: bool) -> Option<Arc<Entry>> {
         let entry = self.leases.lock().unwrap().entries.get(&id)?.clone();
         if !*entry.driver.lifetime().borrow() {
             return None;
         }
-        let owner = if initial {
-            let (owner, cookie) = self.authorize.authorize_with_cookie(request).await?;
-            if let Some(renewal) = request.extensions.get::<CookieRenewal>() {
-                *renewal.0.lock().unwrap() = cookie;
-            }
-            owner
-        } else {
-            self.authorize.authorize_owner(request).await?
-        };
-        if owner != entry.options.owner {
+        let owner = self.authorize.authorize_owner(request).await?;
+        if owner != entry.options.owner || entry.live.as_ref().is_some_and(|live| !live.admits()) {
             return None;
         }
         let leases = self.leases.lock().unwrap();
@@ -327,6 +383,11 @@ impl Viewer {
             .is_some_and(|current| Arc::ptr_eq(current, &entry))
             && *entry.driver.lifetime().borrow()
         {
+            if initial {
+                if let Some(renewal) = request.extensions.get::<CookieRenewal>() {
+                    *renewal.0.lock().unwrap() = true;
+                }
+            }
             Some(entry)
         } else {
             None
@@ -334,6 +395,7 @@ impl Viewer {
     }
 }
 
+#[derive(Clone)]
 pub struct Lease {
     pub id: Uuid,
     viewer: Viewer,
@@ -343,6 +405,22 @@ pub struct Lease {
 impl Lease {
     pub fn lifetime(&self) -> watch::Receiver<bool> {
         self.entry.driver.lifetime()
+    }
+
+    /// The person has control now, by this driver.
+    pub fn hold(&self, driver: Arc<dyn ViewerDriver>) {
+        if let Some(live) = &self.entry.live {
+            live.hold(driver);
+        }
+    }
+
+    /// The session is over, and why. A page that shows it says so.
+    pub async fn finish(&self, reason: &'static str) {
+        if let Some(live) = &self.entry.live {
+            for driver in live.finish(reason) {
+                driver.call(DriverCall::End).await;
+            }
+        }
     }
 
     pub async fn revoke(&self) -> bool {
@@ -367,9 +445,12 @@ async fn route(State(viewer): State<Viewer>, mut request: Request<Body>) -> Resp
         .get(header::CACHE_CONTROL)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|value| value.split(',').any(|part| part.trim() == "no-cache"));
-    let mut response = dispatch(viewer, request).await;
-    if let Some(cookie) = renewal.0.lock().unwrap().take() {
-        response.headers_mut().append(header::SET_COOKIE, cookie);
+    let (parts, body) = request.into_parts();
+    let mut response = dispatch(viewer.clone(), Request::from_parts(parts.clone(), body)).await;
+    if response.status().is_success() && *renewal.0.lock().unwrap() {
+        if let Some((_, Some(cookie))) = viewer.authorize.authorize_with_cookie(&parts).await {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
     }
     if !force_fresh
         && response.status().is_success()
@@ -446,18 +527,37 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
         }
         if !matches!(
             action.as_str(),
-            "" | "view.js" | "view.css" | "favicon.svg" | "ready" | "tabs" | "stream"
+            "" | "view.js" | "view.css" | "favicon.svg" | "ready" | "tabs" | "stream" | "state"
         ) {
             return status(404);
         }
-        if (matches!(action.as_str(), "ready" | "tabs" | "stream") && cross_site)
+        if (matches!(action.as_str(), "ready" | "tabs" | "stream" | "state") && cross_site)
             || (action == "stream" && wrong_origin)
         {
             return status(403);
         }
     }
+    if !post && action == "state" {
+        let entry = match id {
+            Some(id) => viewer.owned(id, &parts).await,
+            None => None,
+        };
+        return match entry.as_ref().and_then(|entry| entry.live.as_ref()) {
+            Some(live) => json_response(live.state().await),
+            None => status(404),
+        };
+    }
+    // To look on is not to use Reach: only opening the page and acting in it keep the person's own session alive.
+    let acts = post
+        || action.is_empty()
+        || id.is_none_or(|id| {
+            let leases = viewer.leases.lock().unwrap();
+            let live = leases.entries.get(&id).and_then(|entry| entry.live.clone());
+            drop(leases);
+            live.is_none_or(|live| !live.watching())
+        });
     let entry = match id {
-        Some(id) => viewer.admitted(id, &parts, true).await,
+        Some(id) => viewer.admitted(id, &parts, acts).await,
         None => None,
     };
     let Some(entry) = entry else {
@@ -489,8 +589,62 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
     };
     let driver = &entry.driver;
     if post {
+        // The driver at admission owns the request, even if the body takes a long time.
+        let admitted = entry.live.as_ref().and_then(|live| live.person());
         let Ok(body) = parse_body(&parts.headers, body).await else {
             return status(400);
+        };
+        let driver = if let Some(live) = &entry.live {
+            let current = live.person();
+            let same_driver = match (&admitted, &current) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if !same_driver || live.ended().is_some() || !live.admits() {
+                return status(409);
+            }
+            match action.as_str() {
+                "take" => {
+                    let Some(id) = attempt(&parts.headers) else {
+                        return status(400);
+                    };
+                    return match live.take(id).await {
+                        Ok(()) => status(202),
+                        Err(reason) => {
+                            let mut response = json_response(json!({"refused":reason}));
+                            *response.status_mut() = StatusCode::CONFLICT;
+                            response
+                        }
+                    };
+                }
+                "leave" => {
+                    if parts.headers.contains_key("x-viewer-withdraw") {
+                        if parts
+                            .headers
+                            .get_all("x-viewer-withdraw")
+                            .iter()
+                            .map(|v| v.as_bytes())
+                            .ne([b"1".as_slice()])
+                        {
+                            return status(400);
+                        }
+                        let Some(id) = attempt(&parts.headers) else {
+                            return status(400);
+                        };
+                        return json_response(live.withdraw(id).await);
+                    }
+                    live.left();
+                    return status(204);
+                }
+                _ => {}
+            }
+            let Some(person) = admitted.as_ref().filter(|_| !live.watching()) else {
+                return status(409);
+            };
+            person
+        } else {
+            driver
         };
         let call = match action.as_str() {
             "painted" => DriverCall::Paint(body),
@@ -536,7 +690,9 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
                 .unwrap_or_else(|_| status(400))
         }
         "" => {
-            let name = if entry.options.generic {
+            let name = if entry.live.is_some() {
+                "liveHtml"
+            } else if entry.options.generic {
                 "genericHtml"
             } else {
                 "html"
@@ -549,7 +705,9 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
             response
         }
         "view.js" => {
-            let name = if entry.options.secondary {
+            let name = if entry.live.is_some() {
+                "liveScript"
+            } else if entry.options.secondary {
                 "secondaryScript"
             } else if entry.options.generic {
                 "genericScript"
@@ -735,6 +893,9 @@ struct Streaming {
     bytes: u64,
     offered: Arc<AtomicU64>,
     polls: u64,
+    /// Whoever lost the right to the picture loses it within a second, also when the picture stands still.
+    check: tokio::time::Interval,
+    turnover: Option<watch::Receiver<u64>>,
 }
 
 impl Drop for Streaming {
@@ -762,13 +923,21 @@ impl Drop for Streaming {
 impl Streaming {
     async fn next(&mut self) -> Option<Bytes> {
         self.polls += 1;
-        let frame_ready = tokio::select! {
-            biased;
-            update = self.frames.changed() => {
-                update.ok()?;
-                true
+        let live = self.turnover.is_some();
+        let frame_ready = loop {
+            tokio::select! {
+                biased;
+                // Another window shows the session now.
+                _ = async { self.turnover.as_mut().unwrap().changed().await }, if live => return None,
+                update = self.frames.changed() => {
+                    update.ok()?;
+                    break true;
+                }
+                _ = self.check.tick(), if live => {
+                    self.viewer.admitted(self.id, &self.parts, false).await?;
+                }
+                _ = self.heartbeat.tick() => break false,
             }
-            _ = self.heartbeat.tick() => false
         };
         self.viewer.admitted(self.id, &self.parts, false).await?;
         let changed = self.frames.has_changed().ok()?;
@@ -814,6 +983,23 @@ fn encode_frame(sequence: u32, width: u16, height: u16, jpeg: &[u8]) -> Bytes {
 
 async fn stream_response(viewer: Viewer, id: Uuid, entry: Arc<Entry>, parts: Parts) -> Response {
     let began = Instant::now();
+    let turnover = match &entry.live {
+        Some(live) => {
+            let page = parts
+                .headers
+                .get("x-reach-page")
+                .and_then(|value| parse_id(value.to_str().ok()?));
+            if !live.admit_page(page) {
+                let mut refused = status(409);
+                refused
+                    .headers_mut()
+                    .insert("x-reach-view", HeaderValue::from_static("elsewhere"));
+                return refused;
+            }
+            Some(live.turnover())
+        }
+        None => None,
+    };
     let ViewerStream {
         metadata,
         frames,
@@ -830,6 +1016,10 @@ async fn stream_response(viewer: Viewer, id: Uuid, entry: Arc<Entry>, parts: Par
         .status(200)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .header("x-accel-buffering", "no");
+    if let Some(live) = &entry.live {
+        let view = if live.watching() { "watch" } else { "control" };
+        response = response.header("x-reach-view", view);
+    }
     if let Some(stream) = metadata["streamId"].as_str() {
         response = response.header("x-isoc-viewer-stream", stream);
     }
@@ -853,6 +1043,12 @@ async fn stream_response(viewer: Viewer, id: Uuid, entry: Arc<Entry>, parts: Par
         bytes: 0,
         offered,
         polls: 0,
+        check: {
+            let mut check = tokio::time::interval(LIVE_CHECK);
+            check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            check
+        },
+        turnover,
     };
     let body = stream::unfold(Some(state), |state| async move {
         let mut state = state?;

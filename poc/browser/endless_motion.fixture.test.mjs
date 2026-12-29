@@ -17,6 +17,7 @@ const loader=`#state{width:40px;animation:spin 1s linear infinite}`;
 const pages={
  "/dot":page(dot),
  "/loader":page(loader,`fetch("/held").then(r=>r.text()).then(text=>{const p=document.querySelector("#state");p.style.animation="none";p.textContent=text;});`),
+ "/rushing":page(loader,`let n=0;setInterval(()=>{document.querySelector("#state").textContent="Step "+ ++n;},40);`),
  "/changing":page(loader,`let n=0;setInterval(()=>{document.querySelector("#state").textContent="Step "+ ++n;},400);`)
 };
 async function withSite(path,body){
@@ -63,5 +64,28 @@ test("an unnamed loader is waited for while the page goes on changing",{timeout:
  await withSite("/changing",async({ui})=>{
   const result=await ready(ui,4500);
   assert.equal(result.data?.state,"STILL_LOADING",JSON.stringify(result));
+ });
+});
+
+test("a last sample that is cut short before the time is up says nothing against the document",{timeout:60000},async()=>{
+ await withSite("/rushing",async({tab,ui})=>{
+  const evaluate=tab.evaluate.bind(tab),locator=tab.locator.bind(tab),wait=4500;
+  await ready(ui,1500);
+  const started=performance.now();
+  let cut=0;
+  // The last sample comes to nothing while a moment is left, and the time runs out before the round is over.
+  const at=()=>performance.now()-started;
+  tab.evaluate=(...given)=>at()<wait-700?evaluate(...given):
+   new Promise(resolve=>{cut++;setTimeout(()=>resolve(null),Math.max(0,wait-60-at()));});
+  tab.locator=(...given)=>{
+   const found=locator(...given);
+   if(!String(given[0]).includes("aria-busy"))return found;
+   const all=found.evaluateAll.bind(found);
+   found.evaluateAll=async(...asked)=>{if(at()>wait-61)await new Promise(resolve=>setTimeout(resolve,180));return all(...asked);};
+   return found;
+  };
+  const waiting=await ready(ui,wait);
+  assert.ok(cut>0);
+  assert.equal(waiting.data?.reached_level,"document",JSON.stringify(waiting));
  });
 });
