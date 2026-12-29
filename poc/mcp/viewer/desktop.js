@@ -280,7 +280,8 @@ for (const key of KEYS) {
 function entered() {
   if (mine()) {
     submit.disabled = false;
-    enable(!waiting);
+    // Until a picture of this controller has come there is nothing to aim at.
+    enable(!waiting && Boolean(geometry));
     return;
   }
   submit.disabled = true;

@@ -101,6 +101,8 @@ async function askControl() {
     if (!response.ok) refused = response.status === 409 ? (await response.json().catch(() => ({}))).refused ?? "unavailable" : "unavailable";
   } catch { refused = "unavailable"; }
   asking = false;
+  // What was asked before this answer tells of the time before control moved.
+  applied = ++issued;
   if (stopped || !attempt) return;
   if (refused) refuse(refused);
   else await look();
