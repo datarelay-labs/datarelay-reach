@@ -380,11 +380,18 @@ impl Portal for MemberPortal {
                         true
                     }
                 }
-                // Browsers that were open for Native API alone have no use left. Their sign-ins are saved.
-                Engine::Api if !self.runtime.auth.allows(owner, Engine::Browser) => {
-                    self.workers.close_scope_browsers(owner).await
+                Engine::Api => {
+                    let store = self.workers.settings.store.clone();
+                    let member = owner.to_owned();
+                    let ended = tokio::task::spawn_blocking(move || {
+                        reach_lease::openings::end_member(&store, &member, crate::now())
+                    });
+                    let ended = matches!(ended.await, Ok(Ok(())));
+                    // Browsers that were open for Native API alone have no use left. Their sign-ins are saved.
+                    let closed = self.runtime.auth.allows(owner, Engine::Browser)
+                        || self.workers.close_scope_browsers(owner).await;
+                    ended && closed
                 }
-                Engine::Api => true,
             }
         })
     }

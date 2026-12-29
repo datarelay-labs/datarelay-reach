@@ -31,6 +31,7 @@ impl PublicLive {
     pub(super) fn idle(&self, limit: Duration) -> bool {
         !self.open()
             || (self.control.last_activity.lock().unwrap().elapsed() >= limit
+                && !self.control.running()
                 && !self.control.downloading())
     }
 }

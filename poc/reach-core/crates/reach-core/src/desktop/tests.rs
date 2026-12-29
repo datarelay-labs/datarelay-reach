@@ -2166,7 +2166,7 @@ async fn a_file_read_again_ends_what_it_changed_and_nothing_else() {
         .targets
         .adopt(h.targets.read_file(&next, &members).unwrap());
     assert_eq!(others.len(), 2);
-    assert_eq!(h.manager.end_what_changed(&others).await, 2);
+    assert_eq!(h.manager.end_what_changed(&others).await, (2, true));
     assert_eq!(h.manager.live_count(), 2);
     for alias in ["Lab", "Third"] {
         assert_eq!(h.state("rick", alias).0, "active", "{alias}");

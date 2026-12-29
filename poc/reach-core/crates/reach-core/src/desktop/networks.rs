@@ -476,9 +476,11 @@ impl Manager {
         let places = self.targets.places().await;
         let (targets, who) = (self.targets.clone(), actor.to_owned());
         let (after, _) = targets.allowed().changed(&change)?;
-        let sessions = self.sessions_lost(&after);
+        let manager = self.clone();
         let ((network, desktops), actor) = tokio::task::spawn_blocking(move || {
             let write = |name: &str| {
+                // What is open is asked at the moment it is written, and not when somebody pressed the button.
+                let sessions = manager.sessions_lost(&after);
                 let agreed = reviewed.as_deref().map(|review| Agreed {
                     review,
                     sessions: &sessions,
@@ -525,7 +527,8 @@ impl Manager {
 
     /// Ends what is open on desktops that are other ones now, that their person does not have any more, or that are out of
     /// reach. Everything else goes on.
-    pub(crate) async fn end_what_changed(self: &Arc<Self>, others: &[String]) -> usize {
+    /// Returns how many there were and whether all of them are gone. What is not is tried again (`tick`).
+    pub(crate) async fn end_what_changed(self: &Arc<Self>, others: &[String]) -> (usize, bool) {
         let entries: Vec<_> = self
             .lock()
             .sessions
@@ -542,8 +545,9 @@ impl Manager {
             .map(|(key, entry)| (key.clone(), entry.clone()))
             .collect();
         let count = entries.len();
-        self.end_entries(entries).await;
-        count + self.end_out_of_reach().await.0
+        let clean = self.end_entries(entries).await;
+        let (more, all) = self.end_out_of_reach().await;
+        (count + more, clean && all)
     }
 }
 

@@ -58,7 +58,7 @@
   "poc/reach-core/crates/reach-gateway/src/member/console/applications.rs": "8c9519205faf7c4b808c51f546d31c2d7bf9a32ce2ced35059775ac08958df77",
   "poc/reach-core/crates/reach-gateway/src/member/console/desktops.rs": "9ebe644f06013df321b248a43e51c74fa2c4c748e17ecc25947296ee26832e64",
   "poc/reach-core/crates/reach-gateway/src/member/console/networks.rs": "80f5dd1c957b2ec908206828fa43f496d455fbf897601f28051e348af5e5f7a0",
-  "poc/reach-core/crates/reach-core/src/platform.rs": "bc0220a6a06326c7891f168c0493eae36418276549421f44bc85b320622b9615",
+  "poc/reach-core/crates/reach-core/src/platform.rs": "e48249e41703b3a35cf627c530dc70e1745b7c6587ba0e6d96d7b7cc4ba1efa4",
   "poc/reach-core/crates/reach-core/src/alerts.rs": "704459130bca12d7ee9eef334f8eb49481e2896cb3d8447b776360907b3e3b41",
   "poc/reach-core/crates/reach-core/src/support.rs": "d90a8b548c293b8b4f64aeb8e8214a5eb5f58852795f16d300e7f1ce28654b69"
  },

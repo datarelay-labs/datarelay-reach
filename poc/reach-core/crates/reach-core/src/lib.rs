@@ -945,10 +945,14 @@ pub async fn run(
                             let (manager, others) =
                                 (service.manager.clone(), done.desktops.clone());
                             tokio::spawn(async move {
-                                let ended = manager.end_what_changed(&others).await;
+                                let (ended, clean) = manager.end_what_changed(&others).await;
                                 observe::event(
                                     "desktops_reloaded",
-                                    &[("changed", &others.len()), ("ended", &ended)],
+                                    &[
+                                        ("changed", &others.len()),
+                                        ("ended", &ended),
+                                        ("clean", &clean),
+                                    ],
                                 );
                             });
                         }

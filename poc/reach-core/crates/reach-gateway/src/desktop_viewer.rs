@@ -117,7 +117,12 @@ pub struct DesktopViewer {
     auth: MemberAuth,
     backend: Arc<dyn Backend>,
     sessions: Arc<Mutex<HashMap<Hash, Session>>>,
+    turns: Arc<Mutex<Turns>>,
 }
+
+/// The desktops whose control moves now, of a person each. To the person and back to the AI are one after the other, so that a
+/// hand-back never reaches the control somebody has just been given.
+type Turns = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
 
 impl DesktopViewer {
     pub fn new(auth: MemberAuth, backend: Arc<dyn Backend>) -> Self {
@@ -125,7 +130,20 @@ impl DesktopViewer {
             auth,
             backend,
             sessions: Arc::default(),
+            turns: Arc::default(),
         }
+    }
+
+    async fn turn(&self, member: &str, target: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = {
+            let mut turns = self.turns.lock().unwrap();
+            turns.retain(|_, gate| Arc::strong_count(gate) > 1);
+            turns
+                .entry((member.to_owned(), target.to_owned()))
+                .or_default()
+                .clone()
+        };
+        gate.lock_owned().await
     }
 
     pub fn router(&self) -> Router {
@@ -157,6 +175,7 @@ impl DesktopViewer {
                 pending: true,
             },
         );
+        let _turn = self.turn(member, &target.id).await;
         let taken = self.backend.take(member, &target).await;
         let controller = {
             let mut sessions = self.sessions();
@@ -186,7 +205,7 @@ impl DesktopViewer {
             Ok(controller) => controller,
             Err(Some(code)) => return Err(code),
             Err(None) => {
-                let _ = self.release(member, &target).await;
+                let _ = self.let_go(member, &target).await;
                 return Err("CANCELLED");
             }
         };
@@ -197,16 +216,18 @@ impl DesktopViewer {
         })
     }
 
-    /// Gives control back to the AI, unless the person has the desktop in another viewer, also one that came while it went back.
+    /// Gives control back to the AI, unless the person has the desktop in another viewer or is about to get one.
     async fn release(&self, member: &str, target: &Target) -> Result<(), &'static str> {
+        let _turn = self.turn(member, &target.id).await;
+        self.let_go(member, target).await
+    }
+
+    /// The same for whoever has the turn.
+    async fn let_go(&self, member: &str, target: &Target) -> Result<(), &'static str> {
         if self.holds(member, &target.id) {
             return Ok(());
         }
-        let result = self.backend.give_back(member, target).await;
-        if self.holds(member, &target.id) {
-            let _ = self.backend.take(member, target).await;
-        }
-        result.map(|_| ())
+        self.backend.give_back(member, target).await.map(|_| ())
     }
 
     /// Whether the member has a viewer for the desktop that has not been left, closed or expired.

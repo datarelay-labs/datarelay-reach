@@ -310,6 +310,22 @@ pub fn end_site(txn: &mut Txn, member: &str, site: Uuid) -> io::Result<()> {
     Ok(())
 }
 
+/// Native API was taken away from the person: what was opened for them ends with it, also when they get it back.
+pub fn end_member(store: &StateStore, member: &str, now: u64) -> io::Result<()> {
+    let mut txn = store.begin()?;
+    let mut rows = rows(&txn)?;
+    let mut changed = false;
+    for row in rows.iter_mut().filter(|row| row.member == member) {
+        changed |= row.withdrawn_ms.is_none();
+        row.withdrawn_ms.get_or_insert(now);
+    }
+    if changed {
+        txn.put(NAMESPACE, KEY, serde_json::to_vec(&rows)?)?;
+        txn.commit()?;
+    }
+    Ok(())
+}
+
 /// Withdraws an opening for good. `None` when there is none with this ID.
 pub fn withdraw(store: &StateStore, id: Uuid, now: u64) -> io::Result<Option<Opening>> {
     let mut txn = store.begin()?;

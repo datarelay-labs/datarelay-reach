@@ -70,6 +70,8 @@ pub(crate) struct Upload {
     at: Instant,
 }
 
+/// So long a restore waits for the calls under way. The longest one is given up by its client before that.
+const RESTORE_WAITS: Duration = Duration::from_secs(150);
 /// An upload nobody goes on with is dropped.
 const UPLOAD_TIME: Duration = Duration::from_secs(600);
 
@@ -731,10 +733,16 @@ impl Server {
                     true,
                     "Reach restarts and puts the backup back".into(),
                 );
-                let restart = self.restart.clone();
+                let (restart, workers) = (self.restart.clone(), self.workers.clone());
                 tokio::spawn(async move {
-                    // The answer goes out first.
+                    // The answer goes out first. Then new calls are told to come back, and those under way have their time to end:
+                    // what they still write is a part of the state that is kept beside the restored one.
                     tokio::time::sleep(Duration::from_millis(800)).await;
+                    workers.restart.drain(true);
+                    let until = Instant::now() + RESTORE_WAITS;
+                    while workers.restart.calls() > 0 && Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
                     restart.cancel();
                 });
                 Ok(json!({"restarting": true, "job": job.id}))

@@ -196,7 +196,7 @@ test("a restored DP sign-in whose proof and hand-back both pass is handed to the
   return {humanIdentity:identity,identity,logout:async()=>({})};
  }}});
  assert.equal(requests.at(-1),"sid=fixture");
- assert.deepEqual(opened.outcomes,[{outcome:"RESTORED",page:"shown"}],"a good restore names no refusing step");
+ assert.deepEqual(opened.outcomes,[{outcome:"RESTORED"}],"a good restore names no refusing step");
  assert.equal(opened.revocations,1,"the human viewer is revoked once when control returns");
  // Only an AI-held session answers captureState, so a saved state that still carries the restored cookie is the proof that
  // control reached the AI with the sign-in intact.
