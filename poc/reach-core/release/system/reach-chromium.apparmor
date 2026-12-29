@@ -1,0 +1,9 @@
+# The browser of DataRelay Reach keeps web pages apart with user namespaces, which this system allows to named programs only.
+# This names it and restricts nothing else. Written by reach-install.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile reach-chromium @RELEASES@/*/chromium/**/chrome-headless-shell flags=(unconfined) {
+  userns,
+  include if exists <local/reach-chromium>
+}

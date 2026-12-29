@@ -1,0 +1,47 @@
+# DataRelay Reach. Written by reach-install; a change made here is lost with the next update: use systemctl edit instead.
+[Unit]
+Description=DataRelay Reach
+After=network-online.target reach-edge.service
+Wants=network-online.target reach-edge.service
+
+[Service]
+Type=simple
+User=reach
+Group=reach
+WorkingDirectory=@CURRENT@
+Environment=PLAYWRIGHT_BROWSERS_PATH=@CURRENT@/chromium
+ExecStart=@CURRENT@/bin/reach-core @ETC@/core.json
+# Reads the members file again without a restart.
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=45
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ReadWritePaths=/dev/shm
+ReadWritePaths=-/var/backups/reach
+StateDirectory=reach
+StateDirectoryMode=0700
+RuntimeDirectory=reach-core
+RuntimeDirectoryMode=0700
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+# Reach admits browsers and desktops within these. They follow the memory of the server.
+MemoryHigh=75%
+MemoryMax=85%
+TasksMax=4096
+
+[Install]
+WantedBy=multi-user.target

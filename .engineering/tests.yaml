@@ -1006,7 +1006,9 @@ scenarios:
       cd poc/reach-core
       bash deploy/test-deploy.sh
       bash deploy/test-switch.sh
+      bash release/test-install.sh
     invariants:
+      - "The installer of a customer leaves the server as it was after any step that fails, goes on after any step it was killed at, and brings the version before and its state back"
       - "A refusal changes nothing; a failure after the switch began brings back what served before, with its configuration and unit"
       - "A script that is killed after any single step leaves a mark that refuses another switch, and --recover leaves one whole release that serves"
     release_gate: true

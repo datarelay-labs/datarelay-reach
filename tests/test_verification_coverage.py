@@ -137,8 +137,8 @@ class Registration(unittest.TestCase):
     """The node tests are looked after by poc/mcp/test_registration.test.mjs. This is for the scripts that test the deploy scripts:
     they stood in the repository and were run by nobody but their author."""
 
-    # It needs a built Core and its state; docs/TEST_PLAN.md names it as an operator's check.
-    BY_HAND = {"poc/reach-core/deploy/test-native-history-real.sh"}
+    # They need a built Core and more of the machine; docs/TEST_PLAN.md names them as a maintainer's check.
+    BY_HAND = {"poc/reach-core/deploy/test-native-history-real.sh", "poc/reach-core/release/test-install-real.sh"}
 
     def test_every_shell_test_is_run_for_a_pull_request(self):
         commands = "\n".join(
@@ -146,9 +146,9 @@ class Registration(unittest.TestCase):
             for scenario in yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))["scenarios"]
             if "pr" in scenario["triggers"]
         )
-        there = {path.relative_to(REPO).as_posix() for path in (REPO / "poc").glob("*/deploy/test-*.sh")}
+        there = {path.relative_to(REPO).as_posix() for path in (REPO / "poc").glob("*/*/test-*.sh")}
         self.assertTrue(there)
-        self.assertEqual({path for path in there - self.BY_HAND if f"bash deploy/{Path(path).name}" not in commands}, set())
+        self.assertEqual({path for path in there - self.BY_HAND if f"bash {Path(path).parent.name}/{Path(path).name}" not in commands}, set())
 
 
 class Selection(unittest.TestCase):
