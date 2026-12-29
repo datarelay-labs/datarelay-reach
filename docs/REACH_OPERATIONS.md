@@ -73,6 +73,30 @@ the service for the address come next: "Administration of a server". The places 
 (`RELEASE_DIR`, `CONFIG_DIR`, `CORE_STATE`, `BACKUPS`, `CORE_UNIT`, `PORT`, `RESTART_REPORT`, `BROWSERS`). Give the same ones to
 every later deploy and rollback.
 
+### Node.js
+
+Browser workers run on Node.js. The least version of every supported line is in `poc/worker-host/node_floor.json`: **24.24.0** (the line in use), 22.24.0 and 26.15.1, the security releases of December 2026. A line that is not in the file is refused, however new. Nothing in Reach accepts an older one:
+
+| Where a Node.js is chosen | Which one | What looks at it |
+|---|---|---|
+| Browser workers of a running Core | `node` in `/etc/reach-core/core.json` (`/usr/bin/node`) | `reach-core check-config`, every start of the Core, and every worker at its own start (it ends with status 78 and says why) |
+| Release tools: worker bundle, checks of a deploy | the same path, from `deploy/core.dev.example.json` | `worker-bundle.mjs`, when a bundle is built and each time it is verified |
+| CI of the portal and the browser tests | `actions/setup-node`, `>=22.24.0 <23` in `.github/workflows/reach-portal-ui.yml` | the workflow |
+| Development commands on a host | the `node` of the `PATH` | nothing; `node --version` |
+
+The Core itself, the remote desktop worker and `reach-edge` do not use Node.js.
+
+**Updating it on a server that is in use.** The package is replaced under a running Core: open browsers keep the program they were started with until they end, and the next one starts with the new version. The Core has not to be started again for it. So that nobody notices and there is a way back:
+
+1. See what there is: `node --version`, `apt-cache policy nodejs`, and that the earlier package can still be installed (`apt-cache madison nodejs`). Write both versions down.
+2. In Administration, wait until no Work is open and nobody is signing in, and back up now. With open Works the update is still safe for them, but a failing new version would then be met by people first.
+3. `apt-get install --only-upgrade nodejs=<version>` for the exact version, of the same line. Not another line, and not together with other packages.
+4. `reach-core check-config /etc/reach-core/core.json` as the user of the service, with `PLAYWRIGHT_BROWSERS_PATH` of its unit. It names a version it does not accept, and checks that packages and browser are those of the release.
+5. Open one application, sign in, and close it. System Health stays good.
+6. Way back: `apt-get install --allow-downgrades nodejs=<earlier version>` and step 4. A version below the floor is refused, so after a bad update go to another patched one of the line instead.
+
+A worker bundle says which version it was built with. It stays valid with a later version of the same line, so the way back to the release before stays open after an update. For another line every bundle has to be built anew.
+
 ### Administration of a server
 
 What the pages do is in [ADMINISTRATION](ADMINISTRATION.md). Two things are done on the server once.

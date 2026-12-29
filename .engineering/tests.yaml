@@ -419,7 +419,7 @@ scenarios:
       - preflight
     platforms:
       - linux
-    command: node --test poc/worker-host/capacity.test.mjs poc/worker-host/usage.test.mjs poc/worker-host/worker_admission.test.mjs poc/worker-host/worker_backend.test.mjs
+    command: node --test poc/worker-host/node_floor.test.mjs poc/worker-host/capacity.test.mjs poc/worker-host/usage.test.mjs poc/worker-host/worker_admission.test.mjs poc/worker-host/worker_backend.test.mjs
     invariants:
       - Worker count, memory, descriptor and tmpfs bounds each refuse with their own reason and retry guidance, and an unreadable snapshot refuses
       - A worker keeps its allocator place until its binding is confirmed gone (clean disconnect or dispose), released exactly once

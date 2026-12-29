@@ -12,6 +12,11 @@ import {parkedDecisions} from "./parked_decisions.mjs";
 import {DIAGNOSTIC_WORD,explained} from "./diagnostic_words.mjs";
 import {workerStdio} from "./stdio.mjs";
 import {publishExport,publishResult,readResult,takeImport} from "./result_spool.mjs";
+import {nodeProblem} from "./node_floor.mjs";
+
+// The Node.js of the server can be replaced while the Core runs, so every worker looks at the one it was started with.
+const outdated=nodeProblem(process.version);
+if(outdated){process.stderr.write(outdated+"\n");process.exit(78);}
 
 const {input,output}=workerStdio();
 // Page operations of a public Web page. An input that does not fit a control frame arrives as a staged spool handle (`inputSpool`). Capture, preview and the file and artifact tools are not here: a public page

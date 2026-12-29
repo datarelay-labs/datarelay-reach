@@ -87,18 +87,18 @@ impl Drop for Bench {
 }
 
 /// A trial of another host that is live and waits.
-fn on_trial(edge: &Edge) {
+fn on_trial(edge: &Edge) -> u64 {
     let mut inner = edge.lock();
     let kept = &mut inner.kept;
     let from = kept.active.clone();
     kept.active.host = "new.example.com".into();
     kept.desired = kept.active.clone();
     kept.revision += 1;
-    let from_revision = std::mem::replace(&mut kept.active_revision, kept.revision);
+    kept.active_revision = kept.revision;
+    let revision = kept.revision;
     kept.trial = Some(Trial {
         phase: Phase::Waiting,
         from,
-        from_revision,
         deadline: 0,
         actor: "boss".into(),
     });
@@ -112,6 +112,7 @@ fn on_trial(edge: &Edge) {
         0o644,
     )
     .unwrap();
+    revision
 }
 
 fn read(path: &Path) -> String {
@@ -123,8 +124,8 @@ fn going_back_is_said_only_after_the_former_address_answered() {
     let bench = Bench::new("back");
     let edge = bench.open();
     edge.settle();
-    on_trial(&edge);
-    edge.go_back("Nobody confirmed the new address in time.");
+    let trial = on_trial(&edge);
+    edge.go_back(trial, "Nobody confirmed the new address in time.");
     let state = edge.state();
     assert_eq!(state["standing"], "verified");
     assert_eq!(state["last"]["outcome"], "restored");
@@ -139,9 +140,9 @@ fn a_web_server_that_does_not_reload_is_no_restore_and_is_tried_again() {
     let bench = Bench::new("reload");
     let edge = bench.open();
     edge.settle();
-    on_trial(&edge);
+    let trial = on_trial(&edge);
     bench.mark("reload-broken", true);
-    edge.go_back("The change was interrupted.");
+    edge.go_back(trial, "The change was interrupted.");
     // The file is right. The service that runs still has the other one, and that is what is said.
     assert!(read(&edge.machine.nginx_file).contains("server_name old.example.com"));
     let state = edge.state();
@@ -169,9 +170,9 @@ fn a_core_that_does_not_answer_at_the_former_address_is_no_restore() {
     let bench = Bench::new("core");
     let edge = bench.open();
     edge.settle();
-    on_trial(&edge);
+    let trial = on_trial(&edge);
     bench.mark("core-silent", true);
-    edge.go_back(WENT_BACK);
+    edge.go_back(trial, WENT_BACK);
     assert_eq!(edge.state()["standing"], "restore_failed");
     bench.mark("core-silent", false);
     let before = bench.starts();
@@ -202,7 +203,7 @@ fn a_change_that_cannot_be_put_in_place_goes_back_and_says_both() {
     let bench = Bench::new("apply");
     let edge = bench.open();
     edge.settle();
-    on_trial(&edge);
+    let trial = on_trial(&edge);
     edge.lock().kept.trial.as_mut().unwrap().phase = Phase::Applying;
     bench.mark("core-silent", true);
     // The Core answers from the start that takes it back to the former address, and not before.
@@ -211,11 +212,64 @@ fn a_change_that_cannot_be_put_in_place_goes_back_and_says_both() {
         (bench.starts() + 2).to_string(),
     )
     .unwrap();
-    edge.carry_out();
+    edge.carry_out(trial);
     let state = edge.state();
     assert_eq!(
         (&state["standing"], &state["last"]["outcome"]),
         (&json!("verified"), &json!("restored"))
     );
     assert_eq!(state["origin"], "https://old.example.com");
+}
+
+#[test]
+fn what_was_started_for_one_trial_does_nothing_to_the_next() {
+    let bench = Bench::new("stale");
+    let edge = bench.open();
+    edge.settle();
+    let first = on_trial(&edge);
+    edge.go_back(first, WENT_BACK);
+    let second = on_trial(&edge);
+    assert_ne!(first, second);
+    // A wish to go back and a change being put in place that were on their way since the first one.
+    edge.go_back(first, WENT_BACK);
+    edge.carry_out(first);
+    let state = edge.state();
+    assert_eq!(state["standing"], "trial");
+    assert_eq!(state["trial"]["revision"], second.to_string());
+    assert_eq!(state["origin"], "https://new.example.com");
+}
+
+#[test]
+fn a_change_that_could_not_be_written_did_not_happen_and_the_file_is_never_older_than_what_counts()
+{
+    let bench = Bench::new("written");
+    let edge = Arc::new(bench.open());
+    edge.settle();
+    let forget = || edge.answer("forget_former", Value::Null);
+    let before = edge.state()["revision"].clone();
+    // Nothing can be written: the place where the next file is made is taken.
+    let taken = bench.root.join("state/settings.reach-next");
+    fs::create_dir(&taken).unwrap();
+    assert!(forget().is_err());
+    assert_eq!(edge.state()["revision"], before);
+    fs::remove_dir(&taken).unwrap();
+    // Many at once: whoever comes last, the file says what the service says.
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                edge.change(|_, kept| {
+                    kept.revision += 1;
+                    Ok(())
+                })
+            });
+        }
+    });
+    assert_eq!(
+        edge.lock().kept.revision,
+        bench.state()["revision"].as_u64().unwrap()
+    );
+    assert_eq!(
+        edge.state()["revision"],
+        (before.as_str().unwrap().parse::<u64>().unwrap() + 8).to_string()
+    );
 }

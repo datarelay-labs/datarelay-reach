@@ -29,6 +29,7 @@ use std::{
 
 const REQUEST: u64 = 512 * 1024;
 const COMMAND: Duration = Duration::from_secs(60);
+const CERTBOT: Duration = Duration::from_secs(300);
 /// How long the Core and nginx get to answer at the new address.
 const REACHABLE: Duration = Duration::from_secs(90);
 
@@ -64,7 +65,6 @@ struct Trial {
     phase: Phase,
     /// What is served again when nobody confirms.
     from: Settings,
-    from_revision: u64,
     deadline: u64,
     actor: String,
 }
@@ -148,6 +148,8 @@ struct Inner {
 pub struct Edge {
     machine: Machine,
     inner: Mutex<Inner>,
+    /// The nginx file and the reload that follows it, one after the other: what is written last is what counts last.
+    serving: Mutex<()>,
     reachable: Duration,
 }
 
@@ -186,6 +188,7 @@ impl Edge {
                 loaded: String::new(),
                 bringing: false,
             }),
+            serving: Mutex::new(()),
             reachable: REACHABLE,
         };
         edge.save(&edge.lock().kept)?;
@@ -254,6 +257,33 @@ impl Edge {
         )
     }
 
+    /// Changes what is kept: in the file first and only then for everybody who asks, one change after the other. So the file never
+    /// ends up with an older state than the one in force, and a change that could not be written did not happen.
+    fn change(
+        &self,
+        change: impl FnOnce(&Inner, &mut Kept) -> Result<(), Refused>,
+    ) -> Result<Kept, Refused> {
+        let mut inner = self.lock();
+        let mut kept = inner.kept.clone();
+        change(&inner, &mut kept)?;
+        self.save(&kept).map_err(failed)?;
+        inner.kept = kept.clone();
+        Ok(kept)
+    }
+
+    /// A step of a move that is under way; `None` when it is not this one's turn any more. It counts also when it cannot be
+    /// written: the machine has to come to an address that answers, and a service that starts from the older file goes back.
+    fn step(&self, step: impl FnOnce(&mut Kept) -> Option<()>) -> Option<Kept> {
+        let mut inner = self.lock();
+        let mut kept = inner.kept.clone();
+        step(&mut kept)?;
+        if let Err(error) = self.save(&kept) {
+            log("state_not_written", json!(error.to_string()));
+        }
+        inner.kept = kept.clone();
+        Some(kept)
+    }
+
     // ---- what is served
 
     /// The nginx file for what is active now.
@@ -294,6 +324,7 @@ impl Edge {
 
     /// Puts the configuration in place. When nginx refuses it, the file is what it was and nginx did not hear of it.
     fn serve(&self) -> io::Result<()> {
+        let _turn = self.serving.lock().unwrap_or_else(|e| e.into_inner());
         let (text, fingerprint) = {
             let inner = self.lock();
             self.configuration(&inner)?
@@ -375,14 +406,8 @@ impl Edge {
 
     /// Makes what is on the machine what this service keeps. Called at the start.
     pub fn settle(&self) {
-        let unfinished = self
-            .lock()
-            .kept
-            .trial
-            .as_ref()
-            .is_some_and(|trial| trial.phase == Phase::Applying);
-        if unfinished {
-            self.go_back("The change was interrupted.");
+        if let Some(revision) = self.trial(|trial| trial.phase == Phase::Applying) {
+            self.go_back(revision, "The change was interrupted.");
             return;
         }
         // The way back was not finished when this service ended.
@@ -426,22 +451,34 @@ impl Edge {
     }
 
     // ---- moving to another address
+    //
+    // A trial is named by the revision it serves, which is never given twice. What was started for one trial (its putting in place,
+    // its end, somebody's wish to go back) does nothing to another.
 
-    fn carry_out(&self) {
+    /// The trial there is, by its revision, when it is one of these.
+    fn trial(&self, wanted: impl FnOnce(&Trial) -> bool) -> Option<u64> {
+        let inner = self.lock();
+        inner.kept.trial.as_ref().filter(|trial| wanted(trial))?;
+        Some(inner.kept.active_revision)
+    }
+
+    fn carry_out(&self, revision: u64) {
         // The answer to the administrator goes out before the way it takes changes.
         std::thread::sleep(Duration::from_millis(800));
-        let (settings, revision, moved) = {
-            let inner = self.lock();
-            let kept = &inner.kept;
-            let Some(trial) = &kept.trial else {
-                return;
+        let (settings, moved) =
+            {
+                let inner = self.lock();
+                let kept = &inner.kept;
+                let Some(trial) = kept.trial.as_ref().filter(|trial| {
+                    trial.phase == Phase::Applying && kept.active_revision == revision
+                }) else {
+                    return;
+                };
+                (
+                    kept.active.clone(),
+                    trial.from.origin() != kept.active.origin(),
+                )
             };
-            (
-                kept.active.clone(),
-                kept.active_revision,
-                trial.from.origin() != kept.active.origin(),
-            )
-        };
         let done = (|| {
             self.serve()?;
             if moved {
@@ -460,31 +497,32 @@ impl Edge {
             } else {
                 "Reach did not answer at the new address."
             };
-            self.go_back(why);
+            self.go_back(revision, why);
             return;
         }
-        let mut inner = self.lock();
-        if let Some(trial) = &mut inner.kept.trial {
+        let waiting = self.step(|kept| {
+            let trial = kept
+                .trial
+                .as_mut()
+                .filter(|_| kept.active_revision == revision)?;
             trial.phase = Phase::Waiting;
             trial.deadline = now_ms() + self.machine.trial_seconds * 1000;
+            Some(())
+        });
+        if waiting.is_some() {
+            log("trial_started", json!(settings.origin()));
         }
-        let kept = inner.kept.clone();
-        drop(inner);
-        if let Err(error) = self.save(&kept) {
-            log("state_not_written", json!(error.to_string()));
-        }
-        log("trial_started", json!(settings.origin()));
     }
 
-    /// Gives a trial up. What was served before is what counts from here on; that it is served again is said only when the
-    /// machine was asked (`bring_back`).
-    fn go_back(&self, reason: &str) {
-        let kept = {
-            let mut inner = self.lock();
-            let kept = &mut inner.kept;
-            let Some(trial) = kept.trial.take() else {
-                return;
-            };
+    /// Gives the trial of this revision up. What was served before is what counts from here on; that it is served again is said
+    /// only when the machine was asked (`bring_back`).
+    fn go_back(&self, trial: u64, reason: &str) {
+        // Written before anything is done, so that a service that ends on the way goes on from here.
+        let Some(kept) = self.step(|kept| {
+            if kept.active_revision != trial {
+                return None;
+            }
+            let trial = kept.trial.take()?;
             let gone = std::mem::replace(&mut kept.active, trial.from);
             let revision = kept.active_revision;
             kept.returning = Some(Returning {
@@ -499,12 +537,10 @@ impl Edge {
             kept.revision += 1;
             kept.active_revision = kept.revision;
             kept.desired = kept.active.clone();
-            kept.clone()
+            Some(())
+        }) else {
+            return;
         };
-        // Written before anything is done, so that a service that ends on the way goes on from here.
-        if let Err(error) = self.save(&kept) {
-            log("state_not_written", json!(error.to_string()));
-        }
         log(
             "restoring",
             json!({"origin": kept.active.origin(), "reason": reason}),
@@ -523,13 +559,8 @@ impl Edge {
             inner.kept.clone()
         };
         let problem = self.former_again(&kept).err();
-        let kept = {
-            let mut inner = self.lock();
-            inner.bringing = false;
-            let kept = &mut inner.kept;
-            let Some(returning) = &mut kept.returning else {
-                return;
-            };
+        let kept = self.step(|kept| {
+            let returning = kept.returning.as_mut()?;
             let last = Last {
                 revision: returning.revision,
                 outcome: if problem.is_none() {
@@ -550,11 +581,12 @@ impl Edge {
                 kept.returning = None;
             }
             kept.last = Some(last);
-            kept.clone()
+            Some(())
+        });
+        self.lock().bringing = false;
+        let Some(kept) = kept else {
+            return;
         };
-        if let Err(error) = self.save(&kept) {
-            log("state_not_written", json!(error.to_string()));
-        }
         match problem {
             None => log("restored", json!({"origin": kept.active.origin()})),
             Some(error) => log("restore_failed", json!(error.to_string())),
@@ -590,11 +622,10 @@ impl Edge {
             let mut looked = now_ms();
             loop {
                 std::thread::sleep(Duration::from_secs(1));
-                let over = self.lock().kept.trial.as_ref().is_some_and(|trial| {
-                    trial.phase == Phase::Waiting && trial.deadline <= now_ms()
-                });
-                if over {
-                    self.go_back("Nobody confirmed the new address in time.");
+                let over =
+                    self.trial(|trial| trial.phase == Phase::Waiting && trial.deadline <= now_ms());
+                if let Some(revision) = over {
+                    self.go_back(revision, "Nobody confirmed the new address in time.");
                 }
                 let again = self
                     .lock()
@@ -633,11 +664,11 @@ impl Edge {
         if let (true, Some(name), Some(certbot)) =
             (soon, &certificate.certbot_name, &self.machine.certbot)
         {
-            let renewed = system::run(
+            let renewed = self.certbot(
+                &certificate.names,
                 std::process::Command::new(certbot)
                     .args(["renew", "--non-interactive", "--cert-name", name])
                     .args(&self.machine.certbot_args),
-                Duration::from_secs(300),
             );
             log(
                 "certificate_renewal",
@@ -838,20 +869,17 @@ impl Edge {
                 .unwrap_or("This cannot be saved.")
                 .into());
         }
-        let kept = {
-            let mut inner = self.lock();
-            Self::free(&inner)?;
-            if input["expectedRevision"].as_str() != Some(inner.kept.revision.to_string().as_str())
-            {
+        self.change(|inner, kept| {
+            Self::free(inner)?;
+            if input["expectedRevision"].as_str() != Some(kept.revision.to_string().as_str()) {
                 return Err(
                     "Somebody changed these settings meanwhile. Look at them again.".into(),
                 );
             }
-            inner.kept.revision += 1;
-            inner.kept.desired = wanted;
-            inner.kept.clone()
-        };
-        self.save(&kept).map_err(failed)?;
+            kept.revision += 1;
+            kept.desired = wanted;
+            Ok(())
+        })?;
         Ok(self.state())
     }
 
@@ -865,10 +893,9 @@ impl Edge {
                 .unwrap_or("This cannot be applied.")
                 .into());
         }
-        let kept = {
-            let mut inner = self.lock();
-            Self::free(&inner)?;
-            let kept = &mut inner.kept;
+        // Written before anything moves: a power cut in the middle leads back.
+        let kept = self.change(|inner, kept| {
+            Self::free(inner)?;
             if input["expectedRevision"].as_str() != Some(kept.revision.to_string().as_str()) {
                 return Err(
                     "Somebody changed these settings meanwhile. Look at them again.".into(),
@@ -881,25 +908,15 @@ impl Edge {
             kept.trial = Some(Trial {
                 phase: Phase::Applying,
                 from: kept.active.clone(),
-                from_revision: kept.active_revision,
                 deadline: 0,
                 actor: input["actor"].as_str().unwrap_or("unknown").to_owned(),
             });
             kept.active = kept.desired.clone();
             kept.active_revision = kept.revision;
-            kept.clone()
-        };
-        // Written before anything moves: a power cut in the middle leads back.
-        if let Err(error) = self.save(&kept) {
-            let mut inner = self.lock();
-            if let Some(trial) = inner.kept.trial.take() {
-                inner.kept.active = trial.from;
-                inner.kept.active_revision = trial.from_revision;
-            }
-            return Err(failed(error));
-        }
-        let edge = self.clone();
-        std::thread::spawn(move || edge.carry_out());
+            Ok(())
+        })?;
+        let (edge, revision) = (self.clone(), kept.active_revision);
+        std::thread::spawn(move || edge.carry_out(revision));
         Ok(
             json!({"applying": true, "revision": kept.revision.to_string(), "origin": kept.active.origin(),
             "moves": looked["moves"], "trialSeconds": self.machine.trial_seconds}),
@@ -908,9 +925,7 @@ impl Edge {
 
     /// `through` is the revision the request came in by, as the Core saw it.
     fn confirm(&self, input: &Value) -> Answer {
-        let kept = {
-            let mut inner = self.lock();
-            let kept = &mut inner.kept;
+        let kept = self.change(|_, kept| {
             let Some(trial) = kept.trial.clone() else {
                 return Err("Nothing waits for a confirmation.".into());
             };
@@ -948,9 +963,8 @@ impl Edge {
                 time: now_ms(),
             });
             kept.revision += 1;
-            kept.clone()
-        };
-        self.save(&kept).map_err(failed)?;
+            Ok(())
+        })?;
         let used: Vec<&str> = std::iter::once(kept.active.certificate.as_str())
             .chain(kept.former.iter().map(|f| f.certificate.as_str()))
             .collect();
@@ -960,33 +974,65 @@ impl Edge {
     }
 
     fn restore(self: &Arc<Self>) -> Answer {
-        match self.lock().kept.trial.as_ref().map(|trial| trial.phase) {
-            None => return Err("No change is on trial.".into()),
-            Some(Phase::Applying) => return Err("The change is still being put in place.".into()),
-            Some(Phase::Waiting) => (),
+        if self.trial(|_| true).is_none() {
+            return Err("No change is on trial.".into());
         }
+        let Some(revision) = self.trial(|trial| trial.phase == Phase::Waiting) else {
+            return Err("The change is still being put in place.".into());
+        };
         let edge = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(800));
-            edge.go_back(WENT_BACK);
+            edge.go_back(revision, WENT_BACK);
         });
         Ok(json!({ "restoring": true }))
     }
 
     fn forget_former(&self) -> Answer {
-        let kept = {
-            let mut inner = self.lock();
-            Self::free(&inner)?;
-            inner.kept.former.clear();
-            inner.kept.revision += 1;
-            inner.kept.clone()
-        };
-        self.save(&kept).map_err(failed)?;
+        self.change(|inner, kept| {
+            Self::free(inner)?;
+            kept.former.clear();
+            kept.revision += 1;
+            Ok(())
+        })?;
         self.serve().map_err(failed)?;
         Ok(self.state())
     }
 
     // ---- Let's Encrypt
+
+    /// Runs certbot while this server answers for the names on port 80, the only one Let's Encrypt asks on. Where the redirect
+    /// stands there already nothing changes; elsewhere a listener is there for as long as it takes.
+    fn certbot(
+        &self,
+        names: &[String],
+        command: &mut std::process::Command,
+    ) -> io::Result<system::Outcome> {
+        let missing: Vec<String> = {
+            let inner = self.lock();
+            names
+                .iter()
+                .filter(|name| !render::answers_for(&inner.kept.active, name))
+                .cloned()
+                .collect()
+        };
+        if missing.is_empty() {
+            return system::run(command, CERTBOT);
+        }
+        if system::port(80) == Port::Taken {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Let's Encrypt asks on port 80, which another program of this server uses.",
+            ));
+        }
+        self.lock().challenged = missing;
+        let outcome = self.serve().and_then(|()| system::run(command, CERTBOT));
+        self.lock().challenged.clear();
+        let closed = self.serve();
+        let outcome = outcome?;
+        closed?;
+        Ok(outcome)
+    }
 
     fn issue(self: &Arc<Self>, input: &Value) -> Answer {
         let Some(certbot) = self.machine.certbot.clone() else {
@@ -1016,21 +1062,19 @@ impl Edge {
                 state: "running",
                 message: format!("Asking Let's Encrypt for {host}"),
             });
-            inner.challenged = vec![host.clone()];
         }
         let edge = self.clone();
         std::thread::spawn(move || {
             let name = format!("reach-{host}");
             let done = (|| {
-                edge.serve()?;
-                let outcome = system::run(
+                let outcome = edge.certbot(
+                    std::slice::from_ref(&host),
                     std::process::Command::new(certbot)
                         .args(["certonly", "--webroot", "--webroot-path"])
                         .arg(&edge.machine.acme_webroot)
                         .args(["--non-interactive", "--agree-tos", "--keep-until-expiring"])
                         .args(["--email", &email, "--cert-name", &name, "--domain", &host])
                         .args(&edge.machine.certbot_args),
-                    Duration::from_secs(300),
                 )?;
                 if !outcome.ok {
                     log("issue_failed", json!(outcome.text));
@@ -1047,15 +1091,13 @@ impl Edge {
                     Some(&name),
                 )
             })();
-            edge.lock().challenged.clear();
-            let after = edge.serve();
-            let job = match (done, after) {
-                (Ok(certificate), Ok(())) => Job {
+            let job = match done {
+                Ok(certificate) => Job {
                     kind: "issue",
                     state: "done",
                     message: format!("Issued for {} until {}", host, certificate.not_after),
                 },
-                (Err(error), _) | (_, Err(error)) => Job {
+                Err(error) => Job {
                     kind: "issue",
                     state: "failed",
                     message: failed(error).0,
@@ -1091,11 +1133,11 @@ impl Edge {
         }
         let edge = self.clone();
         std::thread::spawn(move || {
-            let outcome = system::run(
+            let outcome = edge.certbot(
+                &certificate.names,
                 std::process::Command::new(certbot)
                     .args(["renew", "--non-interactive", "--cert-name", &name])
                     .args(&edge.machine.certbot_args),
-                Duration::from_secs(300),
             );
             let renewed = edge.store().get(&id).ok();
             let job = match (outcome, renewed) {

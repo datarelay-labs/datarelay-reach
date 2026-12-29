@@ -26,7 +26,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22'
+          # At least the security release that poc/worker-host/node_floor.json names for this line.
+          node-version: '>=22.24.0 <23'
           registry-url: https://npm.pkg.github.com
           scope: '@datarelay-labs'
       - id: lock

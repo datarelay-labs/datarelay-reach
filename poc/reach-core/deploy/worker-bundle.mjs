@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {SourceTextModule} from 'node:vm';
+import {treeDigest} from './tree-digest.mjs';
 
 const [mode, root, sha, source] = process.argv.slice(2);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -67,7 +68,11 @@ function inventory() {
   check(JSON.stringify(expected) === JSON.stringify(actual.sort()), 'installed packages differ from lock');
   const chromium = json('node_modules/playwright-core/browsers.json').browsers.find(b=>b.name==='chromium')?.revision;
   check(/^\d+$/.test(chromium) && fs.statSync(join(process.env.PLAYWRIGHT_BROWSERS_PATH,'chromium-'+chromium)).isDirectory(),'missing Chromium build');
-  return {node:process.version, chromium, playwright:lock['node_modules/playwright'].version,
+  // Every file that is installed, not only its name and version: the packages, and the browser they start.
+  const cache = process.env.PLAYWRIGHT_BROWSERS_PATH, browsers = {};
+  for (const name of ['chromium-'+chromium,'chromium_headless_shell-'+chromium])
+    if (fs.existsSync(join(cache,name))) browsers[name] = treeDigest(join(cache,name));
+  return {node:process.version, chromium, browsers, modules_sha256:treeDigest(join(root,'node_modules')), playwright:lock['node_modules/playwright'].version,
     ajv:lock['node_modules/ajv'].version, lock_sha256:hash('package-lock.json')};
 }
 
@@ -87,6 +92,18 @@ for (const [path, expected] of Object.entries(m.files)) {
   check(resolve(root,path).startsWith(root+'/') && fs.realpathSync(join(root,path)) === join(root,path) &&
     hash(path) === expected,'worker file mismatch');
 }
-for (const [key,value] of Object.entries(inventory())) check(m[key] === value,'worker runtime mismatch');
+// The release says which Node.js it may run on.
+if (m.files['worker-host/node_floor.mjs']) {
+  const {nodeProblem} = await import(join(root,'worker-host/node_floor.mjs'));
+  check(nodeProblem(process.version) === null, nodeProblem(process.version));
+}
+const line = version => version.split('.')[0];
+for (const [key,value] of Object.entries(inventory())) {
+  // A security update replaces the Node.js of the server and must not take the way back to the release before. Its line stays.
+  if (key === 'node') { check(line(m.node) === line(value),'worker runtime mismatch: Node.js was '+m.node); continue; }
+  // A release from before these were recorded. That they are missing is a part of the manifest, whose digest is pinned.
+  if (m[key] === undefined && ['modules_sha256','browsers'].includes(key)) continue;
+  check(JSON.stringify(m[key]) === JSON.stringify(value),'worker runtime mismatch: '+key);
+}
 for (const name of m.packages) check(json('package-lock.json').packages['node_modules/'+name] &&
   fs.existsSync(join(root,'node_modules',name,'package.json')),'unlocked import '+name);

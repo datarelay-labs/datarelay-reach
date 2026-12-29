@@ -458,11 +458,32 @@ enum BackupPoint {
     Renamed,
 }
 
+const STAGE: &str = ".reach-stage-";
+const BACKUP_STAGE: &str = ".reach-backup-";
+/// A tree the disk could not say about whether it is the state. It is never removed by itself.
+const KEPT: &str = ".reach-kept-";
+
+/// What interrupted changes and backups left next to the state and in the directories of its backups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Leftovers {
+    pub removed: usize,
+    /// They could not be removed, and are tried again next time.
+    pub failed: usize,
+    /// Trees that are kept because it is not known whether they count.
+    pub kept: usize,
+}
+
 struct Stage(PathBuf);
 impl Drop for Stage {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Whether a name is one this store gives: the prefix and a random identity.
+fn own(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| Uuid::parse_str(rest).is_ok_and(|id| id.to_string() == rest))
 }
 
 fn manifest(tree: &Tree) -> io::Result<serde_json::Value> {
@@ -736,7 +757,7 @@ impl StateStore {
         }
         let parent = self.root.parent().expect("open resolves a parent");
         let dir = File::open(parent)?;
-        let stage = Stage(parent.join(format!(".reach-stage-{}", Uuid::new_v4())));
+        let stage = Stage(parent.join(format!("{STAGE}{}", Uuid::new_v4())));
         private_dir(&stage.0)?;
         sizing_phase!(
             "write_tree",
@@ -754,7 +775,9 @@ impl StateStore {
                 .and_then(|()| dir.sync_all())
                 .is_err()
             {
-                // The filesystem cannot confirm rollback. Preserve the staged tree for recovery.
+                // The filesystem cannot confirm rollback. Preserve the staged tree for recovery, under a name that says so: what
+                // is called a stage is taken away at the next start.
+                let _ = fs::rename(&stage.0, parent.join(format!("{KEPT}{}", Uuid::new_v4())));
                 std::mem::forget(stage);
                 return Err(io::Error::other(
                     "state commit outcome unknown after directory sync and rollback failure",
@@ -770,9 +793,64 @@ impl StateStore {
         self.backup_staged(
             target,
             tree,
-            &format!(".reach-backup-{}", Uuid::new_v4()),
+            &format!("{BACKUP_STAGE}{}", Uuid::new_v4()),
             |_| Ok(()),
         )
+    }
+
+    /// Counts what `clear_leftovers` would look at next to the state, without touching it.
+    pub fn leftovers(&self) -> io::Result<Leftovers> {
+        let parent = self.root.parent().expect("open resolves a parent");
+        let mut found = Leftovers::default();
+        for entry in fs::read_dir(parent)? {
+            let name = entry?.file_name();
+            let name = name.to_string_lossy();
+            found.kept += usize::from(own(&name, KEPT));
+            found.failed += usize::from(own(&name, STAGE) || own(&name, BACKUP_STAGE));
+        }
+        Ok(found)
+    }
+
+    /// Removes the trees that a change or a backup left when it was cut off. Whoever calls it has seen that the state is whole.
+    /// Nobody writes while the lock is held, so a stage that lies there is either a change that never became the state or a state
+    /// that was replaced, and a copy without its final name was never a backup. Anything else, by its name, its kind or its
+    /// owner, is left alone.
+    pub fn clear_leftovers(&self, backups: &[&Path]) -> io::Result<Leftovers> {
+        let _lock = self.lock()?;
+        validate_contents(&read_tree(&self.root)?, None, None)?;
+        let parent = self.root.parent().expect("open resolves a parent");
+        let mut found = Leftovers::default();
+        for (directory, stages) in std::iter::once((parent, true))
+            .chain(backups.iter().map(|directory| (*directory, false)))
+        {
+            let entries = match fs::read_dir(directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if stages && own(&name, KEPT) {
+                    found.kept += 1;
+                    continue;
+                }
+                if !(stages && own(&name, STAGE) || own(&name, BACKUP_STAGE)) {
+                    continue;
+                }
+                let metadata = fs::symlink_metadata(entry.path())?;
+                // SAFETY: geteuid has no preconditions.
+                if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+                    continue;
+                }
+                match fs::remove_dir_all(entry.path()) {
+                    Ok(()) => found.removed += 1,
+                    Err(_) => found.failed += 1,
+                }
+            }
+        }
+        Ok(found)
     }
 
     // A caller with a recovery protocol may supply a verifiable staging
@@ -2432,5 +2510,60 @@ mod tests {
         let inside = StateStore::open(source.join("metadata")).unwrap();
         assert!(inside.adopt_legacy(&source, dir.0.join("third")).is_err());
         assert!(!dir.0.join("second").exists() && !dir.0.join("third").exists());
+    }
+
+    #[test]
+    fn what_a_cut_off_change_left_is_taken_away_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("reach-leftovers-{}", Uuid::new_v4()));
+        let backups = root.join("backups");
+        fs::create_dir_all(&backups).unwrap();
+        let store = StateStore::open(root.join("metadata")).unwrap();
+        let mut txn = store.begin().unwrap();
+        txn.put("fixture", "value.json", b"1".to_vec()).unwrap();
+        txn.commit().unwrap();
+        store.snapshot_backup(backups.join("b1")).unwrap();
+        let make = |directory: &Path, name: String| {
+            fs::create_dir_all(directory.join(&name).join("fixture")).unwrap();
+            fs::write(directory.join(&name).join("fixture/value.json"), "0").unwrap();
+            directory.join(name)
+        };
+        let id = || Uuid::new_v4();
+        let gone = [
+            make(&root, format!("{STAGE}{}", id())),
+            make(&root, format!("{BACKUP_STAGE}{}", id())),
+            make(&backups, format!("{BACKUP_STAGE}{}", id())),
+        ];
+        let stays = [
+            make(&root, format!("{KEPT}{}", id())),
+            make(&root, format!("{STAGE}mine")),
+            make(&root, "other".into()),
+            // No state is ever staged among the backups, so nobody here made this one.
+            make(&backups, format!("{STAGE}{}", id())),
+            backups.join("b1"),
+        ];
+        assert_eq!(
+            store.leftovers().unwrap(),
+            Leftovers {
+                removed: 0,
+                failed: 2,
+                kept: 1
+            }
+        );
+        assert_eq!(
+            store.clear_leftovers(&[&backups]).unwrap(),
+            Leftovers {
+                removed: 3,
+                failed: 0,
+                kept: 1
+            }
+        );
+        assert!(gone.iter().all(|path| !path.exists()));
+        assert!(stays.iter().all(|path| path.exists()));
+        // While the state itself cannot be read, any of them may be what is left of it.
+        let stage = make(&root, format!("{STAGE}{}", id()));
+        fs::remove_dir_all(root.join("metadata")).unwrap();
+        assert!(store.clear_leftovers(&[&backups]).is_err());
+        assert!(stage.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

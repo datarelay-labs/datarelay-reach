@@ -375,8 +375,8 @@ pub(crate) struct Roster {
     pub desktop: Option<DesktopRoster>,
 }
 
-pub(crate) fn invalid(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
+pub(crate) fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
 impl Config {
@@ -405,19 +405,33 @@ impl Config {
             let value = value
                 .into_string()
                 .map_err(|_| invalid("invalid environment configuration"))?;
-            let value = match key {
-                "NETWORK" | "OWNER" | "MAX_WORKERS" | "MEMBER_WORKERS" | "MEMBER_SITES"
-                | "WORK_SESSIONS" | "MEMBER_CONTEXTS" | "WORK_IDLE_MS" | "MAX_GRANTS"
-                | "IDLE_MS" | "HEADED" | "RDP" | "REDIRECTS" | "SESSION_STATE"
-                | "CLIENT_METADATA" | "NATIVE_READS" => serde_json::from_str(&value)
-                    .map_err(|_| invalid("invalid environment configuration"))?,
-                _ => serde_json::Value::String(value),
-            };
-            fields.insert(key.to_ascii_lowercase(), value);
+            fields.insert(key.to_ascii_lowercase(), Self::from_variable(key, value)?);
         }
         let config: Self = serde_json::from_value(fields.into())
             .map_err(|_| invalid("invalid environment configuration"))?;
         config.validate()
+    }
+
+    /// The value of a variable as the file would state it. Paths, addresses and words are written as they are; everything else
+    /// (numbers, switches, lists, blocks) as JSON.
+    fn from_variable(key: &str, value: String) -> io::Result<serde_json::Value> {
+        match key {
+            "LISTEN"
+            | "ORIGIN"
+            | "STATE_DIR"
+            | "STATE_STARTUP"
+            | "STATE_KEY_FILE"
+            | "MEMBERS_FILE"
+            | "NODE"
+            | "WORKER_SCRIPT"
+            | "WORKER_MANIFEST_SHA256"
+            | "NATIVE_BUILDS_FILE"
+            | "OPENSSL"
+            | "WORK_BINDING"
+            | "WORK_AUDIT" => Ok(serde_json::Value::String(value)),
+            _ => serde_json::from_str(&value)
+                .map_err(|_| invalid(format!("REACH_CORE_{key} is not valid JSON"))),
+        }
     }
 
     pub(crate) fn bundle_root(&self) -> Option<PathBuf> {
@@ -474,6 +488,41 @@ impl Config {
                     .map_err(|_| refused())?;
             if package["version"] != version {
                 return Err(refused());
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the packages and the browser of the worker are, byte for byte, those the release was built with. It reads several
+    /// hundred megabytes, so it is asked before a start and not with every reading of the configuration.
+    pub(crate) fn verify_installed(&self) -> io::Result<()> {
+        #[derive(Deserialize)]
+        struct Installed {
+            modules_sha256: Option<String>,
+            #[serde(default)]
+            browsers: BTreeMap<String, String>,
+        }
+        let Some(root) = self.bundle_root() else {
+            return Ok(());
+        };
+        let refused = |what: &str| {
+            invalid(format!("the browser worker's {what} are not those of this release; deploy the release again"))
+        };
+        let installed: Installed = serde_json::from_slice(&fs::read(root.join("WORKER.json"))?)?;
+        if let Some(expected) = installed.modules_sha256 {
+            if tree_digest(&root.join("node_modules"))? != expected {
+                return Err(refused("packages"));
+            }
+        }
+        if installed.browsers.is_empty() {
+            return Ok(());
+        }
+        let browsers = env::var_os("PLAYWRIGHT_BROWSERS_PATH")
+            .map(PathBuf::from)
+            .ok_or_else(|| invalid("PLAYWRIGHT_BROWSERS_PATH does not say where the browser is"))?;
+        for (name, expected) in installed.browsers {
+            if name.contains('/') || tree_digest(&browsers.join(&name))? != expected {
+                return Err(refused("browser files"));
             }
         }
         Ok(())
@@ -729,11 +778,130 @@ pub(crate) fn secret_text(path: &Path) -> io::Result<String> {
     Ok(text.strip_suffix('\n').unwrap_or(text).to_owned())
 }
 
+/// One name for everything in a directory: each file with its path, its bytes and whether it can be run, each link with where it
+/// leads. `worker-bundle.mjs` makes the same one.
+fn tree_digest(root: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut entries = BTreeMap::new();
+    let mut directories = vec![PathBuf::new()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(root.join(&directory))? {
+            let entry = entry?;
+            let path = directory.join(entry.file_name());
+            let metadata = entry.metadata()?;
+            if metadata.is_dir() {
+                directories.push(path);
+                continue;
+            }
+            let name = path
+                .to_str()
+                .ok_or_else(|| io::Error::other("a file name is not text"))?
+                .to_owned();
+            // Written by the browser driver at its first start.
+            if name == "DEPENDENCIES_VALIDATED" {
+                continue;
+            }
+            let (kind, hash) = if metadata.file_type().is_symlink() {
+                let target = fs::read_link(root.join(&path))?;
+                ("l", Sha256::digest(target.as_os_str().as_encoded_bytes()))
+            } else {
+                let mut hash = Sha256::new();
+                io::copy(&mut File::open(root.join(&path))?, &mut hash)?;
+                let kind = if metadata.mode() & 0o111 == 0 {
+                    "-"
+                } else {
+                    "x"
+                };
+                (kind, hash.finalize())
+            };
+            entries.insert(name, format!("{kind}{hash:x}"));
+        }
+    }
+    let mut whole = Sha256::new();
+    for (name, value) in entries {
+        whole.update(format!("{name} {value}\n"));
+    }
+    Ok(format!("{:x}", whole.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn every_setting_has_the_same_value_from_a_variable_as_from_the_file() {
+        let whole = json!({
+            "listen":"127.0.0.1:0", "origin":"https://reach.example", "state_dir":"/state",
+            "state_startup":"existing_native", "state_key_file":"/key", "native_uncertain_per_person":7,
+            "members_file":"/members", "node":"/bin/sh", "worker_script":"/bin/sh",
+            "worker_manifest_sha256":"a".repeat(64), "native_reads":true, "native_dormant":false,
+            "native_builds_file":"/builds", "native_write_tenants":["0123456789abcdef0123456789abcdef"],
+            "native_change_actions":["case.update"], "openssl":"/bin/sh",
+            "owner":{"secret_file":"/secret","target_origin":"https://example.org","target_pin_file":"/pin","account":"owner"},
+            "redirects":["https://client.example/callback"], "network":{}, "idle_ms":1000, "max_workers":4,
+            "member_workers":2, "member_sites":3, "work_sessions":5, "member_contexts":6,
+            "max_grants_per_member":9, "work_binding":"default", "work_audit":"calls", "work_idle_ms":2000,
+            "headed":true, "rdp":{"worker":"/w","worker_sha256":"b","directory":"/d","capacity":2,"member_capacity":1},
+            "session_state":{"max_age_ms":1,"periodic_ms":2}, "client_metadata":{"curl":"/usr/bin/curl"},
+            "edge":{"socket":"/s","origin_file":"/o"}
+        });
+        assert!(serde_json::from_value::<Config>(whole.clone()).is_ok());
+        // The settings there are, as the reader of the file names them itself: a new one has to be added above.
+        let said = serde_json::from_value::<Config>(json!({"?":0}))
+            .err()
+            .unwrap()
+            .to_string();
+        let mut known: Vec<_> = said.split('`').skip(3).step_by(2).collect();
+        known.sort_unstable();
+        let whole = whole.as_object().unwrap();
+        assert_eq!(known, whole.keys().map(String::as_str).collect::<Vec<_>>());
+        for (key, value) in whole {
+            let written = value.as_str().map_or(value.to_string(), str::to_owned);
+            let read = Config::from_variable(&key.to_ascii_uppercase(), written).unwrap();
+            assert_eq!(&read, value, "{key}");
+        }
+        assert!(Config::from_variable("MAX_WORKERS", "many".into()).is_err());
+    }
+
+    #[test]
+    fn a_tree_is_known_by_every_byte_name_link_and_right_to_run_in_it() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        fs::create_dir_all(at("a/b")).unwrap();
+        fs::write(at("a/b/file.js"), "one").unwrap();
+        fs::write(at("run"), "two").unwrap();
+        fs::set_permissions(at("run"), fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink("a/b/file.js", at("link")).unwrap();
+        let good = tree_digest(root.path()).unwrap();
+        // The same tree as the release tool names it.
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/tree-digest.mjs");
+        let named = std::process::Command::new("node")
+            .arg(tool)
+            .arg(root.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&named.stdout).trim(), good);
+        fs::write(at("DEPENDENCIES_VALIDATED"), "").unwrap();
+        assert_eq!(tree_digest(root.path()).unwrap(), good);
+        let changes: [&dyn Fn(); 4] = [
+            &|| fs::write(at("a/b/file.js"), "On").unwrap(),
+            &|| fs::set_permissions(at("run"), fs::Permissions::from_mode(0o644)).unwrap(),
+            &|| fs::write(at("a/extra"), "").unwrap(),
+            &|| {
+                fs::remove_file(at("link")).unwrap();
+                std::os::unix::fs::symlink("run", at("link")).unwrap();
+            },
+        ];
+        let mut seen = vec![good];
+        for change in changes {
+            change();
+            let now = tree_digest(root.path()).unwrap();
+            assert!(!seen.contains(&now));
+            seen.push(now);
+        }
+    }
 
     #[test]
     fn configuration_rejects_unknown_nested_and_top_level_keys_and_public_listener() {

@@ -1,0 +1,6 @@
+{
+  "comment": "The least Node.js of every supported line: the security releases of December 2026. A line that is not here is not supported. The Core, the browser worker, the release tools and CI read this file.",
+  "24": "24.24.0",
+  "22": "22.24.0",
+  "26": "26.15.1"
+}

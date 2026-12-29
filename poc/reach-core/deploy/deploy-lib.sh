@@ -348,7 +348,7 @@ verify_files() {
   fi
   bundle_tool verify "$dir" "$rev" || return 1
   as_aella "$NODE" --check "$dir/worker-host/worker_main.mjs" || return 1
-  as_aella "$bin" check-config "$cfg"
+  as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$bin" check-config "$cfg"
 }
 
 verify_loaded() {

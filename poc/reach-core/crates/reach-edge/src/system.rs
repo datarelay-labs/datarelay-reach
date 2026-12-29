@@ -4,10 +4,17 @@ use std::{
     fs, io,
     io::Read,
     net::{Ipv4Addr, SocketAddrV4, TcpListener},
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+/// So much of what a command says is kept.
+const SAID: usize = 256 * 1024;
+/// So long what a command said is waited for after its end. Something it started may keep the stream open for good.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 pub struct Outcome {
     pub ok: bool,
@@ -15,23 +22,28 @@ pub struct Outcome {
     pub text: String,
 }
 
-/// Runs a command to its end or for `limit`, whichever comes first.
+/// Runs a command to its end or for `limit`, whichever comes first. What it started ends with it when its time is over.
 pub fn run(command: &mut Command, limit: Duration) -> io::Result<Outcome> {
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
     // Read beside it, so that a command that says much does not wait for somebody to listen.
     let gather = |stream: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            if let Some(stream) = stream {
-                let mut stream = stream.take(256 * 1024);
-                let _ = stream.read_to_end(&mut text);
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let heard = said.clone();
+        let reader = std::thread::spawn(move || {
+            let Some(mut stream) = stream else { return };
+            let mut part = [0; 8192];
+            while let Ok(read @ 1..) = stream.read(&mut part) {
+                let mut said = heard.lock().unwrap_or_else(|e| e.into_inner());
+                let room = SAID.saturating_sub(said.len()).min(read);
+                said.extend_from_slice(&part[..room]);
             }
-            text
-        })
+        });
+        (reader, said)
     };
     let out = gather(child.stdout.take().map(|s| Box::new(s) as Box<_>));
     let err = gather(child.stderr.take().map(|s| Box::new(s) as Box<_>));
@@ -41,14 +53,19 @@ pub fn run(command: &mut Command, limit: Duration) -> io::Result<Outcome> {
             break Some(status);
         }
         if started.elapsed() > limit {
-            let _ = child.kill();
+            // SAFETY: the group is the child's own, and the child was not waited for, so its number is still its own.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
             let _ = child.wait();
             break None;
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let mut text = out.join().unwrap_or_default();
-    text.extend(err.join().unwrap_or_default());
+    let ended = Instant::now();
+    while !(out.0.is_finished() && err.0.is_finished()) && ended.elapsed() < LAST_WORDS {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut text = std::mem::take(&mut *out.1.lock().unwrap_or_else(|e| e.into_inner()));
+    text.append(&mut err.1.lock().unwrap_or_else(|e| e.into_inner()));
     let mut text = String::from_utf8_lossy(&text).into_owned();
     if status.is_none() {
         text.push_str("\nended: it took too long");
@@ -198,5 +215,37 @@ mod tests {
         let started = Instant::now();
         assert!(!run(&mut slow, Duration::from_millis(100)).unwrap().ok);
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn what_a_command_left_behind_does_not_hold_the_answer_up() {
+        let shell = |text: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", text]);
+            command
+        };
+        let started = Instant::now();
+        // It ends well, and something it started keeps its output open.
+        let done = run(&mut shell("echo said; sleep 30 &"), Duration::from_secs(20)).unwrap();
+        assert!(done.ok && done.text.contains("said"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // Its time is over: what it started goes with it.
+        let mark = tempfile::NamedTempFile::new().unwrap();
+        let path = mark.path().display();
+        let done = run(
+            &mut shell(&format!("(sleep 2; echo late > {path}) & sleep 30")),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        assert!(!done.ok && done.text.contains("took too long"));
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(fs::read(mark.path()).unwrap(), b"");
+        // One that says more than is kept is still heard to its end.
+        let done = run(
+            &mut shell("head -c 2000000 /dev/zero | tr '\\0' x; echo end >&2"),
+            Duration::from_secs(20),
+        )
+        .unwrap();
+        assert!(done.ok && done.text.len() < 2 * SAID + 10 && done.text.ends_with("end\n"));
     }
 }

@@ -11,6 +11,7 @@ mod migrate;
 mod native;
 mod native_builds;
 mod native_writes;
+mod node;
 mod observe;
 mod owner_projection;
 mod pages;
@@ -34,7 +35,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-pub use check::{check_config, CheckReport};
+pub use check::{check_config, check_programs, CheckReport};
 pub use config::Config;
 use config::{invalid, private_dir, secret_bytes, secret_text};
 use futures_util::future::BoxFuture;
@@ -349,6 +350,8 @@ fn assemble_with(
         let txn = store.begin_read()?;
         migrate::verify_startup_history(&config.state_startup, &native, &txn)?;
     }
+    // The state is whole and its history is the authentic one: what else lies there was replaced by it or never became it.
+    platform::clear_leftovers(&store, &config.state_dir);
     let _instance = store.clone();
     // Retained member evidence is separate from the swept artifact spool.
     let evidence_root = config.state_dir.join("evidence");
