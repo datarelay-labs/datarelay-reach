@@ -652,7 +652,7 @@ impl Config {
         }
     }
 
-    fn network_policy(&self) -> io::Result<PolicyConfig> {
+    pub(crate) fn network_policy(&self) -> io::Result<PolicyConfig> {
         let approved_pins = self
             .network
             .approved_pins

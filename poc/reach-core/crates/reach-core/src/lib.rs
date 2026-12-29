@@ -1,4 +1,5 @@
 //! Single-process Reach Core assembly.
+mod access;
 mod admission;
 mod alerts;
 mod artifacts;
@@ -277,8 +278,10 @@ fn assemble_with(
         })
         .transpose()?;
     let policy = config.policy(&roster)?;
-    let build_policy =
-        || reach_netproxy::DpPolicy::new(&policy).map_err(|_| invalid("invalid network policy"));
+    let own_policy = access::OfConfiguration {
+        policy: config.network_policy()?,
+        stated: config.network != config::Network::default(),
+    };
     let native_writes = Arc::new(native_writes::NativeWrites::new(&config));
     let prober = Arc::new(OpenSslProber::new(config.openssl).map_err(invalid)?);
     let key = secret_bytes(&config.state_key_file, 32)?;
@@ -316,13 +319,17 @@ fn assemble_with(
                 &config.state_startup,
                 &platform_key,
                 backup,
-                roster.desktop.as_ref(),
+                migrate::Files {
+                    desktop: roster.desktop.as_ref(),
+                    access: &policy,
+                },
             )
         },
         |txn| migrate::verify_startup_history(&config.state_startup, &platform_key, txn),
     );
     let native_builds = Arc::new(native_builds::NativeBuilds::load(
         config.native_builds_file.clone(),
+        &config.worker_script,
     )?);
     auth.seal_factors_with(&state_key);
     let sign_ins = auth.attach(store.clone())?;
@@ -416,9 +423,16 @@ fn assemble_with(
     works
         .renew_all()
         .map_err(|_| invalid("work session state unavailable"))?;
+    let access = Arc::new(access::Access::open(
+        store.clone(),
+        Arc::new(resolver()),
+        prober.clone(),
+        own_policy,
+        policy,
+    )?);
     let registry = Registry::new(
         store.clone(),
-        Arc::new(build_policy()?),
+        access.policy(),
         Arc::new(resolver()),
         prober.clone(),
     );
@@ -440,7 +454,7 @@ fn assemble_with(
                 env: process_environment(),
             }),
             policy: Some(Arc::new(CoreDecisions::new(
-                build_policy()?,
+                access.policy(),
                 resolver(),
                 Arc::new(Directory(registry.clone(), auth.clone())),
             ))),
@@ -463,9 +477,11 @@ fn assemble_with(
     }
     let workers = Workers::new(
         Settings {
+            policy: access.policy(),
+            access: access.clone(),
             // The proxy of every worker asks the same address policy a worker's parked decisions ask.
             destinations: Arc::new(CoreDecisions::new(
-                build_policy()?,
+                access.policy(),
                 resolver(),
                 Arc::new(Directory(registry.clone(), auth.clone())),
             )),
@@ -721,8 +737,10 @@ pub(crate) fn reload_roster(
     path: &std::path::Path,
     auth: &MemberAuth,
     desktop: Option<&desktop::Desktop>,
+    access: &access::Access,
 ) -> io::Result<Reloaded> {
     let roster = Config::read_roster(path)?;
+    let policy = access.read_file(roster.policy)?;
     // The desktops and their networks are read and checked as a whole before anything is replaced. Only whether there are
     // any at all is fixed: without the section the service that opens them was not built.
     let file = match (&roster.desktop, desktop) {
@@ -741,6 +759,8 @@ pub(crate) fn reload_roster(
             ))
         }
     };
+    // The state is written first: when that fails, nothing of the file is taken over.
+    access.adopt(policy)?;
     let change = auth.reload(&roster.members).map_err(invalid)?;
     let desktops = file.map_or_else(Vec::new, |(file, service)| service.targets.adopt(file));
     Ok(Reloaded {
@@ -902,8 +922,15 @@ pub async fn run(
                     ),
                     Err(_) => observe::event("native_writes_reload_failed", &[]),
                 }
-                match reload_roster(&members_file, &auth, desktop_service.as_ref()) {
+                match reload_roster(
+                    &members_file,
+                    &auth,
+                    desktop_service.as_ref(),
+                    workers.access(),
+                ) {
                     Ok(done) => {
+                        let reach = workers.clone();
+                        tokio::spawn(async move { reach.end_out_of_policy().await });
                         if !done.ended.is_empty() {
                             let enrollment = enrollment.clone();
                             tokio::spawn(async move {
@@ -2531,7 +2558,7 @@ mod tests {
                                 "certificateSha256": PIN, "members": ["rick"]}]})
         }
 
-        fn roster(
+        pub(crate) fn roster(
             members: &[(&str, &str)],
             desktop: Option<serde_json::Value>,
         ) -> serde_json::Value {
@@ -2548,7 +2575,11 @@ mod tests {
         }
 
         /// A central deployment: no owner, the roster carries the policy, and the worker runtime is optional.
-        fn config(root: &std::path::Path, roster: &serde_json::Value, runtime: bool) -> Config {
+        pub(crate) fn config(
+            root: &std::path::Path,
+            roster: &serde_json::Value,
+            runtime: bool,
+        ) -> Config {
             let members = private(&root.join("members.json"), roster.to_string().as_bytes());
             let key = private(&root.join("key"), &[0; 32]);
             let mut value = json!({
@@ -2574,7 +2605,8 @@ mod tests {
             ))
             .unwrap()
         }
-        fn build(config: Config) -> io::Result<Application> {
+        pub(crate) use build as assembled;
+        pub(crate) fn build(config: Config) -> io::Result<Application> {
             assemble(config, "127.0.0.1:4000".parse().unwrap())
         }
 
@@ -3008,8 +3040,10 @@ mod tests {
                     .as_bytes(),
             );
             let auth = auth_for(&path);
+            let file = Config::read_roster(&path).unwrap().policy.unwrap();
+            let access = access::Access::of_test(root.path(), file);
             // Unchanged.
-            let same = reload_roster(&path, &auth, None).unwrap();
+            let same = reload_roster(&path, &auth, None, &access).unwrap();
             assert_eq!(
                 same,
                 Reloaded {
@@ -3028,7 +3062,7 @@ mod tests {
                     .to_string()
                     .as_bytes(),
             );
-            let mut changed = reload_roster(&path, &auth, None).unwrap();
+            let mut changed = reload_roster(&path, &auth, None, &access).unwrap();
             changed.ended.sort();
             assert_eq!(
                 changed,
@@ -3054,7 +3088,7 @@ mod tests {
             let write = |value: &serde_json::Value| {
                 private(&path, value.to_string().as_bytes());
             };
-            let reload = || reload_roster(&path, auth, service);
+            let reload = || reload_roster(&path, auth, service, application.workers.access());
             // The same file changes nothing, and no desktop is another one for it.
             assert_eq!(reload().unwrap().desktops, Vec::<String>::new());
             // Another address, another network and another person hold at once.

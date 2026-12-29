@@ -97,13 +97,23 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
     let metadata = config.state_dir.join("metadata");
     require_private_dir(&metadata)?;
     let key = maintenance_key(config)?;
+    let roster = config.roster()?;
     restore_into(
         &instance.open_metadata(false)?,
         &config.state_startup,
         &key,
         backup,
-        config.roster()?.desktop.as_ref(),
+        Files {
+            desktop: roster.desktop.as_ref(),
+            access: &config.policy(&roster)?,
+        },
     )
+}
+
+/// What the configuration files say of the things that are followed from there.
+pub(crate) struct Files<'a> {
+    pub desktop: Option<&'a crate::config::DesktopRoster>,
+    pub access: &'a reach_netproxy::PolicyConfig,
 }
 
 /// As `restore_state`, for whoever holds the state already.
@@ -112,14 +122,14 @@ pub(crate) fn restore_into(
     mode: &StateStartup,
     key: &NativeIntentKey,
     backup: &Path,
-    roster: Option<&crate::config::DesktopRoster>,
+    files: Files<'_>,
 ) -> io::Result<()> {
     let grants = GrantStore::new(store.clone(), "oauth".to_owned());
     store.restore_preserving_native(
         backup,
         key,
         |txn| verify_startup_history(mode, key, txn),
-        |now, restored| keep_what_was_ended(&grants, now, restored, roster),
+        |now, restored| keep_what_was_ended(&grants, now, restored, &files),
     )?;
     retire_registrations(store)
 }
@@ -128,7 +138,7 @@ fn keep_what_was_ended(
     grants: &GrantStore,
     now: &Txn,
     restored: &mut Txn,
-    roster: Option<&crate::config::DesktopRoster>,
+    files: &Files<'_>,
 ) -> io::Result<()> {
     let connections = grants.carry(now, restored)?;
     let works = WorkRegistry::carry(now, restored, crate::now())?;
@@ -138,7 +148,8 @@ fn keep_what_was_ended(
     Directory::verify(now)?;
     reach_gateway::member::accounts::verify(now)?;
     let teams = now.get("team", "directory.json")?.is_some();
-    crate::desktop::carry_access(now, restored, roster)?;
+    crate::desktop::carry_access(now, restored, files.desktop)?;
+    crate::access::carry(now, restored, files.access)?;
     // Who may sign in and what was administered goes back as little as a membership does: a password that was changed, an
     // account that was disabled or deleted, and the record of it.
     for namespace in [

@@ -1446,6 +1446,7 @@
                 "sessions",
                 "timezone",
                 "network",
+                "application-access",
                 "desktop-networks",
                 "retention",
                 "backup",

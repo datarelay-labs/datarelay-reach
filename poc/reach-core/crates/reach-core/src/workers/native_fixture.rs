@@ -784,7 +784,7 @@ async fn fixture_body(mode: Fault) {
         "listen":"127.0.0.1:0","origin":"https://reach.example","state_dir":root.path().join("state"),
         "state_key_file":key_file,"members_file":roster,"node":node,"openssl":openssl,
         "worker_script":worker,"native_reads":true,"native_dormant":!public_soc,"native_builds_file":builds_file,"native_change_actions":crate::native::CHANGE_ACTIONS,"native_write_tenants":(if public_soc && !matches!(mode,Fault::PublicSoc("disabled"|"opened")) {vec!["tenant-a"]}else{vec![]}),
-        "network":{"allow_cidrs":["127.0.0.1/32"],"allow_hosts":["127.0.0.1"],"approved_pins":[{"address":format!("127.0.0.1:{port}"),"pin_file":pin_file}]}
+        "network":{"allow_cidrs":["127.0.0.0/30"],"allow_hosts":["127.0.0.1","127.0.0.2"],"approved_pins":[{"address":format!("127.0.0.1:{port}"),"pin_file":pin_file},{"address":format!("127.0.0.2:{port}"),"pin_file":pin_file}]}
     }).to_string()).unwrap();
     let app = crate::assemble(
         crate::Config::load(&config).unwrap(),
@@ -1200,8 +1200,24 @@ async fn fixture_body(mode: Fault) {
             "state":{"cookies":[{"name":"fixture_session","value":"valid","domain":"127.0.0.1","path":"/",
               "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
         })).unwrap());
+        // And once more at another address, where it can be told apart by what may be opened.
+        let elsewhere = Site {
+            site_id: Uuid::new_v4(),
+            alias: "Synthetic DP elsewhere".into(),
+            origin: site.origin.replace("127.0.0.1", "127.0.0.2"),
+            ..site.clone()
+        };
+        settings
+            .registry
+            .add(owner, vec![elsewhere.clone()])
+            .unwrap();
+        assert!(persist(&settings.store, &settings.state_key, owner, &elsewhere, json!({
+            "state":{"cookies":[{"name":"fixture_session","value":"valid","domain":"127.0.0.2","path":"/",
+              "expires":-1,"httpOnly":true,"secure":true,"sameSite":"Strict"}],"origins":[]},"sessionExpiresAt":null
+        })).unwrap());
         let their_id = theirs.site_id.to_string();
-        let sites = [id.as_str(), their_id.as_str()];
+        let elsewhere_id = elsewhere.site_id.to_string();
+        let sites = [id.as_str(), their_id.as_str(), elsewhere_id.as_str()];
         return Box::pin(opened::run(app, &config, sites, &mut fixture, &mut output)).await;
     }
     let result = async {

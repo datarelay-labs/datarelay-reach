@@ -1,6 +1,7 @@
 //! Registered site records and the trusted workspace's destination checks.
 use reach_netproxy::{
-    canonical_site_origin, DpPolicy, Mode, Prober, Refusal, Resolver, Target, Unavailable, Verifier,
+    canonical_site_origin, LivePolicy, Mode, Prober, Refusal, Resolver, Target, Unavailable,
+    Verifier,
 };
 use reach_state::{StateStore, Txn};
 use reach_sync::Mutex;
@@ -130,19 +131,19 @@ pub struct Registry {
 
 #[derive(Clone)]
 pub struct Destination {
-    policy: Arc<DpPolicy>,
+    policy: LivePolicy,
     resolver: Arc<dyn Resolver + Send + Sync>,
     prober: Arc<dyn Prober + Send + Sync>,
 }
 
 impl Destination {
     pub fn new(
-        policy: Arc<DpPolicy>,
+        policy: impl Into<LivePolicy>,
         resolver: Arc<dyn Resolver + Send + Sync>,
         prober: Arc<dyn Prober + Send + Sync>,
     ) -> Self {
         Self {
-            policy,
+            policy: policy.into(),
             resolver,
             prober,
         }
@@ -162,16 +163,13 @@ impl Destination {
         let member = member.to_owned();
         let destination = self.clone();
         tokio::task::spawn_blocking(move || {
-            let mode = match kind {
-                Kind::Generic => Mode::Site,
-                Kind::Dp => Mode::Dp,
-            };
+            let mode = kind.mode();
             let origin = if kind == Kind::Generic {
                 canonical_site_origin(&origin)?
             } else {
                 origin
             };
-            let target = destination.policy.validate(
+            let target = destination.policy.now().policy.validate(
                 mode,
                 &origin,
                 &reach_netproxy::policy::MemberResolver(destination.resolver.as_ref(), &member),
@@ -191,6 +189,16 @@ impl Destination {
 pub enum Kind {
     Generic,
     Dp,
+}
+
+impl Kind {
+    /// How the destination policy decides about an application of this kind.
+    pub fn mode(self) -> Mode {
+        match self {
+            Kind::Generic => Mode::Site,
+            Kind::Dp => Mode::Dp,
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, Eq)]
@@ -253,7 +261,7 @@ pub fn stored(store: &StateStore, member: &str) -> Result<Vec<Site>, Status> {
 impl Registry {
     pub fn new(
         store: StateStore,
-        policy: Arc<DpPolicy>,
+        policy: impl Into<LivePolicy>,
         resolver: Arc<dyn Resolver + Send + Sync>,
         prober: Arc<dyn Prober + Send + Sync>,
     ) -> Self {

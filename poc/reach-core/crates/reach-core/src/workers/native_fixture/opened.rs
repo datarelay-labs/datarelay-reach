@@ -193,12 +193,12 @@ async fn interrupted(desk: &Desk<'_>, plan: &(Value, Value), meanwhile: impl FnO
 pub(super) async fn run(
     app: crate::Application,
     config: &Path,
-    sites: [&str; 2],
+    sites: [&str; 3],
     fixture: &mut Fixture,
     output: &mut BufReader<std::process::ChildStdout>,
 ) {
     let mut product = Product(fixture, output);
-    let first = first_run(&app, config, sites, &mut product);
+    let first = first_run(&app, config, [sites[0], sites[1]], &mut product);
     let (kept, spare, sent) = closing(&app, first).await;
     drop(app);
     let app = crate::assemble(
@@ -500,7 +500,7 @@ async fn unknown_outcome(
 async fn after_a_restart(
     app: &crate::Application,
     config: &Path,
-    [site, _]: [&str; 2],
+    [site, _, elsewhere]: [&str; 3],
     product: &mut Product<'_>,
     [mine, beside]: [&str; 2],
     sent: u64,
@@ -535,4 +535,39 @@ async fn after_a_restart(
     assert_eq!(v["status"], "NOT_FOUND", "{v}");
     assert_eq!(last.work, mine.work);
     assert_eq!(product.changes(), sent + 1);
+    withdrawn_access(app, &beside, elsewhere).await;
+}
+
+/// An administrator withdraws the certificate of one application while browsers of two are open: that one ends and does not
+/// open again, and the other goes on in the page where it was.
+async fn withdrawn_access(app: &crate::Application, stays: &Desk<'_>, elsewhere: &str) {
+    let theirs = ["fixture-peer-member", "peer-chat"];
+    let ends = Desk::new(app, theirs, elsewhere).await;
+    let workers = &app.workers;
+    let origin = {
+        let live = workers.live.lock().await;
+        let entry = live
+            .values()
+            .find(|entry| entry.site.site_id.to_string() == elsewhere);
+        entry.unwrap().site.origin.clone()
+    };
+    let address = origin.trim_start_matches("https://");
+    workers.access().withdraw_in_test(address);
+    assert_eq!(workers.end_out_of_policy().await, (1, true));
+    assert!(workers
+        .pages(theirs[0], &ends.work, elsewhere)
+        .await
+        .is_none_or(|pages| pages.is_empty()));
+    let again = workers
+        .open_for_connection(theirs[0], &ends.work, elsewhere)
+        .await;
+    assert!(!matches!(
+        again,
+        SiteActivation::Ready | SiteActivation::Login(_)
+    ));
+    let v = ends.call("work.tenant.verify", json!({})).await;
+    assert_ne!(v["status"], "OK", "{v}");
+    let v = stays.call("work.tenant.verify", json!({})).await;
+    assert_eq!(v["status"], "OK", "{v}");
+    assert_eq!(workers.end_out_of_policy().await, (0, true));
 }

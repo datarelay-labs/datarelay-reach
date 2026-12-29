@@ -21,6 +21,7 @@ use reach_sync::Mutex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     io,
     path::PathBuf,
     sync::{
@@ -63,14 +64,43 @@ pub(crate) struct NativeWrites {
     path: Option<PathBuf>,
     standing: Mutex<Standing>,
     pub(crate) uncertain_limit: usize,
+    /// The requests a call of this Core still works on, each with how many calls.
+    underway: Mutex<HashMap<Uuid, usize>>,
+}
+
+/// While it lives, its call may still send the request.
+pub(crate) struct Underway(Arc<NativeWrites>, Uuid);
+
+impl Drop for Underway {
+    fn drop(&mut self) {
+        let mut calls = self.0.underway.lock().unwrap();
+        if let Some(count) = calls.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                calls.remove(&self.1);
+            }
+        }
+    }
 }
 
 impl NativeWrites {
+    /// Notes that a call works on this request, before the request is on record.
+    pub(crate) fn begin(self: &Arc<Self>, request: Uuid) -> Underway {
+        *self.underway.lock().unwrap().entry(request).or_insert(0) += 1;
+        Underway(self.clone(), request)
+    }
+
+    /// Whether some call may still send it. Only one Core has the state, so no other can.
+    pub(crate) fn underway(&self, request: Uuid) -> bool {
+        self.underway.lock().unwrap().contains_key(&request)
+    }
+
     pub(crate) fn new(config: &Config) -> Self {
         Self {
             path: config.source.clone(),
             uncertain_limit: config.native_uncertain_per_person.unwrap_or(16),
             standing: Mutex::new(Standing::of(config)),
+            underway: Mutex::default(),
         }
     }
 
@@ -224,6 +254,7 @@ pub(crate) struct Gate {
     pub wanted: Wanted,
     pub opening: Option<Uuid>,
     refused: AtomicBool,
+    _underway: Underway,
 }
 
 impl Gate {
@@ -233,8 +264,10 @@ impl Gate {
         request: Uuid,
         wanted: Wanted,
         opening: Option<Uuid>,
+        underway: Underway,
     ) -> Self {
         Self {
+            _underway: underway,
             policy,
             store,
             request,

@@ -217,7 +217,7 @@ export function Applications({ cards, viewers, pending, empty }: {
 }) {
   const [key, setKey] = useState(selection);
   // The page that allows a network leads back to the desktop that is being registered.
-  const [adding, setAdding] = useState<boolean | "desktop">(() => new URLSearchParams(location.search).get("add") === "desktop" && "desktop");
+  const [adding, setAdding] = useState<boolean | "desktop">(() => { const asked = new URLSearchParams(location.search).get("add"); return asked === "desktop" ? asked : asked === "application"; });
   useEffect(() => {
     const sync = () => { setKey(selection()); setAdding(false); };
     window.addEventListener("popstate", sync);

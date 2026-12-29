@@ -38,7 +38,8 @@ pub struct Team {
     pub created: u64,
     pub revision: u64,
     pub disabled: Vec<Engine>,
-    /// When it was deleted. Its name stays taken and its history readable.
+    /// When it was deleted. Its history stays readable. A new group may have its name: then this one is kept under another key
+    /// (`retire`), and nothing of it belongs to the new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<u64>,
     /// What a later version wrote and this one does not know; kept as it is.
@@ -251,7 +252,42 @@ impl Directory {
             .find(|x| x.owner == owner)
             .map(|x| x.team.clone())
     }
+    /// Moves a deleted group out of the way of a new one with its name. What it was called stays in `Team::name`.
+    fn retire(&mut self, t: &str) {
+        let Some(gone) = self
+            .teams
+            .iter()
+            .find(|(key, team)| key.eq_ignore_ascii_case(t) && team.closed.is_some())
+            .map(|(key, _)| key.clone())
+        else {
+            return;
+        };
+        let short: String = gone.chars().take(52).collect();
+        let free = (1u64..)
+            .map(|n| format!("{short}.old-{n}"))
+            .find(|key| !self.teams.keys().any(|k| k.eq_ignore_ascii_case(key)))
+            .unwrap_or_else(|| gone.clone());
+        if let Some(team) = self.teams.remove(&gone) {
+            self.teams.insert(free.clone(), team);
+        }
+        for row in self.memberships.iter_mut().filter(|x| x.team == gone) {
+            row.team.clone_from(&free);
+        }
+    }
+    /// The storage a person had in groups they left since `since`, with the names of these groups. What was before belongs to
+    /// an account that was deleted, whoever has its name now.
+    pub fn former(&self, m: &str, since: u64) -> Vec<(String, String)> {
+        self.memberships
+            .iter()
+            .filter(|x| x.member == m && x.removed.is_some() && x.since >= since)
+            .map(|x| {
+                let name = self.teams.get(&x.team).map_or(&x.team, |team| &team.name);
+                (x.owner.clone(), name.clone())
+            })
+            .collect()
+    }
     pub(super) fn create_team(&mut self, t: &str, now: u64) {
+        self.retire(t);
         self.teams.insert(
             t.into(),
             Team {

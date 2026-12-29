@@ -551,10 +551,12 @@ fn a_change_is_made_to_what_was_looked_at_and_names_are_free_of_doubt() {
     );
     change(&auth, &rick, Change::DeleteTeam("blue".into()), None).unwrap();
     assert_eq!(auth.accounts(&rick).unwrap().2, ["red"]);
+    // The name is free again, and the history of the old group is not continued by the new one.
+    change(&auth, &rick, Change::CreateTeam("Blue".into()), None).unwrap();
+    assert_eq!(auth.accounts(&rick).unwrap().2, ["Blue", "red"]);
     assert_eq!(
-        change(&auth, &rick, Change::CreateTeam("Blue".into()), None).err(),
-        Some(Refusal::Taken),
-        "the history of a team is never continued by another one"
+        change(&auth, &rick, Change::CreateTeam("blue".into()), None).err(),
+        Some(Refusal::Taken)
     );
 }
 

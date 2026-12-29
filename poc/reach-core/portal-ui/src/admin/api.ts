@@ -88,7 +88,7 @@ async function send(path: string, body?: unknown): Promise<unknown> {
 }
 
 /** Codes that say that nothing was changed. */
-const REFUSED = new Set(["NOT_SENT", "INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED", "OUTSIDE"]);
+const REFUSED = new Set(["NOT_SENT", "INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED", "OUTSIDE", "NAME_OUTSIDE", "NETWORK_OUTSIDE", "CERTIFICATE_OUTSIDE"]);
 /** A refusal the shared pages know as one, with the code for Reach's own pages. */
 class Refused extends OperationRefused {
   constructor(readonly code: string, message: string, readonly hint = "") {
@@ -103,6 +103,11 @@ export const isStale = (cause: unknown) => cause instanceof Refused && cause.cod
 
 /** The address of a desktop that lies in no allowed network, or null when it was refused for something else. */
 export const outside = (cause: unknown) => (cause instanceof Refused && cause.code === "OUTSIDE" ? cause.hint : null);
+
+/** What of an application is not allowed yet, and the value that has to be allowed. */
+export type Barred = { part: "NAME_OUTSIDE" | "NETWORK_OUTSIDE" | "CERTIFICATE_OUTSIDE"; value: string };
+export const barred = (cause: unknown): Barred | null =>
+  cause instanceof Refused && (cause.code === "NAME_OUTSIDE" || cause.code === "NETWORK_OUTSIDE" || cause.code === "CERTIFICATE_OUTSIDE") ? { part: cause.code, value: cause.hint } : null;
 
 export async function read<T>(path: string): Promise<T> {
   return (await send(path)) as T;

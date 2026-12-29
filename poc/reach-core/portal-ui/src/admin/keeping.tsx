@@ -7,7 +7,9 @@ import { clock, size } from "./time";
 
 type Backups = {
   contents: [string, boolean][];
-  backups: { id: string; created: string; actor: string; kind: string; bytes: number; files: number }[];
+  backups: { id: string; created: string; actor: string; kind: string; bytes: number; files: number; exported?: number | null; trial_restored?: number | null }[];
+  /** Accounts of a server that was recovered from a file: none of them can sign in until an administrator let it in again. */
+  recovery_review?: { id: string; disabled: boolean; administrator: boolean; engines_off: string[]; mfa: boolean }[];
   limit: number; waiting: boolean; directory: string;
   lastRestore: null | { job: string; good: boolean; id: string; time: string; text: string };
   /** A restore that waits for the start or is under way. */
@@ -48,6 +50,22 @@ export function Backup({ admin }: { admin: Admin }) {
   if (restoring) return <Alert tone="info" title="Reach restores the backup"><p>It starts again and this page comes back by itself. You may have to sign in again.</p></Alert>;
   return (
     <>
+      {state?.recovery_review && state.recovery_review.length > 0 && (
+        <Panel title="Accounts after the recovery" intro="This Reach was brought back from a file. Whoever left since the file was made is in it, too, so nobody can sign in until you let them in. Look at their group and rights under Users first, and at Application access and Remote Desktop networks.">
+          <ul className="reach-list">
+            {state.recovery_review.map((account) => (
+              <li className="reach-line" key={account.id}>
+                <div className="reach-grow">
+                  <div className="reach-label">{account.id}</div>
+                  <div className="reach-meta">{[account.administrator ? "Platform Administrator" : "", account.disabled ? "disabled when the file was made" : "", account.mfa ? "with an authenticator app" : "without an authenticator app"].filter(Boolean).join(", ")}</div>
+                </div>
+                <Sure label={`Let ${account.id} in`} danger={false} disabled={busy} question={account.disabled ? `${account.id} stays disabled until you enable the account under Users.` : `${account.id} can sign in again with the password of the time the file was made.`}
+                  run={() => void work(async () => { await write("backup/review", { id: account.id }); await load(); return { tone: "success", text: `${account.id} was let in.` }; })} />
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      )}
       <Panel title="Backups on this server"
         intro="The settings and records of Reach. What a downloaded file holds is listed below.">
         <Told said={said} />
@@ -76,7 +94,9 @@ export function Backup({ admin }: { admin: Admin }) {
                   <div className="reach-grow">
                     <div className="reach-label">{time(backup.created)}</div>
                     <div className="reach-meta">{backup.kind === "before_restore" ? "Made by itself before a restore" : backup.kind === "interrupted" ? "Found whole after an interruption" : `Made by ${backup.actor}${backup.kind === "imported" ? ", brought in as a file" : ""}`} · {backup.files} files · {size(backup.bytes)}</div>
+                    <div className="reach-meta">{backup.trial_restored ? `Tried out ${time(new Date(backup.trial_restored).toISOString())}` : "Not tried out"}, {backup.exported ? `downloaded ${time(new Date(backup.exported).toISOString())}` : "never downloaded"}</div>
                   </div>
+                  <Button variant="secondary" disabled={busy} onClick={() => void work(async () => { await write("backup/trial", { id: backup.id }); await load(); return { tone: "success", text: "The backup can be restored. It was tried out apart from Reach, and nothing was changed." }; })}>Try out</Button>
                   <Button variant="secondary" disabled={busy} aria-expanded={leaving === backup.id} onClick={() => setLeaving(leaving === backup.id ? "" : backup.id)}>Download</Button>
                   <Sure label="Restore" disabled={busy || state.waiting}
                     question="Access to registered applications and desktops stays as it is now. Accounts, teams, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back. Reach starts again, and open browsers and desktops end. The present state is backed up first."
@@ -183,6 +203,8 @@ function BringIn({ loaded, time, full }: { loaded: () => Promise<unknown>; time:
 type Rule = { enabled: boolean; days: number };
 type Policy = { audit: Rule; backups: Rule };
 type Keeping = {
+  /** The record of the changes Reach sent to products, and the sealed parts of it that are over. */
+  changes?: { active: number; uncertain: number; archived_segments: number; archived_bytes: number } | null;
   policy: Policy; due: { audit: number; backups: number }; held: { audit: number; backups: number }; least: { audit: number; backups: number };
   last: null | { time: string; text: string };
 };
@@ -234,8 +256,29 @@ export function Retention({ admin }: { admin: Admin }) {
             <Sure label="Delete what is due now" disabled={busy || due === 0} question={`${due} item${due === 1 ? "" : "s"} are deleted for good.`}
               run={() => void work(async () => { await write("retention/run", {}); await load(); return { tone: "success", text: "What was due was deleted." }; })} />
           </Panel>
+          {state.changes && <Changes changes={state.changes} busy={busy} remove={(days) => void work(async () => {
+            const { deleted } = await write<{ deleted: number }>("retention/archive", { before_seconds: Math.floor(Date.now() / 1000) - days * 86_400 });
+            await load();
+            return { tone: "success", text: deleted ? `${deleted} sealed ${deleted === 1 ? "part was" : "parts were"} deleted.` : "No sealed part is that old. Nothing was deleted." };
+          })} />}
         </>
       )}
     </>
+  );
+}
+
+/** What Reach sent to products is on record so that nothing is sent twice. What is over is sealed and can be deleted by age. */
+function Changes({ changes, busy, remove }: { changes: NonNullable<Keeping["changes"]>; busy: boolean; remove: (days: number) => void }) {
+  const [days, setDays] = useState("365");
+  const valid = /^\d{1,4}$/.test(days) && Number(days) >= 30;
+  return (
+    <Panel title="Changes sent to products" intro="Every change Reach sent to a DP is on record, so that none is sent twice. Records that are over move into sealed parts by themselves, and stay until you delete them here.">
+      <Facts rows={[
+        ["In use", `${changes.active} records, ${changes.uncertain} without a known outcome`],
+        ["Sealed", `${changes.archived_segments} ${changes.archived_segments === 1 ? "part" : "parts"}, ${size(changes.archived_bytes)} since the beginning`],
+      ]} />
+      <Text label="Delete sealed parts older than days" hint="At least 30. Records without a known outcome are never deleted." inputMode="numeric" maxLength={4} value={days} set={setDays} disabled={busy} />
+      <Sure label="Delete old sealed parts" disabled={busy || !valid || !changes.archived_segments} question={`Records of changes that ended more than ${days} days ago are deleted for good. Backups made before still have what they had.`} run={() => remove(Number(days))} />
+    </Panel>
   );
 }

@@ -5,6 +5,7 @@ import {
 } from "@datarelay-labs/foundation";
 import type { Admin } from "../model";
 import { Audit, HealthPage, Password, Sessions } from "./accounts";
+import { ApplicationAccess } from "./applicationAccess";
 import { DesktopNetworks } from "./desktopNetworks";
 import { Groups } from "./groups";
 import { Timezone } from "./timezone";
@@ -63,6 +64,10 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
   };
   const capacity = {...groups, id:"reach.capacity", label:"Capacity", description:"Running workers, waiting people and limits.", target:{kind:"path" as const,path:HOME+"/capacity"}};
   const extra = admin.authority === "server" && admin.offers.includes("capacity") ? [capacity] : [];
+  const applications = {
+    id: "reach.application-access", label: "Application access", description: "The networks, names and certificates of the applications Reach may open. A change holds at once, without a restart.",
+    availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/application-access" },
+  };
   const networks = {
     id: "reach.desktop-networks", label: "Remote Desktop networks", description: "The addresses Reach may open desktops at. A change holds at once, without a restart.",
     availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/desktop-networks" },
@@ -73,12 +78,13 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
   };
   return [{
     id: "reach.own", title: "Reach", description: "What only this product has.",
-    tasks: admin.authority === "none" ? [status] : admin.authority === "server" && admin.offers.includes("desktops") ? [...extra, groups, networks, status] : [...extra, groups, status],
+    tasks: admin.authority === "none" ? [status] : admin.authority !== "server" ? [groups, status]
+      : [...extra, groups, applications, ...(admin.offers.includes("desktops") ? [networks] : []), status],
   }];
 }
 
 const PAGES: Record<Exclude<Admin["task"], "hub">, (props: { admin: Admin }) => ReactNode> = {
-  https: Https, network: Network, "desktop-networks": DesktopNetworks, users: Users, groups: Groups, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
+  https: Https, network: Network, "application-access": ApplicationAccess, "desktop-networks": DesktopNetworks, users: Users, groups: Groups, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
   retention: Retention, backup: Backup, audit: Audit, health: HealthPage, capacity: Capacity,
 };
 

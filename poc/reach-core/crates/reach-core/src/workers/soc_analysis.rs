@@ -35,6 +35,8 @@ enum SocHandoff<'a> {
 enum ReviewDelivery<'a> {
     Inline,
     Store,
+    /// As `Store`, for a call that may be the second try of one whose answer was lost.
+    Resume,
     Readback(&'a AnalysisSource<'a>),
 }
 
@@ -684,6 +686,29 @@ impl Workers {
         .await
     }
 
+    /// The same for an admission, which may be asked for again after its answer was lost: a review that is there already is
+    /// given back as such, when the target has not changed since.
+    pub(crate) async fn native_soc_analysis_review_resumed(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+        page: &str,
+        tenant: &str,
+        source: &AnalysisSource<'_>,
+        bounds: crate::pages::Bounds,
+    ) -> Value {
+        self.native_soc_analysis_review_inner(
+            scope,
+            site,
+            page,
+            tenant,
+            source,
+            ReviewDelivery::Resume,
+            bounds,
+        )
+        .await
+    }
+
     /// Reopen an independently retained review for the exact original analysis.
     /// No DP request is made and a retained observation is never called fresh.
     #[allow(dead_code, clippy::too_many_arguments)]
@@ -771,17 +796,7 @@ impl Workers {
                     )
                 })?
             } else {
-                if matches!(delivery, ReviewDelivery::Store) {
-                    let key = step_key(&review.receipt_body(site, page, tenant, &allocation));
-                    if let Some(data) = artifacts.lock().unwrap().generated_step(&key) {
-                        check()?;
-                        return Ok(crate::pages::annotate(
-                            json!({"status":"OK","data":data}),
-                            site,
-                            Some(page),
-                        ));
-                    }
-                }
+                let store = matches!(delivery, ReviewDelivery::Store | ReviewDelivery::Resume);
                 let target = || {
                     Self::read_pinned_native_observation(
                         &transport,
@@ -802,10 +817,25 @@ impl Workers {
                     review.verify_target(&body)
                 };
                 strict_target(target().await)?;
+                if matches!(delivery, ReviewDelivery::Resume) {
+                    // The review of this very analysis is there already, and its target is still as it was. Its events were
+                    // read then and not now, so it says that it is the one of before.
+                    let key = step_key(&review.receipt_body(site, page, tenant, &allocation));
+                    let kept = artifacts.lock().unwrap().generated_step(&key);
+                    if let Some(mut data) = kept {
+                        check()?;
+                        data["from_before"] = json!(true);
+                        return Ok(crate::pages::annotate(
+                            json!({"status":"OK","data":data}),
+                            site,
+                            Some(page),
+                        ));
+                    }
+                }
                 for segment in review.witnesses.chunks(DURABLE_ANALYSIS_REVIEW_LIMIT) {
                     Self::recheck_soc_sources(&transport, tenant, page, segment, &bounds).await?;
                 }
-                if matches!(delivery, ReviewDelivery::Store) {
+                if store {
                     strict_target(target().await)?;
                     check()?;
                     if !transport.current().await {
@@ -829,7 +859,7 @@ impl Workers {
                 }
             };
             // Once committed, the receipt survives a deadline in the next stage.
-            if !matches!(delivery, ReviewDelivery::Store) {
+            if !matches!(delivery, ReviewDelivery::Store | ReviewDelivery::Resume) {
                 check()?;
                 if !transport.current().await {
                     return Err("ROUTE_UNAVAILABLE");

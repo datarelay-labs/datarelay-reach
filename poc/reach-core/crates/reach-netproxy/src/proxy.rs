@@ -49,6 +49,11 @@ pub trait Destinations: Send + Sync + 'static {
     fn site_for(&self, _member: &str, hostname: &str) -> Option<IpAddr> {
         self.site(hostname)
     }
+    /// Whether an address that was decided before may still be connected to. What is allowed can change between the answer
+    /// and the connection, and while the connection is open.
+    fn holds(&self, _address: IpAddr, _public: bool) -> bool {
+        true
+    }
 }
 
 pub struct MemberDestinations(pub Arc<dyn Destinations>, pub String);
@@ -58,6 +63,9 @@ impl Destinations for MemberDestinations {
     }
     fn site(&self, hostname: &str) -> Option<IpAddr> {
         self.0.site_for(&self.1, hostname)
+    }
+    fn holds(&self, address: IpAddr, public: bool) -> bool {
+        self.0.holds(address, public)
     }
 }
 
@@ -184,6 +192,8 @@ impl Relay {
 
 struct Socket {
     stream: TcpStream,
+    /// Where it leads. `None` for the browser's side.
+    address: Option<IpAddr>,
     /// Set once the socket is one end of a relay.
     relay: Option<Arc<Relay>>,
 }
@@ -346,6 +356,27 @@ impl Proxy {
         true
     }
 
+    /// Ends every connection to an address that is not allowed any more and leaves the others. Returns how many there were.
+    pub fn end_out_of_reach(&self) -> usize {
+        let public = matches!(self.shared.context, Context::Public);
+        let mut sockets = self.shared.sockets.lock().unwrap();
+        let lost: Vec<_> = sockets
+            .values()
+            .filter(|socket| {
+                let leads = socket.address;
+                leads.is_some_and(|address| !self.shared.destinations.holds(address, public))
+            })
+            .map(|socket| {
+                let _ = socket.stream.shutdown(Shutdown::Both);
+                socket.relay.clone()
+            })
+            .collect();
+        for relay in lost.iter().flatten() {
+            end_relay(&mut sockets, relay);
+        }
+        lost.len()
+    }
+
     pub fn close(&self) {
         self.shared.closed.store(true, Ordering::SeqCst);
         for (_, socket) in self.shared.sockets.lock().unwrap().drain() {
@@ -385,7 +416,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
         }
         let shared = Arc::clone(&shared);
         // The socket is counted before the thread starts, so a burst cannot pass the cap.
-        let Some(tracked) = Tracked::new(&shared, &stream) else {
+        let Some(tracked) = Tracked::new(&shared, &stream, None) else {
             continue;
         };
         thread::spawn(move || serve(stream, shared, tracked));
@@ -404,18 +435,22 @@ impl Shared {
         else {
             return false;
         };
-        for socket in sockets.values_mut() {
-            if socket
-                .relay
-                .as_ref()
-                .is_some_and(|r| Arc::ptr_eq(r, &oldest))
-            {
-                let _ = socket.stream.shutdown(Shutdown::Both);
-                // It is on its way out and gives way only once.
-                socket.relay = None;
-            }
-        }
+        end_relay(&mut sockets, &oldest);
         true
+    }
+}
+
+/// Shuts both ends of a relay down. It is on its way out and is not found again.
+fn end_relay(sockets: &mut HashMap<u64, Socket>, relay: &Arc<Relay>) {
+    for socket in sockets.values_mut() {
+        if socket
+            .relay
+            .as_ref()
+            .is_some_and(|own| Arc::ptr_eq(own, relay))
+        {
+            let _ = socket.stream.shutdown(Shutdown::Both);
+            socket.relay = None;
+        }
     }
 }
 
@@ -426,7 +461,7 @@ struct Tracked {
 }
 
 impl Tracked {
-    fn new(shared: &Arc<Shared>, stream: &TcpStream) -> Option<Tracked> {
+    fn new(shared: &Arc<Shared>, stream: &TcpStream, address: Option<IpAddr>) -> Option<Tracked> {
         let id = shared.next.fetch_add(1, Ordering::SeqCst) as u64;
         let clone = stream.try_clone().ok()?;
         {
@@ -438,6 +473,7 @@ impl Tracked {
                 id,
                 Socket {
                     stream: clone,
+                    address,
                     relay: None,
                 },
             );
@@ -631,14 +667,17 @@ fn serve(mut client: TcpStream, shared: Arc<Shared>, tracked: Tracked) {
     }
     clear_denied(&shared, key);
     let port = port_of(key);
-    let Some(upstream) = dial(&addresses, port, &shared) else {
+    let Some((upstream, address)) = dial(&addresses, port, &shared) else {
         diagnostic(&shared, "request_failed", "upstream", start);
         reply(&mut client, "502 Bad Gateway", "");
         return;
     };
     // From here on only the connection counts; the table may forget the authority.
     drop(admitted);
-    let Some(upstream_tracked) = Tracked::new(&shared, &upstream) else {
+    let relay = Relay::new();
+    let Some(_upstream_tracked) = connected(&shared, &upstream, address, &tracked, &relay) else {
+        diagnostic(&shared, "destination_denied", "proxy", start);
+        reply(&mut client, "403 Forbidden", "");
         return;
     };
     if write!(client, "HTTP/1.1 200 Connection established\r\n\r\n").is_err() {
@@ -651,10 +690,26 @@ fn serve(mut client: TcpStream, shared: Arc<Shared>, tracked: Tracked) {
         return;
     }
     shared.relayed.fetch_add(head.rest.len(), Ordering::Relaxed);
-    let relay = Relay::new();
-    tracked.relays(&relay);
-    upstream_tracked.relays(&relay);
     tunnel(client, upstream, upstream_write, shared, &relay);
+}
+
+/// Puts a new connection on record with the two ends it joins, and only then asks whether its address is still allowed: a
+/// change of what is allowed either finds it on record and ends it, or is seen here.
+fn connected(
+    shared: &Arc<Shared>,
+    upstream: &TcpStream,
+    address: IpAddr,
+    client: &Tracked,
+    relay: &Arc<Relay>,
+) -> Option<Tracked> {
+    let tracked = Tracked::new(shared, upstream, Some(address))?;
+    client.relays(relay);
+    tracked.relays(relay);
+    let public = matches!(shared.context, Context::Public);
+    shared
+        .destinations
+        .holds(address, public)
+        .then_some(tracked)
 }
 
 fn port_of(key: &str) -> u16 {
@@ -711,17 +766,21 @@ fn pump(mut from: TcpStream, mut to: TcpStream, shared: &Shared, relay: &Relay) 
     }
 }
 
-fn dial(addresses: &[IpAddr], port: u16, shared: &Shared) -> Option<TcpStream> {
+fn dial(addresses: &[IpAddr], port: u16, shared: &Shared) -> Option<(TcpStream, IpAddr)> {
     let deadline = Instant::now() + DIAL_DEADLINE;
+    let public = matches!(shared.context, Context::Public);
     // Only the admitted numeric addresses are tried, in order; no name lookup can happen here.
     for address in addresses {
         let left = deadline.checked_duration_since(Instant::now())?;
         if shared.closed.load(Ordering::SeqCst) {
             return None;
         }
+        if !shared.destinations.holds(*address, public) {
+            return None;
+        }
         if let Ok(stream) = TcpStream::connect_timeout(&SocketAddr::new(*address, port), left) {
             let _ = stream.set_nodelay(true);
-            return Some(stream);
+            return Some((stream, *address));
         }
     }
     None
@@ -986,13 +1045,20 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>, client_tr
         );
         return;
     };
-    let Some(upstream) = dial(&addresses, port, shared) else {
+    let Some((upstream, address)) = dial(&addresses, port, shared) else {
         diagnostic(shared, "request_failed", "upstream", start);
         reply(&mut client, "502 Bad Gateway", "");
         return;
     };
     drop(admitted);
-    let Some(tracked) = Tracked::new(shared, &upstream) else {
+    let relay = Relay::new();
+    let Some(_tracked) = connected(shared, &upstream, address, client_tracked, &relay) else {
+        diagnostic(shared, "destination_denied", "proxy", start);
+        reply(
+            &mut client,
+            "403 Forbidden",
+            "X-Isoc-Destination-Denied: 1\r\n",
+        );
         return;
     };
     let path = {
@@ -1023,9 +1089,6 @@ fn relay_http(mut client: TcpStream, head: Head, shared: &Arc<Shared>, client_tr
     shared
         .relayed
         .fetch_add(request.len() + head.rest.len(), Ordering::Relaxed);
-    let relay = Relay::new();
-    client_tracked.relays(&relay);
-    tracked.relays(&relay);
     let (stats, body_relay) = (shared.clone(), Arc::clone(&relay));
     let body = thread::spawn(move || pump(client_read, upstream_write, &stats, &body_relay));
     relay_response(upstream, &mut client, shared, &relay);

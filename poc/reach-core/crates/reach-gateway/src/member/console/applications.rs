@@ -43,7 +43,7 @@ pub(super) fn words(status: Status) -> &'static str {
         "CONNECT_VIA_ASSISTANT" => "Reach opens this application when your AI client asks for it.",
         "REAUTH_UNAVAILABLE" => "A new sign-in cannot be started while the application is in use. End its session first.",
         "INVALID_INPUT" => "Reach does not accept this address or name.",
-        "SITE_UNAVAILABLE" => "The application does not answer as registered. Check its address.",
+        "SITE_UNAVAILABLE" => "The application does not answer as registered, or it is not allowed any more. Test the connection to see which.",
         _ => "It is not known whether this was done. Look at the application again before you repeat it.",
     }
 }
@@ -59,16 +59,42 @@ fn refused(status: Status) -> Refused {
 fn address_refused(why: Refusal, address: &str) -> Refused {
     Refused::conflict(match why {
         Refusal::AddressInvalid => format!("“{address}” is not an address Reach can open. Enter it as https://app.example.com, with a port when it needs one."),
-        Refusal::AddressForbidden => format!("{address} is outside what this Reach may open. The operator of the server sets which addresses are allowed (dp.allowCidrs)."),
+        Refusal::AddressForbidden => format!("{address} is not among the addresses this Reach may open. Ask a Platform Administrator to allow it under Administration, Application access."),
         Refusal::DnsBusy => "DNS lookups are busy. Try again shortly.".to_owned(),
         Refusal::AddressUnresolved => format!("No server was found under {address}. Check the spelling, and whether the name is known where Reach runs."),
         Refusal::TlsUnreachable => format!("{address} does not answer over HTTPS. Check the address and the port, and whether it can be reached from where Reach runs."),
-        Refusal::TlsUntrusted => format!("The certificate of {address} is not trusted. The operator of the server can approve it (dp.approvedPins)."),
+        Refusal::TlsUntrusted => format!("The certificate of {address} is not trusted. Ask a Platform Administrator to look at it and approve it under Administration, Application access."),
     })
 }
 
+/// The same for whoever may change it: what of the address is not allowed yet, as a code and a value the page leads on with.
+async fn refused_there(c: &Console, member: &str, why: Refusal, address: &str) -> Refused {
+    if !c.auth.server_admin(member) {
+        return address_refused(why, address);
+    }
+    match why {
+        Refusal::TlsUntrusted => Refused::new(
+            StatusCode::CONFLICT,
+            "CERTIFICATE_OUTSIDE",
+            format!("No authority this server trusts vouches for the certificate of {address}. Look at the certificate, and approve it if it is the right server."),
+        )
+        .hint(address.to_owned()),
+        Refusal::AddressForbidden => {
+            let part = match c.portal.as_deref() {
+                Some(api) => api.access_outside(address).await,
+                None => None,
+            };
+            part.map_or_else(
+                || address_refused(why, address),
+                |part| super::access::refused(part, address),
+            )
+        }
+        _ => address_refused(why, address),
+    }
+}
+
 /// The origin the person means. What people copy out of a browser has a path behind it, and often no scheme.
-fn origin(typed: &str) -> Result<String, Refused> {
+pub(super) fn origin(typed: &str) -> Result<String, Refused> {
     let typed = typed.trim();
     let (scheme, rest) = typed.split_once("://").unwrap_or(("https", typed));
     if scheme.eq_ignore_ascii_case("http") {
@@ -127,6 +153,35 @@ fn browser_off() -> Refused {
     )
 }
 
+/// What the person had registered in groups they left and has not here: addresses, accounts and names, and never a sign-in.
+/// They add them here again by the same request as any other application, or leave it.
+pub(super) fn former(c: &Console, member: &str) -> Answer {
+    let sites = c.sites.as_ref().ok_or_else(|| {
+        Refused::new(
+            StatusCode::NOT_FOUND,
+            "NOT_OFFERED",
+            "This server does not offer this.",
+        )
+    })?;
+    let own = sites.list(member).map_err(refused)?;
+    let same =
+        |a: &Site, b: &Site| a.kind == b.kind && a.origin == b.origin && a.account == b.account;
+    let mut rows: Vec<(Site, String)> = Vec::new();
+    for (owner, group) in c.auth.former_owners(member) {
+        for site in sites.list(&owner).map_err(refused)? {
+            let known = own.iter().chain(rows.iter().map(|(site, _)| site));
+            if !known.into_iter().any(|other| same(other, &site)) {
+                rows.push((site, group.clone()));
+            }
+        }
+    }
+    Ok(
+        json!({"applications": rows.iter().map(|(site, group)| json!({
+        "kind": if site.kind == Kind::Dp { "dp" } else { "web" }, "address": site.origin,
+        "account": site.account.as_deref().unwrap_or_default(), "name": site.alias, "group": group})).collect::<Vec<_>>()}),
+    )
+}
+
 pub(super) async fn write(
     c: &Console,
     headers: &HeaderMap,
@@ -177,10 +232,10 @@ pub(super) async fn write(
             let account = (kind == Kind::Dp).then(|| account.to_owned());
             let (typed, alias) = (origin(&asked.address)?, name(&asked.name)?);
             let _reservation = sites.reserve(member, None).map_err(refused)?;
-            let target = sites
-                .check_for(member, kind, typed.clone())
-                .await
-                .map_err(|why| address_refused(why, &typed))?;
+            let target = match sites.check_for(member, kind, typed.clone()).await {
+                Ok(target) => target,
+                Err(why) => return Err(refused_there(c, member, why, &typed).await),
+            };
             distinct(
                 &list()?,
                 None,
@@ -214,11 +269,10 @@ pub(super) async fn write(
             let next = if next == site.origin {
                 next
             } else {
-                sites
-                    .check_for(member, site.kind, next.clone())
-                    .await
-                    .map_err(|why| address_refused(why, &next))?
-                    .origin
+                match sites.check_for(member, site.kind, next.clone()).await {
+                    Ok(target) => target.origin,
+                    Err(why) => return Err(refused_there(c, member, why, &next).await),
+                }
             };
             distinct(
                 &list()?,
@@ -245,10 +299,13 @@ pub(super) async fn write(
         "test" => {
             let asked: One = parsed(input)?;
             let site = found(&asked.id)?;
-            let target = sites
+            let target = match sites
                 .check_for(member, site.kind, site.origin.clone())
                 .await
-                .map_err(|why| address_refused(why, &site.origin))?;
+            {
+                Ok(target) => target,
+                Err(why) => return Err(refused_there(c, member, why, &site.origin).await),
+            };
             if target.origin != site.origin {
                 return Err(refused("SITE_UNAVAILABLE"));
             }

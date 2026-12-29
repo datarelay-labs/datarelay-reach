@@ -1191,7 +1191,14 @@ fn sweep(store: &StateStore, directory: &Path, actor: &str) -> io::Result<Swept>
 impl Server {
     pub(crate) async fn retention(&self) -> Answer {
         let (store, directory) = (self.store.clone(), backups_dir(&self.state_dir));
+        let key = self.key.clone();
         apart(move || {
+            // The record of changes to products. A server that writes none has none.
+            let txn = store.begin_read()?;
+            let changes = reach_state::native_intent::NativeIntentKey::provisioned(&txn)
+                .then(|| key.health(&txn))
+                .transpose()?;
+            drop(txn);
             let policy = policy(&store)?;
             let (events, backups) = due(&store, &directory, &policy)?;
             let kept = journal::events(&store)?;
@@ -1203,7 +1210,7 @@ impl Server {
             io::Result::Ok(
                 json!({"policy": policy, "due": {"audit": events, "backups": backups.len()},
                 "held": {"audit": kept.len(), "backups": list(&directory).len()},
-                "least": {"audit": LEAST[0].1, "backups": LEAST[1].1}, "last": last}),
+                "least": {"audit": LEAST[0].1, "backups": LEAST[1].1}, "last": last, "changes": changes}),
             )
         })
         .await?
@@ -1407,6 +1414,15 @@ impl Server {
                 "The disk did not confirm a change. The copies are next to the state (.reach-kept-…) until somebody compares them.",
             ));
         }
+        if self.workers.access().unreadable() {
+            metrics.push(metric(
+                "application_access",
+                "Which applications may be opened",
+                Some("Not readable".into()),
+                "bad",
+                "The state it is kept in cannot be read. What was allowed last stays in force, and nothing can be changed. Restore a backup, or look at the disk.",
+            ));
+        }
         if self.auth.sign_ins_unsaved_since().is_some() {
             metrics.push(metric(
                 "sign_ins",
@@ -1567,7 +1583,9 @@ impl Server {
             .collect::<Vec<_>>()
             .join(", ");
         let mut facts = vec![
-            json!({"id": "version", "label": "Reach Core", "value": env!("CARGO_PKG_VERSION")}),
+            // A release says its own version (release/build-bundle.sh).
+            json!({"id": "version", "label": "Reach Core",
+                "value": option_env!("REACH_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))}),
             json!({"id": "uptime", "label": "Running for", "value": format!("{} h {} min", up / 3600, up / 60 % 60)}),
             json!({"id": "engines", "label": "Engines", "value": engines}),
         ];

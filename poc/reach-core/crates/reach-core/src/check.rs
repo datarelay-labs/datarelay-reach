@@ -20,8 +20,6 @@ pub struct CheckReport {
     pub owner_channel: bool,
 }
 
-/// An existing state directory must already be owner-only (the Core refuses to start otherwise); a missing one needs an
-/// existing parent so it can be created.
 /// What `WorkerSpawner::new` needs, read-only, plus the pinned build: a worker binary that is not the one named by its
 /// digest (a stale or replaced build) would be refused at its first session, so it is refused here instead.
 fn desktop_runtime(runtime: &DesktopRuntime) -> io::Result<()> {
@@ -32,6 +30,8 @@ fn desktop_runtime(runtime: &DesktopRuntime) -> io::Result<()> {
     state_directory(&runtime.directory)
 }
 
+/// An existing state directory must already be owner-only (the Core refuses to start otherwise); a missing one needs an
+/// existing parent so it can be created.
 fn state_directory(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {

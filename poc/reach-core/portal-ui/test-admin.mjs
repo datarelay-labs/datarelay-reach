@@ -267,8 +267,8 @@ test("sign-in and Administration", async (t) => {
   await t.test("the hub shows what a person can really use, in the four shared groups", async () => {
     const titles = ["Access & security", "Platform & network", "Lifecycle & recovery", "Operations & audit"];
     const cases = [
-      [{}, ["HTTPS", "User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Capacity", "Groups", "Workspace status"]],
-      [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Groups", "Workspace status"]],
+      [{}, ["HTTPS", "User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Capacity", "Groups", "Application access", "Workspace status"]],
+      [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Groups", "Application access", "Workspace status"]],
       [{ authority: "team", team: "lab", offers: [] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Audit", "Groups", "Workspace status"]],
       [{ authority: "none", offers: [] }, ["Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Workspace status"]],
     ];
@@ -704,6 +704,212 @@ test("sign-in and Administration", async (t) => {
       assert.equal(await form.getByLabel("Name", { exact: true }).inputValue(), "");
       await close(p);
     }
+  });
+
+  await t.test("an application that is not allowed yet is allowed on the way, by network, name and certificate", async () => {
+    const seen = { address: "dp.lab:443", reached: "192.0.2.9", subject: "CN=dp.lab", issuer: "CN=dp.lab", names: ["dp.lab"], notBefore: "2026-01-01T00:00:00.000Z", notAfter: "2027-01-01T00:00:00.000Z", certificate: PIN, trusted: false, namesIt: true, approved: null };
+    const none = { applications: [], people: 0, browsers: 0, review: "seen" };
+    for (const [width, scheme] of [[390, "light"], [390, "dark"], [1280, "light"], [1280, "dark"]]) {
+      const steps = [
+        { error: "NAME_OUTSIDE", message: "dp.lab is not among the names applications may have.", hint: "dp.lab" },
+        { error: "NETWORK_OUTSIDE", message: "https://dp.lab leads to 192.0.2.9, which is outside the networks applications may lie in.", hint: "192.0.2.9" },
+        { error: "CERTIFICATE_OUTSIDE", message: "No authority this server trusts vouches for the certificate of https://dp.lab.", hint: "https://dp.lab" },
+      ];
+      const state = { readable: true, networks: [{ value: "10.0.0.0/8", applications: ["files.lab"] }], names: [{ value: "*.example", applications: [] }], certificates: [], outside: [] };
+      const applications = json("fixtures/applications-empty.json"), access = model("application-access", { offers: ["network"] });
+      start(applications, {
+        "GET network": () => [200, edge()],
+        "GET application-access": () => [200, structuredClone(state)],
+        "POST applications/add": () => steps.length ? [409, steps[0]] : [200, { id: "a1", name: "Lab DP" }],
+        "POST application-access/preview-add-name": () => [200, none],
+        "POST application-access/add-name": ({ value }) => { steps.shift(); state.names.push({ value, applications: [] }); return [200, { ...none, value, warning: null }]; },
+        "POST application-access/add-network": ({ value }) => { if (value === "10.0.0.1/8") return [400, { error: "INVALID", message: "10.0.0.1/8 is an address inside the network 10.0.0.0/8." }]; steps.shift(); state.networks.push({ value: value + "/32", applications: [] }); return [200, { ...none, value: value + "/32", warning: null }]; },
+        "POST application-access/look": () => [200, seen],
+        "POST application-access/preview-approve": () => [200, none],
+        "POST application-access/approve": ({ certificate }) => { assert.equal(certificate, PIN); steps.shift(); state.certificates.push({ address: seen.address, key: "sha256//key", applications: [] }); return [200, { ...none, value: seen.address, warning: null }]; },
+      });
+      const p = await open("/native-login/member/", { width, scheme });
+      await p.getByRole("button", { name: "Add application" }).click();
+      const form = p.getByRole("form", { name: "Add application" });
+      await p.getByRole("radio", { name: /Stellar Cyber DP/ }).check();
+      await form.getByLabel("DP address").fill("https://dp.lab");
+      await form.getByLabel("Your account on the DP").fill("jane");
+      await form.getByLabel("Name (optional)").fill("Lab DP");
+      const goes = async (button) => {
+        page = access;
+        await form.getByRole("button", { name: button }).click();
+        await p.waitForURL(/administration\/application-access$/);
+        await p.getByText("files.lab").waitFor();
+        assert.ok(await fits(p));
+      };
+      const back = async () => {
+        page = applications;
+        await p.getByRole("button", { name: "Go on with the application" }).click();
+        await form.waitFor();
+        assert.deepEqual([await form.getByLabel("DP address").inputValue(), await form.getByLabel("Your account on the DP").inputValue(), await form.getByLabel("Name (optional)").inputValue()], ["https://dp.lab", "jane", "Lab DP"]);
+        await form.getByRole("button", { name: "Add application" }).click();
+      };
+      await form.getByRole("button", { name: "Add application" }).click();
+      await form.getByText("not among the names").waitFor();
+      assert.ok(await fits(p));
+      await goes("Allow this name");
+      const name = p.getByRole("form", { name: "Allow a name" });
+      assert.equal(await name.getByLabel("Host name").inputValue(), "dp.lab");
+      await name.getByRole("button", { name: "Allow name" }).click();
+      await p.getByText("No registered application is affected.").waitFor();
+      assert.equal(sent("application-access/add-name").length, 0, "looking changes nothing");
+      await p.locator('form[aria-label="Allow name"]').getByRole("button", { name: "Allow name" }).click();
+      await p.getByText("dp.lab is allowed. It holds now; nothing was restarted.").waitFor();
+      await back();
+      await form.getByText("which is outside the networks").waitFor();
+      await shot(p, "application-outside-" + scheme);
+      await goes("Allow this network");
+      const network = p.getByRole("form", { name: "Allow a network" }), field = network.getByLabel("Address or network");
+      assert.equal(await field.inputValue(), "192.0.2.9");
+      await field.fill("10.0.0.1/8"); await network.getByRole("button", { name: "Allow network" }).click();
+      await p.getByText("inside the network 10.0.0.0/8").waitFor();
+      assert.equal(await field.inputValue(), "10.0.0.1/8", "nothing typed is lost");
+      await field.fill("192.0.2.9"); await network.getByRole("button", { name: "Allow network" }).click();
+      await p.getByText("192.0.2.9/32 is allowed. It holds now; nothing was restarted.").waitFor();
+      await back();
+      await form.getByText("vouches for the certificate").waitFor();
+      await goes("Look at the certificate");
+      await p.getByRole("form", { name: "Look at a certificate" }).getByRole("button", { name: "Look at the certificate" }).click();
+      const certificate = p.getByRole("region", { name: "Certificate of dp.lab:443" });
+      await certificate.getByText("The server itself").waitFor();
+      assert.ok(await fits(p));
+      await shot(p, "application-certificate-" + scheme);
+      await certificate.getByRole("button", { name: "Approve this certificate" }).click();
+      await certificate.getByText("No registered application is affected.").waitFor();
+      assert.equal(sent("application-access/approve").length, 0);
+      await certificate.getByRole("button", { name: "Approve this certificate" }).click();
+      await p.getByText("The certificate of dp.lab:443 is approved. It holds now; nothing was restarted.").waitFor();
+      assert.deepEqual(sent("application-access/approve"), [{ address: "https://dp.lab:443", certificate: PIN, review: "seen" }]);
+      await back();
+      await p.waitForURL(/\?app=a1$/);
+      await close(p);
+    }
+  });
+
+  await t.test("what applications are allowed is taken away only as it was shown", async () => {
+    for (const [width, scheme] of [[390, "dark"], [1280, "light"]]) {
+      let looks = 0;
+      const state = { readable: true, networks: [{ value: "10.0.0.0/8", applications: ["dp.lab", "files.lab"] }], names: null, certificates: [{ address: "dp.lab:443", key: "sha256//key", applications: ["dp.lab"] }], outside: [] };
+      const takes = { applications: ["dp.lab", "files.lab"], people: 2, browsers: 1 };
+      start(model("application-access", { offers: ["network"] }), {
+        "GET network": () => [200, edge()],
+        "GET application-access": () => [200, structuredClone(state)],
+        "POST application-access/preview-remove-network": () => [200, { ...takes, review: "seen-" + looks++ }],
+        "POST application-access/remove-network": ({ review }) => { if (review !== "seen-1") return [409, { error: "STALE", message: "What this takes away is different now. Nothing was changed. Look at it again." }]; state.networks = []; state.outside = takes.applications; return [200, { ...takes, value: "10.0.0.0/8", warning: null }]; },
+        "POST application-access/preview-withdraw": () => [200, { applications: ["dp.lab"], people: 1, browsers: 0, review: "seen" }],
+        "POST application-access/withdraw": () => { state.certificates = []; return [200, { applications: ["dp.lab"], people: 1, browsers: 0, value: "dp.lab:443", warning: "A browser that was open could not be closed yet." }]; },
+      });
+      const p = await open("/native-login/member/portal/administration/application-access", { width, scheme });
+      await p.getByRole("button", { name: "Remove 10.0.0.0/8" }).click();
+      const remove = p.getByRole("form", { name: "Remove 10.0.0.0/8" });
+      await remove.getByText(/dp\.lab, files\.lab cannot be opened any more, by the 2 people who registered them\. They stay registered, and saved sign-ins are kept\. 1 open browser ends\./).waitFor();
+      assert.ok(await fits(p));
+      await shot(p, "application-access-remove-" + scheme);
+      await remove.getByRole("button", { name: "Remove 10.0.0.0/8" }).click();
+      await p.getByText("What this takes away is different now.", { exact: false }).waitFor();
+      await remove.getByRole("button", { name: "See what changes" }).click();
+      await remove.getByRole("button", { name: "Remove 10.0.0.0/8" }).click();
+      await p.getByText(/10\.0\.0\.0\/8 is not allowed any more, and 1 open browser ended/).waitFor();
+      await p.getByText(/Registered, but not allowed/).waitFor();
+      await p.getByRole("button", { name: "Withdraw dp.lab:443" }).click();
+      await p.getByRole("form", { name: "Withdraw the approval of dp.lab:443" }).getByRole("button", { name: /^Withdraw/ }).click();
+      await p.getByText("A browser that was open could not be closed yet.").waitFor();
+      state.readable = false;
+      await p.reload();
+      await p.getByText("cannot be read", { exact: false }).waitFor();
+      assert.ok(await p.getByRole("button", { name: "Allow network" }).isDisabled());
+      await close(p);
+    }
+    // Who does not administer the server has no such task.
+    start(model("hub", { authority: "team", team: "lab", offers: [] }), { "GET network": () => [200, edge()] });
+    const p = await open("/native-login/member/portal/administration");
+    await p.getByText("Workspace status").first().waitFor();
+    assert.equal(await p.getByText("Application access").count(), 0);
+    await close(p);
+  });
+
+  await t.test("somebody who changed the group adds the applications of before again, and only the ones they want", async () => {
+    const row = (kind, name, account = "") => ({ kind, address: `https://${name}.example`, account, name, group: "Lab" });
+    for (const [width, scheme] of [[390, "light"], [1280, "dark"]]) {
+      let rows = [row("web", "crm"), row("dp", "dp", "ann"), row("web", "old")];
+      start(json("fixtures/applications-empty.json"), {
+        "GET former-applications": () => [200, { applications: rows }],
+        "POST applications/add": ({ name }) => { if (name === "dp" && rows.length === 3) { rows = rows.filter((r) => r.name !== "crm"); return [409, { error: "REFUSED", message: "https://dp.example does not answer over HTTPS." }]; } return [200, { id: "a1", name }]; },
+      });
+      const p = await open("/native-login/member/", { width, scheme });
+      await p.getByRole("button", { name: "Add application" }).click();
+      const before = p.getByRole("region", { name: "From your former group" });
+      await before.getByRole("checkbox", { name: /old/ }).uncheck();
+      assert.ok(await fits(p));
+      await shot(p, "applications-former-" + scheme);
+      await before.getByRole("button", { name: "Add 2 here" }).click();
+      await before.getByText("Not added: dp: https://dp.example does not answer over HTTPS.").waitFor();
+      assert.deepEqual(sent("applications/add"), [{ kind: "web", address: "https://crm.example", account: "", name: "crm" }, { kind: "dp", address: "https://dp.example", account: "ann", name: "dp" }]);
+      assert.equal(await before.getByRole("checkbox", { name: /crm/ }).count(), 0, "what was added is not offered again");
+      await before.getByRole("button", { name: "Add 1 here" }).click();
+      await p.waitForURL(/\/native-login\/member\/$/);
+      await close(p);
+    }
+  });
+
+  await t.test("a backup is tried out, and after a recovery everybody waits to be let in", async () => {
+    const review = [{ id: "ann", disabled: false, administrator: false, engines_off: [], mfa: true }, { id: "left", disabled: true, administrator: true, engines_off: [], mfa: false }];
+    for (const [width, scheme] of [[390, "light"], [1280, "dark"]]) {
+      const backup = { id: "b1", created: "2026-12-29T01:00:00.000Z", actor: "root", kind: "manual", bytes: 5, files: 3, exported: null, trial_restored: null };
+      const state = { contents: [], backups: [backup], limit: 50, waiting: false, directory: "/srv/backups", lastRestore: null, restore: null, recovery_review: [...review] };
+      let sound = false;
+      start(model("backup"), {
+        "GET network": () => [200, edge()],
+        "GET backup": () => [200, structuredClone(state)],
+        "POST backup/trial": () => { if (!sound) return [409, { error: "REFUSED", message: "Trial restore failed." }]; backup.trial_restored = Date.parse("2026-12-29T02:00:00Z"); return [200, state]; },
+        "POST backup/review": ({ id }) => { state.recovery_review = state.recovery_review.filter((a) => a.id !== id); return [200, state]; },
+      });
+      const p = await open(PORTAL + "administration/backup", { width, scheme });
+      await p.getByText("Not tried out, never downloaded").waitFor();
+      await p.getByRole("button", { name: "Try out" }).click();
+      await p.getByText("Trial restore failed.").waitFor();
+      sound = true;
+      await p.getByRole("button", { name: "Try out" }).click();
+      await p.getByText("The backup can be restored.", { exact: false }).waitFor();
+      await p.getByText(/^Tried out .*never downloaded$/).waitFor();
+      assert.ok(await fits(p));
+      await shot(p, "backup-review-" + scheme);
+      await p.getByRole("button", { name: "Let left in" }).click();
+      await p.getByText("left stays disabled until you enable the account under Users.").waitFor();
+      assert.equal(sent("backup/review").length, 0);
+      await p.getByRole("group", { name: "Let left in" }).getByRole("button", { name: "Let left in" }).click();
+      await p.getByText("left was let in.").waitFor();
+      assert.deepEqual(sent("backup/review"), [{ id: "left" }]);
+      assert.equal(await p.getByRole("button", { name: "Let ann in" }).count(), 1);
+      await close(p);
+    }
+  });
+
+  await t.test("sealed records of changes are deleted by age, and never those without an outcome", async () => {
+    const rule = { enabled: false, days: 365 };
+    const changes = { active: 3, uncertain: 1, archived_segments: 2, archived_bytes: 4096 };
+    start(model("retention"), {
+      "GET network": () => [200, edge()],
+      "GET retention": () => [200, { policy: { audit: rule, backups: rule }, due: { audit: 0, backups: 0 }, held: { audit: 1, backups: 1 }, least: { audit: 30, backups: 7 }, last: null, changes }],
+      "POST retention/archive": () => [200, { deleted: 1 }],
+    });
+    const p = await open(PORTAL + "administration/retention", { width: 390 });
+    await p.getByText("3 records, 1 without a known outcome").waitFor();
+    const field = p.getByLabel("Delete sealed parts older than days"), ask = p.getByRole("button", { name: "Delete old sealed parts" });
+    await field.fill("29"); assert.ok(await ask.isDisabled());
+    await field.fill("90"); await ask.click();
+    await p.getByRole("group", { name: "Delete old sealed parts" }).getByRole("button", { name: "Delete old sealed parts" }).click();
+    await p.getByText("1 sealed part was deleted.").waitFor();
+    const [{ before_seconds }] = sent("retention/archive");
+    assert.ok(Math.abs(Date.now() / 1000 - 90 * 86400 - before_seconds) < 60);
+    assert.ok(await fits(p));
+    await shot(p, "retention-changes");
+    await close(p);
   });
 
   await t.test("a network is changed and removed after what goes with it was shown", async () => {

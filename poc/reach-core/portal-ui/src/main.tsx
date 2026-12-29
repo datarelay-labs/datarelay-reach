@@ -13,7 +13,7 @@ import { valid, type Admin, type Model } from "./model";
 import { Status } from "./pages/administration";
 import { Administration } from "./admin";
 import { setZone } from "./admin/time";
-import { draftsOf } from "./pages/desktopDraft";
+import { draftsOf } from "./pages/drafts";
 
 import { Continuations, Form, type Continuation } from "./ui/forms";
 import { ContentWidth } from "./ui";
@@ -45,6 +45,7 @@ const purposes: Record<Admin["task"], string> = {
   sessions: "Browsers that are signed in to Reach.",
   timezone: "In which timezone times are shown.",
   network: "Where people and AI clients reach this Reach.",
+  "application-access": "Which web applications and DPs Reach may open.",
   "desktop-networks": "Where the desktops are that Reach may connect to.",
   retention: "How long records are kept.",
   backup: "Copies of this Reach to go back to.",

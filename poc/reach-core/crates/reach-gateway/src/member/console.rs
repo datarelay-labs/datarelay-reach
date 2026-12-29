@@ -14,6 +14,7 @@ use std::{collections::HashMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+pub mod access;
 mod admin;
 pub mod api;
 mod applications;

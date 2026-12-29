@@ -229,7 +229,10 @@ impl OfFile {
         before: Option<&OfFile>,
     ) -> io::Result<Self> {
         let bad = || invalid("invalid RDP targets");
-        if roster.targets.len() > registry::LIMIT || roster.allow_cidrs.is_empty() {
+        // No network is a server where an administrator still has to allow one. A desktop in none is a mistake of the file.
+        if roster.targets.len() > registry::LIMIT
+            || (roster.allow_cidrs.is_empty() && !roster.targets.is_empty())
+        {
             return Err(bad());
         }
         let networks = networks::Allowed::as_written(roster.allow_cidrs.iter()).ok_or_else(bad)?;
@@ -2511,7 +2514,7 @@ mod control;
 mod drive;
 mod frame;
 mod mcp;
-mod networks;
+pub(crate) mod networks;
 mod policy;
 mod registry;
 pub(crate) use registry::{carry_access, recovery_desktops};

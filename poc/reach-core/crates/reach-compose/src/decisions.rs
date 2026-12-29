@@ -1,5 +1,6 @@
-use reach_netproxy::policy::{DpPolicy, Resolver};
+use reach_netproxy::policy::Resolver;
 use reach_netproxy::proxy::Destinations;
+use reach_netproxy::LivePolicy;
 use reach_supervisor::{registry_unavailable, DecisionPolicy};
 use serde_json::{json, Value};
 use std::{net::IpAddr, sync::Arc};
@@ -29,22 +30,22 @@ pub trait SiteDirectory: Send + Sync + 'static {
 /// * Registered origin: answered from the asking member's own registry. A lookup that failed
 ///   leaves the worker parked until the decision deadline denies it, never "not registered".
 pub struct CoreDecisions<R> {
-    policy: DpPolicy,
+    policy: LivePolicy,
     resolver: R,
     sites: Arc<dyn SiteDirectory>,
 }
 
 impl<R: Resolver + Send + Sync + 'static> CoreDecisions<R> {
-    pub fn new(policy: DpPolicy, resolver: R, sites: Arc<dyn SiteDirectory>) -> Self {
+    pub fn new(policy: impl Into<LivePolicy>, resolver: R, sites: Arc<dyn SiteDirectory>) -> Self {
         Self {
-            policy,
+            policy: policy.into(),
             resolver,
             sites,
         }
     }
 
     fn addresses(&self, member: &str, hostname: &str) -> Value {
-        match self.policy.resolve_destination(
+        match self.policy.now().policy.resolve_destination(
             &reach_netproxy::policy::MemberResolver(&self.resolver, member),
             hostname,
             true,
@@ -84,6 +85,13 @@ impl<R: Resolver + Send + Sync + 'static> Destinations for CoreDecisions<R> {
             .parse()
             .ok()
     }
+
+    fn holds(&self, address: IpAddr, public: bool) -> bool {
+        self.policy
+            .now()
+            .policy
+            .reaches(&address.to_string(), public)
+    }
 }
 
 impl<R: Resolver + Send + Sync + 'static> DecisionPolicy for CoreDecisions<R> {
@@ -99,7 +107,7 @@ impl<R: Resolver + Send + Sync + 'static> DecisionPolicy for CoreDecisions<R> {
     /// decided by the same address policy in its default (non-public) form, the form the Node
     /// registered-site path uses. Any refusal is `null`; the browser does not dial.
     fn site_destination_for(&self, member: &str, hostname: &str) -> Value {
-        match self.policy.resolve_destination(
+        match self.policy.now().policy.resolve_destination(
             &reach_netproxy::policy::MemberResolver(&self.resolver, member),
             hostname,
             false,
@@ -131,7 +139,7 @@ impl<R: Resolver + Send + Sync + 'static> DecisionPolicy for CoreDecisions<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reach_netproxy::{PolicyConfig, Unavailable};
+    use reach_netproxy::{DpPolicy, PolicyConfig, Unavailable};
     use std::collections::HashMap;
 
     struct Names(HashMap<&'static str, Vec<&'static str>>);

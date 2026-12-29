@@ -488,10 +488,11 @@ fn plan(
             if !team::valid(team) {
                 return Err(Refusal::Invalid);
             }
+            // The name of a deleted group is free again. The new group begins empty.
             if directory
                 .teams
-                .keys()
-                .any(|name| name.eq_ignore_ascii_case(team))
+                .iter()
+                .any(|(name, known)| known.closed.is_none() && name.eq_ignore_ascii_case(team))
             {
                 return Err(Refusal::Taken);
             }
@@ -1051,6 +1052,17 @@ impl MemberAuth {
         self.state.lock().unwrap().roster.len()
     }
     /// Everything the operator sees.
+    /// The storage the person had in groups they left, with the names of these groups.
+    pub fn former_owners(&self, key: &str) -> Vec<(String, String)> {
+        let member = self.display_member(key);
+        let Some(store) = self.store() else {
+            return vec![];
+        };
+        let Some(own) = self.all_accounts().into_iter().find(|a| a.id == member) else {
+            return vec![];
+        };
+        Directory::load(&store).map_or_else(|_| vec![], |d| d.former(&member, own.created))
+    }
     pub fn all_accounts(&self) -> Vec<View> {
         let state = self.state.lock().unwrap();
         let known = known(&state.files, &state.directory, &state.accounts);
@@ -1730,4 +1742,61 @@ fn delayed_changes_require_the_same_browser_authority_and_zone_revision() {
     auth.logout(&browser).unwrap();
     assert!(revoke(&fresh).is_err());
     assert!(auth.identify(&other).is_some());
+}
+
+#[test]
+fn a_new_group_under_the_name_of_a_deleted_one_has_nothing_of_it() {
+    let root = tempfile::tempdir().unwrap();
+    let store = StateStore::open(root.path().join("state")).unwrap();
+    let mut config = Config::new("https://fixture.invalid".into());
+    config.passwords = true;
+    let auth = MemberAuth::new(config, &[]).unwrap();
+    auth.attach(store.clone()).unwrap();
+    let change = |change: Change| auth.operate_account(&change, Some("given-by-somebody"));
+    let person = |id: &str, team: &str| Draft {
+        id: id.into(),
+        team: Some(team.into()),
+        grade: Grade::Member,
+        disabled: false,
+        engines_off: vec![],
+        desktops: None,
+    };
+    for team in ["Lab", "Other"] {
+        change(Change::CreateTeam(team.into())).unwrap();
+    }
+    change(Change::Create(person("ann", "Lab"))).unwrap();
+    let key = |team: &str| {
+        let directory = Directory::load(&store).unwrap();
+        directory.active("ann", team).unwrap().owner.clone()
+    };
+    let first = key("Lab");
+    assert!(matches!(
+        change(Change::CreateTeam("lab".into())),
+        Err(Refusal::Taken)
+    ));
+    change(Change::Update(person("ann", "Other"))).unwrap();
+    let second = key("Other");
+    // Moving names the storage of the group that was left to the person, and to nobody else.
+    assert_eq!(auth.former_owners(&second), [(first.clone(), "Lab".into())]);
+    change(Change::DeleteTeam("Lab".into())).unwrap();
+    change(Change::CreateTeam("lab".into())).unwrap();
+    let directory = Directory::load(&store).unwrap();
+    assert_eq!(directory.open_teams(), ["Other", "lab"]);
+    let old = &directory.teams["Lab.old-1"];
+    assert!(old.closed.is_some() && old.name == "Lab");
+    assert!(directory.memberships.iter().all(|x| x.team != "lab"));
+    // Back under the same name, the person is in a group of its own with storage of its own.
+    change(Change::Update(person("ann", "lab"))).unwrap();
+    let third = key("lab");
+    assert!(third != first && third != second);
+    let mut before = auth.former_owners(&third);
+    before.sort();
+    let mut meant = vec![(first, "Lab".to_owned()), (second, "Other".to_owned())];
+    meant.sort();
+    assert_eq!(before, meant);
+    // Somebody else who gets the name of a deleted account has nothing from before.
+    change(Change::Delete("ann".into())).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    change(Change::Create(person("ann", "lab"))).unwrap();
+    assert_eq!(auth.former_owners(&key("lab")), []);
 }

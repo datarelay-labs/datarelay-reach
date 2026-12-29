@@ -33,7 +33,7 @@ const FORBIDDEN: [&str; 8] = [
     "ff00::/8",
 ];
 
-fn forbidden() -> &'static [Cidr] {
+pub(crate) fn forbidden() -> &'static [Cidr] {
     static BLOCKS: std::sync::LazyLock<Vec<Cidr>> = std::sync::LazyLock::new(|| {
         FORBIDDEN
             .iter()
@@ -53,7 +53,7 @@ pub(crate) struct Allowed(Vec<Cidr>);
 
 impl Allowed {
     /// The networks as somebody wrote them, or `None` when one of them is none.
-    pub(super) fn as_written<'a>(texts: impl Iterator<Item = &'a String>) -> Option<Self> {
+    pub(crate) fn as_written<'a>(texts: impl Iterator<Item = &'a String>) -> Option<Self> {
         let mut networks = Self::default();
         for text in texts {
             networks.insert(parse_cidr(text)?);
@@ -80,12 +80,27 @@ impl Allowed {
         Ip::parse(host).is_some_and(|ip| any_contains(&self.0, &ip.normalized())) && !never(host)
     }
 
-    pub(super) fn texts(&self) -> Vec<String> {
+    pub(crate) fn texts(&self) -> Vec<String> {
         self.0.iter().map(Cidr::canonical).collect()
     }
 
+    /// What lies in these and in the others.
+    pub(crate) fn within(&self, others: &Self) -> Self {
+        let mut both = Self::default();
+        for a in &self.0 {
+            for b in &others.0 {
+                if a.covers(b) {
+                    both.insert(*b);
+                } else if b.covers(a) {
+                    both.insert(*a);
+                }
+            }
+        }
+        both
+    }
+
     /// These after a change, and the network that was meant.
-    fn changed(&self, change: &NetworkChange) -> Result<(Self, String), NetworkRefusal> {
+    pub(crate) fn changed(&self, change: &NetworkChange) -> Result<(Self, String), NetworkRefusal> {
         let at = |text: &str| {
             self.0
                 .iter()
@@ -179,19 +194,7 @@ impl Followed {
     }
 
     pub(super) fn intersect(&mut self, old: &Self) -> io::Result<()> {
-        let live = self.checked()?;
-        let before = old.checked()?;
-        let mut both = Allowed::default();
-        for a in &live.0 {
-            for b in &before.0 {
-                if a.covers(b) {
-                    both.insert(*b);
-                } else if b.covers(a) {
-                    both.insert(*a);
-                }
-            }
-        }
-        self.allowed = both.texts();
+        self.allowed = self.checked()?.within(&old.checked()?).texts();
         // A page that was read before the restore shows other networks, whatever number it has.
         self.generation = self.generation.max(old.generation) + 1;
         Ok(())

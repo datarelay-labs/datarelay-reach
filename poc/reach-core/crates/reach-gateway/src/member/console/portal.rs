@@ -1,4 +1,7 @@
 //! Reach-owned views in the existing trusted console. Foundation mounts over the server fallback.
+use super::access::{
+    AccessChange, AccessDone, AccessImpact, AccessRefusal, AccessState, ShownCertificate,
+};
 use super::*;
 use crate::member::accounts::RULES;
 use crate::oauth::PortalGrant;
@@ -281,6 +284,38 @@ pub trait Portal: Send + Sync {
     /// Every desktop this server knows, for whoever chooses who may use them.
     fn desktop_catalog(&self) -> Vec<DesktopTarget> {
         vec![]
+    }
+    /// Which applications may be opened, with the registered ones each entry is for.
+    fn access_state(&self) -> BoxFuture<'_, Option<AccessState>> {
+        Box::pin(async { None })
+    }
+    /// What a change would take away. Nothing is changed.
+    fn access_impact(
+        &self,
+        _change: AccessChange,
+    ) -> BoxFuture<'_, Result<AccessImpact, AccessRefusal>> {
+        Box::pin(async { Err(AccessRefusal::Unavailable) })
+    }
+    /// Changes it at once, for everybody, and ends what is open on what is not allowed any more.
+    fn change_access<'a>(
+        &'a self,
+        _actor: &'a crate::member::Caller,
+        _now: u64,
+        _change: AccessChange,
+        _reviewed: Option<String>,
+    ) -> BoxFuture<'a, Result<AccessDone, AccessRefusal>> {
+        Box::pin(async { Err(AccessRefusal::Unavailable) })
+    }
+    /// The certificate the server at an allowed address shows now.
+    fn look_at_certificate<'a>(
+        &'a self,
+        _origin: &'a str,
+    ) -> BoxFuture<'a, Result<ShownCertificate, AccessRefusal>> {
+        Box::pin(async { Err(AccessRefusal::Unavailable) })
+    }
+    /// Which part of what is allowed an address does not meet: its name or its network.
+    fn access_outside<'a>(&'a self, _origin: &'a str) -> BoxFuture<'a, Option<AccessRefusal>> {
+        Box::pin(async { None })
     }
     /// Every desktop with its address, for whoever administers the server. `None` where this server opens no desktops.
     fn desktop_settings(&self) -> Option<Vec<DesktopSetting>> {
@@ -885,7 +920,7 @@ pub(super) fn session_attention(names: &HashMap<String, String>, data: &Summary)
 }
 
 /// The pages under Administration. Who may do what is asked again by every call they make.
-const TASKS: [(&str, &str, &str); 14] = [
+const TASKS: [(&str, &str, &str); 15] = [
     ("https", "HTTPS", "server"),
     ("users", "User Management", "admin"),
     ("groups", "Groups", "admin"),
@@ -894,6 +929,7 @@ const TASKS: [(&str, &str, &str); 14] = [
     ("sessions", "Sessions", "all"),
     ("timezone", "Display timezone", "all"),
     ("network", "Network", "server"),
+    ("application-access", "Application access", "server"),
     ("desktop-networks", "Remote Desktop networks", "server"),
     ("retention", "Retention", "server"),
     ("backup", "Backup & Restore", "server"),

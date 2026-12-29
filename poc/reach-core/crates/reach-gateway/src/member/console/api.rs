@@ -188,6 +188,8 @@ async fn read(
         "mfa" => Ok(factor(&c, &actor)),
         "desktops" => desktops_page::read(&c, &actor),
         "desktop-networks" => networks::read(&c, &actor).await,
+        "application-access" => access::read(&c, &actor).await,
+        "former-applications" => applications::former(&c, &actor.member),
         area => match platform(&c, &actor, area) {
             Ok(platform) => platform.read(area).await,
             Err(why) => Err(why),
@@ -313,6 +315,7 @@ async fn perform(
         }
         ("desktops", action) => desktops_page::write(&c, &actor, action, input).await,
         ("desktop-networks", action) => networks::write(&c, headers, &actor, action, input).await,
+        ("application-access", action) => access::write(&c, headers, &actor, action, input).await,
         ("groups", action) => groups::write(&c, &actor, action, input).await,
         ("sessions", "revoke") => revoke(&c, headers, &actor, input).await,
         ("timezone", "") => set_timezone(&c, &actor, input).await,
@@ -850,7 +853,7 @@ fn consequences(
         Change::Update(_) => {
             if !effects.ended.is_empty() {
                 out.push(format!(
-                    "{open}, because the person leaves the group. Applications registered there stay with that group."
+                    "{open}, because the person leaves the group. Applications and saved sign-ins stay with that group. The person can add the same applications here again, and signs in to them anew."
                 ));
             }
             if !effects.cut.is_empty() {
@@ -1184,13 +1187,20 @@ fn audit(c: &Console, actor: &portal::Actor, query: &HashMap<String, String>) ->
     let unreadable = |_| Refused::unavailable("The audit record cannot be read right now.");
     let events = journal::events(&store).map_err(unreadable)?;
     let directory = crate::member::team::Directory::load(&store).map_err(unreadable)?;
-    let visible = |team: Option<&str>| match &authority {
+    // A group that had this name before was another one: what happened there is not for the administrator of this one.
+    let visible = |team: Option<&str>, time: u64| match &authority {
         Authority::Server => true,
-        Authority::Team(mine) => team == Some(mine),
+        Authority::Team(mine) => {
+            team == Some(mine)
+                && directory
+                    .teams
+                    .get(mine)
+                    .is_some_and(|own| time >= own.created)
+        }
     };
     let mut rows: Vec<(u64, Value)> = events
         .iter()
-        .filter(|e| visible(e.team.as_deref()))
+        .filter(|e| visible(e.team.as_deref(), e.time))
         .map(|e| {
             (
                 e.time,
@@ -1205,7 +1215,7 @@ fn audit(c: &Console, actor: &portal::Actor, query: &HashMap<String, String>) ->
             .audit
             .iter()
             .enumerate()
-            .filter(|(_, e)| visible(Some(&e.team)))
+            .filter(|(_, e)| visible(Some(&e.team), e.time))
             .map(|(index, e)| earlier(e, index)),
     );
     for (key, field) in [

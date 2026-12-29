@@ -1,7 +1,8 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button, Card } from "@datarelay-labs/foundation";
-import { Lost, words, write } from "../admin/api";
-import { Field, submitted, Text, Told, useWork } from "../admin/parts";
+import { barred, Lost, words, write, type Barred } from "../admin/api";
+import { Check, Field, submitted, Text, Told, useArea, useWork } from "../admin/parts";
+import { ACCESS, applicationDraft, keepApplication } from "./applicationDraft";
 import { AddDesktop, DESKTOP_KIND } from "./desktops";
 
 type Kind = "web" | "dp" | "rdp";
@@ -18,17 +19,71 @@ const TYPES: { kind: Kind; section: string; label: string; text: string }[] = [
 const register = (entry: Entry) => write<{ id: string; name: string }>("applications/add", entry);
 const show = (id: string) => location.assign(`/native-login/member/?app=${encodeURIComponent(id)}`);
 
+type Former = Entry & { group: string };
+const same = (row: Former) => `${row.kind} ${row.address} ${row.account}`;
+
+/** What the person registered in a group they left. Nothing is taken over unasked, and a sign-in never is. */
+function FromBefore() {
+  const { state, load } = useArea<{ applications: Former[] }>("former-applications");
+  const [left, setLeft] = useState<string[]>([]);
+  const { busy, said, work } = useWork();
+  const rows = state?.applications ?? [];
+  const chosen = rows.filter((row) => !left.includes(same(row)));
+  const add = () => work(async () => {
+    const failed: string[] = [];
+    for (const { group: _, ...entry } of chosen) {
+      try { await register(entry); } catch (cause) {
+        failed.push(`${entry.name}: ${words(cause)}`);
+        if (cause instanceof Lost) break;
+      }
+    }
+    if (!failed.length) return location.assign("/native-login/member/");
+    await load();
+    return { tone: "warning", text: `Not added: ${failed.join(" ")}` };
+  });
+  if (!rows.length && !said) return null;
+  return (
+    <section className="reach-stack" aria-label="From your former group">
+      <h3>From {[...new Set(rows.map((row) => row.group))].join(", ") || "your former group"}</h3>
+      <Told said={said} />
+      {rows.length > 0 && <>
+        <p>You registered these there. Add them here again; you sign in to each anew.</p>
+        {rows.map((row) => <Check key={same(row)} label={<>{row.name} <span className="reach-meta">{row.address}{row.account && `, ${row.account}`}</span></>} disabled={busy}
+          on={!left.includes(same(row))} set={(on) => setLeft(on ? left.filter((key) => key !== same(row)) : [...left, same(row)])} />)}
+        <div className="reach-actions"><Button variant="secondary" disabled={busy || !chosen.length} onClick={() => void add()}>{busy ? "Adding…" : `Add ${chosen.length} here`}</Button></div>
+      </>}
+    </section>
+  );
+}
+
 /** The one place where an application is added: its type first, then only what that type needs. */
 export function AddApplication({ kinds, first, cancel }: { kinds: string[]; first?: Kind; cancel: () => void }) {
   const types = TYPES.filter((type) => kinds.includes(type.section));
-  const [kind, setKind] = useState<Kind>(types.find((type) => type.kind === first)?.kind ?? types[0]?.kind ?? "web");
+  // Somebody who comes back from allowing it finds what they had entered.
+  const [before] = useState(applicationDraft);
+  useEffect(() => { if (before) keepApplication(null); }, []);
+  const [kind, setKind] = useState<Kind>(types.find((type) => type.kind === (first ?? before?.kind))?.kind ?? types[0]?.kind ?? "web");
   const [several, setSeveral] = useState(false);
-  const [address, setAddress] = useState("");
-  const [account, setAccount] = useState("");
-  const [name, setName] = useState("");
+  const [address, setAddress] = useState(before?.address ?? "");
+  const [account, setAccount] = useState(before?.account ?? "");
+  const [name, setName] = useState(before?.name ?? "");
+  /** What an administrator can allow, when only that is in the way. */
+  const [blocked, setBlocked] = useState<Barred | null>(null);
   const { busy, said, work } = useWork();
   const group = useId();
-  const add = () => work(async () => show((await register({ kind: kind === "dp" ? "dp" : "web", address, account: kind === "dp" ? account : "", name })).id));
+  const add = () => work(async () => {
+    setBlocked(null);
+    try {
+      show((await register({ kind: kind === "dp" ? "dp" : "web", address, account: kind === "dp" ? account : "", name })).id);
+    } catch (cause) {
+      setBlocked(barred(cause));
+      throw cause;
+    }
+  });
+  const allow = (what: Barred) => {
+    keepApplication({ ...what, kind, address, account, name });
+    location.assign(ACCESS);
+  };
   return (
     <Card>
       <div className="reach-stack">
@@ -47,14 +102,16 @@ export function AddApplication({ kinds, first, cancel }: { kinds: string[]; firs
             {kind === "rdp" ? <AddDesktop cancel={cancel} /> : (
               <form className="reach-stack" aria-label="Add application" onSubmit={submitted(() => void add())}>
                 <Told said={said} />
+                {blocked && <div className="reach-actions"><Button type="button" disabled={busy} onClick={() => allow(blocked)}>{blocked.part === "CERTIFICATE_OUTSIDE" ? "Look at the certificate" : blocked.part === "NAME_OUTSIDE" ? "Allow this name" : "Allow this network"}</Button><span className="reach-meta">What you entered is kept, and you come back here.</span></div>}
                 <Text label={kind === "dp" ? "DP address" : "Address"} hint={kind === "dp" ? "Such as https://dp.example.com" : "Such as https://app.example.com. What comes after the host is left out."}
-                  value={address} set={setAddress} maxLength={300} required disabled={busy} inputMode="url" />
+                  value={address} set={(value) => { setAddress(value); setBlocked(null); }} maxLength={300} required disabled={busy} inputMode="url" />
                 {kind === "dp" && <Text label="Your account on the DP" hint="The name you sign in with there. You enter its password on the DP's own page, never here." value={account} set={setAccount} maxLength={256} required disabled={busy} />}
                 <Text label="Name (optional)" hint="How it is listed. Without one, it is its address." value={name} set={setName} maxLength={300} disabled={busy} />
                 <div className="reach-actions">
                   <Button type="submit" disabled={busy}>{busy ? "Checking the address…" : "Add application"}</Button>
                   <Button type="button" variant="secondary" disabled={busy} onClick={cancel}>Cancel</Button>
                 </div>
+                <FromBefore />
                 <div className="reach-line">
                   <span className="reach-meta">A list to bring in?</span>
                   <Button type="button" variant="secondary" disabled={busy} onClick={() => setSeveral(true)}>Add several at once</Button>

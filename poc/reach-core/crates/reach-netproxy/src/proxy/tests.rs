@@ -536,7 +536,7 @@ fn closure_is_not_confirmed_while_a_handler_is_still_running() {
     // even though admission and its sockets were already closed.
     let proxy = public(names(&[]));
     let stream = TcpStream::connect(proxy.address()).unwrap();
-    let held = Tracked::new(&proxy.shared, &stream).unwrap();
+    let held = Tracked::new(&proxy.shared, &stream, None).unwrap();
     assert!(!proxy.close_confirmed(Duration::from_millis(10)));
     assert!(proxy.live_sockets() > 0);
     drop(held);
@@ -717,4 +717,68 @@ fn every_connection_the_proxy_accepts_is_counted() {
     let (_, refused) = connect(&proxy, "fine.test:1", None);
     assert_eq!(refused, "407");
     assert_eq!(proxy.accepted_connections(), 2);
+}
+
+/// Two applications of one member's browser context lie at two addresses, and one of them is not allowed any more.
+#[test]
+fn a_change_ends_the_connections_to_what_is_not_allowed_any_more_and_no_other() {
+    struct Some(Mutex<Vec<IpAddr>>);
+    impl Destinations for Some {
+        fn public(&self, hostname: &str, _port: u16) -> Option<Vec<IpAddr>> {
+            // It decided a moment ago: what is allowed now is asked about the connection itself.
+            Option::Some(vec![hostname.parse().unwrap()])
+        }
+        fn site(&self, hostname: &str) -> Option<IpAddr> {
+            hostname.parse().ok()
+        }
+        fn holds(&self, address: IpAddr, public: bool) -> bool {
+            assert!(public);
+            self.0.lock().unwrap().contains(&address)
+        }
+    }
+    let serve = |address: &str| {
+        let listener = TcpListener::bind((address, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicU32::new(0));
+        let count = accepted.clone();
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                count.fetch_add(1, Ordering::SeqCst);
+                thread::spawn(move || {
+                    let mut buffer = [0u8; 4];
+                    while stream.read_exact(&mut buffer).is_ok() {
+                        let _ = stream.write_all(&buffer);
+                    }
+                });
+            }
+        });
+        (format!("{address}:{port}"), accepted)
+    };
+    let ((stays, _), (goes, accepted)) = (serve("127.0.0.1"), serve("127.0.0.2"));
+    let allowed = |list: &[&str]| list.iter().map(|a| a.parse().unwrap()).collect::<Vec<_>>();
+    let destinations = Arc::new(Some(Mutex::new(allowed(&["127.0.0.1", "127.0.0.2"]))));
+    let proxy = Proxy::open(ProxyConfig {
+        context: Context::Public,
+        destinations: destinations.clone(),
+        probe: peer(SPKI, 0),
+        diagnostics: None,
+        now_ms: clock,
+    })
+    .unwrap();
+    let auth = authorization(&proxy);
+    let (mut one, _) = connect(&proxy, &stays, Option::Some(&auth));
+    let (mut two, _) = connect(&proxy, &goes, Option::Some(&auth));
+    assert!(echoed(&mut one) && echoed(&mut two));
+    assert_eq!(proxy.end_out_of_reach(), 0, "nothing changed");
+    *destinations.0.lock().unwrap() = allowed(&["127.0.0.1"]);
+    assert_eq!(proxy.end_out_of_reach(), 1);
+    assert_eq!(two.read(&mut [0u8; 4]).unwrap_or(0), 0);
+    assert!(echoed(&mut one), "the other one goes on");
+    let (_, status) = connect(&proxy, &goes, Option::Some(&auth));
+    assert_ne!(status, "200");
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "it is not dialled either"
+    );
 }

@@ -1,5 +1,6 @@
 // Synthetic loopback DP only. No real credentials, no external targets.
 import https from "node:https";
+import {createServer} from "node:net";
 import {isDeepStrictEqual} from "node:util";
 import {createInterface} from "node:readline";
 import {createRelayCertificate} from "../../../../../browser/pinned_browser_proxy.mjs";
@@ -678,7 +679,9 @@ const server=https.createServer({key,cert},async(req,res)=>{
  }
  return json({},404);
 });
-server.listen(0,"127.0.0.1",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n"));
+// The same product at a second address, for a server where one of two applications is not allowed any more.
+const atASecondAddress=port=>createServer(socket=>server.emit("connection",socket)).listen(port,"127.0.0.2").unref();
+server.listen(0,"127.0.0.1",()=>atASecondAddress(server.address().port).once("listening",()=>process.stdout.write(JSON.stringify({port:server.address().port,pin:"sha256//"+pin,build})+"\n")));
 const commands=createInterface({input:process.stdin});
 commands.on("line",line=>{
  if(line.startsWith("config-review-mode ")){

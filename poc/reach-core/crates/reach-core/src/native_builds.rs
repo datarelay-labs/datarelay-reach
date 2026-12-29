@@ -182,14 +182,35 @@ fn write(path: &Path, builds: Vec<Build>) -> io::Result<()> {
 pub(crate) struct NativeBuilds {
     path: Option<PathBuf>,
     builds: Mutex<Vec<Build>>,
+    /// What the release approves.
+    shipped: Vec<Build>,
+}
+
+/// The approvals of the release, from the very file the worker reads, so that both say the same. A worker script without one
+/// beside it is not of a release (`Config::verify_installed` asks for every file of those); the one this was built with counts.
+fn shipped(worker: &Path) -> io::Result<Vec<Build>> {
+    let beside = worker
+        .parent()
+        .and_then(Path::parent)
+        .map(|root| root.join("browser/build_approvals.json"));
+    let read = beside.map(fs::read).transpose();
+    let bytes = match read {
+        Ok(Some(bytes)) => bytes,
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => include_bytes!("../../../../browser/build_approvals.json").to_vec(),
+    };
+    let document: Document = serde_json::from_slice(&bytes)
+        .map_err(|_| invalid("the product builds approved with this release cannot be read"))?;
+    Ok(document.builds)
 }
 
 impl NativeBuilds {
-    pub(crate) fn load(path: Option<PathBuf>) -> io::Result<Self> {
+    pub(crate) fn load(path: Option<PathBuf>, worker: &Path) -> io::Result<Self> {
         let builds = path.as_deref().map_or(Ok(Vec::new()), read)?;
         Ok(Self {
             path,
             builds: Mutex::new(builds),
+            shipped: shipped(worker)?,
         })
     }
 
@@ -214,22 +235,14 @@ impl NativeBuilds {
         if let Some(b) = rows.iter().find(matches) {
             return b.stage == Stage::Approved && b.allow.iter().any(|word| word == operation);
         }
-        static SHIPPED: std::sync::OnceLock<Document> = std::sync::OnceLock::new();
-        SHIPPED
-            .get_or_init(|| {
-                serde_json::from_str(include_str!("../../../../browser/build_approvals.json"))
-                    .expect("shipped approvals")
-            })
-            .builds
-            .iter()
-            .any(|b| {
-                b.build_sha256 == build
-                    && b.stage == Stage::Approved
-                    && (b.origins.is_empty() || b.origins.iter().any(|o| o == origin))
-                    && b.allow
-                        .iter()
-                        .any(|word| word == "everything" || word == operation)
-            })
+        self.shipped.iter().any(|b| {
+            b.build_sha256 == build
+                && b.stage == Stage::Approved
+                && (b.origins.is_empty() || b.origins.iter().any(|o| o == origin))
+                && b.allow
+                    .iter()
+                    .any(|word| word == "everything" || word == operation)
+        })
     }
 
     /// The entries for one site, as its worker takes them.
@@ -507,7 +520,8 @@ mod tests {
         .unwrap();
         let config = Config::load(&path).unwrap();
         let sha = "c".repeat(64);
-        let in_force = NativeBuilds::load(config.native_builds_file.clone()).unwrap();
+        let in_force =
+            NativeBuilds::load(config.native_builds_file.clone(), &config.worker_script).unwrap();
         assert_eq!(in_force.wire(DP), json!([]));
         let approve = |allow| {
             command(
@@ -605,6 +619,6 @@ mod tests {
         fs::write(&file, "{}").unwrap();
         assert!(in_force.reload().is_err());
         assert_eq!(in_force.wire(DP)[0]["stage"], "withdrawn");
-        assert!(NativeBuilds::load(Some(file)).is_err());
+        assert!(NativeBuilds::load(Some(file), Path::new("/w")).is_err());
     }
 }

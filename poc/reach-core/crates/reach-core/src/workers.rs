@@ -83,6 +83,9 @@ pub(crate) type LiveKey = (String, String, String);
 pub(crate) const CONSOLE_WORK: &str = "console";
 
 pub(crate) struct Settings {
+    /// Which applications may be opened, and the policy in force.
+    pub access: Arc<crate::access::Access>,
+    pub policy: reach_netproxy::LivePolicy,
     /// What the Core's per-worker proxy asks for an address, and how it reads a peer's certificate.
     pub destinations: Arc<dyn Destinations>,
     pub probe: Arc<dyn PeerProbe>,
@@ -333,12 +336,15 @@ pub(crate) struct Workers {
 }
 
 mod allocation;
+mod allowed;
 struct Live {
     // Only an ordinary first sign-in can be shared by sibling Works.
     forced_login: bool,
     work: String,
     lease: Lease,
     site: Site,
+    /// Where it was allowed to go when it was opened, and by which certificate.
+    target: reach_netproxy::Target,
     /// The worker's proxy. The Core owns it for exactly as long as the worker: it is closed with the worker.
     proxy: Arc<Proxy>,
     worker: Arc<WorkerHandle>,
@@ -1368,6 +1374,7 @@ impl Workers {
                 entry.forced_login = fresh;
                 let mut live = self.live.lock().await;
                 if !current()
+                    || !self.still_allowed(&entry)
                     || !settings
                         .registry
                         .list(member)
@@ -1646,6 +1653,7 @@ impl Workers {
             None
         };
         let native_builds = settings.native_builds.wire(&site.origin);
+        let opened = target.clone();
         #[cfg(test)]
         let native_dormant = settings.native_dormant;
         let offered = saved.is_some();
@@ -1849,6 +1857,7 @@ impl Workers {
             work: work.to_owned(),
             lease,
             site,
+            target: opened,
             proxy,
             worker,
             control,

@@ -2,6 +2,9 @@
 use super::*;
 use crate::{evidence::EvidenceVault, workers::Workers};
 use reach_artifact::{ArtifactStore, Env, ReadOptions, ReadOutcome, FILE_CHUNK};
+use reach_gateway::member::console::access::{
+    AccessChange, AccessDone, AccessImpact, AccessRefusal, AccessState, ShownCertificate,
+};
 use reach_gateway::member::console::portal::{
     Action, Actor, Chunk, Desktop, DesktopCertificate, DesktopNetworks, DesktopRefusal,
     DesktopSetting, DesktopTarget, File, NetworkChange, NetworkDone, NetworkImpact, NetworkRefusal,
@@ -417,6 +420,39 @@ impl Portal for MemberPortal {
                     alias: row.alias.clone(),
                 })
                 .collect()
+        })
+    }
+    fn access_state(&self) -> BoxFuture<'_, Option<AccessState>> {
+        Box::pin(self.workers.access().state(&self.workers))
+    }
+    fn access_impact(
+        &self,
+        change: AccessChange,
+    ) -> BoxFuture<'_, Result<AccessImpact, AccessRefusal>> {
+        Box::pin(self.workers.access().impact(&self.workers, change))
+    }
+    fn change_access<'a>(
+        &'a self,
+        actor: &'a reach_gateway::member::Caller,
+        now: u64,
+        change: AccessChange,
+        reviewed: Option<String>,
+    ) -> BoxFuture<'a, Result<AccessDone, AccessRefusal>> {
+        let access = self.workers.access();
+        Box::pin(access.change(&self.workers, actor, now, change, reviewed))
+    }
+    fn look_at_certificate<'a>(
+        &'a self,
+        origin: &'a str,
+    ) -> BoxFuture<'a, Result<ShownCertificate, AccessRefusal>> {
+        Box::pin(self.workers.access().look(origin))
+    }
+    fn access_outside<'a>(&'a self, origin: &'a str) -> BoxFuture<'a, Option<AccessRefusal>> {
+        let (access, origin) = (self.workers.access().clone(), origin.to_owned());
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || access.outside(&origin))
+                .await
+                .ok()?
         })
     }
     fn desktop_settings(&self) -> Option<Vec<DesktopSetting>> {

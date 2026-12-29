@@ -68,6 +68,14 @@ pub struct Target {
     pub source: Source,
 }
 
+/// Why something that was opened under another policy does not hold under this one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    Name,
+    Network,
+    Certificate,
+}
+
 /// What the TLS probe saw at the numeric address.
 #[derive(Clone, Debug)]
 pub struct Observed {
@@ -143,7 +151,7 @@ pub struct DpPolicy {
     local_translation: Vec<Cidr>,
 }
 
-fn host_rule(rule: &str) -> bool {
+pub fn host_rule(rule: &str) -> bool {
     let name = rule.strip_prefix("*.").unwrap_or(rule);
     let bytes = name.as_bytes();
     let edge = |b: &u8| b.is_ascii_digit() || b.is_ascii_lowercase();
@@ -154,7 +162,7 @@ fn host_rule(rule: &str) -> bool {
         && bytes.iter().all(|b| edge(b) || *b == b'.' || *b == b'-')
 }
 
-fn pin_key(key: &str) -> bool {
+pub fn pin_key(key: &str) -> bool {
     let Some((host, port)) = key.rsplit_once(':') else {
         return false;
     };
@@ -276,7 +284,61 @@ impl DpPolicy {
         Ip::parse(raw).is_some_and(|ip| any_contains(&self.non_public, &ip.normalized()))
     }
 
-    fn host_allowed(&self, hostname: &str) -> bool {
+    /// Whether a connection to this very address may be there. `resolve_destination` decides about a name; this is asked
+    /// about a connection that is made or is open already.
+    pub fn reaches(&self, address: &str, public_context: bool) -> bool {
+        self.permitted(address)
+            && (!public_context
+                || !self.non_public(address)
+                    && (!Ip::parse(address).is_some_and(|ip| ip.is_v6())
+                        || self.translation_permitted(address)))
+    }
+
+    /// Whether this policy would let a member open `target` as it was opened. Nothing is looked up: the address and the
+    /// key are the ones the connection was made with.
+    pub fn upholds(&self, mode: Mode, target: &Target) -> Result<(), Lost> {
+        let Some(Address { hostname, port, .. }) = parse_address(&target.origin, false) else {
+            return Err(Lost::Name);
+        };
+        let listed = self.targets.contains_key(&target.origin);
+        let named = match mode {
+            Mode::Generic => listed,
+            Mode::Dp => !listed && self.host_allowed(&hostname),
+            Mode::Site => self.host_allowed(&hostname),
+        };
+        if !named {
+            return Err(Lost::Name);
+        }
+        if !self.reaches(&target.connect_address, false) {
+            return Err(Lost::Network);
+        }
+        let approved = self.approved(&target.origin, &hostname, port);
+        let own = approved.iter().any(|pin| **pin == target.pin);
+        let kept = match (mode, target.source) {
+            // An approval says which key a web application has, whoever signed it.
+            (Mode::Site, _) if !approved.is_empty() => {
+                approved.iter().all(|pin| **pin == target.pin)
+            }
+            (_, Source::Operator) => own,
+            (_, Source::Ca) => true,
+        };
+        kept.then_some(()).ok_or(Lost::Certificate)
+    }
+
+    /// The keys that were approved for an address, however it is written there.
+    fn approved(&self, origin: &str, hostname: &str, port: u16) -> Vec<&String> {
+        let authority = url::parse(origin).map(|u| format!("{}:{port}", u.host.hostname()));
+        [
+            self.targets.get(origin).and_then(Option::as_ref),
+            self.pins.get(&format!("{hostname}:{port}")),
+            authority.and_then(|key| self.pins.get(&key)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub fn host_allowed(&self, hostname: &str) -> bool {
         match &self.hosts {
             None => true,
             Some(rules) => rules.iter().any(|rule| match rule.strip_prefix("*.") {
@@ -426,14 +488,7 @@ impl DpPolicy {
         };
         match mode {
             Mode::Site => {
-                let authority = url::parse(&origin)
-                    .map(|parsed| format!("{}:{}", parsed.host.hostname(), port))
-                    .ok_or(Refusal::AddressInvalid)?;
-                let approved: Vec<&String> =
-                    [configured, self.pins.get(&key), self.pins.get(&authority)]
-                        .into_iter()
-                        .flatten()
-                        .collect();
+                let approved = self.approved(&origin, &hostname, port);
                 let trusted = if approved.is_empty() {
                     observed.authorized && observed.hostname_ok
                 } else {
@@ -479,4 +534,72 @@ pub fn canonical_site_origin(input: &str) -> Result<String, Refusal> {
         return Err(invalid);
     }
     Ok(origin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pin::encode_pin;
+
+    fn policy(networks: &[&str], names: Option<&[&str]>, pins: &[(&str, &str)]) -> DpPolicy {
+        let texts = |list: &[&str]| list.iter().map(|text| (*text).to_owned()).collect();
+        DpPolicy::new(&PolicyConfig {
+            allow_cidrs: texts(networks),
+            allow_hosts: names.map(texts),
+            approved_pins: pins
+                .iter()
+                .map(|(address, pin)| ((*address).into(), (*pin).into()))
+                .collect(),
+            generic_targets: vec![],
+            timeout_ms: 5000,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn what_is_open_holds_only_while_its_name_its_address_and_its_key_are_allowed() {
+        let (own, other) = (encode_pin(&[1; 32]), encode_pin(&[2; 32]));
+        let target = |address: &str, source| Target {
+            origin: "https://dp.lab".into(),
+            connect_address: address.into(),
+            pin: own.clone(),
+            source,
+        };
+        let private = target("10.0.0.5", Source::Operator);
+        let approved = [("dp.lab:443", own.as_str())];
+        let all = policy(&["10.0.0.0/8"], None, &approved);
+        for (now, meant) in [
+            (
+                policy(&["10.0.0.0/24"], Some(&["*.lab"]), &approved),
+                Ok(()),
+            ),
+            (
+                policy(&["10.0.0.0/8"], Some(&["lab"]), &approved),
+                Err(Lost::Name),
+            ),
+            (
+                policy(&["192.168.0.0/16"], None, &approved),
+                Err(Lost::Network),
+            ),
+            (policy(&["10.0.0.0/8"], None, &[]), Err(Lost::Certificate)),
+            (
+                policy(&["10.0.0.0/8"], None, &[("dp.lab:443", other.as_str())]),
+                Err(Lost::Certificate),
+            ),
+        ] {
+            assert_eq!(all.upholds(Mode::Dp, &private), Ok(()));
+            assert_eq!(now.upholds(Mode::Dp, &private), meant);
+            assert_eq!(now.upholds(Mode::Site, &private), meant);
+        }
+        // An application on the internet that an authority vouches for rests on none of this.
+        let public = target("93.184.216.34", Source::Ca);
+        let none = policy(&[], None, &[]);
+        assert_eq!(none.upholds(Mode::Site, &public), Ok(()));
+        assert!(none.reaches("93.184.216.34", true) && !none.reaches("10.0.0.5", false));
+        assert!(all.reaches("10.0.0.5", false) && !all.reaches("10.0.0.5", true));
+        // A key that was approved for a web application is the one it has to have.
+        let other = policy(&[], None, &[("dp.lab:443", other.as_str())]);
+        assert_eq!(other.upholds(Mode::Site, &public), Err(Lost::Certificate));
+        assert_eq!(other.upholds(Mode::Dp, &public), Ok(()));
+    }
 }

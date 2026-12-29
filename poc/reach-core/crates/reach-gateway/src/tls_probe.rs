@@ -22,6 +22,22 @@ pub struct ProbeFacts {
     pub verification_error: i32,
 }
 
+/// What a certificate says of itself, for a person to decide about it. The peer wrote it: it is bounded text and no more.
+pub struct Described {
+    pub facts: ProbeFacts,
+    pub subject: String,
+    pub issuer: String,
+    pub names: Vec<String>,
+    /// SHA-256 of the whole certificate, as every tool shows it.
+    pub sha256: String,
+}
+
+impl ProbeFacts {
+    pub fn pin(&self) -> String {
+        format!("sha256//{}", STANDARD.encode(self.certificate.spki_sha256))
+    }
+}
+
 /// The Core proxy reads a pinned peer's certificate through the same bounded `openssl` run.
 impl reach_netproxy::proxy::PeerProbe for OpenSslProber {
     fn probe(
@@ -51,6 +67,72 @@ impl OpenSslProber {
         port: u16,
         timeout: Duration,
     ) -> Result<ProbeFacts, Unavailable> {
+        let deadline = Instant::now() + timeout.min(Duration::from_secs(30));
+        self.seen(address, hostname, port, deadline)
+            .map(|(facts, _)| facts)
+    }
+
+    /// The same look, and what the certificate says of itself.
+    pub fn describe(
+        &self,
+        address: IpAddr,
+        hostname: &str,
+        port: u16,
+        timeout: Duration,
+    ) -> Result<Described, Unavailable> {
+        let deadline = Instant::now() + timeout.min(Duration::from_secs(30));
+        let (facts, pem) = self.seen(address, hostname, port, deadline)?;
+        let (text, _) = self.run(
+            &[
+                "x509",
+                "-noout",
+                "-subject",
+                "-issuer",
+                "-nameopt",
+                "RFC2253,utf8,-esc_msb",
+                "-ext",
+                "subjectAltName",
+            ],
+            Some(&pem),
+            deadline,
+        )?;
+        let text = String::from_utf8_lossy(&text);
+        let line = |key: &str| {
+            let found = text.lines().find_map(|line| line.strip_prefix(key));
+            plain(
+                found.unwrap_or_default().trim_start_matches([' ', '=']),
+                300,
+            )
+        };
+        let names = text
+            .lines()
+            .filter(|line| line.starts_with(' '))
+            .flat_map(|line| line.split(','))
+            .filter_map(|name| {
+                let name = name.trim();
+                name.strip_prefix("DNS:")
+                    .or_else(|| name.strip_prefix("IP Address:"))
+            })
+            .take(20)
+            .map(|name| plain(name, 253))
+            .collect();
+        let der = pem_bytes(&pem).ok_or(Unavailable)?;
+        Ok(Described {
+            facts,
+            subject: line("subject"),
+            issuer: line("issuer"),
+            names,
+            sha256: format!("{:x}", Sha256::digest(der)),
+        })
+    }
+
+    fn seen(
+        &self,
+        address: IpAddr,
+        hostname: &str,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<(ProbeFacts, Vec<u8>), Unavailable> {
         if port == 0
             || hostname.is_empty()
             || hostname.len() > 253
@@ -60,7 +142,6 @@ impl OpenSslProber {
         {
             return Err(Unavailable);
         }
-        let deadline = Instant::now() + timeout.min(Duration::from_secs(30));
         let destination = SocketAddr::new(address, port).to_string();
         let mut args = vec![
             "s_client",
@@ -103,11 +184,13 @@ impl OpenSslProber {
             .ok_or(Unavailable)?
             + start
             + "-----END CERTIFICATE-----".len();
-        let certificate = self.certificate_facts(&chain.as_bytes()[start..end], deadline)?;
-        Ok(ProbeFacts {
+        let pem = &chain.as_bytes()[start..end];
+        let certificate = self.certificate_facts(pem, deadline)?;
+        let facts = ProbeFacts {
             certificate,
             verification_error,
-        })
+        };
+        Ok((facts, pem.to_vec()))
     }
 
     fn certificate_facts(
@@ -206,6 +289,24 @@ impl OpenSslProber {
     }
 }
 
+/// Text of a peer for a page: one line, without anything that is not to be seen.
+fn plain(text: &str, limit: usize) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
+        .take(limit)
+        .collect()
+}
+
+fn pem_bytes(pem: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(pem).ok()?;
+    let body: String = text
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .map(str::trim)
+        .collect();
+    STANDARD.decode(body).ok()
+}
+
 fn bounded_read(reader: &mut impl Read) -> Result<Vec<u8>, Unavailable> {
     let mut output = Vec::new();
     reader
@@ -273,7 +374,7 @@ impl Prober for OpenSslProber {
         Ok(Observed {
             authorized: facts.verification_error == 0,
             hostname_ok: facts.verification_error != -200,
-            pin: format!("sha256//{}", STANDARD.encode(facts.certificate.spki_sha256)),
+            pin: facts.pin(),
         })
     }
 }

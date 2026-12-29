@@ -399,7 +399,7 @@ impl Workers {
         let store = &self.settings.store;
         let key = NativeIntentKey::from_state_key(&self.settings.state_key);
         key.check_request(store, request)
-            .map_err(|_| "INVALID_INPUT")?;
+            .map_err(|_| "NOT_OBSERVED")?;
         let row = origins::find(store, &scope.member, site, request)
             .map_err(|_| "OUTCOME_UNKNOWN")?
             .ok_or("NOT_OBSERVED")?;
@@ -461,8 +461,9 @@ impl Workers {
         let works = &self.settings.works;
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        // One this server never gave out, or so old that its record is sealed: there is nothing to tell of it.
         tokio::task::block_in_place(|| key.check_request(store, request))
-            .map_err(|_| "INVALID_INPUT")?;
+            .map_err(|_| "NOT_OBSERVED")?;
         let known =
             tokio::task::block_in_place(|| origins::find(store, &scope.member, pin.site, request))
                 .map_err(|_| "OUTCOME_UNKNOWN")?;
@@ -557,6 +558,20 @@ impl Workers {
         native_writes::refused(why, known.then_some(wanted))
     }
 
+    /// The identifier a plan carries. A server without a record of changes writes nothing: there a plan is for reading, and
+    /// the identifier is one that is never let through.
+    fn request_of_a_plan(&self) -> Result<Uuid, &'static str> {
+        use reach_state::native_intent::NativeIntentKey;
+        tokio::task::block_in_place(|| {
+            let store = &self.settings.store;
+            if !NativeIntentKey::provisioned(&*store.begin_read()?) {
+                return Ok(Uuid::new_v4());
+            }
+            NativeIntentKey::from_state_key(&self.settings.state_key).mint_request(store)
+        })
+        .map_err(|_: io::Error| "WRITE_NOT_ENABLED")
+    }
+
     /// Before a request can be sent: whether it may be, and where it comes from. Without that it could not be found again.
     /// From here on the request leaves only while what let it through still holds.
     fn let_through(
@@ -574,6 +589,7 @@ impl Workers {
             Ok(Err(why)) => return turned(why),
             Err(_) => return Err(status("OUTCOME_UNKNOWN")),
         };
+        let underway = policy.begin(request);
         let origin = Origin {
             request,
             member: wanted.member.clone(),
@@ -610,6 +626,7 @@ impl Workers {
             request,
             wanted,
             opening.map(|o| o.id),
+            underway,
         );
         // One call sends one request, so there is one gate.
         pin.gate
@@ -636,6 +653,14 @@ impl Workers {
                     (Outcome::RefusedByProduct, Some(code), None)
                 }
                 Settled::Cancelled => (Outcome::NotSent, Some(code), None),
+                // A request leaves only after it is in the history. One that is not there was never sent, when nobody can
+                // send it any more and it is not so old that the history has let go of it.
+                Settled::Absent
+                    if (!recover || !self.settings.native_writes.underway(request))
+                        && key.check_request(store, request).is_ok() =>
+                {
+                    (Outcome::NotSent, Some(code), None)
+                }
                 Settled::Absent | Settled::Open => {
                     (Outcome::Unknown, Some("OUTCOME_UNKNOWN"), None)
                 }
@@ -826,13 +851,7 @@ impl Workers {
             args["operation_id"].as_str(),
             Some("ath.create.plan" | "change.plan")
         ) {
-            let request = tokio::task::block_in_place(|| {
-                reach_state::native_intent::NativeIntentKey::from_state_key(
-                    &self.settings.state_key,
-                )
-                .mint_request(&self.settings.store)
-            })
-            .map_err(|_| "WRITE_NOT_ENABLED")?;
+            let request = self.request_of_a_plan()?;
             let mut grounds = Value::Null;
             let grounded;
             let p = if change {
@@ -1090,7 +1109,7 @@ impl Workers {
                         let a = source(&analysis["data"])
                             .ok_or_else(|| status("ARTIFACT_UNAVAILABLE"))?;
                         let review = self
-                            .native_soc_analysis_review_artifact(
+                            .native_soc_analysis_review_resumed(
                                 scope,
                                 site,
                                 page,
@@ -1155,13 +1174,7 @@ impl Workers {
                 if plan["status"] != "OK" {
                     return Ok(plan);
                 }
-                let request = tokio::task::block_in_place(|| {
-                    reach_state::native_intent::NativeIntentKey::from_state_key(
-                        &self.settings.state_key,
-                    )
-                    .mint_request(&self.settings.store)
-                })
-                .map_err(|_| "WRITE_NOT_ENABLED")?;
+                let request = self.request_of_a_plan()?;
                 let doc = json!({"format":PLAN,"request_id":request,"work_session":scope.work,"work_generation":scope.generation,
                         "allocation_sha256":allocation,"worker_generation":pin.generation,"control_epoch":pin.control_epoch,
                         "site_id":site,"page_id":page,"tenant":tenant,"analysis":p["analysis"],"case_id":plan["data"]["preview"]["parameters"]["id"],"worker_plan":plan["data"]["worker_plan"]});
