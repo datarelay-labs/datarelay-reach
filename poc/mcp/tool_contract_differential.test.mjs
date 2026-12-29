@@ -326,6 +326,13 @@ function isNavigationPolicyProbe(operation, input) {
     JSON.stringify(witness(target)) === JSON.stringify(witness(probe.target))));
 }
 
+// One tool serves pages and desktops, and its schema has the words of both. What only a desktop can be asked is valid by the schema,
+// and a page refuses it: before it looks at the page, as every refused input here.
+function isDesktopInput(operation, input) {
+  return ["preview", "changes"].includes(input?.then_observe?.view) ||
+    operation === "preview" && object(input) && ["rect", "since", "wait_ms", "quiet_ms"].some(name => Object.hasOwn(input, name));
+}
+
 test("browser input schema and navigation validator match the measured differential", async t => {
   const directory = await mkdtemp(join(tmpdir(), "isoc-contract-"));
   const artifacts = createSessionArtifacts({origin, verify: async () => ({authenticated: true}), spool: {directory}});
@@ -363,6 +370,10 @@ test("browser input schema and navigation validator match the measured different
           (!schemaValid && ["INVALID_OFFSET", "FILE_TOO_LARGE", "FILE_HASH_MISMATCH"].includes(result.status));
         if (!["file_put", "artifact_list", "artifact_retain"].includes(operation))
           assert.ok(["INVALID_INPUT", "AUTH_REQUIRED"].includes(result.status), key + ": " + result.status);
+        if (schemaValid && isDesktopInput(operation, input)) {
+          assert.equal(result.status, "INVALID_INPUT", key + ": " + JSON.stringify(input));
+          continue;
+        }
         if (schemaValid === refused)
           (mismatches[key] ??= []).push([schemaValid, result.status, witness(input)]);
         artifacts.clear();
@@ -502,12 +513,12 @@ test("tools/list advertises the measured contracts across six workspace states",
     [...baseNames, ...artifactNames, ...siteNames],
     [...baseNames, ...artifactNames, ...siteNames]
   ].map((names, index) => index < 4 ? names : [...names].sort()).slice(0, 4).concat([[...baseNames, ...artifactNames, ...siteNames].sort(), [...baseNames, ...artifactNames, ...siteNames].sort()]));
-  // A batch takes the steps of the other tools: `ready` may name a frame since 2026-12-29.
+  // Since 2026-12-29 `ready` may name a frame, an action may bring the look after it (`then_observe`), and a batch takes eight steps.
   const resultExpectationDigests = {
-    browser_act_ref: "cd9a4d4792",
-    browser_act_point: "3cc46dabc6",
-    browser_navigate: "e98c1bfb44",
-    browser_batch: "377b211bad"
+    browser_act_ref: "d3ab93e1f2",
+    browser_act_point: "06771d7e1c",
+    browser_navigate: "4a25c72000",
+    browser_batch: "d87c2a9fa5"
   };
   for (const {toolDigests} of Object.values(states)) {
     assert.deepEqual(Object.fromEntries(toolDigests

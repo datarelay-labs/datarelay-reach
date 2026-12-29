@@ -115,7 +115,8 @@ fn decode_request(payload: Value) -> Option<Command> {
         return None;
     }
     let command = serde_json::from_value(Value::Object(args)).ok()?;
-    if matches!(command, Command::Capture { .. }) && !valid_input(&command) {
+    if matches!(command, Command::Capture { .. } | Command::Settle { .. }) && !valid_input(&command)
+    {
         return None;
     }
     Some(command)
@@ -258,11 +259,12 @@ impl<W: AsyncWrite + Unpin> Control<W> {
     async fn capture(
         &mut self,
         session: &mut impl Session,
-        wanted_revision: Option<u64>,
-        since_revision: Option<u64>,
+        // The revision it must be, or the one it must be newer than.
+        (wanted_revision, since_revision): (Option<u64>, Option<u64>),
         damage_only: bool,
         region: Option<[u16; 4]>,
         scale: spool::Scale,
+        working: bool,
     ) -> io::Result<bool> {
         let Some(frame) = session.frame().filter(|frame| {
             wanted_revision.is_none_or(|revision| revision == frame.revision)
@@ -352,17 +354,20 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             );
             let shape_us = shaping.elapsed().as_micros() as u64;
             let encoding = std::time::Instant::now();
-            let png = spool::encode_png(
-                &Frame {
-                    width: out_width,
-                    height: out_height,
-                    revision,
-                    damage,
-                    pixels: &shaped,
-                },
-                || stop.load(std::sync::atomic::Ordering::Relaxed) || request.expired(),
-            )?;
-            Ok::<_, io::Error>((png, shape_us, encoding.elapsed().as_micros() as u64))
+            let picture = Frame {
+                width: out_width,
+                height: out_height,
+                revision,
+                damage,
+                pixels: &shaped,
+            };
+            let over = || stop.load(std::sync::atomic::Ordering::Relaxed) || request.expired();
+            let encoded = if working {
+                spool::encode_working(&picture, over)
+            } else {
+                spool::encode_png(&picture, over)
+            }?;
+            Ok::<_, io::Error>((encoded, shape_us, encoding.elapsed().as_micros() as u64))
         });
         let outcome = self
             .pending(
@@ -377,9 +382,13 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             .await;
         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
         match outcome? {
-            Pending::Settled(Ok((png, shape_us, encode_us))) if !request.expired() => {
+            Pending::Settled(Ok((encoded, shape_us, encode_us))) if !request.expired() => {
                 let publishing = std::time::Instant::now();
-                let spool = match self.spool.publish(request.id, self.wire.generation, png) {
+                let format = encoded.format();
+                let spool = match self
+                    .spool
+                    .publish(request.id, self.wire.generation, encoded)
+                {
                     Ok(handle) => handle,
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                         self.terminal("BUSY", None, None).await?;
@@ -394,7 +403,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 let publish_us = publishing.elapsed().as_micros() as u64;
                 let [x, y, damage_width, damage_height] = damage;
                 let mut result = json!({
-                    "width":width, "height":height, "format":"png",
+                    "width":width, "height":height, "format":format,
                     "capturedAt":captured_at, "revision":revision,
                     "damage":{"x":x,"y":y,"width":damage_width,"height":damage_height},
                     // Where the time of this capture went inside the worker, in microseconds.
@@ -447,7 +456,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 self.controller = Controller { owner, epoch };
                 self.terminal("OK", None, None).await
             }
-            Command::Capture { .. } => self.error(ErrorCode::NotReady).await,
+            Command::Capture { .. } | Command::Settle { .. } => {
+                self.error(ErrorCode::NotReady).await
+            }
             Command::Resize { .. } if valid_input(&command) => {
                 self.error(ErrorCode::NotReady).await
             }
@@ -593,7 +604,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 }
                 Ok(())
             }
-            Command::Capture { .. } => self.terminal("BUSY", None, None).await,
+            Command::Capture { .. } | Command::Settle { .. } => {
+                self.terminal("BUSY", None, None).await
+            }
             _ => self.ordinary(command, WorkerState::Active).await,
         }
     }
@@ -699,14 +712,143 @@ async fn race<A, B>(left: impl Future<Output = A>, right: impl Future<Output = B
     .await
 }
 
+/// The part of the desktop a blinking caret takes. It says neither that something happened nor that something still goes on.
+fn is_caret([_, _, width, height]: [u16; 4]) -> bool {
+    width <= 4 && height <= 64
+}
+
+/// What the desktop last showed that was new, and when.
+struct Painted {
+    seen: u64,
+    revision: u64,
+    at: tokio::time::Instant,
+}
+
+impl Painted {
+    fn new() -> Self {
+        Self {
+            seen: 0,
+            revision: 0,
+            at: tokio::time::Instant::now(),
+        }
+    }
+
+    /// Called after everything the server sent: each change of the picture has a revision of its own.
+    fn follow(&mut self, session: &impl Session) {
+        let Some(frame) = session.frame() else {
+            return;
+        };
+        if frame.revision != self.seen {
+            self.seen = frame.revision;
+            if self.revision == 0 || !is_caret(frame.damage) {
+                self.revision = frame.revision;
+                self.at = tokio::time::Instant::now();
+            }
+        }
+    }
+}
+
+/// One settle that has not been answered yet.
+struct Settling {
+    request: Request,
+    since: u64,
+    start: tokio::time::Instant,
+    change: Duration,
+    quiet: Duration,
+    max: Duration,
+}
+
+impl Settling {
+    /// How it stands: an answer, or the moment to look again if nothing is sent before.
+    fn judge(&self, painted: &Painted) -> Result<&'static str, tokio::time::Instant> {
+        let now = tokio::time::Instant::now();
+        let end = self.start + self.max;
+        if painted.revision > self.since {
+            let rest = painted.at + self.quiet;
+            if now >= rest {
+                Ok("changed")
+            } else if now >= end {
+                Ok("still_changing")
+            } else {
+                Err(rest.min(end))
+            }
+        } else {
+            let until = self.start + self.change;
+            if now >= until.min(end) {
+                Ok("unchanged")
+            } else {
+                Err(until.min(end))
+            }
+        }
+    }
+}
+
+impl<W: AsyncWrite + Unpin> Control<W> {
+    /// Answers a settle: how it ended, what the desktop shows now, and where it changed.
+    async fn settled(
+        &mut self,
+        session: &impl Session,
+        settling: Settling,
+        painted: &Painted,
+        state: &str,
+    ) -> io::Result<()> {
+        self.request = Some(settling.request);
+        let Some(frame) = session.frame() else {
+            return self.error(ErrorCode::NotReady).await;
+        };
+        let mut result = json!({
+            "state": state, "revision": frame.revision, "painted": painted.revision,
+            "waited_ms": settling.start.elapsed().as_millis() as u64,
+        });
+        if painted.revision > settling.since {
+            let [x, y, width, height] =
+                session
+                    .damage_since(settling.since)
+                    .unwrap_or([0, 0, frame.width, frame.height]);
+            result["damage"] = json!({"x":x,"y":y,"width":width,"height":height});
+        }
+        self.terminal("OK", Some(result), None).await
+    }
+}
+
 async fn active(
     control: &mut Control<impl AsyncWrite + Unpin>,
     mut session: impl Session,
 ) -> io::Result<()> {
     control.status(WorkerState::Active).await?;
+    let mut painted = Painted::new();
+    let mut waiting: Option<Settling> = None;
     loop {
         control.wire.replenish().await?;
-        match race(control.wire.next_packet(), session.read()).await {
+        painted.follow(&session);
+        let mut again = None;
+        if let Some(settling) = waiting.take() {
+            if settling.request.expired() {
+                control.request = Some(settling.request);
+                control.terminal("DEADLINE_EXCEEDED", None, None).await?;
+            } else {
+                match settling.judge(&painted) {
+                    Ok(state) => {
+                        control.settled(&session, settling, &painted, state).await?;
+                    }
+                    Err(at) => {
+                        again = Some(at);
+                        waiting = Some(settling);
+                    }
+                }
+            }
+        }
+        let later = async {
+            match again {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        let next = match race(race(control.wire.next_packet(), session.read()), later).await {
+            Race::Left(next) => next,
+            Race::Right(()) => continue,
+        };
+        match next {
             Race::Left(packet) => match control.wire.process(packet).await? {
                 None | Some(Incoming::Goodbye) => {
                     session.close().await;
@@ -716,32 +858,58 @@ async fn active(
                     session.close().await;
                     return control.error(ErrorCode::BadFrame).await;
                 }
-                Some(Incoming::Cancel(_) | Incoming::Progress) => {}
+                Some(Incoming::Cancel(id)) => {
+                    if let Some(settling) = waiting.take_if(|settling| settling.request.id == id) {
+                        control.request = Some(settling.request);
+                        control.terminal("CANCELLED", None, None).await?;
+                    }
+                }
+                Some(Incoming::Progress) => {}
                 Some(Incoming::Request(request, payload)) => {
                     match control.admit(request, payload).await? {
                         Some(Command::Disconnect {}) => {
                             session.close().await;
                             return control.status(WorkerState::Disconnected).await;
                         }
+                        Some(Command::Settle { .. }) if waiting.is_some() => {
+                            control.terminal("BUSY", None, None).await?;
+                        }
+                        Some(Command::Settle {
+                            since_revision,
+                            change_ms,
+                            quiet_ms,
+                            max_ms,
+                        }) => {
+                            control.request = None;
+                            waiting = Some(Settling {
+                                request,
+                                // Without a revision the question is only where the desktop stands now.
+                                since: since_revision.unwrap_or(painted.seen),
+                                start: tokio::time::Instant::now(),
+                                change: Duration::from_millis(change_ms),
+                                quiet: Duration::from_millis(quiet_ms),
+                                max: Duration::from_millis(max_ms),
+                            });
+                        }
                         Some(Command::Capture {
+                            format,
                             revision,
                             since_revision,
                             damage_only,
                             region,
                             max_edge,
                             zoom,
-                            ..
                         }) => {
                             let region = region.map(|r| [r.x, r.y, r.width, r.height]);
                             let scale = spool::Scale { max_edge, zoom };
                             if control
                                 .capture(
                                     &mut session,
-                                    revision,
-                                    since_revision,
+                                    (revision, since_revision),
                                     damage_only,
                                     region,
                                     scale,
+                                    matches!(format, crate::CaptureFormat::Working),
                                 )
                                 .await?
                             {
@@ -1030,6 +1198,7 @@ pub(crate) mod tests {
             Ok(FakeSession {
                 actions,
                 pixel: [0; 4],
+                drawn: [0, 0, 1, 1],
                 resized: None,
                 revision: 1,
                 oversized: None,
@@ -1042,6 +1211,8 @@ pub(crate) mod tests {
 
     pub(crate) enum FakePacket {
         Pixel(u8),
+        /// Something larger than a caret is drawn.
+        Drawn(u8),
         Oversized,
         End,
     }
@@ -1049,6 +1220,7 @@ pub(crate) mod tests {
     pub(crate) struct FakeSession {
         actions: mpsc::Receiver<FakePacket>,
         pixel: [u8; 4],
+        drawn: [u16; 4],
         resized: Option<(u16, u16, Vec<u8>)>,
         revision: u64,
         oversized: Option<Vec<u8>>,
@@ -1067,7 +1239,14 @@ pub(crate) mod tests {
         }
         async fn process(&mut self, packet: FakePacket) -> Result<(), ErrorCode> {
             match packet {
-                FakePacket::Pixel(value) => self.pixel.fill(value),
+                FakePacket::Pixel(value) => {
+                    self.pixel.fill(value);
+                    self.drawn = [0, 0, 1, 1];
+                }
+                FakePacket::Drawn(value) => {
+                    self.pixel.fill(value);
+                    self.drawn = [0, 0, 40, 12];
+                }
                 FakePacket::Oversized => self.oversized = Some(vec![0; MAX_FRAME_BYTES]),
                 FakePacket::End => return Err(ErrorCode::DisconnectedByServer),
             }
@@ -1088,7 +1267,7 @@ pub(crate) mod tests {
                 height: 1,
                 revision: self.revision,
                 pixels: self.oversized.as_deref().unwrap_or(&self.pixel),
-                damage: [0, 0, 1, 1],
+                damage: self.drawn,
             })
         }
         async fn input(&mut self, command: &Command) -> Result<(), ErrorCode> {
@@ -1619,6 +1798,196 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             });
+    }
+
+    /// Asks for a settle and gives the number of the request.
+    async fn settle(client: &mut Client, args: Value) -> u64 {
+        client.id += 1;
+        let request = json!({"operation":"settle","args":args});
+        client.wire(Kind::Request, client.id, 0, request).await;
+        client.id
+    }
+
+    #[test]
+    fn a_settle_says_what_the_desktop_did_and_holds_nothing_else_up() {
+        runtime().block_on(async {
+            timeout(Duration::from_secs(10), async {
+                let (client, worker) = tokio::io::duplex(4096);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let (tx, rx) = mpsc::channel(64);
+                let task = tokio::spawn(serve_halves(
+                    reader,
+                    writer,
+                    "a".repeat(64),
+                    FakeEngine {
+                        actions: Mutex::new(Some(rx)),
+                        ..Default::default()
+                    },
+                    client.worker_spool(),
+                ));
+                login(&mut client).await;
+                assert_eq!(reply(&mut client).await["state"], "active");
+                // Where it stands, at once.
+                settle(&mut client, json!({"change_ms":0,"quiet_ms":0,"max_ms":0})).await;
+                let stands = reply(&mut client).await;
+                assert_eq!(
+                    (&stands["state"], &stands["revision"]),
+                    (&json!("unchanged"), &json!(1))
+                );
+                assert!(stands.get("damage").is_none());
+                // A caret that blinks is no answer.
+                settle(
+                    &mut client,
+                    json!({"since_revision":1,"change_ms":120,"quiet_ms":50,"max_ms":3000}),
+                )
+                .await;
+                assert!(tx.send(FakePacket::Pixel(9)).await.is_ok());
+                let blink = reply(&mut client).await;
+                assert_eq!(blink["state"], "unchanged");
+                assert_eq!(
+                    (&blink["revision"], &blink["painted"]),
+                    (&json!(2), &json!(1))
+                );
+                assert!(blink["waited_ms"].as_u64().unwrap() >= 119);
+                // A change is waited for and given a moment to rest, and what is asked meanwhile is answered first.
+                let waiting = settle(
+                    &mut client,
+                    json!({"since_revision":2,"change_ms":3000,"quiet_ms":80,"max_ms":3000}),
+                )
+                .await;
+                send(&mut client, CONTROL, br#"{"type":"status"}"#).await;
+                let (header, _) = client.frame().await;
+                assert_eq!(header.id, waiting + 1);
+                let second =
+                    settle(&mut client, json!({"change_ms":0,"quiet_ms":0,"max_ms":0})).await;
+                let (header, payload) = client.frame().await;
+                assert_eq!((header.id, payload), (second, json!({"status":"BUSY"})));
+                assert!(tx.send(FakePacket::Drawn(1)).await.is_ok());
+                assert!(tx.send(FakePacket::Drawn(2)).await.is_ok());
+                let (header, payload) = client.frame().await;
+                assert_eq!(header.id, waiting);
+                assert_eq!(payload["result"]["state"], "changed");
+                assert_eq!(payload["result"]["painted"], 4);
+                assert_eq!(
+                    payload["result"]["damage"],
+                    json!({"x":0,"y":0,"width":1,"height":1})
+                );
+                assert!(payload["result"]["waited_ms"].as_u64().unwrap() < 2_000);
+                // A desktop that never rests is not waited for beyond the limit.
+                settle(
+                    &mut client,
+                    json!({"since_revision":4,"change_ms":400,"quiet_ms":200,"max_ms":400}),
+                )
+                .await;
+                let busy = tokio::spawn(async move {
+                    for value in 0..60 {
+                        if tx.send(FakePacket::Drawn(value)).await.is_err() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    tx
+                });
+                let restless = reply(&mut client).await;
+                assert_eq!(restless["state"], "still_changing");
+                assert!((399..900).contains(&restless["waited_ms"].as_u64().unwrap()));
+                let _tx = busy.await.unwrap();
+                // One that is called off is over, and the next is taken.
+                let called = settle(
+                    &mut client,
+                    json!({"since_revision":999,"change_ms":9000,"quiet_ms":0,"max_ms":9000}),
+                )
+                .await;
+                client.wire(Kind::Cancel, called, 0, json!({})).await;
+                let (header, payload) = client.frame().await;
+                assert_eq!(
+                    (header.id, payload),
+                    (called, json!({"status":"CANCELLED"}))
+                );
+                // What cannot be asked is refused.
+                for bad in [
+                    json!({"change_ms":0,"quiet_ms":0,"max_ms":10001}),
+                    json!({"change_ms":-1,"quiet_ms":0,"max_ms":0}),
+                    json!({"change_ms":0,"quiet_ms":0}),
+                    json!({"change_ms":2,"quiet_ms":0,"max_ms":1}),
+                    json!({"change_ms":0,"quiet_ms":0,"max_ms":0,"more":1}),
+                ] {
+                    settle(&mut client, bad.clone()).await;
+                    assert_eq!(client.frame().await.1["status"], "BAD_CONTROL", "{bad}");
+                }
+                send(&mut client, CONTROL, br#"{"type":"shutdown"}"#).await;
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                client.stream.shutdown().await.unwrap();
+                task.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_working_picture_may_be_a_jpeg_and_evidence_never_is() {
+        runtime().block_on(async {
+            timeout(Duration::from_secs(10), async {
+                let (client, worker) = tokio::io::duplex(4096);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let (_tx, rx) = mpsc::channel(1);
+                let task = tokio::spawn(serve_halves(
+                    reader,
+                    writer,
+                    "a".repeat(64),
+                    FakeEngine {
+                        actions: Mutex::new(Some(rx)),
+                        ..Default::default()
+                    },
+                    client.worker_spool(),
+                ));
+                login(&mut client).await;
+                assert_eq!(reply(&mut client).await["state"], "active");
+                send(
+                    &mut client,
+                    CONTROL,
+                    br#"{"type":"resize","width":640,"height":480}"#,
+                )
+                .await;
+                assert_eq!(client.frame().await.1["status"], "OK");
+                for (format, asked) in [
+                    ("working", r#"{"type":"capture","format":"working"}"#),
+                    ("png", r#"{"type":"capture","format":"png"}"#),
+                ] {
+                    send(&mut client, CONTROL, asked.as_bytes()).await;
+                    let taken = reply(&mut client).await;
+                    let name = taken["spool"]["id"].as_str().unwrap();
+                    let bytes = std::fs::read(client.spool.path().join(name)).unwrap();
+                    let said = (
+                        taken["format"].as_str().unwrap(),
+                        taken["spool"]["mediaType"].as_str().unwrap(),
+                    );
+                    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+                        assert_eq!((format, said), ("working", ("jpeg", "image/jpeg")));
+                    } else {
+                        // One colour is smaller as a PNG, and then the working picture is one too.
+                        assert!(bytes.starts_with(&[137, 80, 78, 71]));
+                        assert_eq!(said, ("png", "image/png"));
+                    }
+                }
+                send(
+                    &mut client,
+                    CONTROL,
+                    br#"{"type":"capture","format":"jpeg"}"#,
+                )
+                .await;
+                assert_eq!(client.frame().await.1["status"], "BAD_CONTROL");
+                send(&mut client, CONTROL, br#"{"type":"shutdown"}"#).await;
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                client.stream.shutdown().await.unwrap();
+                task.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap();
+        });
     }
 
     #[test]

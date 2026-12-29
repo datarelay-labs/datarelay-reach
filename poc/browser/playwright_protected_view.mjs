@@ -1,3 +1,4 @@
+import {selectors} from "playwright";
 import {credentialSelector} from "./page_extract.mjs";
 
 const frames="iframe, frame";
@@ -9,6 +10,21 @@ export function isDocumentReplacementError(error){
    .test(message.split("\n",1)[0]);
 }
 export const credentialFields=credentialSelector;
+// Playwright's own CSS engine walks through the whole document once for every part of a list like the one above. This one walks once
+// for the list. It sees the same: the document and every open shadow tree in it, from the world of the browser's own scripts, which
+// the page cannot reach. It only answers whether there is anything at all; what there is, is asked for with the ordinary engine. Of a
+// document that is not loaded yet “nothing” says nothing: it answers that there may be something, and the old question is asked.
+const anyOf="reach_any_of=";
+await selectors.register("reach_any_of",()=>({
+ queryAll(root,list){
+  const found=[...root.querySelectorAll(list)];
+  if(!found.length&&(root.ownerDocument??root).readyState!=="complete")return [root.documentElement??root];
+  const walk=from=>{for(const element of from.querySelectorAll("*"))if(element.shadowRoot){found.push(...element.shadowRoot.querySelectorAll(list));walk(element.shadowRoot);}};
+  walk(root);
+  return found;
+ },
+ query(root,list){return this.queryAll(root,list)[0]??null;}
+}),{contentScript:true});
 
 export const isolationUnavailable=()=>({status:"FORBIDDEN",data:{credential_isolation:"unavailable"}});
 // The page's main document could not be asked at all: its renderer is gone. Nothing was proven or refused about its credentials,
@@ -335,13 +351,18 @@ async function scanUniversal(page,main,deadline,trace={}){
        try{
          const document=frame===main?page:frame;
          const locator=document.locator(credentialFields);
-         const read=Promise.all([locator.count(),page.frames?document.locator(frames).count():0]);
+         // Most documents have neither a credential field nor a frame, and one walk through the document shows both. Only where
+         // there is something of either is each counted by itself.
+         // A document that is about to be replaced is asked as before too.
+         const read=page.frames&&!children.length&&mainNavigation(page)===undefined?document.locator(anyOf+credentialFields+", "+frames).count().then(any=>any===0?[0,0,true]:
+           Promise.all([locator.count(),document.locator(frames).count()])):
+           Promise.all([locator.count(),page.frames?document.locator(frames).count():0]);
          // Only a child frame is given up on. A main document that does not answer is a wedged renderer: the call stays
          // pending so the operation timeout reports it and disposes the binding, instead of a misleading isolation refusal.
-         const [count,owners]=await (frame===main?read:within(read,FRAME_SCAN_MS));
+         const [count,owners,nothing]=await (frame===main?read:within(read,FRAME_SCAN_MS));
          if(frame===main&&frameVersion(page,frame)!==version)mainReplaced=true;
          if(frameVersion(page,frame)===version){
-           if(owners===children.length)cache.set(frame,{...entry,locator,count});
+           if(owners===children.length)cache.set(frame,{...entry,locator,count,nothing});
            // The document's own credential count is valid even while its child frames keep changing.
            else loose.set(frame,{...entry,locator,count});
          }
@@ -432,7 +453,10 @@ async function scanProtectedView(page,options,deadline,trace){
        trace.stage="dominance";
        noteNavigation(page,trace);
        try{
-         outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
+         // Without a credential field there is nothing it could stand beside. Of a loaded document that has none that is known;
+         // it is only asked whether it is still there.
+         if(top.nothing){outside=0;await (top.frame===main?page:top.frame).locator(anyOf+credentialFields).count();}
+         else outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
            await top.locator.evaluateAll(outsideControls,[credentialFields,ENOUGH_CONTROLS]):0;
        }catch(error){
          // The document was replaced while it was read (its context is gone before the navigation event arrives):

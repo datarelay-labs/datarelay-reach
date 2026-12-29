@@ -232,7 +232,21 @@ enum Command {
         #[serde(default)]
         zoom: Option<u8>,
     },
+    /// Answers when the desktop has changed since a revision and has come to rest, or when the time given for either is over.
+    /// Everything else goes on meanwhile.
+    Settle {
+        since_revision: Option<u64>,
+        /// How long a first change is waited for.
+        change_ms: u64,
+        /// How long nothing may have changed for the desktop to be at rest.
+        quiet_ms: u64,
+        /// How long is waited altogether.
+        max_ms: u64,
+    },
 }
+
+/// The longest a settle may be asked to wait.
+const MAX_SETTLE_MS: u64 = 10_000;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -296,7 +310,10 @@ enum Modifier {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum CaptureFormat {
+    /// The pixels as they are: evidence.
     Png,
+    /// A picture to look at while working, as a JPEG or a PNG, whichever is smaller.
+    Working,
 }
 
 #[derive(Serialize)]
@@ -392,6 +409,17 @@ fn valid_input(command: &Command) -> bool {
                 && max_edge.is_none_or(|edge| (64..=3840).contains(&edge))
                 && zoom.is_none_or(|times| (2..=MAX_ZOOM).contains(&times))
                 && (max_edge.is_none() || zoom.is_none())
+        }
+        Command::Settle {
+            since_revision,
+            change_ms,
+            quiet_ms,
+            max_ms,
+        } => {
+            since_revision.is_none_or(|id| id <= 1 << 53)
+                && change_ms <= max_ms
+                && quiet_ms <= max_ms
+                && *max_ms <= MAX_SETTLE_MS
         }
         _ => false,
     }

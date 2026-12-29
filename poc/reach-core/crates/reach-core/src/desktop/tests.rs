@@ -282,6 +282,18 @@ fn well_behaved(probe: &Probe, operation: &str, args: &Value, id: u64) -> Option
             );
             Some(Answer::bare("OK"))
         }
+        // Every input shows: the desktop has one more revision for each that was taken.
+        "settle" => {
+            let revision = probe.revision();
+            let since = args.get("since_revision").and_then(Value::as_u64);
+            let changed = since.is_some_and(|since| revision > since);
+            let mut result = json!({"state": if changed { "changed" } else { "unchanged" },
+                "revision": revision, "painted": revision, "waited_ms": 5});
+            if changed {
+                result["damage"] = json!({"x": 10, "y": 20, "width": 64, "height": 32});
+            }
+            Some(Answer::with("OK", result))
+        }
         "capture" => {
             let desktop = *probe.desktop.lock().unwrap();
             Some(probe.frame(
@@ -357,6 +369,15 @@ impl Script {
 }
 
 impl Probe {
+    /// The newest revision of a desktop that shows every input it took.
+    fn revision(&self) -> u64 {
+        let requests = self.requests.lock().unwrap();
+        7 + requests
+            .iter()
+            .filter(|(operation, _)| operation.starts_with("input_"))
+            .count() as u64
+    }
+
     /// The size the worker shows, to be changed later than the request that asks for it.
     fn desktop_handle(&self) -> Arc<Mutex<(u32, u32)>> {
         self.desktop.clone()
@@ -401,9 +422,13 @@ impl Probe {
         let path = self.dir.join("frames").join(&name);
         std::fs::write(&path, png).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let mut result = json!({"width": width, "height": height, "format": "png",
+        // A picture to work with is a JPEG here, and shows the newest revision. Evidence is a PNG.
+        let working = args["format"] == "working";
+        let newest = if working { self.revision() } else { 7 };
+        let mut result = json!({"width": width, "height": height,
+            "format": if working { "jpeg" } else { "png" },
             "capturedAt": "2026-12-15T01:02:03.004Z",
-            "revision": args.get("revision").and_then(Value::as_u64).unwrap_or(7),
+            "revision": args.get("revision").and_then(Value::as_u64).unwrap_or(newest),
             "damage": damage});
         if cropped {
             result["region"] = damage;
@@ -420,7 +445,7 @@ impl Probe {
             result: Some(result),
             spool: Some(json!({"id": name,
                 "ownerGeneration": self.generation.load(Ordering::SeqCst).to_string(),
-                "mediaType": "image/png",
+                "mediaType": if working { "image/jpeg" } else { "image/png" },
                 "sha256": format!("{:x}", Sha256::digest(png)),
                 "byteLength": png.len().to_string()})),
         }
@@ -3675,12 +3700,13 @@ async fn a_desktop_preview_is_the_whole_desktop_reduced_to_a_picture_read_at_a_g
         .await
         .unwrap();
     assert_eq!(preview["content"][0]["type"], "image", "{preview}");
-    assert_eq!(preview["content"][0]["mimeType"], "image/png");
+    assert_eq!(preview["content"][0]["mimeType"], "image/jpeg");
     let requests = requests_of(&probe, "capture");
     assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["format"], "working");
     assert_eq!(requests[0]["max_edge"], 1280);
     assert!(requests[0].get("region").is_none());
-    // A preview takes no arguments.
+    // A page is not something a desktop has.
     assert_eq!(
         drive(
             &h,
@@ -4091,7 +4117,6 @@ async fn the_tools_a_desktop_has_no_use_for_say_so_and_taking_control_hands_the_
         "browser_ready",
         "browser_inspect_ref",
         "browser_dialog",
-        "browser_batch",
         "file_put",
         "site_update",
         "site_remove",
@@ -5809,5 +5834,605 @@ async fn live_desktop_admission_never_follows_a_replacement() {
                 );
             })
             .await;
+    }
+}
+
+// ---- a step and the look after it, several steps in one call -------------------------------------------
+
+fn harness_with_handler(
+    handler: impl Fn(&Probe, &str, &Value, u64) -> Option<Answer> + Send + Sync + 'static,
+) -> Harness {
+    let h = harness(4, 2);
+    h.fake.script(Script::standard().handling(handler));
+    h
+}
+
+/// The body of an answer that may carry a picture, and what the picture is.
+fn seen_of(answer: &Value) -> (Value, Option<Value>) {
+    let content = answer["content"]
+        .as_array()
+        .expect("an answer with content");
+    let text = content.last().unwrap()["text"].as_str().unwrap();
+    let picture = (content.len() == 2).then(|| content[0].clone());
+    (serde_json::from_str(text).unwrap(), picture)
+}
+
+fn actions_of(probe: &Probe) -> Vec<String> {
+    probe
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(operation, _)| operation.starts_with("input_"))
+        .map(|(operation, args)| {
+            let what = args["action"]
+                .as_str()
+                .or(args["text"].as_str())
+                .unwrap_or("");
+            format!("{}:{what}", operation.trim_start_matches("input_"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_step_and_the_picture_of_what_came_of_it_are_one_call() {
+    let h = harness(4, 2);
+    let (row, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let click = |then: Value| json!({"site_id": "Jump", "revision": revision, "x": 100, "y": 200, "kind": "click", "then_observe": then});
+    let answer = drive(&h, "browser_act_point", click(json!({"view": "preview"}))).await;
+    assert_eq!(answer["isError"], false);
+    let (body, picture) = seen_of(&answer);
+    assert_eq!(body["status"], "OK", "{body}");
+    assert_eq!(body["outcome"], "DELIVERED");
+    assert_eq!(body["screen"]["state"], "changed");
+    assert_eq!(body["screen"]["control"], "ai");
+    assert_eq!(body["screen"]["desktop_width"], 1920);
+    assert_eq!(body["screen"]["picture"]["width"], 1280);
+    assert_eq!(
+        body["screen"]["picture_to_desktop"],
+        json!({"origin_x": 0, "origin_y": 0, "scale_x": 1.5, "scale_y": 1.5})
+    );
+    assert_eq!(picture.unwrap()["mimeType"], "image/jpeg");
+    // The watch asks about what is newer than the desktop was before the click.
+    let watches = requests_of(&probe, "settle");
+    assert_eq!(watches[0]["max_ms"], 0);
+    assert_eq!(watches[1]["since_revision"], 7);
+    // The revision it gives is one the next step takes.
+    let next = body["screen"]["revision"].as_str().unwrap().to_owned();
+    let answer = drive(
+        &h,
+        "browser_act_ref",
+        json!({"site_id": "Jump", "revision": next, "ref": surface, "kind": "type", "text": "가나다", "then_observe": {"view": "changes", "wait_ms": 1500, "quiet_ms": 200}}),
+    )
+    .await;
+    let (body, picture) = seen_of(&answer);
+    assert_eq!(body["screen"]["state"], "changed", "{body}");
+    // Only where it changed, with something around it, at its own size.
+    assert_eq!(
+        body["screen"]["picture"]["region"],
+        json!({"x": 0, "y": 0, "width": 320, "height": 160})
+    );
+    assert_eq!(body["screen"]["picture_to_desktop"]["scale_x"], 1.0);
+    assert!(picture.is_some());
+    let last = requests_of(&probe, "settle");
+    assert!(last
+        .iter()
+        .any(|args| args["max_ms"] == 1500 && args["quiet_ms"] == 50));
+    // What is left of the rest that was asked for passes while the picture is taken.
+    let rest = last.last().unwrap();
+    assert!(
+        (1..=150).contains(&rest["change_ms"].as_u64().unwrap()),
+        "{rest}"
+    );
+    // None of this was kept: there is nothing to keep it for.
+    assert_eq!(h.manager.artifact_usage().held_bytes(), 0);
+    assert!(h.state("rick", "Jump").0 == "active");
+    let _ = row;
+}
+
+#[tokio::test]
+async fn a_desktop_that_moves_while_its_picture_is_taken_is_shown_as_it_is_afterwards() {
+    // It draws once more while the first picture is taken, and then rests.
+    let h = harness_with_handler(|probe, operation, args, id| {
+        let taken = requests_of(probe, "capture")
+            .iter()
+            .filter(|args| args["format"] == "working")
+            .count() as u64;
+        let clicked = !requests_of(probe, "input_pointer").is_empty();
+        let newest = if clicked { 8 + taken.min(1) } else { 7 };
+        match operation {
+            "settle" => {
+                let changed = args["since_revision"]
+                    .as_u64()
+                    .is_some_and(|since| newest > since);
+                let mut result = json!({"state": if changed { "changed" } else { "unchanged" },
+                    "revision": newest, "painted": newest, "waited_ms": 1});
+                if changed {
+                    result["damage"] = json!({"x": 1, "y": 1, "width": 9, "height": 9});
+                }
+                Some(Answer::with("OK", result))
+            }
+            "capture" if args["format"] == "working" => {
+                let mut args = args.clone();
+                // The request itself is counted already.
+                args["revision"] = json!(if taken == 1 { 8 } else { 9 });
+                well_behaved(probe, operation, &args, id)
+            }
+            _ => well_behaved(probe, operation, args, id),
+        }
+    });
+    let (row, revision, _) = observed_desktop(&h).await;
+    let click = json!({"site_id": "Jump", "revision": revision, "x": 5, "y": 6, "kind": "click", "then_observe": {"view": "preview"}});
+    let (body, picture) = seen_of(&drive(&h, "browser_act_point", click).await);
+    assert_eq!(body["screen"]["state"], "changed", "{body}");
+    assert!(picture.is_some());
+    let probe = h.fake.probe(0);
+    assert_eq!(requests_of(&probe, "input_pointer").len(), 1);
+    assert_eq!(h.manager.last_shown("rick", &row).unwrap().frame, 9);
+}
+
+#[tokio::test]
+async fn a_picture_that_would_show_nothing_new_is_not_sent_again() {
+    // Nothing on this desktop answers an input.
+    let h = harness_with_handler(|probe, operation, args, id| {
+        if operation == "settle" {
+            return Some(Answer::with(
+                "OK",
+                json!({"state": "unchanged", "revision": 7, "painted": 7, "waited_ms": 700}),
+            ));
+        }
+        if operation == "capture" && args["format"] == "working" {
+            let mut args = args.clone();
+            args["revision"] = json!(7);
+            return well_behaved(probe, operation, &args, id);
+        }
+        well_behaved(probe, operation, args, id)
+    });
+    let (_, revision, _) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let (seen, first) = seen_of(&drive(&h, "browser_preview", json!({"site_id": "Jump"})).await);
+    assert!(first.is_some());
+    let taken = requests_of(&probe, "capture").len();
+    let click = json!({"site_id": "Jump", "revision": revision, "x": 1, "y": 1, "kind": "click", "then_observe": {"view": "preview"}});
+    let (body, picture) = seen_of(&drive(&h, "browser_act_point", click).await);
+    assert_eq!(body["outcome"], "DELIVERED");
+    assert_eq!(body["screen"]["state"], "unchanged");
+    assert_eq!(
+        body["screen"]["picture_omitted"],
+        "nothing_new_since_the_last_picture"
+    );
+    assert!(picture.is_none());
+    let revision = body["screen"]["revision"].as_str().unwrap();
+    // The same for a look of its own.
+    let (body, picture) = seen_of(
+        &drive(
+            &h,
+            "browser_preview",
+            json!({"site_id": "Jump", "since": revision}),
+        )
+        .await,
+    );
+    assert_eq!(
+        body["screen"]["picture_omitted"], "unchanged_since_that_revision",
+        "{body}"
+    );
+    assert!(picture.is_none());
+    assert_eq!(requests_of(&probe, "capture").len(), taken);
+    // One who asks without a condition gets the picture.
+    let (_, picture) = seen_of(&drive(&h, "browser_preview", json!({"site_id": "Jump"})).await);
+    assert!(picture.is_some());
+    let _ = seen;
+}
+
+#[tokio::test]
+async fn a_look_a_desktop_cannot_give_is_refused_before_anything_is_sent() {
+    let h = harness(4, 2);
+    let (_, revision, _) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let sent = probe.operations().len();
+    for then in [
+        json!(null),
+        json!("preview"),
+        json!({}),
+        json!({"view": "interactive"}),
+        json!({"view": "preview", "limit": 5}),
+        json!({"view": "preview", "since": revision}),
+        json!({"view": "preview", "wait_ms": 10001}),
+        json!({"view": "preview", "wait_ms": -1}),
+        json!({"view": "preview", "quiet_ms": 2001}),
+        json!({"view": "preview", "quiet_ms": "5"}),
+    ] {
+        for (name, arguments) in [
+            (
+                "browser_act_point",
+                json!({"revision": revision, "x": 1, "y": 1, "kind": "click"}),
+            ),
+            ("browser_scroll", json!({"pixels": 100})),
+            (
+                "browser_batch",
+                json!({"steps": [{"op": "scroll", "args": {"pixels": 100}}]}),
+            ),
+        ] {
+            let mut arguments = arguments;
+            arguments["site_id"] = json!("Jump");
+            arguments["then_observe"] = then.clone();
+            assert_eq!(
+                drive(&h, name, arguments).await["status"],
+                "INVALID_INPUT",
+                "{name} {then}"
+            );
+        }
+    }
+    for arguments in [
+        json!({"rect": {"x": 0, "y": 0, "width": 0, "height": 5}}),
+        json!({"rect": {"x": 1900, "y": 0, "width": 100, "height": 5}}),
+        json!({"rect": {"x": 0, "y": 0, "width": 10}}),
+        json!({"wait_ms": 10001}),
+        json!({"kind": "viewport"}),
+    ] {
+        let mut arguments = arguments;
+        arguments["site_id"] = json!("Jump");
+        assert_eq!(
+            drive(&h, "browser_preview", arguments.clone()).await["status"],
+            "INVALID_INPUT",
+            "{arguments}"
+        );
+    }
+    assert_eq!(
+        drive(
+            &h,
+            "browser_preview",
+            json!({"site_id": "Jump", "since": uuid::Uuid::new_v4().to_string()})
+        )
+        .await["status"],
+        "NOT_OBSERVED"
+    );
+    assert_eq!(probe.operations().len(), sent);
+}
+
+#[tokio::test]
+async fn a_batch_sends_its_steps_in_order_and_waits_only_where_the_next_one_needs_it() {
+    let h = harness(4, 2);
+    let (_, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let key = |key: &str| json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "press", "key": key}});
+    let text = |text: &str| json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": text}});
+    let click =
+        json!({"op": "act_point", "args": {"revision": revision, "x": 5, "y": 6, "kind": "click"}});
+    let steps = json!([click, text("Ada"), key("Tab"), text("Bonn"), key("Enter"), {"op": "scroll", "args": {"pixels": 100}}]);
+    let answer = drive(
+        &h,
+        "browser_batch",
+        json!({"site_id": "Jump", "steps": steps, "then_observe": {"view": "preview"}}),
+    )
+    .await;
+    let (body, picture) = seen_of(&answer);
+    assert_eq!(body["status"], "OK", "{body}");
+    assert_eq!(body["data"]["complete"], true);
+    assert_eq!(body["data"]["results"].as_array().unwrap().len(), 6);
+    assert!(picture.is_some());
+    assert_eq!(
+        actions_of(&probe),
+        [
+            "pointer:click",
+            "text:Ada",
+            "key:press",
+            "text:Bonn",
+            "key:press",
+            "pointer:wheel"
+        ]
+    );
+    // Waited for: the click before the text, the Enter before the wheel. Not: what a keyboard sends one after another.
+    let operations = probe.operations();
+    let first = operations
+        .iter()
+        .position(|name| name.starts_with("input_"))
+        .unwrap();
+    assert_eq!(
+        operations[first..],
+        [
+            "input_pointer",
+            "settle",
+            "settle",
+            "input_text",
+            "input_key",
+            "input_text",
+            "input_key",
+            "settle",
+            "settle",
+            "input_pointer",
+            "settle",
+            "capture",
+            "settle"
+        ]
+    );
+    assert_eq!(body["data"]["results"][0]["screen"], "changed");
+    assert_eq!(body["data"]["results"][1].get("screen"), None);
+}
+
+#[tokio::test]
+async fn a_batch_with_a_step_that_is_not_one_sends_nothing_at_all() {
+    let h = harness(4, 2);
+    let (_, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let good = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "a"}});
+    let sent = probe.operations().len();
+    for bad in [
+        json!({"op": "navigate", "args": {"url": "https://x"}}),
+        json!({"op": "act_target", "args": {"target": {"role": "button", "name": "OK"}, "kind": "click"}}),
+        json!({"op": "capture", "args": {"kind": "viewport"}}),
+        json!({"op": "scroll", "args": {"pixels": 0}}),
+        json!({"op": "scroll", "args": {"pixels": 100}, "expect": {"surface": "page"}}),
+        json!({"op": "act_point", "args": {"revision": revision, "x": -1, "y": 0, "kind": "click"}}),
+        json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "fill", "text": "a"}}),
+        json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "a", "then_observe": {"view": "preview"}}}),
+        json!("scroll"),
+        json!(null),
+    ] {
+        let answer = drive(
+            &h,
+            "browser_batch",
+            json!({"site_id": "Jump", "steps": [good, bad]}),
+        )
+        .await;
+        assert_eq!(answer["status"], "INVALID_INPUT", "{bad}");
+        assert_eq!(answer["data"]["step"], 1, "{bad}");
+        assert_eq!(answer["data"]["effect"], "none");
+    }
+    let long = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "a".repeat(1000)}});
+    for steps in [
+        json!([]),
+        json!(vec![good.clone(); 9]),
+        json!(vec![long; 3]),
+        json!({}),
+        json!(null),
+    ] {
+        assert_eq!(
+            drive(
+                &h,
+                "browser_batch",
+                json!({"site_id": "Jump", "steps": steps})
+            )
+            .await["status"],
+            "INVALID_INPUT"
+        );
+    }
+    // A revision that is not this session's, or another surface, in the first step: refused like a call of its own.
+    let mut strange = good.clone();
+    strange["args"]["revision"] = json!(uuid::Uuid::new_v4().to_string());
+    assert_eq!(
+        drive(
+            &h,
+            "browser_batch",
+            json!({"site_id": "Jump", "steps": [strange, good]})
+        )
+        .await["status"],
+        "NOT_OBSERVED"
+    );
+    assert_eq!(probe.operations().len(), sent);
+}
+
+#[tokio::test]
+async fn a_person_who_takes_over_during_a_batch_ends_it_and_nothing_more_is_sent() {
+    let h = harness(4, 2);
+    let (row, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    // The person takes control while the second step is under way: the worker answers it, and the third is not sent.
+    let (manager, other) = (h.manager.clone(), row.clone());
+    let watcher = {
+        let probe = probe.clone();
+        tokio::spawn(async move {
+            while !probe
+                .operations()
+                .iter()
+                .any(|name| name == "input_pointer")
+            {
+                tokio::task::yield_now().await;
+            }
+            manager.transfer("rick", &other, Actor::Human).await
+        })
+    };
+    let click =
+        json!({"op": "act_point", "args": {"revision": revision, "x": 5, "y": 6, "kind": "click"}});
+    let text = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "secret"}});
+    let mut steps = vec![click; 7];
+    steps.push(text);
+    let answer = drive(
+        &h,
+        "browser_batch",
+        json!({"site_id": "Jump", "steps": steps}),
+    )
+    .await;
+    let _ = watcher.await.unwrap();
+    assert_eq!(answer["status"], "OK", "{answer}");
+    assert_eq!(answer["data"]["complete"], false, "{answer}");
+    assert_eq!(answer["data"]["stop_reason"], "HUMAN_CONTROL");
+    let at = answer["data"]["stopped_at"].as_u64().unwrap() as usize;
+    let results = answer["data"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), at + 1);
+    assert_eq!(results[at]["dispatched"], false);
+    assert_eq!(answer["data"]["not_executed"], json!(8 - at));
+    assert!(
+        requests_of(&probe, "input_text").is_empty(),
+        "what the person must not get typed was not typed"
+    );
+    assert_eq!(requests_of(&probe, "input_pointer").len(), at);
+}
+
+#[tokio::test]
+async fn a_step_that_may_have_been_taken_in_part_ends_the_batch_and_is_not_repeated() {
+    let h = harness_with_handler(|probe, operation, args, id| {
+        if operation == "input_text" && args["text"] == "two" {
+            return Some(Answer::bare("OUTCOME_UNKNOWN"));
+        }
+        well_behaved(probe, operation, args, id)
+    });
+    let (_, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let text = |text: &str| json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": text}});
+    let answer = drive(&h, "browser_batch", json!({"site_id": "Jump", "steps": [text("one"), text("two"), text("three")], "then_observe": {"view": "preview"}})).await;
+    let (body, _) = seen_of(&answer);
+    assert_eq!(body["data"]["complete"], false, "{body}");
+    assert_eq!(body["data"]["stopped_at"], 1);
+    assert_eq!(body["data"]["stop_reason"], "OUTCOME_UNKNOWN");
+    assert_eq!(body["data"]["results"][1]["dispatched"], "unknown");
+    assert_eq!(body["data"]["not_executed"], 1);
+    assert!(body["data"]["recovery"]
+        .as_str()
+        .unwrap()
+        .contains("do not repeat"));
+    assert_eq!(
+        actions_of(&probe),
+        ["text:one", "text:two"],
+        "nothing twice, and not the third"
+    );
+}
+
+#[tokio::test]
+async fn a_batch_whose_caller_has_gone_sends_no_further_step() {
+    let h = harness(4, 2);
+    let (_, revision, _) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let gone = tokio_util::sync::CancellationToken::new();
+    gone.cancel();
+    let click =
+        json!({"op": "act_point", "args": {"revision": revision, "x": 5, "y": 6, "kind": "click"}});
+    let steps = json!([click, click, click]);
+    let reply = h
+        .desktop
+        .clone()
+        .until(gone)
+        .route(
+            "rick",
+            "browser_batch",
+            &json!({"site_id": "Jump", "steps": steps}),
+            None,
+        )
+        .await
+        .unwrap();
+    let (BindingReply::Status(body) | BindingReply::Result(body)) = reply;
+    assert_eq!(body["data"]["stop_reason"], "CANCELLED", "{body}");
+    assert_eq!(body["data"]["not_executed"], 3);
+    assert!(requests_of(&probe, "input_pointer").is_empty());
+}
+
+#[tokio::test]
+async fn a_step_on_a_desktop_that_changed_its_size_under_the_batch_is_not_sent() {
+    let h = harness_with_handler(|probe, operation, args, id| {
+        // The first click makes the desktop another size, which the look between the steps shows.
+        if operation == "input_pointer" {
+            *probe.desktop.lock().unwrap() = (1280, 720);
+        }
+        well_behaved(probe, operation, args, id)
+    });
+    let (row, revision, _) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let click = json!({"site_id": "Jump", "revision": revision, "x": 5, "y": 6, "kind": "click", "then_observe": {"view": "preview"}});
+    let (body, _) = seen_of(&drive(&h, "browser_act_point", click).await);
+    assert_eq!(body["screen"]["desktop_width"], 1280);
+    let step =
+        json!({"op": "act_point", "args": {"revision": revision, "x": 5, "y": 6, "kind": "click"}});
+    let answer = drive(
+        &h,
+        "browser_batch",
+        json!({"site_id": "Jump", "steps": [step]}),
+    )
+    .await;
+    assert_eq!(answer["status"], "REVISION_CHANGED", "{answer}");
+    assert_eq!(requests_of(&probe, "input_pointer").len(), 1);
+    let _ = row;
+}
+
+#[tokio::test]
+async fn evidence_is_the_pixels_as_they_are_whatever_is_looked_at_meanwhile() {
+    let h = harness(4, 2);
+    let _ = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let _ = drive(&h, "browser_preview", json!({"site_id": "Jump"})).await;
+    let kept = drive(
+        &h,
+        "browser_capture",
+        json!({"site_id": "Jump", "kind": "viewport"}),
+    )
+    .await;
+    assert_eq!(kept["status"], "OK", "{kept}");
+    assert_eq!(kept["data"]["mime_type"], "image/png");
+    let asked = requests_of(&probe, "capture").pop().unwrap();
+    assert_eq!(asked["format"], "png");
+}
+
+#[tokio::test]
+async fn a_worker_whose_watch_says_what_it_cannot_say_is_ended() {
+    let h = harness_with_handler(|probe, operation, args, id| {
+        if operation == "settle" {
+            return Some(Answer::with(
+                "OK",
+                json!({"state": "changed", "revision": 9, "painted": 9, "waited_ms": 1}),
+            ));
+        }
+        well_behaved(probe, operation, args, id)
+    });
+    let (_, revision, _) = observed_desktop(&h).await;
+    let click = json!({"site_id": "Jump", "revision": revision, "x": 5, "y": 6, "kind": "click", "then_observe": {"view": "preview"}});
+    let answer = drive(&h, "browser_act_point", click).await;
+    assert_ne!(answer["status"], "OK", "{answer}");
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+}
+
+#[tokio::test]
+async fn a_step_that_can_set_something_off_is_given_longer_to_rest_than_a_text() {
+    let h = harness(4, 2);
+    let (_, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let rest = |probe: &Probe| {
+        requests_of(probe, "settle").pop().unwrap()["change_ms"]
+            .as_u64()
+            .unwrap()
+    };
+    let mut step = json!({"site_id": "Jump", "revision": revision, "x": 5, "y": 6, "kind": "click", "then_observe": {"view": "preview"}});
+    drive(&h, "browser_act_point", step.clone()).await;
+    assert!((200..=350).contains(&rest(&probe)), "{}", rest(&probe));
+    // A caller who says how long is taken at its word, and a text is its own result.
+    step["then_observe"]["quiet_ms"] = json!(100);
+    drive(&h, "browser_act_point", step).await;
+    assert!(rest(&probe) <= 50);
+    let text = json!({"site_id": "Jump", "revision": revision, "ref": surface, "kind": "type", "text": "a", "then_observe": {"view": "preview"}});
+    drive(&h, "browser_act_ref", text).await;
+    assert!(rest(&probe) <= 70);
+}
+
+#[tokio::test]
+async fn a_picture_from_before_control_went_away_and_came_back_is_nothing_to_act_on() {
+    // The worker takes its time to say what the desktop did, or to take the picture.
+    let slow = |what: &'static str| {
+        harness_with_handler(move |probe, operation, args, id| {
+            if operation == what && (what == "settle" || args["format"] == "working") {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            well_behaved(probe, operation, args, id)
+        })
+    };
+    for (what, look) in [("settle", json!({"wait_ms": 50})), ("capture", json!({}))] {
+        let h = slow(what);
+        let (row, revision, _) = observed_desktop(&h).await;
+        let mut look = look;
+        look["site_id"] = json!("Jump");
+        if what == "settle" {
+            look["since"] = json!(revision);
+        }
+        let (manager, other) = (h.manager.clone(), row.clone());
+        let away = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            manager
+                .transfer("rick", &other, Actor::Human)
+                .await
+                .unwrap();
+            manager.transfer("rick", &other, Actor::Ai).await.unwrap()
+        });
+        let answer = drive(&h, "browser_preview", look).await;
+        assert_eq!(away.await.unwrap().epoch, 2);
+        assert_eq!(answer["status"], "NOT_READY", "{what}: {answer}");
+        assert!(answer.get("content").is_none());
     }
 }

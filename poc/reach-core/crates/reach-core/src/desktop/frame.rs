@@ -22,9 +22,11 @@ const MAX_WIDTH: u64 = 3840;
 const MAX_HEIGHT: u64 = 2160;
 const MAX_REVISION: u64 = 1 << 53;
 
-/// The handle of a spooled PNG.
+/// The handle of a spooled picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Spool {
+    /// `image/png`, or `image/jpeg` for a working picture.
+    pub(crate) media: &'static str,
     pub(crate) id: String,
     pub(crate) byte_length: u64,
     pub(crate) sha256: String,
@@ -51,6 +53,8 @@ pub(crate) struct Asked {
     pub(crate) region: Option<Rect>,
     /// The picture may be reduced or enlarged, and says what it measures.
     pub(crate) scaled: bool,
+    /// A picture to look at while working, which may be a JPEG. Evidence never is.
+    pub(crate) working: bool,
 }
 
 /// The most time (ten minutes, in microseconds) a worker may say one stage of a capture took.
@@ -97,7 +101,7 @@ fn is_hex(text: &str, length: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn rect(value: &Value) -> Option<Rect> {
+pub(super) fn rect(value: &Value) -> Option<Rect> {
     let fields = value.as_object()?;
     if !exact(fields, &["x", "y", "width", "height"]) {
         return None;
@@ -161,8 +165,13 @@ fn is_iso_instant(text: &str) -> bool {
     (1..=days).contains(&day) && hour < 24 && minute < 60 && second < 60
 }
 
-/// Parses the handle of a spooled PNG for the worker `generation`.
-pub(crate) fn parse_spool(value: &Value, generation: u64) -> Option<Spool> {
+/// Parses the handle of a spooled picture of the given `format` for the worker `generation`.
+pub(crate) fn parse_spool(value: &Value, generation: u64, format: &str) -> Option<Spool> {
+    let media = match format {
+        "png" => "image/png",
+        "jpeg" => "image/jpeg",
+        _ => return None,
+    };
     let fields = value.as_object()?;
     if !exact(
         fields,
@@ -183,9 +192,10 @@ pub(crate) fn parse_spool(value: &Value, generation: u64) -> Option<Spool> {
     (is_hex(id, 16)
         && is_hex(sha256, 64)
         && fields.get("ownerGeneration")?.as_str()? == generation.to_string()
-        && fields.get("mediaType")?.as_str()? == "image/png"
+        && fields.get("mediaType")?.as_str()? == media
         && (1..=MAX_FRAME_BYTES).contains(&byte_length))
     .then(|| Spool {
+        media,
         id: id.to_owned(),
         byte_length,
         sha256: sha256.to_owned(),
@@ -194,8 +204,12 @@ pub(crate) fn parse_spool(value: &Value, generation: u64) -> Option<Spool> {
 
 /// Checks a capture answer against what was asked. `None` for anything the worker may not say.
 pub(crate) fn parse(result: &Value, spool: &Value, generation: u64, asked: Asked) -> Option<Frame> {
-    let spool = parse_spool(spool, generation)?;
     let fields = result.as_object()?;
+    let format = fields.get("format")?.as_str()?;
+    if format != "png" && !(asked.working && format == "jpeg") {
+        return None;
+    }
+    let spool = parse_spool(spool, generation, format)?;
     let mut names = vec![
         "width",
         "height",
@@ -218,7 +232,7 @@ pub(crate) fn parse(result: &Value, spool: &Value, generation: u64, asked: Asked
     if fields.contains_key("timing") {
         names.push("timing");
     }
-    if !exact(fields, &names) || fields.get("format")?.as_str()? != "png" {
+    if !exact(fields, &names) {
         return None;
     }
     let width = fields
@@ -474,8 +488,8 @@ mod tests {
 
     #[test]
     fn the_spool_handle_must_be_this_workers_png_within_the_limit() {
-        assert!(parse_spool(&handle(5), 5).is_some());
-        assert!(parse_spool(&handle(5), 6).is_none());
+        assert!(parse_spool(&handle(5), 5, "png").is_some());
+        assert!(parse_spool(&handle(5), 6, "png").is_none());
         for (name, change) in [
             ("short id", json!({"id": "a1"})),
             ("upper id", json!({"id": "00000000000000A1"})),
@@ -495,14 +509,14 @@ mod tests {
             bad.as_object_mut()
                 .unwrap()
                 .extend(change.as_object().unwrap().clone());
-            assert!(parse_spool(&bad, 5).is_none(), "{name}");
+            assert!(parse_spool(&bad, 5, "png").is_none(), "{name}");
         }
         let largest = json!({"byteLength": MAX_FRAME_BYTES.to_string()});
         let mut ok = handle(5);
         ok.as_object_mut()
             .unwrap()
             .extend(largest.as_object().unwrap().clone());
-        assert!(parse_spool(&ok, 5).is_some());
+        assert!(parse_spool(&ok, 5, "png").is_some());
     }
 
     fn spool_of(bytes: &[u8]) -> Spool {
@@ -510,6 +524,7 @@ mod tests {
             id: "00000000000000a1".into(),
             byte_length: bytes.len() as u64,
             sha256: format!("{:x}", Sha256::digest(bytes)),
+            media: "image/png",
         }
     }
 

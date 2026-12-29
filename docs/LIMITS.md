@@ -30,7 +30,9 @@ exist already. **Another group** means storage of its own ([ADMINISTRATION](ADMI
 | A browser unused for 15 minutes ends (`idle_ms`) | The next call opens it again from the saved sign-in | |
 | A Work unused for 24 hours ends (`work_idle_ms`) | Its files that were not kept go with it. Open a new one | |
 | A saved sign-in is used for 24 hours (`session_state.max_age_ms`) | The person signs in again. The application itself may end it earlier, and Reach says which of the two it was | |
-| 4 steps in one `browser_batch` | It stops at the first step that fails and says what was done | |
+| 8 steps and 30 seconds in one `browser_batch`; on a desktop also 2,000 typed characters | It stops at the first step that fails, when the person takes control, or when the caller has gone, and says what was done and what was not. No step is sent twice | `browser/playwright_navigation.mjs`, `desktop/steps.rs` |
+| `then_observe` on a desktop waits 10 seconds at most (`wait_ms`), 2 by itself | The answer says `still_changing`, or `unchanged`, and shows the desktop as it is then | `desktop/steps.rs`, `rdp/worker MAX_SETTLE_MS` |
+| A working picture of a desktop is 1280 pixels at its longest side | `browser_preview` with `rect` shows a part at its own size or larger; `browser_capture` stores the original pixels | `desktop/mcp.rs PREVIEW_EDGE` |
 | `fill` 10,000 characters, `type` 1,000 | Refused before anything is typed. For more, use several calls or a file | |
 
 **One sign-in, several Works.** The saved sign-in to an application is the person's: every Work of theirs begins with it and has a

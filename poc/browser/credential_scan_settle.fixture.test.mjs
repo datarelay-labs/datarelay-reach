@@ -213,3 +213,31 @@ test("a document without a credential field is not walked for the controls besid
   assert.deepEqual(counts,[{credential_fields:0,outside_controls:0},{credential_fields:1,outside_controls:64}]);
  });
 });
+
+// Security: whether a loaded document has a credential field or a frame at all is asked with one walk of our own. It has to see what
+// Playwright's engine sees, wherever it stands, and the page must have no say in the answer.
+test("a credential field or a frame is found wherever the page puts it, and whatever the page says about itself",{timeout:60000},async()=>{
+ const field='<input type="password" value="'+secret+'">',plain='<h1>Plain</h1><input type="text"><input autocomplete="username">';
+ const inShadow=(html,depth)=>`<div id="host"></div><script>let at=document.getElementById("host");for(let i=0;i<${depth};i++){const root=at.attachShadow({mode:"open"});
+  root.innerHTML=i===${depth}-1?${JSON.stringify(html)}:"<section><div id='next'></div></section>";at=root.getElementById("next");}</script>`;
+ const liar=`<script>for(const type of [Document,Element,DocumentFragment,ShadowRoot])for(const name of ["querySelectorAll","querySelector"])if(type.prototype[name])type.prototype[name]=()=>[];
+  Object.defineProperty(Element.prototype,"shadowRoot",{get:()=>null});Object.defineProperty(Document.prototype,"readyState",{get:()=>"complete"});</script>`;
+ const cases=[["none",plain,0,1],["plain",plain+field,1,1],["one-time code",'<input autocomplete="one-time-code">',1,1],["new password",'<input autocomplete="new-password">',1,1],
+  ["shadow tree",plain+inShadow(field,1),1,1],["three shadow trees deep",plain+inShadow(field,3),1,1],["a page that lies",liar+field,1,1],
+  ["a frame",'<iframe srcdoc="<p>x</p>"></iframe>',0,2],["a field in a frame",`<iframe srcdoc='${field}'></iframe>`,1,2],["a frame in a shadow tree",inShadow('<iframe srcdoc="<p>x</p>"></iframe>',2),0,2]];
+ await withSite(Object.fromEntries([["/list",{html:"<p>start</p>"}],...cases.map(([,html],i)=>["/case"+i,{html:"<!doctype html>"+html}])]),async({page,origin})=>{
+  for(const [i,[name,,count,frames]] of cases.entries()){
+   await page.goto(origin+"/case"+i);
+   const view=await protectedBrowserView(page,{overview:true,loginDominanceK:3,onLoginDominance:()=>{}});
+   assert.equal(view.denial,undefined,name);
+   assert.equal(view.count,count,name);
+   assert.equal(view.entries.length,frames,name);
+   assert.equal(view.omitted,0,name);
+   // A field that comes later is found by the next look.
+   if(!count&&frames===1){
+    await page.evaluate(html=>{document.body.insertAdjacentHTML("beforeend",html);},field);
+    assert.equal((await protectedBrowserView(page,{overview:true})).count,1,name+", later");
+   }
+  }
+ });
+});

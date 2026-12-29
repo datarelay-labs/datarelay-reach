@@ -607,7 +607,9 @@ impl CoreRuntime {
             let desktop_reply = if native_tool {
                 None
             } else if let Some(service) = &self.desktop {
-                let desktop = service.scoped(bound.as_ref().map(reach_lease::work::Scope::from));
+                let desktop = service
+                    .scoped(bound.as_ref().map(reach_lease::work::Scope::from))
+                    .until(call.cancellation.clone());
                 if desktop::is_desktop_tool(call.name) {
                     Some(BindingReply::Status(
                         desktop.tool(member, call.name, &call.arguments).await,

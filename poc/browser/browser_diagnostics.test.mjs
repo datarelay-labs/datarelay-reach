@@ -131,7 +131,7 @@ test("request diagnostics stay silent on matched destination, page close and a d
 
 test("ready emits only when its own deadline ends the wait with a request in flight",async()=>{
  const {page,request}=trackerFixture();
- const events=[],found={count:async()=>1};
+ const events=[],found={count:async()=>1,evaluateAll:async()=>true};
  Object.assign(page,{getByRole:()=>({filter:()=>({...found,and:()=>found})}),
   locator:selector=>({count:async()=>0,...(selector==='[aria-busy="true"]:visible'?{evaluateAll:async()=>[]}:{})})});
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),

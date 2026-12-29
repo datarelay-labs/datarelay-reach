@@ -172,7 +172,8 @@ test("C45 text is withheld when the isolation scan cannot prove the document",{t
    const locator=tab.locator.bind(tab);
    const patch=t.mock.method(tab,"locator",(...args)=>{
      const found=locator(...args);
-     return {count:()=>found.count(),evaluateAll:async()=>{throw Error("fixture isolation scan failure");}};
+     const fail=async()=>{throw Error("fixture isolation scan failure");};
+     return {count:args[0].startsWith("reach_any_of=")&&!args[0].includes("iframe")?fail:()=>found.count(),evaluateAll:fail};
    });
    try{
      const denied=await observe();
