@@ -100,9 +100,9 @@ def administration():
         out.add("read password")
     # Areas that hand their changes on to a file of their own.
     module = {"groups": "groups.rs", "applications": "applications.rs", "desktops": "desktops.rs", "desktop-networks": "networks.rs"}
-    writes = cut(api, "    let answer = match (area.as_str(), action.as_str()) {", "        (area, action) => match platform(", "Administration changes")
+    writes = cut(api, "    let answer = match (area, action) {", "        (area, action) => match platform(", "Administration changes")
     rows = re.findall(r'^        \("([a-z-]+)", ("[a-z-]*"|action[^)]*\)?)\)', writes, re.M)
-    if len(rows) != len(re.findall(r'^        \("', writes, re.M)) or '(area.as_str(), action.as_str()) == ("password", "")' not in api:
+    if len(rows) != len(re.findall(r'^        \("', writes, re.M)) or '(area, action) == ("password", "")' not in api:
         raise PlanError("Administration changes: one is written in a way that is not read")
     out.add("write password")
     for area, action in rows:
@@ -114,7 +114,7 @@ def administration():
             if area not in module:
                 raise PlanError(f"Administration changes: {area} is handed on to a file nobody reads")
             body = text(GATE + "member/console/" + module[area])
-            start = "let (typed, change) = match action {" if area == "desktop-networks" else "    match action {"
+            start = "let (typed, change, review) = match action {" if area == "desktop-networks" else "    match action {"
             names = arms(cut(body, start, "\n        _ =>", f"changes of {area}"), 8)
             if not names:
                 raise PlanError(f"Administration changes: none found for {area}")

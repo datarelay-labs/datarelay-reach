@@ -85,4 +85,3 @@ export function useDeployedBuilds(deployed){current=buildApprovals(shippedBuilds
 /** The approvals that may hold at `origin`. A target that is not a canonical origin gets none that is bound to an address. */
 export const approvedBuildsFor=(origin,canonical=true)=>Object.freeze(current.filter(entry=>entry.origins.length?canonical&&entry.origins.includes(origin):
  !entry.excluded||canonical&&!entry.excluded.includes(origin)));
-export const hasCandidate=origin=>approvedBuildsFor(origin).some(entry=>entry.stage==="candidate");

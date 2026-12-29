@@ -9,6 +9,8 @@ tools/user_acceptance_contract.py.
   prereq KEY open|closed --note TEXT          a login, approval, person or host is there, or is not
   next [--client C]                           what can start now, what waits, and for what
   claim STEP --who NAME [--minutes N]         take a step and its locks; claim again to keep it; release STEP --who NAME
+        [--despite TEXT]                      in a formal run a step waits for the ones before it. With a reason it can be tried
+                                              all the same, and then nothing in it can be a PASS
   card STEP --for actor|auditor               the request for the acting person, or the expected results for the auditor
   record FILE|-                               one batch of results, all or nothing; the same batch twice is one batch
   reuse CELL --from CELL --observed T --readback T
@@ -206,7 +208,9 @@ def apply(db, kind, b, at):
 
 # ---------------------------------------------------------------- what may be recorded
 def judge(led, batch, folder):
-    """Checks one batch and copies its evidence. Raises before anything is written to the ledger."""
+    """Checks one batch and copies its evidence. Raises before anything is written to the ledger. It runs inside the transaction that
+    writes the batch: what it asks the ledger (evidence used elsewhere, effects, clean-up, ended access) cannot change in between."""
+    need(led.db.in_transaction, "judge outside a transaction")
     for key in ("actor", "step", "client", "scope", "started", "ended", "results"):
         need(key in batch, f"missing: {key}")
     need(not SECRET.search(json.dumps(batch, ensure_ascii=False)), "this looks like a password, token or cookie: nothing was saved")
@@ -275,13 +279,20 @@ def judge(led, batch, folder):
                 got = r["numbers"].get(what)
                 need(got is not None and got == got, f"{name}: {what} was not measured ({how} {limit} decides it)")
                 need(got <= limit if how == "<=" else got >= limit, f"{name}: {what} is {got}, the limit is {how} {limit}. This is a FAIL and no PASS")
+            missing = [n for n in cell["needs"] if (row := led.one("select state from prereqs where key=?", n)) is None and led.run["mode"] == "formal" or row and row[0] != "open"]
+            need(not missing, f"{name}: {', '.join(missing)} is not there. Without it this was not done as asked")
+            if led.run["mode"] == "formal":
+                before = unmet(led, step)
+                need(not before, f"{name}: {', '.join(before[:3])} has not passed, and this rests on it. It is PARTIAL")
             foreign = {e["sha256"] for e in mine if led.one("select 1 from evidence where sha=? and (client<>? or engine<>?)", e["sha256"], client, a["engine"])}
             need({e["sha256"] for e in mine} - foreign, f"{name}: its evidence was made with another client or engine and cannot stand alone")
             need(cell["assertion"] != "J10.02-b" or not led.one("select 1 from owned where state='OPEN'"), f"{name}: the run still owns open things")
             for at in led.plan["authority"]["cells"].get(cell["assertion"], []):
                 for kind in led.plan["authority"]["kinds"]:
-                    rows = led.all("select p.result from ended e join probes p on p.id=e.id where e.kind=? and p.at=?", kind, at)
-                    need(rows and all(x["result"] == "denied" for x in rows), f"{name}: {kind} was not tried and refused at {at}")
+                    # Every single one that was ended, not only those somebody thought of trying.
+                    rows = led.all("select e.id, p.result from ended e left join probes p on p.id=e.id and p.at=? where e.kind=?", at, kind)
+                    left = [x["id"] for x in rows if x["result"] != "denied"]
+                    need(rows and not left, f"{name}: {kind} was not tried and refused at {at}{': ' + ', '.join(left) if left else ''}")
         if outcome == "FAIL":
             need(led.one("select 1 from findings where cell=?", name) or r.get("finding"), f"{name}: a FAIL needs a finding (finding add, or 'finding' in the result)")
         results.append({**{k: r[k] for k in ("readback", "numbers", "finding", "reused_from") if k in r}, "cell": name, "outcome": outcome, "level": level, "observed": observed, "engine": a["engine"], "evidence": mine})
@@ -295,11 +306,10 @@ def judge(led, batch, folder):
 
 
 def record(led, batch):
-    body = judge(led, batch, led.folder)
     def work():
+        body = judge(led, batch, led.folder)
         if led.one("select 1 from batches where id=?", body["id"]):
             return "ALREADY_RECORDED"
-        led.held(body["step"], body["actor"])
         for r in body["results"]:
             if r.get("finding") and not led.one("select 1 from findings where id=?", f"F-{r['cell']}"):
                 led.add("finding", {"id": f"F-{r['cell']}", "cell": r["cell"], "severity": r["finding"].get("severity", "P1"), "text": said(r["finding"].get("text"), 20, "finding.text")})
@@ -332,7 +342,15 @@ def conflicts(led, step, who):
                         yield f"{w.split(':')[0]} is held by {row['who']} for {row['step']} until {row['until']}"
 
 
-def claim(led, step, who, minutes):
+def unmet(led, step):
+    """The required cells of the steps before this one that could have been done and have not passed."""
+    opened = {r["key"] for r in led.all("select key from prereqs where state='open'")}
+    state = {r["cell"]: r["status"] for r in led.all("select cell, status from cells")}
+    before = set(led.plan["steps"][step]["after"])
+    return [c["cell"] for c in led.plan["cells"] if c["mandatory"] and led.plan["assertions"][c["assertion"]]["step"] in before and set(c["needs"]) <= opened and state[c["cell"]] != "PASS"]
+
+
+def claim(led, step, who, minutes, despite=None):
     need(step in led.plan["steps"], f"no such step: {step}")
     need(1 <= minutes <= 1500, "1 to 1500 minutes")
     def work():
@@ -340,7 +358,9 @@ def claim(led, step, who, minutes):
         need(not row or row["who"] == who or when(row["until"]) <= now(), f"{step} is held by {row['who'] if row else ''}")
         clash = list(conflicts(led, step, who))
         need(not clash, "; ".join(clash))
-        led.add("claim", {"step": step, "who": who, "until": stamp(now() + timedelta(minutes=minutes)), "locks": led.plan["steps"][step]["locks"]})
+        before = unmet(led, step) if led.run["mode"] == "formal" else []
+        need(not before or despite, f"{step} rests on {', '.join(before[:5])}, which has not passed")
+        led.add("claim", {"step": step, "who": who, "until": stamp(now() + timedelta(minutes=minutes)), "locks": led.plan["steps"][step]["locks"], **({"despite": said(despite, 10, "--despite"), "unmet": before} if before else {})})
     led.change(work)
 
 
@@ -359,7 +379,7 @@ def ready(led, client=None):
             continue
         able = [c for c in left if set(c["needs"]) <= opened]
         lacking = sorted({n for c in left for n in c["needs"]} - opened)
-        before = [s for s in led.plan["steps"][step]["after"] if any(state[c["cell"]] in ("NOT_RUN",) and (not client or c["client"] in (client, "ANY", "PERSON", "OPERATOR")) and set(c["needs"]) <= opened for c in by_step.get(s, []))]
+        before = [s for s in led.plan["steps"][step]["after"] if any(state[c["cell"]] != "PASS" and (not client or c["client"] in (client, "ANY", "PERSON", "OPERATOR")) and set(c["needs"]) <= opened for c in by_step.get(s, []))]
         busy = list(conflicts(led, step, None))
         row = {"step": step, "cells": len(able), "goal": led.plan["steps"][step]["goal"]}
         if able and not before and not busy:
@@ -476,13 +496,16 @@ def export(led, gate, acted, surface):
     contract = "docs/FULL_USER_E2E.md" if gate == "FULL_USER_E2E" else "docs/SURFACE_RECONCILIATION.md"
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     committed = subprocess.run(["git", "-C", str(ROOT), "show", f"{led.run['candidate']}:{contract}"], capture_output=True).stdout
+    # Who acted, and on what, is declared by whoever asks for this. It counts only beside what the run itself holds: the list of tools a
+    # real client was shown.
+    surface = bool(surface and led.one("select 1 from seen where kind='tools' and client in ('CHATGPT','CLAUDE')"))
     good = passed == total and led.run["mode"] == "formal" and clean and not info["open"]["findings"] and not problems and head == led.run["candidate"] and acted and surface
     return {"schema_version": 1, "gate": gate, "run_id": led.run["run_id"], "candidate_head": led.run["candidate"], "contract_path": contract, "contract_sha256": hashlib.sha256(committed).hexdigest(), "contract_dirty": (ROOT / contract).read_bytes() != committed,
             "final_status": "PASS" if good else "FAIL" if count("FAIL") else "BLOCKED" if count("BLOCKED", "GAP", "CONTRACT") else "PARTIAL", "head_unchanged": head == led.run["candidate"], "user_execution_mode": "AI_DIRECT", "executor": "EXECUTION_PROFILE", "runtime": led.run["runtime"],
             "final_auditor": "EXECUTION_PROFILE", "direct_persona_execution": acted, "actual_user_surface": surface, "scripted_user_substitution": False, "finding_accumulation_complete": count("NOT_RUN") == 0, "evidence_ledger_schema": "FAIL" if problems else "PASS",
             "summary_derived_from_ledger": True, "report_consistency": "FAIL" if problems else "PASS", "mandatory_total": total, "mandatory_pass": passed, "mandatory_fail": count("FAIL"), "mandatory_partial": count("PARTIAL", "NOT_RUN"), "mandatory_blocked": count("BLOCKED", "GAP", "CONTRACT"),
             "unresolved_blocking_findings": sum(f["severity"] in ("P0", "P1", "P2") for f in info["open"]["findings"]), **cover, "cleanup_status": "PASS" if clean else "FAIL",
-            "notes": f"mode={led.run['mode']}; this gate is {total} of {len(led.plan['gates'])} gates, and {sum(held[c['cell']] for c in must)} of {len(must)} required cells of the whole plan have passed; " + "; ".join(f"{g}={s}" for g, s in states.items() if s != "PASS")}
+            "notes": f"mode={led.run['mode']}; direct_persona_execution is declared by the executor; this gate is {total} of {len(led.plan['gates'])} gates, and {sum(held[c['cell']] for c in must)} of {len(must)} required cells of the whole plan have passed; " + "; ".join(f"{g}={s}" for g, s in states.items() if s != "PASS")}
 
 
 def card(led, step, audience):
@@ -526,7 +549,7 @@ def main(argv=None):
     sub("init", ("folder", {}), ("--candidate", req), ("--served", req), ("--runtime", req), ("--mode", dict(choices=["pilot", "formal"], default="pilot")), ("--id", {}))
     sub("prereq", ("key", {}), ("state", dict(choices=["open", "closed"])), ("--note", req))
     sub("next", ("--client", dict(choices=AI)))
-    sub("claim", ("step", {}), ("--who", req), ("--minutes", dict(type=int, default=90)))
+    sub("claim", ("step", {}), ("--who", req), ("--minutes", dict(type=int, default=90)), ("--despite", {}))
     sub("release", ("step", {}), ("--who", req))
     sub("card", ("step", {}), ("--for", dict(dest="audience", choices=["actor", "auditor"], required=True)))
     sub("record", ("file", {}))
@@ -570,11 +593,12 @@ def command(led, a):
     done = "OK"
     if a.cmd == "prereq":
         need(a.key in led.plan["prerequisites"], f"known: {' '.join(led.plan['prerequisites'])}")
+        need(a.key != "SERVED" or a.state != "open" or led.run["served"][:12] in a.note, f"say what the server itself says it runs: it has to be {led.run['served'][:12]}")
         led.change(lambda: led.add("prereq", {"key": a.key, "state": a.state, "note": said(a.note, 5, "note")}))
     elif a.cmd == "next":
         go, wait = ready(led, a.client); done = json.dumps({"can_start": go, "waiting": wait}, indent=1, ensure_ascii=False)
     elif a.cmd == "claim":
-        claim(led, a.step, a.who, a.minutes)
+        claim(led, a.step, a.who, a.minutes, a.despite)
     elif a.cmd == "release":
         led.held(a.step, a.who); led.change(lambda: led.add("release", {"step": a.step}))
     elif a.cmd == "card":

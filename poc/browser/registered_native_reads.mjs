@@ -2,7 +2,7 @@
 import {createHash,randomUUID} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {browserRead,buildDigest,createReadProof,countryCodes} from "./read_catalog.mjs";
-import {approvedBuildsFor,hasCandidate} from "./build_policy.mjs";
+import {approvedBuildsFor} from "./build_policy.mjs";
 import {bindNativeIdentity} from "../mcp/bound_identity.mjs";
 import {createPublicNativeDispatcher,nativeOperationRegistry} from "../mcp/public_native_operations.mjs";
 import Ajv from "ajv";
@@ -1028,7 +1028,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       relationship:"observed",snapshot:"non_atomic",completeness:"unverified"}};
    });
    current={page,live,dispatch:makeDispatcher(bound,{createQueryReadEngine}),athReads,socReads,raw,bound,pin,plan:null};
-   if(hasCandidate(origin))await tellBuild(page);
+   // The Core says beside every answer whether a change is open here, and that depends on the build.
+   await tellBuild(page);
    return true;
   }catch{
    if(live()&&phase()==="VERIFYING")diagnostic={page,live,reason};

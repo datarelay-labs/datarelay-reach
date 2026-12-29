@@ -133,10 +133,18 @@ test("the published list of port numbers, as it was in the UAT",{skip:!process.e
  await withPage(async({ui})=>{
   const found=await ui.observe({view:"rows",table_name:"Registered ports",match:{column:"Port",value:"3389"}});
   assert.equal(found.status,"OK",JSON.stringify(found).slice(0,400));
-  console.log(JSON.stringify(found.data.rows));
+  // The row that was asked for, with what the list really says in it.
+  assert.equal(found.data.rows.length,2,"3389 over TCP and UDP");
+  for(const row of found.data.rows){
+   const cells=JSON.stringify(row);
+   assert.match(cells,/"3389"/u);
+   assert.match(cells,/Remote Desktop Protocol|ms-wbt-server|WBT Server/iu);
+  }
   const captured=await ui.capture({kind:"element",revision:found.data.revision,ref:found.data.rows[0].ref});
   assert.equal(captured.status,"OK",JSON.stringify(captured).slice(0,300));
   const started=performance.now(),cell=await ui.observe({view:"target",target:{role:"cell",name:"3389"}});
-  console.log(cell.status,cell.data.reason,Math.round(performance.now()-started)+" ms");
+  assert.equal(cell.status,"OK",JSON.stringify(cell).slice(0,300));
+  assert.equal(cell.data.items[0].name,"3389");
+  console.log(Math.round(performance.now()-started)+" ms");
  },await readFile(process.env.REACH_PORTS_PAGE??"/dev/null","utf8"));
 });

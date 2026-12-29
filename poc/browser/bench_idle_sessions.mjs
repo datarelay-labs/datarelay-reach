@@ -10,10 +10,11 @@ import {chromium} from "playwright";
 import {bindPlaywrightSession} from "./playwright_session.mjs";
 import {createNativePageRegistry} from "./native_page_registry.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
+import {finish,repetitions} from "./bench_stats.mjs";
 
 const {values}=parseArgs({options:{members:{type:"string",default:"1,5,10"},seconds:{type:"string",default:"15"},
  rounds:{type:"string",default:"5"},calls:{type:"string",default:"apart"},every:{type:"string",default:"20"},rest:{type:"string",default:"off,on"},page:{type:"string",default:"dashboard"},out:{type:"string"}}});
-const TICK=100;
+const TICK=100,rounds=repetitions(values.rounds),problems=[];
 // A dashboard as security products draw them: a map with moving arcs (SVG), a canvas chart in an animation frame loop, a spinner
 // (CSS), counters that change on a timer and a request every two seconds.
 const pages={
@@ -55,7 +56,7 @@ async function cpu(ms){
 }
 const rank=(list,q)=>{const sorted=[...list].sort((a,b)=>a-b);return Math.round(sorted[Math.min(sorted.length-1,Math.ceil(q*sorted.length)-1)]);};
 const rows=[];
-for(const rest of values.rest.split(","))for(const members of values.members.split(",").map(Number)){
+for(const rest of values.rest.split(","))for(const members of values.members.split(",").map(repetitions)){
  const server=createServer((request,response)=>{response.writeHead(200,{"content-type":"text/html"});response.end(request.url==="/poll"?"ok":pages[values.page]);});
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
  const origin="http://127.0.0.1:"+server.address().port,open=[];
@@ -74,7 +75,7 @@ for(const rest of values.rest.split(","))for(const members of values.members.spl
   const observe=[],click=[];
   let failed=0;
   const busy=meter();
-  for(let round=0;round<+values.rounds;round++){
+  for(let round=0;round<rounds;round++){
    const next=performance.now()+values.every*1000;
    await Promise.all(open.map(async({ui},member)=>{
     if(values.calls==="apart")await new Promise(resolve=>setTimeout(resolve,member*values.every*1000/members));
@@ -93,8 +94,9 @@ for(const rest of values.rest.split(","))for(const members of values.members.spl
   const row={rest,members,calls_made:values.calls,idle_cpu_percent:idle.browsers,service_cpu_percent:idle.service,working_cpu_percent:used.browsers,pss_mib:memory,calls:observe.length*2,failed,
    observe_ms:{p50:rank(observe,.5),p95:rank(observe,.95)},click_ms:{p50:rank(click,.5),p95:rank(click,.95)}};
   rows.push(row);
+  if(failed||observe.length!==rounds*members)problems.push(`${members} member(s), rest ${rest}: ${failed} of ${rounds*members} clicks failed`);
   console.log(JSON.stringify(row));
  }finally{await Promise.allSettled(open.map(({binding})=>binding.dispose()));server.close();}
 }
 if(values.out)writeFileSync(values.out,JSON.stringify({page:values.page,rows},null,1));
-process.exit(0);
+process.exit(finish(problems));

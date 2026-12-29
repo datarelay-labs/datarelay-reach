@@ -1861,6 +1861,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     return run(async()=>{
       if(!location())return {status:"SURFACE_NOT_OBSERVED"};
+      const began=performance.now();
       try{
         const result=await measurePhase("dom_read",()=>semantics.observe(input,scope,tracker?.begin));
         if(result.status!=="OK"||!result.data||typeof result.data!=="object")return result;
@@ -1869,10 +1870,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(Object.hasOwn(result.data,"render"))return result;
         const render=await measurePhase("dom_read",renderState);
         return measurePhase("observe_build",()=>({...result,data:{...result.data,render}}));
-      }catch{
-        const reason="projection_failed";
+      }catch(error){
+        if(page.isClosed?.())return {status:"BROWSER_UNAVAILABLE"};
+        // One element that did not answer in its time is a page that is busy, and no page that cannot be read: asked again it
+        // answers. Told as a failed projection it looked like a defect of the page.
+        const late=error?.name==="TimeoutError"||error?.message==="timeout";
+        const reason=late?"page_busy":"projection_failed";
         recordBrowserDiagnostic(page,{reason});
-        return page.isClosed?.()?{status:"BROWSER_UNAVAILABLE"}:{status:"OBSERVATION_FAILED",data:{reason}};
+        return late?{status:"STILL_LOADING",data:{reason,busy_ms:Math.round(performance.now()-began)}}:{status:"OBSERVATION_FAILED",data:{reason}};
       }
     },reservation,false,false,input.view==="overview",true);
   }

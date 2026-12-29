@@ -103,10 +103,14 @@ test("C47 report withholds ratios on incompatible runs and handles partial CPU",
 
 const observation=(...items)=>({status:"OK",data:{items}});
 const control={role:"button",name:"Control",ref:"x"};
-test("C47 comparator ignores reference identities, order, duplicate tuples and timings",()=>{
+test("C47 comparator ignores reference identities, order and timings",()=>{
   const other={role:"generic",clickable:true,text:"Pointer",ref:"y"};
   assert.doesNotThrow(()=>assertEquivalent("observe_interactive",observation(control,other,control),
-    {...observation({...other,ref:"z"},{...control,ref:"a",enabled:true}),elapsed_ms:100}));
+    {...observation({...other,ref:"z"},{...control,ref:"a",enabled:true},{...control,ref:"b"}),elapsed_ms:100}));
+});
+test("C47 comparator counts: the same control twice is not the same as once",()=>{
+  assert.throws(()=>assertEquivalent("observe_interactive",observation(control,control),observation(control)),
+    /"missing":\[[^\]]*\],?.*"extra":\[\]/u);
 });
 test("C47 comparator rejects missing controls, changed enabled state, scope and outcome decisions",()=>{
   for(const actual of [observation(),observation({...control,disabled:true}),

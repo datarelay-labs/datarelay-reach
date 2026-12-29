@@ -254,7 +254,8 @@ async function main(){
   console.table([{mode:config.mode,members:config.members,wall_ms:report.window.wall_ms,
     cpu_seconds:report.window.cpu_seconds,average_cores:report.window.average_cores,errors:report.errors.count,
     arch_02:comparison.arch_02.status,arch_04:comparison.arch_04.status}]);
-  if(report.errors.count)process.exitCode=1;
+  // A limit that was measured and not kept is a failed run, like an error is. NOT_RUN is said and decides nothing.
+  if(report.errors.count||[comparison.arch_02,comparison.arch_04].some(({status})=>status==="FAIL"))process.exitCode=1;
 }
 
 main().catch(error=>{

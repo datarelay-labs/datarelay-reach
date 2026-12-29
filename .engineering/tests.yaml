@@ -44,6 +44,22 @@ scenarios:
       - "committed candidate/base diff has no whitespace errors"
     release_gate: true
 
+  - id: POC-CI-NODE-001
+    cost: cheap
+    estimated_seconds: 20
+    timeout_seconds: 180
+    agent_default: true
+    scope: environment
+    name: The Node.js every following check runs with is a patched one
+    level: static
+    domains: [core]
+    triggers: [pr, preflight, release]
+    platforms: [linux]
+    command: bash tools/ci_node.sh
+    invariants:
+      - "The machine has a Node.js that poc/worker-host/node_floor.json admits; in CI the official release is installed by its checksum, elsewhere nothing is changed"
+    release_gate: true
+
   - id: REACH-CAPACITY-001
     cost: cheap
     estimated_seconds: 20
@@ -183,27 +199,6 @@ scenarios:
       - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, matches the native render with no mask or overlay, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
-    release_gate: false
-
-  - id: POC-D09-HTTP-IDLE-FIXTURE-001
-    cost: cheap
-    estimated_seconds: 2
-    timeout_seconds: 15
-    agent_default: false
-    scope: integration
-    name: D09 fixture MCP POST socket lifetime
-    level: integration
-    domains:
-      - "core"
-    triggers:
-      - pr
-      - nightly
-    platforms:
-      - "linux"
-    command: "node --test poc/browser/service_fixture_http.test.mjs"
-    invariants:
-      - "an idle server close at the reuse boundary can reset a POST before the server sees it"
-      - "the D09 fixture uses fresh downstream sockets for measured MCP POSTs without retrying them"
     release_gate: false
 
   - id: POC-MCP-STDIO-001
@@ -937,7 +932,8 @@ scenarios:
     name: Native API integrated synthetic DP qualification on the existing CI runner
     level: integration
     domains: [native-integration]
-    triggers: [affected]
+    # The shared selector does not see a file that was deleted, so nothing here depends on it alone.
+    triggers: [pr, affected]
     platforms: [linux]
     command: |
       set -euo pipefail
@@ -992,3 +988,57 @@ scenarios:
       - "All 16 disjoint filters must match their registered counts and cover all 37 existing private Native fixture tests; no zero-test success or silent omission; stop on first failed group"
       - "Affected integration evidence only; does not replace real DP, full user E2E, operational soak or exact-candidate acceptance"
     release_gate: false
+
+  - id: POC-DEPLOY-SCRIPTS-001
+    cost: medium
+    estimated_seconds: 900
+    timeout_seconds: 2400
+    agent_default: false
+    scope: integration
+    name: Deploy, rollback, address service and native history scripts against stand-ins, and every switch cut off after every step
+    level: integration
+    domains: [core]
+    triggers: [pr, preflight, release]
+    platforms: [linux]
+    command: |
+      set -euo pipefail
+      (cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund)
+      cd poc/reach-core
+      bash deploy/test-deploy.sh
+      bash deploy/test-switch.sh
+    invariants:
+      - "A refusal changes nothing; a failure after the switch began brings back what served before, with its configuration and unit"
+      - "A script that is killed after any single step leaves a mark that refuses another switch, and --recover leaves one whole release that serves"
+    release_gate: true
+
+  - id: POC-CORE-PEOPLE-001
+    cost: medium
+    estimated_seconds: 600
+    timeout_seconds: 1800
+    agent_default: false
+    scope: integration
+    name: Several people at once on the Core with real browsers
+    level: integration
+    domains: [core, native-integration]
+    triggers: [pr, nightly, preflight, release]
+    platforms: [linux]
+    command: |
+      set -euo pipefail
+      (cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund)
+      cd poc/browser
+      npm ci --ignore-scripts --no-audit --no-fund
+      npx --no-install playwright install chromium
+      command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools
+      cd ../reach-core
+      run() { cargo test --locked -p reach-core --test work_sessions -- --ignored --exact --test-threads=1 "$@" | tee /tmp/people.log; grep -q "^test result: ok. $# passed; 0 failed" /tmp/people.log; }
+      run \
+        ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_taken_from_the_roster_is_out \
+        a_browser_nobody_uses_ends_by_itself_and_comes_back_signed_in \
+        independent_work_sessions_share_nothing_but_the_saved_sign_in \
+        where_a_work_session_is_required_a_call_without_one_is_refused_and_a_named_one_works \
+        work_sessions_that_end_together_leave_one_whole_saved_sign_in
+    invariants:
+      - "Ten people work at once, an eleventh is told to wait and gets in when one leaves; a person taken from the roster loses browser, connection and sign-in at once and nobody else does"
+      - "An unused browser ends by itself and the next call brings it back signed in"
+      - "Every call of a client is found in the journal one by one, with its Work and its connection"
+    release_gate: true

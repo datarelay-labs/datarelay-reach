@@ -21,7 +21,7 @@ function pointFixture({framed=false}={}){
  const child={childFrames:()=>[],locator:()=>({count:async()=>0})};
  const children=framed?[child]:[];
  const main={childFrames:()=>children};
- const state={hit:{node:{},control:{matches:()=>false},inFrame:framed,enabled:true},boxes:[],failMove:false},calls=[];
+ const state={hit:{node:{},control:{matches:()=>false,querySelectorAll:()=>[]},inFrame:framed,enabled:true},boxes:[],failMove:false},calls=[];
  const handle=value=>({
    evaluate:async(fn,arg)=>fn.name==="pointIdentity"?{role:"img",name:"Chart"}:
      fn.name==="readProjection"?{safeName:true}:fn(value,arg?.value??arg),

@@ -42,7 +42,6 @@ test("browser policy fixture selection includes UB02 and the D09 generic service
  for(const name of [
    "UB02 universal browser dispatches an unseen control and shows the native denial",
    "D09 a target that denies a control is shown its own denial after hand-back, the Browser still dispatches it",
-   "D09 ten simultaneous generic bindings refuse an eleventh and recover one slot",
    "C06 two members never see each other's artifacts or sessions, and a wedged renderer disposes only its own binding"
  ])assert.match(name,pattern);
 });

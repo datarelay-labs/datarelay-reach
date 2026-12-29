@@ -254,7 +254,7 @@ After: J02.02. Needs: SERVED, WEBLAB. Locks: dev-core:S, weblab:X. Model: calls=
 | a | POS | BR | B | WEBLAB | M | Download, and the file in the client's own hands has the original's length and SHA-256 | U19 S12 S15 FR-18 FR-20 T08 |
 | b | POS | BR | B | WEBLAB | M | Upload in parts through the chooser and once by dropping; the application shows the file and gives the same bytes back | U19 S15 FR-20 T11 |
 | c | NEG | BR | 1 | WEBLAB | M | A wrong digest, a missing part and a file of another Work are refused before anything reaches the page | FR-20 U15 |
-| d | REC | BR | 1 | WEBLAB | M | An upload broken off half way is continued or begun again without a second file in the application | FR-20 |
+| d | REC | BR | 1 | WEBLAB | M | An upload broken off half way, or one part sent twice because its answer was lost, is continued without a second file in the application | FR-20 |
 | z | CLN | OP | 1 | DEV | O | Ended by this run and read back as gone: work, artifact, webrecord |  |
 
 ### J02.06 · LIVE
@@ -266,7 +266,7 @@ After: J02.01, J01.05. Needs: SERVED, AIO. Locks: dev-core:S. Model: calls=30 hu
 | | Kind | Engine | Client | Target | Role | Has to be observed | Gates |
 |---|---|---|---|---|---|---|---|
 | a | REC | BR | 1 | AIO/APAC | M | The target ends the session in the middle of a task: told as that, one sign-in, and the task ends with the right result | FR-02 S07 U18 U01 S02 |
-| b | REC | BR | 1 | PUB/WEBLAB | M | A page that never settles, an alert and a leave-page question are handled and the task goes on | S07 T06 S11 |
+| b | REC | BR | 1 | PUB/WEBLAB | M | A page that never settles, an alert, a leave-page question and an application that lives in a frame are handled and the task goes on | S07 T06 S11 |
 | c | NEG | BR | 1 | PUB/WEBLAB | M | A click whose effect is not seen is told as unverified; the AI looks before it does anything again | S07 ARCH-08 T06 S11 |
 | d | REC | BR | 1 | AIO/APAC | M | After 15 idle minutes the browser is gone; the next call comes back signed in and says that pages have to be opened again | FR-02 U18 |
 | e | NEG | BR | 1 | PUB | M | A CAPTCHA or a bot block is reported as a limit of the site and not gone round | FR-22 |

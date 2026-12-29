@@ -3,9 +3,10 @@ import {isDeepStrictEqual} from "node:util";
 function controls(observation){
   if(observation.status!=="OK")return null;
   if(!Array.isArray(observation.data?.items))throw Error("Missing observation items");
-  return [...new Set(observation.data.items.filter(item=>item.ref&&!item.capture_only)
+  // A control that is there twice is two controls: one side that lists it once has missed one.
+  return observation.data.items.filter(item=>item.ref&&!item.capture_only)
     .map(item=>JSON.stringify([item.role,item.name??(item.clickable?item.text??"":""),
-      item.enabled??item.disabled!==true])))].sort();
+      item.enabled??item.disabled!==true])).sort();
 }
 
 function decision(operation,{status,data}){
@@ -25,9 +26,10 @@ function decision(operation,{status,data}){
 export function assertEquivalent(operation,reach,raw){
   const expected=decision(operation,reach),actual=decision(operation,raw);
   if(!isDeepStrictEqual(expected,actual)){
+    const more=(one,other)=>one?.filter((item,at)=>one.slice(0,at+1).filter(same=>same===item).length>(other??[]).filter(same=>same===item).length);
     const diagnostic=operation.startsWith("observe_")?{
-      missing:expected.controls?.filter(item=>!actual.controls?.includes(item)),
-      extra:actual.controls?.filter(item=>!expected.controls?.includes(item)),
+      missing:more(expected.controls,actual.controls),
+      extra:more(actual.controls,expected.controls),
       reach:{...expected,controls:expected.controls?.length},raw:{...actual,controls:actual.controls?.length}
     }:{reach:expected,raw:actual};
     throw Error("Equivalence mismatch in "+operation+" "+JSON.stringify(diagnostic));

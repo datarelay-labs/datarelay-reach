@@ -43,7 +43,15 @@ async function withPage(body,{source=html,options={}}={}){
   await body({page,ui});
  }finally{await browser.close();server.close();}
 }
-const locate=(ui,target)=>ui.observe({view:"target",target});
+// A machine that is busy makes a page of thousands of nodes slow. Then the answer is that the page is still at work, or that the
+// search ran out of its time, and a client asks again. Anything else is the answer.
+async function locate(ui,target){
+ for(let left=10;;left--){
+  const found=await ui.observe({view:"target",target});
+  const again=found.status==="STILL_LOADING"||found.data?.reason==="lookup_deadline";
+  if(!again||!left)return found;
+ }
+}
 const hits=page=>page.evaluate(()=>window.hits);
 
 test("a target on a page whose full observation is cut off is found, unique, and acts on exactly itself",{timeout:90000},async()=>{

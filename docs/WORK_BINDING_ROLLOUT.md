@@ -45,7 +45,7 @@ records, without any token, member name or full identifier (a connection is name
 | `work_binding connection=<c8> how=refused` | the same, and `required` refused it |
 | `work_binding connection=<c8> how=refused_<reason>` | a named work session was refused (`work_session_unknown`, `_closed`, `_forbidden`, `_limit`, `_malformed`) |
 | `work_opened connection=<c8> work=<w8>` / `work_closed connection=<c8> work=<w8>` | a work session was opened or closed by the connection |
-| `work_call connection=<c8> work=<w8\|none> tool=<name> how=<named\|default\|refused\|refused_<reason>>` | **every** work-scoped call, only with `work_audit: "calls"` (section 2b); `work=none` where no work session took the call |
+| `work_call connection=<c8> work=<w8\|none> tool=<name> how=<named\|default\|refused\|refused_<reason>> request=<r8>` | **every** work-scoped call, only with `work_audit: "calls"` (section 2b); `work=none` where no work session took the call |
 
 `work_list` (called through the client) shows the connection's work sessions, their state and the sites each holds. Read the
 journal with `journalctl -u reach-core-dev.service --since "<time>" | grep -E "work_(binding|opened|closed)"` and keep only
@@ -60,21 +60,26 @@ of one client did not share a connection. A passing V-step is therefore never co
 Request-level evidence is the pair (client record, server `work_call` lines) compared call by call:
 
 1. Start the Core with `work_audit: "calls"`. The journal then holds one line per work-scoped call (and per refused one)
-   with the connection (8 characters), the work session (8 characters of its identifier, `none` when refused), the tool and
-   the way it was bound.
+   with the connection (8 characters), the work session (8 characters of its identifier, `none` when refused), the tool,
+   the way it was bound and the request: the first 8 characters of the identifier the answer carries in
+   `_meta.correlation_id`.
 2. The client side keeps its own record of each request: the tool, the `work_session` argument it sent, and the
    `work_session` the reply carries (every work-scoped reply is stamped with the work session that served it).
-3. For each work session of the run the two must agree exactly: the number of calls per tool per `<w8>`; every reply stamp
+3. The two must agree call by call: each answer has the one line with its request, with the same tool, work session and way.
+   A chat that does not show its user that identifier is compared by the order of the calls in each work session, and the
+   result says how many were matched only like that. Every reply stamp
    equals the argument sent; no `how=default` (a call that named nothing), no `work=none`/`refused*` except where the step
    caused it on purpose (V5, V8); and no `<w8>` of one chat appearing among another chat's calls.
 4. A server line with no client record, or the reverse, is a finding (a client that retried, or a call the harness did not
    see), not a pass.
 
 Run `node poc/reach-core/crates/reach-core/tests/support/reconcile_work_calls.mjs client.json journal.txt` on the matching window.
-Each client JSON array entry has `tool`, `work` (argument prefix or null), `stamp` (reply prefix or null) and boolean `refused`
-(binding refusal only). Use eight hex characters after `ws_`. Empty evidence, missing or crossed stamps and inconsistent
-binding modes fail. Reconciliation compares counts by tool, prefix and mode. Independently inspect chat ownership,
-full identifiers in the client, intended refusals and reconnects. Never use `--allow-default` for required mode.
+Each client JSON array entry has `client` (which chat; one that reconnected under another grant is another client),
+`request` (prefix of the answer's identifier or null), `tool`, `work` (argument prefix or null), `stamp` (reply prefix or null)
+and boolean `refused` (binding refusal only). Use eight hex characters after `ws_`. Empty evidence, missing, exchanged or
+doubled calls, crossed stamps, a work session used by two chats or over a connection that did not open it, and inconsistent
+binding modes fail. The window has to hold the `work_opened` lines. Independently inspect full identifiers in the client and
+intended refusals. Never use `--allow-default` for required mode.
 
 The L2 test `work_binding_required_refuses_a_call_that_names_no_work_session` in
 `crates/reach-core/tests/work_sessions.rs` asserts the line formats; it is not evidence for a real client.

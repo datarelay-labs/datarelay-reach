@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {errorContract} from "../mcp/error_contract.mjs";
-import {createRegisteredNativeReads} from "./registered_native_reads.mjs";
+import {createRegisteredNativeReads,readBuildDigest} from "./registered_native_reads.mjs";
 const origin="https://fixture.invalid",pin="a".repeat(64);
 function fixture(){
  let phase="VERIFYING",epoch=1,location=origin,identity=pin,reads=0,proofs=0;
@@ -573,7 +573,8 @@ test("SOC comment plan binds inventory and rejects an unbound effect",async t=>{
  const comment="DataRelay Reach | External AI assessment (not native AI verdict)\nArtifact SHA-256: "+artifact+"\nSummary";
  const p={id,comment,selected_tenant_id:tenant,relation_revision:pin,analysis_sha256:artifact,inventory_sha256:"c".repeat(64)};
  let phase="VERIFYING",mode="ok",reads=0,plans=0,drifted=false;
- const page={url:()=>origin,evaluate:async(_fn,args)=>{
+ const page={url:()=>origin,evaluate:async(fn,args)=>{
+   if(fn===readBuildDigest)return pin; // Which build it is, for the Core.
    if(mode==="restricted")throw Error("page.evaluate: Error: OPERATION_UNAVAILABLE_ON_BUILD\n    at browserRead");
    plans++;assert.equal(args.op.id,"case.comment.create");
    // As the page itself answers for a relation that is not the Case's own.

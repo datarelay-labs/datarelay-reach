@@ -6,9 +6,9 @@ import {writeFile} from "node:fs/promises";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
-import {latencyStats} from "./bench_stats.mjs";
+import {finish,latencyStats,repetitions} from "./bench_stats.mjs";
 
-const N=Number(process.argv[2]??20),OUT=process.argv[3];
+const N=repetitions(process.argv[2]??20),OUT=process.argv[3];
 const shell=(body,script="")=>"<!doctype html><meta charset=utf-8><title>bench</title><body>"+body+"<script>"+script+"</script>";
 const pages={
  // DOM replacement fixture: every rerender replaces all nodes (new ids and classes, order flips).
@@ -66,16 +66,17 @@ async function timed(ui,request){
  const total=clock()-started,facts=response.data?.outcome_facts??{};
  return {status:response.status,total_ms:round(total),waited_ms:facts.waited_ms,outside_ms:round(total-(facts.waited_ms??0)),loading:facts.loading,dom_changed:facts.dom_changed};
 }
+// `before` is read ahead of every single action: an effect an earlier one left on the page proves nothing about this one.
 async function single(name,path,controls){
  const {context,page,ui}=await open(path);
  try{
   const rows={};
   for(let i=0;i<N;i++){
    const o=await ui.observe({view:"interactive"});
-   for(const [label,control,kind,extra,expect] of controls){
-    const target=item(o,control);
+   for(const [label,control,kind,extra,expect,read] of controls){
+    const target=item(o,control),before=await read?.(page);
     const row=target?await timed(ui,act(o,target,kind,typeof extra==="function"?extra(i):extra)):{status:"MISSING"};
-    row.ok=row.status==="OK"&&(expect?await expect(page,i):true);
+    row.ok=row.status==="OK"&&(expect?await expect(page,i,before):true);
     (rows[label]??=[]).push(row);
    }
   }
@@ -106,11 +107,12 @@ async function single(name,path,controls){
    click_total_ms:latencyStats(pick(row=>row.click.total_ms)),click_waited_ms:latencyStats(pick(row=>row.click.waited_ms)),iteration_ms:latencyStats(pick(row=>row.iteration_ms))};
  }finally{await context.close();}
 }
+const added=page=>page.locator("#out li").count();
 // Case 2: quiet page. fill without DOM change, a click with no effect, a click that changes the DOM.
 await single("static","/static",[
  ["fill_no_dom_change","Name","fill",index=>({text:"n"+index}),async(page,index)=>await page.locator("#name").inputValue()==="n"+index],
- ["click_no_effect","Noop","click",{}],
- ["click_dom_change","Mutate","click",{},async page=>(await page.locator("#out li").count())>0]
+ ["click_no_effect","Noop","click",{},async(page,_index,before)=>await added(page)===before,added],
+ ["click_dom_change","Mutate","click",{},async(page,_index,before)=>await added(page)===before+1,added]
 ]);
 // Case 3: effects that start after the dispatch. The action result must not hide them (see delayed_effect_ok).
 {
@@ -141,6 +143,13 @@ await single("static","/static",[
 await single("longpoll_page","/longpoll",[["click_no_effect","Noop","click",{}]]);
 await single("live_page","/live",[["click_no_effect","Noop","click",{}]]);
 await browser.close();server.close();
-const text=JSON.stringify(result,null,1);
+const problems=[];
+for(const [name,value] of Object.entries(result.cases))for(const [label,row] of value.n===undefined?Object.entries(value):[["",value]]){
+ const good=row.ok??row.pass;
+ if(!row.n||good!==row.n)problems.push(`${name} ${label}: ${good} of ${row.n} did what they were for`);
+}
+if(result.cases.replace_fill_click.stale_status==="OK")problems.push("a reference from before the page was replaced was still taken");
+const text=JSON.stringify({...result,problems},null,1);
 if(OUT)await writeFile(OUT,text);
 console.log(text);
+process.exitCode=finish(problems);

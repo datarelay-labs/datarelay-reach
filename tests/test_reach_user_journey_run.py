@@ -224,6 +224,46 @@ class Run(unittest.TestCase):
             self.put(restored)
         self.assertEqual([f["severity"] for f in run.summary(self.led)["open"]["findings"]], ["P0"])
 
+    def test_one_that_was_ended_and_not_tried_again_is_named(self):
+        people = {"target": "DEV", "people": [{"alias": "gone", "role": "Z"}], "works": ["ws_0123abcd"]}
+        kinds = self.plan["authority"]["kinds"]
+        for kind in kinds:
+            self.ok("ended", "add", kind, "--kind", kind, "--note", "ended in the Portal")
+            self.ok("ended", "probe", kind, "RESTORE", "denied", "--note", "refused after the restore")
+        self.ok("ended", "add", "second-one", "--kind", kinds[0], "--note", "another one of the same kind")
+        with self.assertRaisesRegex(run.Refused, "second-one"):
+            self.put(self.batch("J09-06-D_ANY_DEV", scope=people))
+        self.ok("ended", "probe", "second-one", "RESTORE", "denied", "--note", "refused after the restore")
+        self.assertEqual(self.put(self.batch("J09-06-D_ANY_DEV", scope=people)), "RECORDED")
+
+    def test_a_formal_run_rests_on_what_came_before(self):
+        self.led.run["mode"] = "formal"
+        step = next(s for s, m in self.plan["steps"].items() if m["after"] and any(c["mandatory"] and not c["needs"] for c in self.led.plan["cells"] if self.plan["assertions"][c["assertion"]]["step"] in m["after"]))
+        before = run.unmet(self.led, step)
+        self.assertTrue(before)
+        with self.assertRaisesRegex(run.Refused, "which has not passed"):
+            run.claim(self.led, step, "one", 30)
+        run.claim(self.led, step, "one", 30, "to see what else is broken meanwhile")
+        self.assertEqual(json.loads(self.led.one("select body from events where kind='claim'")[0])["unmet"], before)
+        for state, more in (("FAIL", before), ("PARTIAL", before), ("BLOCKED", before), ("PASS", [])):
+            self.led.db.executemany("update cells set status=? where cell=?", [(state, c) for c in before])
+            self.assertEqual(run.unmet(self.led, step), more, state)
+
+    def test_a_pass_needs_what_the_cell_needs(self):
+        self.ok("prereq", "APAC", "closed", "--note", "nobody is signed in there")
+        self.bad("APAC is not there", self.batch())
+        self.ok("prereq", "APAC", "open", "--note", "signed in again by the member")
+        self.assertEqual(self.put(self.batch()), "RECORDED")
+
+    def test_two_steps_at_once_cannot_both_stand_on_one_picture(self):
+        """The second writer waits for the first and is judged by what the first one wrote."""
+        browser, native = self.batch(), self.batch("J05-02-B_CLAUDE_APAC")
+        for b in (browser, native):
+            run.claim(self.led, b["step"], b["actor"], 30)
+        queue = multiprocessing.Queue(); jobs = [multiprocessing.Process(target=worker, args=(self.dir, b, n, queue)) for n, b in enumerate((browser, native))]
+        [j.start() for j in jobs]; got = sorted(queue.get(timeout=60) for _ in jobs); [j.join() for j in jobs]
+        self.assertEqual(got[0], "RECORDED"); self.assertIn("another client or engine", got[1])
+
     # -- several workers, interruption, damage
     def test_locks_and_claims(self):
         run.claim(self.led, "J05.04", "one", 30)
@@ -321,7 +361,8 @@ class Run(unittest.TestCase):
         go, wait = run.ready(self.led)
         self.assertEqual([x["step"] for x in go], ["J10.03"])
         self.assertIn("SERVED", next(x for x in wait if x["step"] == "J00.01")["needs"])
-        self.ok("prereq", "SERVED", "open", "--note", "deployed and checked")
+        self.no("has to be bbbbbbbbbbbb", "prereq", "SERVED", "open", "--note", "deployed and checked")
+        self.ok("prereq", "SERVED", "open", "--note", f"the version page says {SERVED}")
         self.assertIn("J00.01", [x["step"] for x in run.ready(self.led)[0]])
         self.assertIn("J00.01", next(x for x in run.ready(self.led)[1] if x["step"] == "J00.02")["after"])
 

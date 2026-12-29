@@ -1,8 +1,9 @@
 // D09 service path on the real stack: the real launcher (service), the real Gateway, real Playwright bindings and real
 // Chromium "member" browsers with separate cookie jars, against a synthetic HTTPS web application. One Browser profile
 // serves every target. It checks per-member isolation (own sessions, artifacts and viewer links; a foreign member is
-// refused), original PNG delivery with SHA-256 integrity, the connection cap and slot recovery, member removal, idle
-// disposal and cleanup. A real product login is NOT exercised here.
+// refused), original PNG delivery with SHA-256 integrity and cleanup. A real product login is NOT exercised here. The cap of ten
+// with an eleventh person, removal from the roster and the end of an unused browser are proven on the Core that serves
+// people (reach-core/tests/work_sessions.rs), not on this earlier Node gateway.
 import {errorContract} from "../mcp/error_contract.mjs";
 import {waitForSettledPicture} from "./viewer_settle.mjs";
 import {freePorts} from "./free_ports.mjs";
@@ -14,7 +15,6 @@ import http from "node:http";
 import net,{createServer} from "node:net";
 import {execFileSync,spawn} from "node:child_process";
 import {mkdtemp,writeFile,readFile,rm,readdir} from "node:fs/promises";
-import {readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -28,7 +28,6 @@ import {browserRead,buildDigest} from "./read_catalog.mjs";
 import {createPlaywrightController} from "../cert-verify/playwright_controller.mjs";
 import {openNativeRuntime} from "../cert-verify/runtime_service.mjs";
 import {startApp} from "./generic_fixture_app.mjs";
-import {fixtureMcpPostHeaders} from "./service_fixture_http.mjs";
 import {openPlaywrightBinding} from "./playwright_binding.mjs";
 import {addMember,removeMember} from "../cert-verify/members_cli.mjs";
 
@@ -44,28 +43,7 @@ const owned=async(pid,{root="/dev/shm",prefix="isoc-playwright-"}={})=>{
  return mine;
 };
 
-function memorySnapshot(pid){
- const rows=execFileSync("ps",["-eo","pid=,ppid=,rss="],{encoding:"utf8"})
-  .trim().split("\n").map(line=>line.trim().split(/\s+/u).map(Number));
- const tree=new Set([pid]);
- let previous;
- do{
-  previous=tree.size;
-  for(const [processId,parent] of rows)if(tree.has(parent))tree.add(processId);
- }while(tree.size!==previous);
- const swapKiB=[...tree].reduce((total,id)=>{
-  try{return total+Number(/^VmSwap:\s+(\d+)/mu.exec(readFileSync("/proc/"+id+"/status","utf8"))?.[1]??0);}
-  catch{return total;}
- },0);
- return {processes:tree.size,rssKiB:rows.reduce((total,[processId,,rss])=>total+(tree.has(processId)?rss:0),0),swapKiB};
-}
-
-function percentiles(samples){
- const sorted=[...samples].sort((a,b)=>a-b);
- return Object.fromEntries([50,95,99].map(rank=>["p"+rank,Math.round(sorted[Math.ceil(rank/100*sorted.length)-1])]));
-}
-
-async function runService(t,{authenticate=false,saturate=false,revoke=false,idle=false,genericTarget=false,openGeneric=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,pendingSignIn=null,publicRoute=false,publicSites=false}={}){
+async function runService(t,{authenticate=false,genericTarget=false,openGeneric=false,transferRoundTrip=false,queuedReturn=false,wedgedRenderer=false,pendingSignIn=null,publicRoute=false,publicSites=false}={}){
  const [gatewayPort,frontPort,dpPortA,dpPortB,callbackPort]=
   [...await freePorts(5)];
  const dpA=await createRelayCertificate(),dpB=await createRelayCertificate(),front=await createRelayCertificate();
@@ -84,12 +62,10 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
  const targets=[];
  const browserOperationTimeoutMs=3000;
  const hits={A:0,B:0},loggedIn=new Set();
- const viewerStreams=new Set();
  const upstreamFailures=new Map();
- const mcpTraffic={received:0,finished:0,client_close_requested:0,client_closed_early:0,gateway_response_aborted:0};
+ const mcpTraffic={received:0,finished:0,client_closed_early:0,gateway_response_aborted:0};
  let stage="setup";
- let viewerBytes=0;
- const users=["alice","bob",...(saturate?Array.from({length:9},(_,index)=>"member-"+(index+3)):[])]
+ const users=["alice","bob"]
   .map((name,index)=>({name,account:name+"-dp",label:index%2===0?"A":"B"}));
  const build="synthetic-d09-service-build";
  const digest=createHash("sha256").update(build).digest("hex");
@@ -99,25 +75,11 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
    const headers={...req.headers,host:"127.0.0.1:"+gatewayPort};
    delete headers["x-forwarded-for"];
    const trackMcp=req.method==="POST"&&req.url==="/mcp";
-   const freshClientSocket=saturate&&trackMcp&&req.headers.connection==="close";
-   if(freshClientSocket){
-    mcpTraffic.client_close_requested++;
-    delete headers.connection;
-   }
    if(trackMcp)mcpTraffic.received++;
    const upstream=http.request({host:"127.0.0.1",port:gatewayPort,method:req.method,path:req.url,headers},answer=>{
-    if(freshClientSocket){
-     const responseHeaders={...answer.headers,connection:"close"};
-     delete responseHeaders["keep-alive"];
-     res.writeHead(answer.statusCode,responseHeaders);
-    }else res.writeHead(answer.statusCode,answer.headers);
+    res.writeHead(answer.statusCode,answer.headers);
     answer.once("aborted",()=>{if(trackMcp)mcpTraffic.gateway_response_aborted++;});
     answer.once("error",()=>{if(!res.destroyed)res.destroy();});
-    if(saturate&&answer.statusCode===200&&/^\/native-login\/[a-f0-9-]+\/stream$/u.test(req.url)){
-     viewerStreams.add(res);
-     res.once("close",()=>viewerStreams.delete(res));
-     answer.on("data",chunk=>{viewerBytes+=chunk.length;});
-    }
     answer.pipe(res);
    });
    res.once("finish",()=>{if(trackMcp)mcpTraffic.finished++;});
@@ -166,7 +128,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   if(authenticate){
    const processHandle=handle=new EventEmitter();
    processHandle.exit=code=>{exitCode=code;};
-   service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,...(idle?{idleTtlMs:8000}:{}),
+   service=await startServiceLauncher({configPath:join(dir,"deployment.json"),membersPath:rosterPath,
     processHandle,log:line=>{out+=line+"\n";},openRuntime:(raw,{ownerChannel,onDiagnostic})=>{
      const channel={...ownerChannel};
      if(!queuedReturn){
@@ -199,16 +161,6 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   const member=async({name,invitation,label,account})=>{
    const dpPort=label==="A"?dpPortA:dpPortB;
    const context=await browser.newContext({serviceWorkers:"block",acceptDownloads:false});
-   if(saturate)await context.addInitScript(()=>{
-    if(!/^\/native-login\/[a-f0-9-]+\/$/u.test(location.pathname))return;
-    const observer=new MutationObserver(()=>{
-     if(document.getElementById("screen")?.naturalWidth>0){
-      performance.mark("fixture-first-viewer-frame");
-      observer.disconnect();
-     }
-    });
-    observer.observe(document,{subtree:true,childList:true});
-   });
    const state={name,account,label,context,callbackUrl:null,callbackRequestUrl:null};
    context.on("request",request=>{
     const url=new URL(request.url());
@@ -269,7 +221,6 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
 
   const members=await Promise.all((wedgedRenderer?[alice,bob]:[alice]).map(member));
   const [a,b]=members;
-  const baseline=saturate?memorySnapshot(pid):null;
 
   // Each member approves their own connection at the same time.
   const approve=async state=>{
@@ -328,7 +279,6 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   const rpc=async(state,method,params,{sessionId=state.sessionId,notification=false}={})=>{
    try{
     return await state.context.request.post(origin+"/mcp",{ignoreHTTPSErrors:true,headers:{
-     ...(saturate?fixtureMcpPostHeaders:{}),
      Authorization:"Bearer "+state.token,Accept:"application/json, text/event-stream",
      ...(sessionId?{"Mcp-Session-Id":sessionId,"MCP-Protocol-Version":"2025-06-18"}:{})
     },data:{jsonrpc:"2.0",...(!notification?{id:1}:{}),method,params}});
@@ -339,7 +289,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
    }
   };
   const call=async(state,name,args)=>{
-   if(!saturate)stage=name==="execute_operation"?name+" "+args.operation_id:name;
+   stage=name==="execute_operation"?name+" "+args.operation_id:name;
    const started=Date.now();
    const response=await rpc(state,"tools/call",{name,arguments:args});
    if(process.env.ISOC_TEST_TIMING){const key=name==="execute_operation"?name+" "+args.operation_id:name;const slot=(globalThis.__isocCallTimes??=new Map()).get(key)??{count:0,ms:0,max:0};const took=Date.now()-started;slot.count++;slot.ms+=took;slot.max=Math.max(slot.max,took);globalThis.__isocCallTimes.set(key,slot);}
@@ -406,7 +356,6 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   const view=async(state,page=state.consent)=>{
    await page.waitForURL(/\/native-login\/[0-9a-f-]{36}\/$/,{timeout:60000});
    await page.waitForFunction(()=>document.getElementById("screen")?.naturalWidth>0,null,{timeout:30000});
-   if(saturate)state.firstFrameMs=await page.evaluate(()=>performance.getEntriesByName("fixture-first-viewer-frame")[0]?.startTime);
    state.listing=state.console;state.console=page;
   };
   const initial=members.slice(0,2);
@@ -939,7 +888,8 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
       const second=await observe(ids,"overview");log("overview",clip(second,600));
       const shot=await captureAndFetch(ids);
       return {navigate:nav.status,observed:first.status,filled:filled.status,pressed:pressed.status,after:second.status,
-       showsQuery:textOf(second).includes("stellar cyber"),...shot};
+       // The page the search leads to, and not the box it was typed into.
+       landed:/^https:\/\/(?:m\.)?search\.naver\.com\//u.test(second.data?.url??""),showsQuery:textOf(second).includes("stellar cyber"),...shot};
      });
 
      await scenario("E2E-PUBLIC-03 wikipedia network security",async()=>{
@@ -962,17 +912,19 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
       const second=await observe(ids);log("observe2",clip(second,900));
       const raw=second.data?.items?.find(item=>/download raw|^raw$/i.test(item.name??""));
       const downloaded=raw?await act(ids,second,raw,"download"):{status:"NO_RAW_LINK"};log("download",clip(downloaded,500));
+      const file=downloaded.data?.downloads?.[0]?.id,original=file?await fetchOriginal(file):{error:"no file"};
       const shot=await captureAndFetch(ids);
-      return {navigate:nav.status,observed:first.status,clicked:clicked.status,downloaded:downloaded.status,...shot};
+      return {navigate:nav.status,observed:first.status,clicked:clicked.status,downloaded:downloaded.status,...shot,
+       file:original.error??(createHash("sha256").update(original.bytes).digest("hex")===original.info.sha256&&/^Hello World!/u.test(original.bytes.toString("utf8")))};
      });
 
      console.error("E2EPUB-RESULT",JSON.stringify(results));
      // A step that did not succeed is a failed scenario. HTTP 200 from Navigate alone is not success.
      const expected={
       "E2E-PUBLIC-01 example.com":{clicked:"OK"},
-      "E2E-PUBLIC-02 naver search":{filled:"OK",pressed:"OK",showsQuery:true},
+      "E2E-PUBLIC-02 naver search":{filled:"OK",pressed:"OK",showsQuery:true,landed:true},
       "E2E-PUBLIC-03 wikipedia network security":{clicked:"OK",titled:true},
-      "E2E-PUBLIC-04 github public repository":{clicked:"OK"}
+      "E2E-PUBLIC-04 github public repository":{clicked:"OK",downloaded:"OK",file:true}
      };
      const failures=results.flatMap(result=>{
       const want={navigate:"OK",observed:"OK",after:undefined,capture:"OK",fetched:true,png:true,sha256_matches:true,...expected[result.name]};
@@ -1020,7 +972,7 @@ async function runService(t,{authenticate=false,saturate=false,revoke=false,idle
   throw Error("every service scenario authenticates against a generic web application and returns above");
  }catch(error){
   const relay=out.split("\n").filter(line=>line.startsWith('{"event":"browser_relay",')).slice(-6);
-  t.diagnostic(JSON.stringify({stage,open_viewers:viewerStreams.size,mcp_traffic:mcpTraffic,
+  t.diagnostic(JSON.stringify({stage,mcp_traffic:mcpTraffic,
    upstream_failures:Object.fromEntries(upstreamFailures),relay}));
   throw error;
  }finally{
@@ -1064,13 +1016,6 @@ test("C04 default service flushes queued viewer input and asks before returning 
  {timeout:120000},t=>runService(t,{authenticate:true,genericTarget:true,queuedReturn:true}));
 test("C06 two members never see each other's artifacts or sessions, and a wedged renderer disposes only its own binding",
  {timeout:120000},t=>runService(t,{authenticate:true,genericTarget:true,wedgedRenderer:true}));
-test("D09 ten simultaneous generic bindings refuse an eleventh and recover one slot",
- {timeout:240000},t=>runService(t,{authenticate:true,genericTarget:true,saturate:true}));
-test("D09 removing a member and sending SIGHUP ends that member's running session immediately and leaves others alone",
- {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,revoke:true}));
-test("D09 idle real sessions are closed by the inactivity limit with logout and complete cleanup",
- {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,idle:true}));
-
 test("PC2 a public context stays usable across token refresh, MCP session replacement and an ended session, and routes inside a batch",
  {timeout:180000},t=>runService(t,{authenticate:true,genericTarget:true,publicRoute:true}));
 

@@ -171,11 +171,11 @@ step("J02.05","LIVE","web","J02.02","SERVED WEBLAB","dev-core:S weblab:X","work 
 a POS BR B WEBLAB M | U19 S12 S15 FR-18 FR-20 T08 | Download, and the file in the client's own hands has the original's length and SHA-256
 b POS BR B WEBLAB M | U19 S15 FR-20 T11 | Upload in parts through the chooser and once by dropping; the application shows the file and gives the same bytes back
 c NEG BR 1 WEBLAB M | FR-20 U15 | A wrong digest, a missing part and a file of another Work are refused before anything reaches the page
-d REC BR 1 WEBLAB M | FR-20 | An upload broken off half way is continued or begun again without a second file in the application
+d REC BR 1 WEBLAB M | FR-20 | An upload broken off half way, or one part sent twice because its answer was lost, is continued without a second file in the application
 """)
 step("J02.06","LIVE","web","J02.01 J01.05","SERVED AIO","dev-core:S","work","calls=30 human=3","""
 a REC BR 1 AIO/APAC M | FR-02 S07 U18 | The target ends the session in the middle of a task: told as that, one sign-in, and the task ends with the right result
-b REC BR 1 PUB/WEBLAB M | S07 T06 | A page that never settles, an alert and a leave-page question are handled and the task goes on
+b REC BR 1 PUB/WEBLAB M | S07 T06 | A page that never settles, an alert, a leave-page question and an application that lives in a frame are handled and the task goes on
 c NEG BR 1 PUB/WEBLAB M | S07 ARCH-08 T06 | A click whose effect is not seen is told as unverified; the AI looks before it does anything again
 d REC BR 1 AIO/APAC M | FR-02 U18 | After 15 idle minutes the browser is gone; the next call comes back signed in and says that pages have to be opened again
 e NEG BR 1 PUB M | FR-22 | A CAPTCHA or a bot block is reported as a limit of the site and not gone round
