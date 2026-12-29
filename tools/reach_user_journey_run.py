@@ -47,6 +47,7 @@ create table findings(id text primary key, cell text, severity text, text text, 
 create table prereqs(key text primary key, state text, note text);
 create table times(step text, stage text, minutes real);
 create table batches(id text primary key);
+create table seen(kind text, name text, client text, primary key(kind, name, client));
 """
 
 
@@ -165,6 +166,8 @@ def apply(db, kind, b, at):
             db.execute("update cells set status='NOT_RUN', reason=null where status='BLOCKED' and json_extract(reason,'$.need')=?", (b["key"],))
     elif kind == "claim":
         db.execute("insert or replace into claims values(?,?,?,?)", (b["step"], b["who"], b["until"], json.dumps(b["locks"])))
+    elif kind == "seen":
+        db.executemany("insert or ignore into seen values(?,?,?)", [(b["kind"], n, b["client"]) for n in b["names"]])
     elif kind == "release":
         db.execute("delete from claims where step=?", (b["step"],))
     elif kind == "record":
@@ -268,6 +271,10 @@ def judge(led, batch, folder):
             for what, least in led.plan["at_least"].get(cell["assertion"], {}).items():
                 have = {"people": len(people), "works": len(works), "effects": led.one("select count(*) from effects where cell=? and state='CONFIRMED'", name)[0]}.get(what, r.get("numbers", {}).get(what, scope.get(what, 0)))
                 need(have >= least, f"{name}: needs at least {least} {what}, this shows {have}")
+            for what, (how, limit) in led.plan["limits"].get(cell["assertion"], {}).items():
+                got = r["numbers"].get(what)
+                need(got is not None and got == got, f"{name}: {what} was not measured ({how} {limit} decides it)")
+                need(got <= limit if how == "<=" else got >= limit, f"{name}: {what} is {got}, the limit is {how} {limit}. This is a FAIL and no PASS")
             foreign = {e["sha256"] for e in mine if led.one("select 1 from evidence where sha=? and (client<>? or engine<>?)", e["sha256"], client, a["engine"])}
             need({e["sha256"] for e in mine} - foreign, f"{name}: its evidence was made with another client or engine and cannot stand alone")
             need(cell["assertion"] != "J10.02-b" or not led.one("select 1 from owned where state='OPEN'"), f"{name}: the run still owns open things")
@@ -388,6 +395,30 @@ def gate_states(led):
     return out
 
 
+def surface_states(led):
+    """Three facts for everything that is offered: declared in the source, seen enabled by a real client of this run, and proven by every required cell."""
+    state = {r["cell"]: r["status"] == "PASS" and not r["failed"] for r in led.all("select * from cells")}
+    of = {}
+    for c in led.plan["cells"]:
+        if c["mandatory"]:
+            of.setdefault(c["assertion"], []).append(state[c["cell"]])
+    seen = {(r["kind"], r["name"]) for r in led.all("select kind, name from seen")}
+    asked = {r["kind"] for r in led.all("select distinct kind from seen")}
+    out = {}
+    for kind, items in led.plan["routes"].items():
+        if kind == "configuration_keys":
+            continue
+        for name, refs in items.items():
+            cells = [ok for ref in refs.split() for ok in of.get(ref, [])]
+            out.setdefault(kind, {})[name] = {"enabled": (kind, name) in seen if kind in asked else None, "proven": bool(cells) and all(cells)}
+    return out
+
+
+def share(values):
+    values = list(values)
+    return round(100 * sum(map(bool, values)) / len(values), 2) if values else 0.0
+
+
 def tally(values):
     out = {}
     for v in values:
@@ -401,7 +432,7 @@ def summary(led):
     open_ = {"effects": [dict(r) for r in led.all("select id, cell, object, state from effects where state in ('SENT','UNKNOWN')")], "owned": [dict(r) for r in led.all("select id, kind, step from owned where state='OPEN'")],
              "findings": [dict(r) for r in led.all("select id, cell, severity, text from findings where state='OPEN'")], "claims": [dict(r) for r in led.all("select step, who, until from claims")]}
     return {"run": {k: led.run[k] for k in ("run_id", "mode", "candidate", "served", "runtime", "started")}, "mandatory_cells": len(must), "cells": tally(rows[c["cell"]]["status"] for c in must),
-            "passed_after_a_failure": [n for n, r in rows.items() if r["status"] == "PASS" and r["failed"]], "gates": tally(gate_states(led).values()), "open": open_,
+            "passed_after_a_failure": [n for n, r in rows.items() if r["status"] == "PASS" and r["failed"]], "gates": tally(gate_states(led).values()), "surface": {k: {"declared": len(v), "enabled": sum(x["enabled"] is True for x in v.values()) if any(x["enabled"] is not None for x in v.values()) else "NOT_SEEN", "proven": sum(x["proven"] for x in v.values())} for k, v in surface_states(led).items()}, "open": open_,
             "complete": all(rows[c["cell"]]["status"] == "PASS" and not rows[c["cell"]]["failed"] for c in must) and not any(open_[k] for k in ("effects", "owned", "findings"))}
 
 
@@ -432,7 +463,15 @@ def export(led, gate, acted, surface):
     states = {g: s for g, s in gate_states(led).items() if re.fullmatch(wanted, g)}
     info, problems, total = summary(led), verify(led), len(states)
     count = lambda *names: sum(s in names for s in states.values())
-    passed, covered = count("PASS"), round(100 * count("PASS") / total, 2)
+    passed = count("PASS")
+    # Four different questions. One gate that passed says nothing about the rest of the product.
+    must = [c for c in led.plan["cells"] if c["mandatory"]]
+    held = {r["cell"]: r["status"] == "PASS" and not r["failed"] for r in led.all("select * from cells")}
+    steps = {}
+    for c in must:
+        steps.setdefault(led.plan["assertions"][c["assertion"]]["step"], []).append(held[c["cell"]])
+    cover = {"capability_coverage_pct": share(s == "PASS" for s in gate_states(led).values()), "public_surface_coverage_pct": share(x["proven"] for v in surface_states(led).values() for x in v.values()),
+             "use_case_coverage_pct": share(all(v) for v in steps.values()), "real_effect_coverage_pct": share(held[c["cell"]] for c in must if "effects" in led.plan["at_least"].get(c["assertion"], {}))}
     clean = not info["open"]["owned"] and not info["open"]["effects"]
     contract = "docs/FULL_USER_E2E.md" if gate == "FULL_USER_E2E" else "docs/SURFACE_RECONCILIATION.md"
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -442,8 +481,8 @@ def export(led, gate, acted, surface):
             "final_status": "PASS" if good else "FAIL" if count("FAIL") else "BLOCKED" if count("BLOCKED", "GAP", "CONTRACT") else "PARTIAL", "head_unchanged": head == led.run["candidate"], "user_execution_mode": "AI_DIRECT", "executor": "EXECUTION_PROFILE", "runtime": led.run["runtime"],
             "final_auditor": "EXECUTION_PROFILE", "direct_persona_execution": acted, "actual_user_surface": surface, "scripted_user_substitution": False, "finding_accumulation_complete": count("NOT_RUN") == 0, "evidence_ledger_schema": "FAIL" if problems else "PASS",
             "summary_derived_from_ledger": True, "report_consistency": "FAIL" if problems else "PASS", "mandatory_total": total, "mandatory_pass": passed, "mandatory_fail": count("FAIL"), "mandatory_partial": count("PARTIAL", "NOT_RUN"), "mandatory_blocked": count("BLOCKED", "GAP", "CONTRACT"),
-            "unresolved_blocking_findings": sum(f["severity"] in ("P0", "P1", "P2") for f in info["open"]["findings"]), "capability_coverage_pct": covered, "public_surface_coverage_pct": covered, "use_case_coverage_pct": covered, "real_effect_coverage_pct": covered, "cleanup_status": "PASS" if clean else "FAIL",
-            "notes": f"mode={led.run['mode']}; " + "; ".join(f"{g}={s}" for g, s in states.items() if s != "PASS")}
+            "unresolved_blocking_findings": sum(f["severity"] in ("P0", "P1", "P2") for f in info["open"]["findings"]), **cover, "cleanup_status": "PASS" if clean else "FAIL",
+            "notes": f"mode={led.run['mode']}; this gate is {total} of {len(led.plan['gates'])} gates, and {sum(held[c['cell']] for c in must)} of {len(must)} required cells of the whole plan have passed; " + "; ".join(f"{g}={s}" for g, s in states.items() if s != "PASS")}
 
 
 def card(led, step, audience):
@@ -497,6 +536,7 @@ def main(argv=None):
     sub("ended", ("act", dict(choices=["add", "probe"])), ("id", {}), ("at", dict(nargs="?")), ("result", dict(nargs="?")), ("--kind", {}), ("--note", req))
     sub("block", ("cells", dict(nargs="+")), ("--why", dict(choices=WHY, required=True)), ("--need", req), ("--tried", req))
     sub("finding", ("act", dict(choices=["add", "close"])), ("id", {}), ("--cell", {}), ("--severity", dict(choices=["P0", "P1", "P2", "P3"])), ("--text", {}), ("--note", {}))
+    sub("seen", ("kind", {}), ("file", {}), ("--client", dict(choices=[*AI, "PERSON", "OPERATOR"], required=True)))
     sub("status", ("--left", dict(action="store_true")), ("--json", dict(action="store_true")))
     for name in ("resume", "verify", "time"):
         sub(name)
@@ -586,6 +626,14 @@ def command(led, a):
         led.change(lambda: (need(not led.one("select 1 from findings where id=?", a.id), "already noted"), led.add("finding", {"id": a.id, "cell": a.cell, "severity": a.severity, "text": said(a.text, 20, "text")})))
     elif a.cmd == "finding":
         led.change(lambda: (need(led.one("select 1 from findings where id=? and state='OPEN'", a.id), "not open"), led.add("finding_close", {"id": a.id, "note": said(a.note, 20, "note")})))
+    elif a.cmd == "seen":
+        names = json.loads(Path(a.file).read_text(encoding="utf-8"))
+        need(isinstance(names, list) and names and all(isinstance(n, str) for n in names), "a list of the names the client was shown")
+        unknown = sorted(set(names) - set(led.plan["routes"].get(a.kind, {})))
+        need(a.kind in led.plan["routes"], f"kinds are {sorted(led.plan['routes'])}")
+        need(not unknown, f"shown to the client and in no plan: {unknown}")
+        led.change(lambda: led.add("seen", {"kind": a.kind, "client": a.client, "names": sorted(set(names))}))
+        done = f"{len(set(names))} of {len(led.plan['routes'][a.kind])} {a.kind} seen by {a.client}"
     elif a.cmd == "status":
         info = summary(led)
         if a.left:

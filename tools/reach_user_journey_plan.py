@@ -52,6 +52,10 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+# The files that answer the areas only a Platform Administrator has.
+SERVER_AREAS = ("platform.rs", "alerts.rs", "support.rs")
+
+
 def cut(source, start, end, what):
     try:
         return source.split(start, 1)[1].split(end, 1)[0]
@@ -68,6 +72,73 @@ def gates():
             if m:
                 out.setdefault(m.group(1).split(" ")[0], []).append({"source": path, "line": number, "text": m.group(2).strip().rstrip("|").strip()})
     return out
+
+
+def listed(portal):
+    """Every task of Administration. The number the source declares has to be found, so that no way of writing one is overlooked."""
+    body = cut(portal, "const TASKS:", "];", "administration tasks")
+    found = re.findall(r'\("([^"]+)", "[^"]+", "(?:all|admin|server)"\)', body)
+    declared = re.search(r"const TASKS: \[\(&str, &str, &str\); (\d+)\]", portal)
+    if not declared or len(found) != int(declared.group(1)):
+        raise PlanError(f"administration tasks: {len(found)} read, {declared and declared.group(1)} declared")
+    return found
+
+
+def arms(body, depth):
+    """The names a `match` at this depth answers."""
+    out = []
+    for line in re.findall(r"^" + " " * depth + r'("[a-z-]+"(?: \| "[a-z-]+")*)(?: if [^=]*)? =>', body, re.M):
+        out += re.findall(r'"([a-z-]+)"', line)
+    return out
+
+
+def administration():
+    """What the portal asks of the JSON interface of Administration: each area that is read, each change that is sent."""
+    api = text(GATE + "member/console/api.rs")
+    out = {"read " + n for n in arms(cut(api, "    let answer = match area.as_str() {", "        area => match platform(", "Administration reads"), 8)}
+    if 'if area == "password" {' in api:
+        out.add("read password")
+    # Areas that hand their changes on to a file of their own.
+    module = {"groups": "groups.rs", "applications": "applications.rs", "desktops": "desktops.rs", "desktop-networks": "networks.rs"}
+    writes = cut(api, "    let answer = match (area.as_str(), action.as_str()) {", "        (area, action) => match platform(", "Administration changes")
+    rows = re.findall(r'^        \("([a-z-]+)", ("[a-z-]*"|action[^)]*\)?)\)', writes, re.M)
+    if len(rows) != len(re.findall(r'^        \("', writes, re.M)) or '(area.as_str(), action.as_str()) == ("password", "")' not in api:
+        raise PlanError("Administration changes: one is written in a way that is not read")
+    out.add("write password")
+    for area, action in rows:
+        if action.startswith('"'):
+            out.add(f"write {area}" + ("/" + action.strip('"') if action != '""' else ""))
+        elif "@" in action:
+            out |= {f"write {area}/{n}" for n in re.findall(r'"([a-z-]+)"', action)}
+        else:
+            if area not in module:
+                raise PlanError(f"Administration changes: {area} is handed on to a file nobody reads")
+            body = text(GATE + "member/console/" + module[area])
+            start = "let (typed, change) = match action {" if area == "desktop-networks" else "    match action {"
+            names = arms(cut(body, start, "\n        _ =>", f"changes of {area}"), 8)
+            if not names:
+                raise PlanError(f"Administration changes: none found for {area}")
+            out |= {f"write {area}/{n}" for n in names}
+            if area == "desktop-networks":
+                if 'action.strip_prefix("preview-")' not in body:
+                    raise PlanError("desktop-networks: the preview is asked in another way")
+                out |= {f"write {area}/preview-{n}" for n in names}
+    platform = text(CORE + "platform.rs")
+    offers = set(re.findall(r'"([a-z]+)"', cut(platform, "fn offers(&self)", "\n    }\n", "areas of the server")))
+    out |= {"read " + n for n in offers if n != "support"}
+    sent = re.findall(r'"([a-z]+)" => self\.([a-z_]+)\(asker, action, input\)', cut(platform, "fn write<'a>(", "\n    }\n", "changes of the server"))
+    if not sent or {a for a, _ in sent} - offers:
+        raise PlanError("changes of the server: an area that is not offered")
+    server = "".join(text(CORE + name) for name in SERVER_AREAS)
+    for area, function in sent:
+        names = arms(cut(server, f"async fn {function}(", "\n    }\n", f"changes of {area}"), 12)
+        if not names:
+            raise PlanError(f"changes of the server: none found for {area}")
+        out |= {f"write {area}/{n}" for n in names}
+    out |= {f"write {a}/{n}" for a, n in re.findall(r'"([a-z]+)" if action == "([a-z-]+)" =>', platform)}
+    if {a for a in offers if a != "health"} != {x[6:].split("/")[0] for x in out if x.startswith("write ")} & offers:
+        raise PlanError("changes of the server: an area whose changes are not read")
+    return sorted(out)
 
 
 def surface():
@@ -115,7 +186,7 @@ def surface():
     # Two pages that Administration leads to, which the menu does not name.
     pages |= {n for n, there in {"workspace-status": 'page == "workspace-status"' in portal, "sign-ins": 'const PAGE: &str = "sign-ins"' in signs}.items() if there}
     # A page of its own for each task of Administration, with what an administrator can change there.
-    pages |= {f"administration/{n}" for n in re.findall(r'\("([a-z]+)", "[^"]+", "(?:all|admin|server)"\)', cut(portal, "const TASKS:", "];", "administration tasks"))}
+    pages |= {f"administration/{n}" for n in listed(portal)}
     known_routes = {"/native-login/member/password", "/native-login/member/portal/password", "/native-login/member/portal/administration/{task}",
                     "/native-login/member/portal/team", "/native-login/member/join", "/native-login/member/session", "/native-login/member/session/code", "/reach", "/reach/docs", "/native-login/member/", "/native-login/member/pending", "/native-login/member/pending.js",
                     "/native-login/member/copy.js", "/native-login/member/logout", "/native-login/member/target", "/native-login/member/sites", "/native-login/member/batch", "/native-login/member/portal/{page}", "/native-login/member/portal",
@@ -151,7 +222,7 @@ def surface():
             if field not in spec.FACETS and not re.search(r"(^|\.)(role|surface|operation_id|drop)$|\.steps\.args\.|\.expect\.", field):
                 raise PlanError(f"listed values without a check: {field}")
     return {"profiles": profiles, "contract_only_profiles": sorted(set(frozen) - set(profiles)), "tools": sorted(offered), "contract_only_tools": sorted(frozen_names - offered), "schemas": schemas, "facets": facets,
-            "operations": sorted(operations), "changes": sorted(changes), "portal_pages": sorted(pages), "portal_actions": sorted(actions), "commands": sorted(commands), "config": sorted(keys),
+            "operations": sorted(operations), "changes": sorted(changes), "portal_pages": sorted(pages), "portal_actions": sorted(actions), "admin_api": administration(), "commands": sorted(commands), "config": sorted(keys),
             "frozen_native": [json.loads(contract["nativeCatalog"])[i]["operation"]["operation_id"] for i in range(len(json.loads(contract["nativeCatalog"])))]}
 
 
@@ -265,13 +336,20 @@ def judge(found_gates, offered, known):
     route("object change", offered["changes"], spec.CHANGE_ROUTE)
     route("Portal page", offered["portal_pages"], spec.PORTAL_PAGES)
     route("Portal action", offered["portal_actions"], spec.PORTAL_ACTIONS)
+    route("Administration request", offered["admin_api"], spec.ADMIN_API)
     route("operator command", offered["commands"], spec.OPERATOR_COMMANDS)
     route("configuration key", offered["config"], {k: a for a, keys in spec.CONFIG_KEYS.items() for k in keys.split()})
     for field, routes in spec.FACETS.items():
         route(field, offered["facets"][field], {v: a for a, vs in routes.items() for v in vs.split()})
     if set(offered["contract_only_tools"]) != spec.CONTRACT_ONLY_TOOLS:
         bad.append(f"tools of the contract that nobody is served: {offered['contract_only_tools']}")
-    list(ids(" ".join([spec.CONTRACT_ONLY_CHECK, *spec.AT_LEAST, *spec.AUTHORITY_CELLS])))
+    list(ids(" ".join([spec.CONTRACT_ONLY_CHECK, *spec.AT_LEAST, *spec.AUTHORITY_CELLS, *spec.LIMITS, *spec.NO_LIMIT])))
+    # A measurement without a number that decides it would be a PASS for having been taken.
+    for key in sorted(k for k, a in known.items() if a["kind"] == "MEA"):
+        if (key in spec.LIMITS) == (key in spec.NO_LIMIT):
+            bad.append(f"measurement needs its limits, or the reason why it has none, and not both: {key}")
+    bad += [f"limits for something that is no measurement: {k}" for k in [*spec.LIMITS, *spec.NO_LIMIT] if k in known and known[k]["kind"] != "MEA"]
+    bad += [f"{k}: a limit is a name with '<=' or '>=' and a number: {n}" for k, rows in spec.LIMITS.items() for n, (how, v) in rows.items() if how not in ("<=", ">=") or not isinstance(v, (int, float))]
     if len(offered["frozen_native"]) != 66:
         bad.append("the frozen Native contract no longer has 66 operations")
     bad += [f"open gate that does not exist: {g}" for g in spec.OPEN_GATES if g not in found_gates]
@@ -311,13 +389,14 @@ def build(review=True):
               "cells_later": sum(not c["mandatory"] for c in listed), "gate_ids": len(found), "gate_clauses": sum(map(len, spec.CLAUSES.values())), "served_profiles": len(offered["profiles"]), "served_tools": len(offered["tools"]),
               "served_profile_tool_pairs": sum(map(len, offered["profiles"].values())), "contract_only_profiles": len(offered["contract_only_profiles"]), "contract_only_tools": len(offered["contract_only_tools"]),
               "schema_values": sum(map(len, offered["facets"].values())), "operations": len(offered["operations"]), "object_changes": len(offered["changes"]), "portal_pages": len(offered["portal_pages"]),
-              "portal_actions": len(offered["portal_actions"]), "operator_commands": len(offered["commands"]), "configuration_keys": len(offered["config"]), "frozen_native": 66, "historical_table_ids": len(supplemental)}
+              "portal_actions": len(offered["portal_actions"]), "admin_requests": len(offered["admin_api"]), "operator_commands": len(offered["commands"]), "configuration_keys": len(offered["config"]), "frozen_native": 66, "historical_table_ids": len(supplemental)}
     where = {g: sorted(k for k, a in known.items() if g in a["gates"]) for g in found}
-    routes = {"tools": spec.TOOL_ROUTE, "operations": spec.OPERATION_ROUTE, "object_changes": spec.CHANGE_ROUTE, "portal_pages": spec.PORTAL_PAGES, "portal_actions": spec.PORTAL_ACTIONS, "operator_commands": spec.OPERATOR_COMMANDS,
+    routes = {"tools": spec.TOOL_ROUTE, "operations": spec.OPERATION_ROUTE, "object_changes": spec.CHANGE_ROUTE, "portal_pages": spec.PORTAL_PAGES, "portal_actions": spec.PORTAL_ACTIONS, "admin_requests": spec.ADMIN_API, "operator_commands": spec.OPERATOR_COMMANDS,
               "configuration_keys": {k: a for a, keys in spec.CONFIG_KEYS.items() for k in keys.split()}, "schema_values": {f"{f}={v}": a for f, r in spec.FACETS.items() for a, vs in r.items() for v in vs.split()}}
     return {"version": 2, "counts": counts, "source_hashes": {f: hashlib.sha256((ROOT / f).read_bytes()).hexdigest() for f in [*SOURCES, *ALSO_READ, CONTRACT, CORE + "native.rs", CORE + "runtime.rs", CORE + "config.rs", CORE + "main.rs",
-            GATE + "catalog.rs", GATE + "member/console.rs", GATE + "member/console/portal.rs", GATE + "member/console/model.rs", GATE + "member/console/admin.rs", GATE + "member/console/sign_ins.rs"]},
-            "at_least": spec.AT_LEAST, "authority": {"kinds": spec.AUTHORITY_KINDS, "cells": spec.AUTHORITY_CELLS}, "prerequisites": {k: dict(zip(("missing", "who", "state_20261225", "smallest_action"), v)) for k, v in spec.PREREQS.items()},
+            GATE + "catalog.rs", GATE + "member/console.rs", GATE + "member/console/portal.rs", GATE + "member/console/model.rs", GATE + "member/console/admin.rs", GATE + "member/console/sign_ins.rs", GATE + "member/console/api.rs", GATE + "member/console/groups.rs",
+            GATE + "member/console/applications.rs", GATE + "member/console/desktops.rs", GATE + "member/console/networks.rs", *(CORE + name for name in SERVER_AREAS)]},
+            "at_least": spec.AT_LEAST, "limits": spec.LIMITS, "no_limit": spec.NO_LIMIT, "authority": {"kinds": spec.AUTHORITY_KINDS, "cells": spec.AUTHORITY_CELLS}, "prerequisites": {k: dict(zip(("missing", "who", "state_20261225", "smallest_action"), v)) for k, v in spec.PREREQS.items()},
             "steps": {s: {**m, "goal": spec.GOALS[s]} for s, m in spec.STEPS.items()}, "assertions": known, "cells": listed, "gates": {g: {"references": rows, "assertions": where[g]} for g, rows in found.items()}, "open_gates": spec.OPEN_GATES, "clauses": {g: [{"text": t, "assertions": r.split()} for t, r in c] for g, c in spec.CLAUSES.items()},
             "surface": {k: v for k, v in offered.items() if k != "schemas"}, "routes": routes, "historical_table_ids": supplemental}
 

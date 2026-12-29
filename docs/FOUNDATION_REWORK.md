@@ -126,10 +126,10 @@ Clock: the floor compares with the largest time the store has seen, never with a
 | FW-702 | The zone of the browser is a constant; the Core never sends one | `browser_binding.mjs` `timezoneId="Asia/Seoul"`, `workers.rs` `launch` | DEFECT | CONFIRMED |
 | FW-703 | Effect of a change of role, group, MFA or password on open sessions is not shown before | `api.rs` `preview` | DEFECT | CHECK |
 | FW-704 | Installation is a build from source on a development server | `deploy-core.sh` | DEFECT | CONFIRMED |
-| FW-801 | The journey generator does not read the Admin JSON API and drops pages with a hyphen | `reach_user_journey_plan.py`: `"([a-z]+)"` in `TASKS`, `api.rs` not in its sources | DEFECT | CONFIRMED |
-| FW-802 | A measurement above its limit can pass | bench reports, `reach_user_journey_run.py` takes a PASS without the number | DEFECT | CONFIRMED in part |
-| FW-803 | The result of some gates reads as coverage of all | summary of the runner | DEFECT | CHECK |
-| FW-804 | Declared, enabled and proven tools are not told apart | plan surfaces | DEFECT | CONFIRMED |
+| FW-801 | The journey generator does not read the Admin JSON API and drops pages with a hyphen | `reach_user_journey_plan.py`: `"([a-z]+)"` in `TASKS`, `api.rs` not in its sources | DEFECT | BUILT |
+| FW-802 | A measurement above its limit can pass | bench reports, `reach_user_journey_run.py` takes a PASS without the number | DEFECT | BUILT |
+| FW-803 | The result of some gates reads as coverage of all | summary of the runner | DEFECT | BUILT |
+| FW-804 | Declared, enabled and proven tools are not told apart | plan surfaces | DEFECT | BUILT |
 | FW-805 | Browser tests that pass on a second run | `target_locate` (`nat28e`), UB01, C27, C29 | DEFECT | cause open |
 
 The findings of the audits of 2026-12-24 (F, N, G, S, B, R, D) are settled in the tracker of that audit, with `55e6c24` and later. What was left open there and belongs here: F-07 (event search as a public tool) is the owner's decision; R-02 (reconnecting a desktop) would keep a Windows password and is not done; R-03, N-32 and F-08 are `LIVE`.

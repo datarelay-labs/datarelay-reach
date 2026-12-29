@@ -113,6 +113,33 @@ class Run(unittest.TestCase):
         two = {"target": "AIO", "people": [{"alias": "m1", "role": "M"}], "works": ["ws_0123abcd", "ws_0123abce"]}
         self.bad("at least 10 works, this shows 2", self.batch("J09-01-B_ANY_AIO", scope=two, result={"numbers": {"p95_ms": 1}}))
 
+    def test_a_number_beyond_its_limit_is_no_pass(self):
+        """A run with 900 ms against a limit of 500 ms used to be a PASS, because only the presence of a number was asked."""
+        cell = "J02-03-F_TECH_FIX"
+        fix = {"target": "FIX", "people": [{"alias": "m1", "role": "M"}], "works": ["ws_0123abcd"]}
+        def one(numbers, outcome="PASS", **more):
+            return self.batch(cell, client="TECH", scope=fix, result={"level": "L2", "outcome": outcome, "numbers": numbers, **more})
+        self.bad("observe_p50_ms is 900, the limit is <= 500. This is a FAIL", one({"observe_p50_ms": 900}))
+        self.bad("observe_p50_ms was not measured", one({"p95_ms": 10}))
+        self.bad("observe_p50_ms was not measured", one({"observe_p50_ms": float("nan")}))
+        self.put(one({"observe_p50_ms": 900}, "FAIL", finding={"severity": "P2", "text": "observe took 900 ms on the 6,000-node page"}))
+        self.assertEqual(self.status(cell), "FAIL")
+
+    def test_declared_enabled_and_proven_are_three_facts_and_one_gate_is_not_the_product(self):
+        info = run.summary(self.led)["surface"]
+        self.assertEqual(info["tools"], {"declared": len(self.plan["routes"]["tools"]), "enabled": "NOT_SEEN", "proven": 0})
+        shown = Path(self.dir).parent / "shown.json"
+        shown.write_text(json.dumps(["browser_navigate", "work_open"]))
+        code, text = call(self.dir, "seen", "tools", str(shown), "--client", "CLAUDE"); self.assertEqual(code, 0, text)
+        self.assertEqual(run.summary(self.led)["surface"]["tools"]["enabled"], 2)
+        self.assertIsNone(run.surface_states(self.led)["operations"]["soc.alert.list"]["enabled"])
+        shown.write_text(json.dumps(["a_tool_nobody_planned"]))
+        code, text = call(self.dir, "seen", "tools", str(shown), "--client", "CLAUDE"); self.assertEqual(code, 1); self.assertIn("in no plan", text)
+        self.assertEqual(run.verify(self.led), [])
+        out = run.export(self.led, "FULL_USER_E2E", True, True)
+        self.assertIn("required cells of the whole plan have passed", out["notes"])
+        self.assertEqual([out[k] for k in ("capability_coverage_pct", "public_surface_coverage_pct", "use_case_coverage_pct", "real_effect_coverage_pct")], [0.0] * 4)
+
     def test_browser_proof_does_not_stand_in_for_native_api_nor_one_client_for_the_other(self):
         self.put(self.batch())
         chatgpt = self.batch("J05-01-A_CHATGPT_APAC")

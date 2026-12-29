@@ -152,6 +152,32 @@ class Plan(unittest.TestCase):
         self.assertIn("J09.08", plan.schedule(self.p, without=["DESKTOPS"])["left_out"])
         self.assertIn("J09.02", plan.schedule(self.p, without=["DESKTOPS"])["left_out"])
 
+    def test_every_request_of_administration_and_every_page_with_a_hyphen_is_in_the_plan(self):
+        """Until 2026-12-29 the JSON interface was not read at all, and `desktop-networks` was dropped without a word."""
+        surface = self.p["surface"]
+        self.assertIn("administration/desktop-networks", surface["portal_pages"])
+        for name in ("read desktop-networks", "write desktop-networks/preview-remove", "write desktops/check", "write network/confirm", "write backup/upload", "write alerts/test", "write support/make", "write password"):
+            self.assertIn(name, surface["admin_api"])
+        self.assertEqual(sorted(self.p["routes"]["admin_requests"]), surface["admin_api"])
+
+    def test_a_new_request_of_administration_is_refused_without_a_check(self):
+        console = plan.GATE + "member/console/"
+        self.swap(console + "api.rs", '        "audit" => audit(&c, &actor, &query),', '        "audit" => audit(&c, &actor, &query),\n        "new-area" => audit(&c, &actor, &query),', "read new-area")
+        self.swap(console + "api.rs", '        ("timezone", "") => ', '        ("timezone", "forget") => gone(),\n        ("timezone", "") => ', "write timezone/forget")
+        self.swap(console + "api.rs", '        ("timezone", "") => ', '        ("other", action) => gone(action),\n        ("timezone", "") => ', "handed on to a file nobody reads")
+        self.swap(console + "desktops.rs", '        "delete" => {', '        "clone" => {}\n        "delete" => {', "write desktops/clone")
+        self.swap(plan.CORE + "alerts.rs", '            "test" => self', '            "mute" => self.mute(),\n            "test" => self', "write alerts/mute")
+
+    def test_a_task_of_administration_that_is_written_differently_is_not_overlooked(self):
+        self.swap(plan.GATE + "member/console/portal.rs", '("mfa", "Multi-Factor Authentication", "all")', '("mfa", concat!("Multi", "-Factor"), "all")', "read, 13 declared")
+
+    def test_a_measurement_needs_the_number_that_decides_it(self):
+        with mock.patch.dict(spec.LIMITS):
+            del spec.LIMITS["J02.03-f"]
+            with self.assertRaises(plan.PlanError) as caught:
+                plan.build()
+        self.assertIn("measurement needs its limits", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

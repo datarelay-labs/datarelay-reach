@@ -350,6 +350,14 @@ d NEG RD T FIX M | NR-T01 RDP-FR-08 | A certificate other than the pinned one st
 e NEG RD 1 WIN N | NR-T01 NR-T02 RDP-FR-07 | A member without this desktop neither sees it nor gets a link
 f REC RD 1 WIN M | NR-T06 RDP-FR-03 | Stop from the Portal ends the session; a new one needs a new sign-in by the person
 """)
+step("J07.07","LIVE","rdp","J07.01 J08.07","SERVED WIN TEAM MEMBER2","dev-core:S rdp:X human:X","desktop network work","calls=12 human=20","""
+a POS PO P DEV O | RDP-FR-01 RDP-FR-08 PH-FR-05 | A Platform Administrator registers a desktop: its certificate is shown before it is trusted, afterwards the desktop is listed, tested, renamed, given to a person and deleted
+b NEG PO P DEV AM | PH-T02 RDP-FR-01 RDP-FR-07 | A Group Administrator and a User see neither addresses nor networks; registering, and reading or changing the networks, is refused to them on the page and by the request itself
+c POS PO P DEV O | PH-FR-05 RDP-FR-07 | A network is allowed, changed and taken away in Remote Desktop networks: it holds at once, the process of the Core stays the same, and what will end is told before
+d POS RD 1 WIN M | RDP-FR-07 PH-T03 | While a network is added, the open desktop, a browser and a Native API read of other Works go on without a new sign-in
+e NEG PO P DEV O | PH-T01 RDP-FR-01 | An address of this server, all addresses, a network with bits of a host and a word are refused before anything is kept, and the networks stay as they were
+f REC PO P DEV O | RESTART-01 RDP-FR-07 | A network that was taken away ends only the sessions there, is refused at the next sign-in, and is still away after a restart of the service
+""")
 step("J07.02","LIVE","rdp","J07.01","SERVED WIN","dev-core:S rdp:X","work desktop winfile","calls=40 human=3","""
 a POS RD B WIN M | NR-T03 RDP-FR-04 RW-02 | A small job in a disposable application: type Korean, English, symbols and 500 characters, search, correct, select, copy; the text read from the screen equals the text asked for
 b POS RD 1 WIN M | NR-T03 RW-01 RW-02 | Click, double and right click, drag, wheel at the pointer, chords such as Control+a and Meta+r do what Windows does with them
@@ -637,7 +645,7 @@ PORTAL_PAGES = {
 "overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b", "target": "J07.01-a",
 "team": "J08.02-a", "password": "J08.01-a", "factor": "J08.07-f", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
 "administration/users": "J08.01-a J08.01-b", "administration/groups": "J08.02-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/health": "J08.07-d",
-"administration/network": "J09.10-a J09.10-c", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
+"administration/network": "J09.10-a J09.10-c", "administration/desktop-networks": "J07.07-c J07.07-b", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
 }
 PORTAL_ACTIONS = {
 "revoke": "J01.03-c", "end": "J08.05-d", "login": "J07.01-a", "desktop": "J07.01-f", "delete": "J10.01-e", "retain": "J10.01-e", "acquire": "J05.07-a J10.01-e",
@@ -645,6 +653,22 @@ PORTAL_ACTIONS = {
 "groups/disconnect": "J08.01-b", "groups/end-work": "J08.01-b", "groups/capability": "J08.02-e J08.02-a",
 "applications/add": "J01.01-b", "applications/change": "J01.08-a", "applications/test": "J01.08-e",
 "site:update": "J01.08-a", "site:remove": "J01.08-a", "site:test": "J01.08-e", "site:disconnect": "J01.08-a", "site:close": "J01.08-a", "site:login": "J01.08-a",
+}
+# Each area of the JSON interface of Administration that is read, and each change that is sent to it.
+ADMIN_API = {
+"read password": "J08.07-c", "read users": "J08.01-a", "read groups": "J08.02-a", "read sessions": "J08.07-c", "read audit": "J08.07-d", "read timezone": "J08.07-c", "read mfa": "J08.07-f",
+"read desktops": "J07.07-a J07.07-b", "read desktop-networks": "J07.07-c J07.07-b", "read network": "J09.10-a", "read retention": "J09.11-b", "read backup": "J09.11-a", "read health": "J08.07-d", "read alerts": "J09.11-e",
+"write password": "J08.07-c", "write confirm": "J09.11-b", "write users/preview": "J08.01-a", "write users/apply": "J08.01-a J08.01-b", "write groups/create": "J08.02-a", "write groups/delete": "J08.02-a",
+"write groups/capability": "J08.02-e J08.02-a", "write groups/end-work": "J08.01-b", "write groups/disconnect": "J08.01-b",
+"write applications/add": "J01.01-b", "write applications/change": "J01.08-a", "write applications/test": "J01.08-e",
+"write desktops/check": "J07.07-a", "write desktops/add": "J07.07-a J07.07-b", "write desktops/change": "J07.07-a", "write desktops/delete": "J07.07-a", "write desktops/test": "J07.07-a",
+"write desktop-networks/add": "J07.07-c J07.07-e", "write desktop-networks/change": "J07.07-c", "write desktop-networks/remove": "J07.07-c J07.07-f",
+"write desktop-networks/preview-add": "J07.07-e", "write desktop-networks/preview-change": "J07.07-c", "write desktop-networks/preview-remove": "J07.07-c",
+"write network/preview": "J09.10-a J09.10-b", "write network/save": "J09.10-a", "write network/apply": "J09.10-a", "write network/confirm": "J09.10-a J09.10-d", "write network/restore": "J09.10-c", "write network/forget": "J09.10-d",
+"write network/import": "J09.10-e", "write network/make": "J09.10-e", "write network/issue": "J09.10-e", "write network/renew": "J09.10-e",
+"write backup/create": "J09.11-a", "write backup/delete": "J09.11-b", "write backup/restore": "J09.11-a J09.11-c", "write backup/export": "J09.11-d", "write backup/upload": "J09.11-d", "write backup/import": "J09.11-d",
+"write retention/save": "J09.11-b", "write retention/run": "J09.11-b", "write alerts/save": "J09.11-e", "write alerts/test": "J09.11-e", "write support/make": "J09.11-e",
+"write sessions/revoke": "J08.07-c", "write timezone": "J08.07-c", "write mfa/start": "J08.07-f", "write mfa/confirm": "J08.07-f", "write mfa/reset": "J08.07-g",
 }
 OPERATOR_COMMANDS = {
 "check-config": "J00.01-a J00.01-c", "backup-state": "J09.04-e", "restore-state": "J09.06-d", "migrate-state": "J09.09-a", "provision-native-history": "J04.05-b", "check-native-history": "J04.05-b",
@@ -698,6 +722,7 @@ GOALS = {
 "J06.04": "플랫폼 운영자: 교대용 대시보드를 새로 만들고 배치한 뒤 지우세요.",
 "J06.05": "플랫폼 운영자: 감시 목록, 탐지 프로필, 필터와 자동 분류 설정이 어떻게 되어 있는지 점검하세요.",
 "J07.01": "Windows 사용자: AI에게 시험용 PC의 일을 맡기고, 로그인만 직접 해 주세요.",
+"J07.07": "관리자: 새 Windows PC를 등록해 동료에게 주고, 누군가 쓰고 있는 동안 허용 네트워크를 바꿔 보세요.",
 "J07.02": "Windows 사용자: 메모장에서 한글과 영문이 섞인 글을 쓰고, 찾아 고치세요.",
 "J07.03": "Windows 사용자: 화면 크기와 배율을 바꿔 가며 캡처하고 보고서에 넣으세요.",
 "J07.04": "Windows 사용자: 자리를 비웠다가 돌아와 일을 이어 가세요.",
@@ -738,6 +763,24 @@ OPEN_GATES = {
 "API-T07": "LATER: automatic read learning is a later milestone", "PH-T07": "LATER: future credential providers", "T13": "LATER: compatibility follow-up",
 }
 
+# What decides a measurement. The number has to be given under this name and has to hold; a run cannot call it a PASS otherwise.
+LIMITS = {
+"J02.03-f": {"observe_p50_ms": ("<=", 500)},
+"J07.03-e": {"frame_bytes_through_node": ("<=", 0), "sha256_match_pct": (">=", 100)},
+"J09.01-g": {"compact_p95_over_raw": ("<=", 3), "action_overhead_ms": ("<=", 50), "cpu_seconds": ("<=", 46.21), "worker_loop_delay_p99_ms": ("<=", 50), "core_delay_p99_ms": ("<=", 10),
+             "navigation_accuracy_pct": (">=", 99), "false_success": ("<=", 0), "uncertain_write_replay": ("<=", 0), "cross_user_mix_up": ("<=", 0)},
+"J09.01-b": {"works_reclaimed_pct": (">=", 100), "cross_work_mix_up": ("<=", 0)},
+"J09.07-a": {"cross_user_mix_up": ("<=", 0), "unexplained_errors": ("<=", 0)},
+"J09.08-a": {"cross_user_mix_up": ("<=", 0), "unexplained_errors": ("<=", 0), "refused_below_capacity": ("<=", 0)},
+"J09.08-b": {"cross_user_mix_up": ("<=", 0)},
+"J07.06-b": {"input_wrongly_counted_as_delivered": ("<=", 0)},
+"J09.02-a": {"leaked_processes": ("<=", 0), "leaked_files": ("<=", 0), "abnormal_ends": ("<=", 0)},
+}
+# Measurements that are written down and decide nothing. Each says why, and no gate of performance rests on it alone.
+NO_LIMIT = {
+"J05.06-a": "a comparison of two ways to do one job: both are written down, and API-T08 asks for the benefit to be judged",
+"J09.01-a": "the baseline the runs with five and ten people are held against",
+}
 # What a PASS of these cells has to rest on, besides evidence. The ledger refuses it otherwise.
 AT_LEAST = {"J09.01-b": {"works": 10}, "J09.07-a": {"people": 5}, "J09.08-a": {"people": 10}, "J09.08-b": {"people": 10}, "J09.02-a": {"people": 10, "hours": 24}, "J08.03-a": {"works": 2}, "J01.04-a": {"browsers": 5}}
 # These change something real: a PASS needs a request noted before it was sent and confirmed afterwards.

@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "94ddc470089bed4be1e2c39f3709993b877d6c09b61b21dea796746e4c74ffa4",
+ "plan_sha256": "ee2fd3ddd8cb520fed6b9692e7a4df5210f591e9362c85e04cc56935d0cd41aa",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -300,6 +300,13 @@
   {"cell": "J07-01-E_ANY_WIN", "assertion": "J07.01-e", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
   {"cell": "J07-01-F_ANY_WIN", "assertion": "J07.01-f", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
   {"cell": "J07-01-Z_ANY_DEV", "assertion": "J07.01-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
+  {"cell": "J07-07-A_PERSON_DEV", "assertion": "J07.07-a", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-B_PERSON_DEV", "assertion": "J07.07-b", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-C_PERSON_DEV", "assertion": "J07.07-c", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-D_ANY_WIN", "assertion": "J07.07-d", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-E_PERSON_DEV", "assertion": "J07.07-e", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-F_PERSON_DEV", "assertion": "J07.07-f", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-Z_ANY_DEV", "assertion": "J07.07-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J07-02-A_CHATGPT_WIN", "assertion": "J07.02-a", "client": "CHATGPT", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "CHATGPT"], "status": "NOT_RUN"},
   {"cell": "J07-02-A_CLAUDE_WIN", "assertion": "J07.02-a", "client": "CLAUDE", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
   {"cell": "J07-02-B_ANY_WIN", "assertion": "J07.02-b", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
