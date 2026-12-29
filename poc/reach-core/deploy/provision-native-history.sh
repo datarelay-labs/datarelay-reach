@@ -29,6 +29,7 @@ serve() {
 }
 
 take_lock
+no_switch_left
 [[ $BIN == "$RELEASE_DIR/reach-core.$SHA" ]] || die "inconsistent serving revision" 6
 [[ $(digest "$LIVE") == "$(cat "$RELEASE_DIR/config.$SHA.sha256")" ]] || die "unverified config drift" 6
 "$SYSTEMCTL" is-active --quiet "$CORE_UNIT" && core_ready || die "refusing: the running Core is not healthy ($READY_WHY)" 5
@@ -36,14 +37,17 @@ native_history_present && die "refusing: native intent history exists or cannot 
 install_owned -d -m 0700 "$BACKUPS"
 idle
 
-# The Core is down from here on. Whatever happens, the same release is started again.
-trap 'trap - ERR EXIT; serve || log "the Core did not become ready; investigate" >&2; exit 5' ERR
+# The Core is down from here on. Whatever happens, the same release is started again; when this script is killed, by
+# deploy-core.sh --recover.
+begin_switch restart "" "$SHA" "$(jq -r '.worker_manifest_sha256 // empty' "$LIVE")" "$(digest "$LIVE")"
+trap 'trap - ERR EXIT INT TERM HUP; if serve; then end_switch; else log "the Core did not become ready; investigate" >&2; fi; exit 5' ERR INT TERM HUP
 "$SYSTEMCTL" stop "$CORE_UNIT"
 wait_stopped "$CORE_UNIT"
 made=0
 if as_aella "$BIN" provision-native-history "$LIVE" "$BACKUP" --first-use; then made=1; fi
 trap - ERR
 serve || die "the Core did not become ready ($READY_WHY); state before this step: $BACKUP" 5
+end_switch
 [[ $made == 1 ]] || die "not provisioned; the same release is serving again" 4
 history_check "$BIN" "$LIVE" && [[ $HISTORY == verified ]] || die "the new history could not be verified" 6
 log "native intent history created; reach-core $SHA is serving (backup: $BACKUP)"

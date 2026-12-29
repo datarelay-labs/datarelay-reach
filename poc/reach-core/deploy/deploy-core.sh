@@ -3,6 +3,8 @@
 #
 #   deploy-core.sh SHA
 #   FIRST_CONFIG=/path/core.json deploy-core.sh SHA      on a host that never had a Core or the Node gateway
+#   deploy-core.sh --recover   after a switch that was cut off (killed, power lost): finishes it when the new release serves
+#                              and passes every check of a finished one, and brings back what served before otherwise
 #
 # Follows the development deploy rules: it refuses to run while an E2E marker exists or while a restart would end a sign-in
 # that nothing brings back (and says whose), lets the calls under way finish before it stops the Core, backs
@@ -22,16 +24,17 @@
 set -eEuo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-SHA=${1:?usage: deploy-core.sh SHA}
-[[ $SHA =~ ^[0-9a-f]{40}$ ]] || {
-  echo "SHA must be 40 lowercase hex digits" >&2
-  exit 2
-}
-
-WORKTREE=$(cd "$HERE/../../.." && pwd -P)
-[[ $(git -C "$WORKTREE" rev-parse HEAD) == "$SHA" ]] || { echo "candidate HEAD mismatch" >&2; exit 2; }
-dirty=$(git -C "$WORKTREE" status --porcelain --untracked-files=no)
-[[ -z $dirty ]] || { echo "candidate tree is dirty" >&2; exit 2; }
+SHA=${1:?usage: deploy-core.sh SHA | --recover}
+if [[ $SHA != --recover ]]; then
+  [[ $SHA =~ ^[0-9a-f]{40}$ ]] || {
+    echo "SHA must be 40 lowercase hex digits" >&2
+    exit 2
+  }
+  WORKTREE=$(cd "$HERE/../../.." && pwd -P)
+  [[ $(git -C "$WORKTREE" rev-parse HEAD) == "$SHA" ]] || { echo "candidate HEAD mismatch" >&2; exit 2; }
+  dirty=$(git -C "$WORKTREE" status --porcelain --untracked-files=no)
+  [[ -z $dirty ]] || { echo "candidate tree is dirty" >&2; exit 2; }
+fi
 # shellcheck source=deploy-lib.sh
 source "$HERE/deploy-lib.sh"
 
@@ -47,6 +50,7 @@ MODE=initial    # initial (Node -> Core), first (nothing -> Core) or upgrade (Co
 FIRST_CONFIG=${FIRST_CONFIG:-}
 PREVIOUS_RELEASE=""
 RECOVERING=0
+NEW=$CONFIG_DIR/candidate.json
 # ---- Recovery ------------------------------------------------------------------------------------------------------
 recover() {
   local reason=$1
@@ -58,21 +62,30 @@ recover() {
   "$SYSTEMCTL" stop "$CORE_UNIT" >/dev/null 2>&1
   "$SYSTEMCTL" reset-failed "$CORE_UNIT" >/dev/null 2>&1
   wait_stopped "$CORE_UNIT" || die "the Core did not stop cleanly; refusing fallback" 5
+  go_back
+  end_switch
+  exit 4
+}
+
+# Brings back what served before the switch, as far as its files prove it. The Core is stopped. Everything here can be done again
+# when it is cut off itself.
+go_back() {
   mkdir -p "$BACKUPS" 2>/dev/null
-  if [[ $MODE == upgrade ]]; then
+  if [[ $MODE == upgrade || $MODE == rollback ]]; then
     restore_previous
     log "verified previous release restored" >&2
-    exit 4
+    return 0
   fi
   if [[ $MODE == first ]]; then
     # Nothing served before, so nothing is started. What was put in place is taken back, and what the Core wrote is set
     # aside, so that the next try finds the host as this one did.
     [[ ! -e $LIVE ]] || mv -f "$LIVE" "$NEW"
+    "$SYSTEMCTL" disable "$CORE_UNIT" >/dev/null 2>&1
     rm -f -- "$UNIT" "$RELEASE_DIR/reach-core"
     "$SYSTEMCTL" daemon-reload
     if [[ -e $CORE_STATE/state ]]; then mv "$CORE_STATE/state" "$CORE_STATE/state.failed-$STAMP"; fi
     log "the first installation was taken back; the configuration it tried is $NEW" >&2
-    exit 4
+    return 0
   fi
   local adoption_config=$LIVE
   if [[ ! -e $LIVE ]]; then adoption_config=$NEW; fi
@@ -87,10 +100,67 @@ recover() {
   "$SYSTEMCTL" start "$NODE_UNIT"
   if wait_ready "$NODE_UNIT" gateway_ready; then
     log "the Node gateway is serving again; nothing was lost (backup: ${BACKUP:-none})" >&2
-    exit 4
+    return 0
   fi
   log "CRITICAL: the Node gateway did not come back ($READY_WHY). Backup: ${BACKUP:-none}; see journalctl -u $NODE_UNIT" >&2
   exit 5
+}
+
+# After a switch that was cut off. What is there decides, not how far the script had come: the service may have been started by
+# the host in the meantime.
+recover_switch() {
+  local rev pin config
+  [[ -e $SWITCH ]] || { log "no switch was cut off here; nothing to do"; exit 0; }
+  MODE=$(jq -er .mode "$SWITCH") && rev=$(jq -er .to.sha "$SWITCH") && pin=$(jq -r .to.pin "$SWITCH") &&
+    config=$(jq -r .to.config "$SWITCH") && BACKUP=$(jq -r .backup "$SWITCH") && STAMP=$(jq -er .stamp "$SWITCH") ||
+    die "$SWITCH cannot be read; nothing was changed" 6
+  log "the switch of $STAMP was cut off (mode: $MODE, to $rev)"
+  if [[ $MODE == edge ]]; then exec 9>&-; exec bash "$HERE/edge.sh" recover; fi
+  if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT" && wait_ready "$CORE_UNIT" core_ready &&
+    verify_loaded "$rev" "$config" "$pin" >/dev/null && stable_for "$CORE_UNIT" core_ready; then
+    # Everything a finished switch is asked for holds: only the last lines of the script were missing.
+    record_current "$rev"
+    if [[ $MODE == first ]]; then "$SYSTEMCTL" enable "$CORE_UNIT"; fi
+    end_switch
+    log "reach-core $rev serves and passed every check: the switch is finished"
+    exit 0
+  fi
+  case $MODE in
+    upgrade | rollback)
+      SET=$(jq -er .set "$SWITCH")
+      # Asked before anything is stopped: files that contradict each other are for a person to look at.
+      previous_ready || die "the release before cannot be proven ($SET); nothing was changed" 6
+      if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT" && core_ready && [[ $(digest "$LIVE") == "$OLD_HASH" ]] &&
+        verify_loaded "$OLD" "$OLD_HASH" "$OLD_PIN" >/dev/null; then
+        # It never stopped serving. It may have been asked to make room.
+        if [[ -n $OLD_UNIT ]]; then install -m 0644 "$OLD_UNIT" "$UNIT" && "$SYSTEMCTL" daemon-reload; fi
+        if can_drain; then DRAINED=1; resume_core; fi
+        record_current "$OLD"
+        end_switch
+        log "reach-core $OLD never stopped serving; nothing was switched"
+        exit 0
+      fi ;;
+    restart)
+      # The same release: only the Core has to run again.
+      "$SYSTEMCTL" start "$CORE_UNIT" && wait_ready "$CORE_UNIT" core_ready && stable_for "$CORE_UNIT" core_ready &&
+        verify_loaded "$rev" "$config" "$pin" >/dev/null || die "reach-core $rev does not come up ($READY_WHY); look at journalctl -u $CORE_UNIT" 5
+      end_switch
+      log "reach-core $rev serves again"
+      exit 0 ;;
+    first | initial) ;;
+    *) die "$SWITCH names no switch of this script; nothing was changed" 6 ;;
+  esac
+  "$SYSTEMCTL" stop "$CORE_UNIT" >/dev/null 2>&1 || true
+  "$SYSTEMCTL" reset-failed "$CORE_UNIT" >/dev/null 2>&1 || true
+  # The Node gateway of a first adoption may still hold the port: then it was never stopped.
+  [[ $MODE == initial ]] && "$SYSTEMCTL" is-active --quiet "$NODE_UNIT" || wait_stopped "$CORE_UNIT" ||
+    die "the Core did not stop cleanly; refusing fallback" 5
+  set +e
+  go_back
+  set -e
+  end_switch
+  log "the switch was taken back"
+  exit 0
 }
 
 on_error() {
@@ -99,13 +169,18 @@ on_error() {
     recover "command failed at line $line"
   fi
   log "ERROR: command failed at line $line (nothing had been switched yet)" >&2
-  resume_core || true
+  not_switched
+}
+# The Core that is still running takes calls again, and only then nothing is left to be finished.
+not_switched() {
+  resume_core || return 0
+  [[ $SWITCHING == 0 ]] || end_switch
 }
 on_signal() {
   if [[ $PHASE == switching ]]; then
     recover "interrupted"
   fi
-  resume_core || true
+  not_switched
   exit 130
 }
 on_exit() {
@@ -114,14 +189,19 @@ on_exit() {
   if [[ $PHASE == switching && $RECOVERING == 0 ]]; then
     recover "stopped with status $status"
   fi
-  [[ $PHASE != prepare ]] || resume_core || true
+  [[ $PHASE != prepare ]] || not_switched
 }
+if [[ $SHA == --recover ]]; then
+  take_lock
+  recover_switch
+fi
 trap on_exit EXIT
 trap 'on_error $LINENO' ERR
 trap on_signal INT TERM HUP
 
 # ---- 1. Rules, baseline, lock --------------------------------------------------------------------------------------
 take_lock
+no_switch_left
 # A Core that can make room may have people connected to it: they wait a moment, and lose nothing. Anything else is only
 # replaced while nobody is there.
 ROOM=0
@@ -225,7 +305,6 @@ if [[ -e $LEGACY/session-state/state.key ]]; then
   cmp -s "$LEGACY/session-state/state.key" "$CONFIG_DIR/session-state.key" ||
     die "the Core session key differs from the legacy one; saved sign-ins would be unreadable" 6
 fi
-NEW=$CONFIG_DIR/candidate.json
 rdp_hash=""
 if [[ -n $RDP_WORKER ]]; then rdp_hash=$(digest "$RDP_WORKER"); fi
 install_owned -m 0600 /dev/null "$NEW"
@@ -303,6 +382,8 @@ if [[ $MODE == upgrade ]]; then
   # What is at risk is asked before anybody is made to wait, and again when nothing can change any more.
   check_session_risk
   if [[ $ROOM == 1 ]]; then
+    # From here on the running Core takes no calls: also that is something a script that is killed must not leave as it is.
+    begin_switch "$MODE" "$SET" "$SHA" "$PIN" "$NEW_HASH"
     drain_core
     check_session_risk
   fi
@@ -310,9 +391,13 @@ if [[ $MODE == upgrade ]]; then
 fi
 [[ $(digest "$NEW") == "$NEW_HASH" ]] || die "candidate config changed" 6
 if [[ $MODE == upgrade ]]; then
-  mv -f "$SET" "$published_set"
+  pending_set=$SET
+  cp -p "$SET" "$published_set.new"
+  mv -f "$published_set.new" "$published_set"
   SET=$published_set
 fi
+begin_switch "$MODE" "$SET" "$SHA" "$PIN" "$NEW_HASH"
+if [[ $MODE == upgrade ]]; then rm -f -- "$pending_set"; fi
 PHASE=switching
 install_unit
 "$SYSTEMCTL" daemon-reload
@@ -354,6 +439,7 @@ verify_loaded "$SHA" "$NEW_HASH" "$PIN" || recover "loaded release mismatch"
 record_current "$SHA"
 # A host that is started again starts its Core again.
 if [[ $MODE == first ]]; then "$SYSTEMCTL" enable "$CORE_UNIT"; fi
+end_switch
 PHASE=done
 trap - ERR
 case $MODE in

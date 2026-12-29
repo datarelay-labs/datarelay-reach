@@ -104,6 +104,7 @@ case $cmd in
       ln -sfn "$bin" "$T/proc/4242/exe"
       printf '%s\0' "$RELEASE_DIR/reach-core" "$CONFIG_DIR/core.json" >"$T/proc/4242/cmdline"
       printf 'PLAYWRIGHT_BROWSERS_PATH=%s/cache\0' "$FIXTURE" >"$T/proc/4242/environ"
+      if [[ $bin == *.1111111111111111111111111111111111111111 && -e $T/fail_first ]]; then rm -f "$S/active.$1"; exit 1; fi
       if [[ $bin == *.2222222222222222222222222222222222222222 ]]; then
         [[ ! -e $T/fail_start ]] || { rm -f "$S/active.$1"; exit 1; }
         [[ ! -e $T/partial ]] || ln -sfn "$T/release-good" "$T/proc/4242/exe"
@@ -114,7 +115,7 @@ case $cmd in
           cat "$T/strict.json" >"$CONFIG_DIR/core.json"
         fi
       fi
-      rm -f "$S/active.isoc-mcp-dev.service"
+      rm -f "$S/active.isoc-mcp-dev.service" "$S/draining"
       if grep -q BADRELEASE "$(readlink -f "$RELEASE_DIR/reach-core")"; then touch "$S/core_unhealthy"; else rm -f "$S/core_unhealthy"; fi
     else
       rm -f "$S/active.reach-core-dev.service"
@@ -243,15 +244,22 @@ EOF
   export T
 }
 
+edge_places() { # also `deploy-core.sh --recover` finishes a change of the address service
+  export EDGE_DIR=$T/edge EDGE_STATE=$T/edge-state EDGE_RUN=$T/edge-run EDGE_NGINX=$T/conf.d/reach.conf NGINX=$T/bin/nginx CERTBOT=/usr/bin/certbot
+  export EDGE_HOST=${EDGE_HOST-reach.example} EDGE_CERT=$T/fullchain.pem EDGE_KEY=$T/privkey.pem EDGE_SITE=$T/sites/reach EDGE_WEBROOT=$T/acme EDGE_CERTBOT_NAME=reach.example PREBUILT_EDGE=$T/reach-edge
+  export EDGE_WAIT=6
+  export ALLOW_UNPRIVILEGED=1 SERVICE_USER=$(id -un)
+}
 run_deploy() { # SHA [binary]
   (
+    edge_places
     export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl
     export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER= RUN_AS=
     export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3 PREBUILT_BINARY=${2:-$T/release-good} PREBUILT_WORKER=$WORKER_FILE
     export RELEASE_DIR REV=$1
-    bash "$HERE/deploy-core.sh" "$1"
+    ${LAUNCH:-} bash "$HERE/deploy-core.sh" "$1"
   ) >"$T/out" 2>&1
   RC=$?
 }
@@ -262,7 +270,7 @@ run_rollback() {
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER=
     export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
-    bash "$HERE/rollback-core.sh" "$@"
+    ${LAUNCH:-} bash "$HERE/rollback-core.sh" "$@"
   ) >"$T/out" 2>&1
   RC=$?
 }
@@ -273,12 +281,55 @@ run_provision() {
     export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER=
     export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json
     export READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
-    bash "$HERE/provision-native-history.sh" "$@"
+    ${LAUNCH:-} bash "$HERE/provision-native-history.sh" "$@"
   ) >"$T/out" 2>&1
   RC=$?
 }
 backups() { find "$T/bk" -maxdepth 1 -mindepth 1 -name "$1" -not -name '*.manifest' 2>/dev/null | wc -l; }
 mentions() { grep -q -- "$1" "$T/out"; }
+
+pinned() {
+  local bundle=$T/rel/reach-worker.$1
+  [[ $(jq -r .worker_script "$T/etc/core.json") == "$bundle/worker-host/worker_main.mjs" &&
+     $(jq -r .worker_manifest_sha256 "$T/etc/core.json") == "$(sha256sum "$bundle/WORKER.json" | cut -d' ' -f1)" &&
+     $(cat "$T/rel/current-sha") == "$1" && -e $S/active.reach-core-dev.service ]]
+}
+bare() { # what a new host has: a configuration the operator wrote, and nothing else
+  setup
+  rm -rf "$T/legacy" "$T/core-state" "$T/etc" "$S/active.isoc-mcp-dev.service"
+  printf '{"listen":"127.0.0.1:18999","origin":"https://reach.example","members_file":"%s","worker_script":"-"}' "$T/members.json" >"$T/first.json"
+}
+run_edge() {
+  (
+    export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl ALLOW_UNPRIVILEGED=1
+    export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
+    export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER= RUN_AS= SERVICE_USER=$(id -un)
+    export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
+    edge_places
+    ${LAUNCH:-} bash "$HERE/edge.sh" "$@"
+  ) >"$T/out" 2>&1
+  RC=$?
+}
+edge_setup() {
+  setup
+  run_deploy $SHA1
+  jq '.origin="https://reach.example"' "$T/etc/core.json" >"$T/c" && cat "$T/c" >"$T/etc/core.json"
+  sha256sum "$T/etc/core.json" | cut -d' ' -f1 >"$T/rel/config.$SHA1.sha256"
+  mkdir -p "$T/sites" "$T/available" "$T/conf.d"
+  echo "server { }" >"$T/available/reach"
+  ln -s "$T/available/reach" "$T/sites/reach"
+  touch "$T/fullchain.pem" "$T/privkey.pem"
+  printf '#!/bin/bash\nexit 0\n' >"$T/bin/nginx"
+  cat >"$T/reach-edge" <<'EOF'
+#!/bin/bash
+[[ $1 == status && -e $T/sys/active.reach-edge.service ]] || exit 1
+working=$([[ -e $T/edge_silent ]] && echo false || echo true)
+printf '{"working":%s,"origin":"%s"}' "$working" "$(cat "$T/moved" 2>/dev/null || echo https://reach.example)"
+EOF
+  chmod +x "$T/bin/nginx" "$T/reach-edge"
+}
+# test-switch.sh takes the fixtures and has checks of its own.
+if [[ ${FIXTURE_ONLY:-0} == 1 ]]; then return 0; fi
 
 echo "== a clean first deploy"
 setup
@@ -293,11 +344,6 @@ ok "the legacy manifest was recorded" test -s "$T/rel/legacy.manifest"
 ok "the current revision was recorded" is "$(cat "$T/rel/current-sha")" $SHA1
 
 echo "== a first installation, on a host that has neither"
-bare() { # what a new host has: a configuration the operator wrote, and nothing else
-  setup
-  rm -rf "$T/legacy" "$T/core-state" "$T/etc" "$S/active.isoc-mcp-dev.service"
-  printf '{"listen":"127.0.0.1:18999","origin":"https://reach.example","members_file":"%s","worker_script":"-"}' "$T/members.json" >"$T/first.json"
-}
 bare
 run_deploy $SHA1
 ok "without a configuration it says what is missing: exit 5" is "$RC$(mentions FIRST_CONFIG && echo said)" 5said
@@ -553,6 +599,13 @@ touch "$S/start_fails.isoc-mcp-dev.service"
 run_rollback
 ok "a Node gateway that does not start: exit 1 and the Core state is still kept" bash -c "[[ $RC != 0 && -d $T/core-state ]]"
 
+setup
+run_deploy $SHA1
+run_deploy $SHA2
+touch "$T/fail_first"
+run_rollback --previous-release
+ok "a release of before that does not start: exit 4, and the one that was serving serves again" bash -c "[[ $RC == 4 && $(cat "$T/rel/current-sha") == $SHA2 && -e $S/active.reach-core-dev.service && ! -e $T/rel/switch.json ]]"
+
 echo "== native intent rollback boundary"
 setup
 run_deploy $SHA1
@@ -672,12 +725,6 @@ ok "tracked changes are refused" is "$RC" 2
 rm "$T/dirty" "$T/etc/core.json"
 rmdir "$T/core-state/state/metadata"
 install_pristine
-pinned() {
-  local bundle=$T/rel/reach-worker.$1
-  [[ $(jq -r .worker_script "$T/etc/core.json") == "$bundle/worker-host/worker_main.mjs" &&
-     $(jq -r .worker_manifest_sha256 "$T/etc/core.json") == "$(sha256sum "$bundle/WORKER.json" | cut -d' ' -f1)" &&
-     $(cat "$T/rel/current-sha") == "$1" && -e $S/active.reach-core-dev.service ]]
-}
 ok "fresh install selects a pinned worker" pinned "$SHA1"
 restart_fixture() (
   export RELEASE_DIR=$T/rel CONFIG_DIR=$T/etc SYSTEMCTL=$T/bin/systemctl INSTALL_OWNER=
@@ -929,36 +976,6 @@ run_provision --first-use
 ok "a second run is refused before the stop" bash -c "[[ $RC == 6 && $(stops) == $stopped && -s $made ]]"
 
 echo "== the address service"
-run_edge() {
-  (
-    export PATH="$T/bin:$PATH" SYSTEMCTL=systemctl CURL=curl SS=ss JOURNALCTL=journalctl ALLOW_UNPRIVILEGED=1
-    export PORT=18999 LEGACY=$T/legacy CORE_STATE=$T/core-state CONFIG_DIR=$T/etc RELEASE_DIR=$T/rel
-    export BACKUPS=$T/bk E2E_MARKER=$T/e2e LOCK_FILE=$T/lock UNIT_DIR=$T/units INSTALL_OWNER= RUN_AS= SERVICE_USER=$(id -un)
-    export SIGNAL=signal DRAIN_WAIT=3 RESTART_REPORT=$T/restart.json READY_TIMEOUT=3 STABLE_SECONDS=2 STOP_TIMEOUT=3
-    export EDGE_DIR=$T/edge EDGE_STATE=$T/edge-state EDGE_RUN=$T/edge-run EDGE_NGINX=$T/conf.d/reach.conf NGINX=$T/bin/nginx CERTBOT=/usr/bin/certbot
-    export EDGE_HOST=${EDGE_HOST-reach.example} EDGE_CERT=$T/fullchain.pem EDGE_KEY=$T/privkey.pem EDGE_SITE=$T/sites/reach EDGE_WEBROOT=$T/acme EDGE_CERTBOT_NAME=reach.example PREBUILT_EDGE=$T/reach-edge
-    bash "$HERE/edge.sh" "$@"
-  ) >"$T/out" 2>&1
-  RC=$?
-}
-edge_setup() {
-  setup
-  run_deploy $SHA1
-  jq '.origin="https://reach.example"' "$T/etc/core.json" >"$T/c" && cat "$T/c" >"$T/etc/core.json"
-  sha256sum "$T/etc/core.json" | cut -d' ' -f1 >"$T/rel/config.$SHA1.sha256"
-  mkdir -p "$T/sites" "$T/available" "$T/conf.d"
-  echo "server { }" >"$T/available/reach"
-  ln -s "$T/available/reach" "$T/sites/reach"
-  touch "$T/fullchain.pem" "$T/privkey.pem"
-  printf '#!/bin/bash\nexit 0\n' >"$T/bin/nginx"
-  cat >"$T/reach-edge" <<'EOF'
-#!/bin/bash
-[[ $1 == status && -e $T/sys/active.reach-edge.service ]] || exit 1
-working=$([[ -e $T/edge_silent ]] && echo false || echo true)
-printf '{"working":%s,"origin":"%s"}' "$working" "$(cat "$T/moved" 2>/dev/null || echo https://reach.example)"
-EOF
-  chmod +x "$T/bin/nginx" "$T/reach-edge"
-}
 config_known() { is "$(sha256sum "$T/etc/core.json" | cut -d' ' -f1)" "$(cat "$T/rel/config.$SHA1.sha256")"; }
 as_before() { [[ -L $T/sites/reach && $(readlink "$T/sites/reach") == "$T/available/reach" && ! -e $S/active.reach-edge.service && ! -e $T/edge/edge.json && -e $S/active.reach-core-dev.service && $(jq -r '.edge // "none"' "$T/etc/core.json") == none ]]; }
 edge_setup
@@ -978,6 +995,18 @@ ok "its own configuration names what serves now, for root only" is "$(jq -r '[.i
 ok "root there writes for this Reach only" bash -c "grep -qx ProtectSystem=strict $T/units/reach-edge.service && grep -qx ReadWritePaths=$T/conf.d $T/units/reach-edge.service && grep -qx ReadWritePaths=-$T/acme $T/units/reach-edge.service && ! grep -q '/etc/nginx/conf.d\|/var/www/reach-acme' $T/units/reach-edge.service"
 run_edge install $SHA1
 ok "the program is replaced without touching the rest" bash -c "[[ $RC == 0 && ! -e $T/sites/reach ]]"
+cp "$T/rel/reach-edge" "$T/edge-first"
+cat >"$T/reach-edge" <<'EOF'
+#!/bin/bash
+echo '{"working":false,"origin":"https://reach.example"}'
+EOF
+run_edge install $SHA1
+ok "a program that answers but does not serve: exit 4, and the one of before serves" bash -c "[[ $RC == 4 && ! -e $T/rel/switch.json ]] && cmp -s $T/rel/reach-edge $T/edge-first"
+cp "$T/edge-first" "$T/reach-edge"
+touch "$T/edge_silent"
+run_edge install $SHA1
+ok "a service that does not work is not replaced: exit 5" is "$RC" 5
+rm "$T/edge_silent"
 run_deploy $SHA2
 ok "an upgrade of the Core keeps it" is "$RC$(jq -r .edge.socket "$T/etc/core.json")" "0$T/edge-run/edge.sock"
 echo https://elsewhere.example >"$T/moved"

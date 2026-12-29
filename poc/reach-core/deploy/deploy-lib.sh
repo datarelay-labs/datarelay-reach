@@ -282,6 +282,32 @@ take_lock() {
   flock -n 9 || die "another deploy or rollback is running ($LOCK_FILE)" 7
 }
 
+# ---- A switch that was cut off -----------------------------------------------------------------------------------------
+# Written before the first thing changes and taken away when what serves then was verified. A script that is killed, or a host
+# that loses its power, leaves it behind: then nobody guesses which release, configuration and unit belong together.
+#   .mode   upgrade | first | initial | rollback | restart | edge
+#   .set    the verified set that brings back what served before (upgrade, rollback)
+#   .to     what was to serve afterwards: revision, digest of the worker manifest, digest of the configuration
+SWITCH=$RELEASE_DIR/switch.json
+SWITCHING=0
+begin_switch() { # MODE SET REVISION PIN CONFIG-DIGEST
+  jq -n --arg mode "$1" --arg set "$2" --arg rev "$3" --arg pin "$4" --arg config "$5" --arg backup "${BACKUP:-none}" --arg stamp "$STAMP" \
+    '{mode:$mode,set:$set,to:{sha:$rev,pin:$pin,config:$config},backup:$backup,stamp:$stamp}' >"$SWITCH.new"
+  sync "$SWITCH.new"
+  mv -f "$SWITCH.new" "$SWITCH"
+  sync "$RELEASE_DIR"
+  SWITCHING=1
+}
+end_switch() {
+  SWITCHING=0
+  rm -f -- "$SWITCH"
+  sync "$RELEASE_DIR"
+}
+no_switch_left() {
+  [[ ! -e $SWITCH ]] ||
+    die "refusing: the switch of $(jq -r '.stamp // "?"' "$SWITCH" 2>/dev/null) was cut off (${SWITCH}). Finish it or take it back first: deploy-core.sh --recover" 8
+}
+
 RUN_AS=${RUN_AS-/usr/sbin/runuser -u $SERVICE_USER --}
 as_aella() { $RUN_AS env HOME="$SERVICE_HOME" PATH="$SERVICE_HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin" "$@"; }
 install_owned() { install ${INSTALL_OWNER:+$INSTALL_OWNER} "$@"; }

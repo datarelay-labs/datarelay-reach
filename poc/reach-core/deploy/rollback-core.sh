@@ -15,6 +15,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/deploy-lib.sh"
 
 take_lock
+no_switch_left
 if [[ ${1:-} == --previous-release ]]; then
   [[ -e $SET || -L $SET ]] || die "there is no earlier release here to go back to" 6
   ROOM=0
@@ -26,12 +27,29 @@ if [[ ${1:-} == --previous-release ]]; then
   if [[ $ROOM == 1 ]]; then drain_core; fi
   check_session_risk
   [[ ($ROOM == 1 || $(port_connections) -eq 0) && ! -e $E2E_MARKER ]] || die "busy after verification" 3
+  # What serves now is kept as a verified set of its own: when the one before does not come up, this one comes back.
+  serving=$(cat "$RELEASE_DIR/current-sha")
+  pin=$(jq -r '.worker_manifest_sha256 // empty' "$LIVE")
+  (SET=$RELEASE_DIR/serving.set SHA=rollback-$serving BACKUP=none
+    save_previous "$serving" "$LIVE" "${pin:-$(cat "$RELEASE_DIR/reach-worker.$serving/WORKER.sha256")}") ||
+    die "what serves now cannot be kept to come back to; refusing rollback" 6
+  begin_switch rollback "$RELEASE_DIR/serving.set" "$OLD" "$OLD_PIN" "$OLD_HASH"
   DRAINED=0
   "$SYSTEMCTL" stop "$CORE_UNIT"
   wait_stopped "$CORE_UNIT" || die "Core did not stop" 5
+  if (restore_previous); then
+    end_switch
+    log "verified previous Core release restored"
+    exit 0
+  fi
+  log "the previous release does not serve; the one that was serving comes back" >&2
+  "$SYSTEMCTL" stop "$CORE_UNIT" >/dev/null 2>&1 || true
+  "$SYSTEMCTL" reset-failed "$CORE_UNIT" >/dev/null 2>&1 || true
+  wait_stopped "$CORE_UNIT" || die "Core did not stop; see deploy-core.sh --recover" 5
+  SET=$RELEASE_DIR/serving.set
   restore_previous
-  log "verified previous Core release restored"
-  exit 0
+  end_switch
+  die "not rolled back: reach-core $serving serves again" 4
 fi
 [[ $# == 0 ]] || die "unknown rollback mode" 2
 # A host that was installed without the Node gateway has nothing to return to. Say so before anything is stopped.

@@ -4,6 +4,7 @@
 #
 #   edge.sh install SHA   the service of that revision, taking over the address nginx serves now
 #   edge.sh remove        back to the nginx site and the configuration of before
+#   edge.sh recover       after an installation or a removal that was cut off (deploy-core.sh --recover comes here too)
 #
 # Run as root from the tree of the revision that is deployed. `install` needs, the first time:
 #   EDGE_HOST            the name people open now, the one in `origin` of core.json
@@ -75,7 +76,47 @@ undo() {
   trap - EXIT
   put_back
   rm -f -- "$EDGE_DIR/edge.json" "$DRAFT"
+  end_switch
   die "the service was not put in place; everything is as before" 4
+}
+
+working() { [[ $("$BIN" status "$EDGE_DIR/edge.json" 2>/dev/null | jq -r .working 2>/dev/null) == true ]]; }
+comes_up() {
+  local try
+  for ((try = 0; try < ${EDGE_WAIT:-40}; try++)); do
+    if working; then return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+# The program and the unit of before a replacement, which are kept beside the new ones.
+program_back() {
+  local path
+  path=$(jq -er .program "$KEPT/program.json")
+  install -m 0755 "$KEPT/program" "$path.new"
+  mv -f "$path.new" "$path"
+  ln -sfn "$path" "$BIN"
+  install -m 0644 "$KEPT/unit" "$UNIT_DIR/$EDGE_UNIT"
+  "$SYSTEMCTL" daemon-reload
+  "$SYSTEMCTL" restart "$EDGE_UNIT"
+  comes_up || die "the program of before does not serve either: journalctl -u $EDGE_UNIT" 5
+  forget_program
+}
+forget_program() { rm -f -- "$KEPT/program.json" "$KEPT/unit" "$KEPT/program"; }
+# Kept before anything is written over it: a program of the same revision has the same name.
+keep_program() {
+  working || die "the service that is there does not work; look at it before it is replaced: journalctl -u $EDGE_UNIT" 5
+  install -d -m 0700 "$KEPT"
+  forget_program
+  install -m 0755 "$BIN" "$KEPT/program"
+  install -m 0644 "$UNIT_DIR/$EDGE_UNIT" "$KEPT/unit"
+  jq -n --arg program "$(readlink -f "$BIN")" '{program:$program}' >"$KEPT/program.json"
+  begin_switch edge "" "$1" "" "$(digest "$LIVE")"
+  trap 'trap - EXIT; program_back; end_switch; die "the new program does not serve; the one of before does" 4' EXIT
+}
+place_program() { # FILE REVISION
+  install -m 0755 "$1" "$BIN.$2.new"
+  mv -f "$BIN.$2.new" "$BIN.$2"
 }
 
 install_edge() {
@@ -83,13 +124,12 @@ install_edge() {
   [[ $sha =~ ^[a-f0-9]{40}$ ]] || usage
   [[ $sha == "$(running_sha)" ]] || die "deploy the Core of that revision first; $(running_sha) is serving" 2
   [[ -f $LIVE ]] || die "no Core is installed here" 2
-  if [[ -n ${PREBUILT_EDGE:-} ]]; then
-    install -m 0755 "$PREBUILT_EDGE" "$BIN.$sha"
-  else
+  [[ ! -e $EDGE_DIR/edge.json ]] || first=0
+  if [[ -z ${PREBUILT_EDGE:-} ]]; then
     (cd "$HERE/.." && as_aella env CARGO_TARGET_DIR="$BUILD_TARGET" cargo build --release --locked --offline -p reach-edge)
-    install -m 0755 "$BUILD_TARGET/release/reach-edge" "$BIN.$sha"
   fi
-  [[ -e $EDGE_DIR/edge.json ]] && first=0
+  [[ $first == 1 ]] || keep_program "$sha"
+  place_program "${PREBUILT_EDGE:-$BUILD_TARGET/release/reach-edge}" "$sha"
   if [[ $first == 1 ]]; then
     : "${EDGE_HOST:?name the address people open now}" "${EDGE_CERT:?}" "${EDGE_KEY:?}" "${EDGE_SITE:?name the nginx site that serves it now}"
     [[ -f $EDGE_CERT && -f $EDGE_KEY && -e $EDGE_SITE ]] || die "the certificate, the key or the nginx site is not there" 2
@@ -114,6 +154,7 @@ install_edge() {
        initial: {host: $host, https_port: $https, http_port: $http, http: "redirect", certificate_file: $cert, key_file: $key,
                  certbot_name: (if $name == "" then null else $name end)}}' >"$EDGE_DIR/edge.json.new"
     chmod 0600 "$EDGE_DIR/edge.json.new"
+    begin_switch edge "" "$sha" "" "$(digest "$LIVE")"
     mv -f "$EDGE_DIR/edge.json.new" "$EDGE_DIR/edge.json"
     # However this ends before it is done, also by a refusal of its own: what was there before comes back.
     trap undo EXIT
@@ -128,22 +169,25 @@ install_edge() {
   if [[ $first == 1 ]]; then rm -f -- "$EDGE_SITE"; fi
   "$SYSTEMCTL" enable "$EDGE_UNIT"
   "$SYSTEMCTL" restart "$EDGE_UNIT"
-  for _ in $(seq 40); do "$BIN" status "$EDGE_DIR/edge.json" >/dev/null 2>&1 && break; sleep 0.5; done
+  for _ in $(seq "${EDGE_WAIT:-40}"); do "$BIN" status "$EDGE_DIR/edge.json" >/dev/null 2>&1 && break; sleep 0.5; done
   "$BIN" status "$EDGE_DIR/edge.json" >/dev/null
   if [[ $first == 1 ]]; then
     install_owned -m 0600 /dev/null "$DRAFT"
     jq --arg run "$EDGE_RUN" '.edge = {socket: ($run + "/edge.sock"), origin_file: ($run + "/origin.json")}' "$LIVE" >"$DRAFT"
     put_config "$DRAFT"
     restart_core
-    for _ in $(seq 40); do [[ $("$BIN" status "$EDGE_DIR/edge.json" | jq -r .working) == true ]] && break; sleep 0.5; done
-    [[ $("$BIN" status "$EDGE_DIR/edge.json" | jq -r .working) == true ]]
-    trap resume_core EXIT
   fi
+  # An answer to a question is not enough: this Reach has to be reached through it.
+  comes_up
+  trap resume_core EXIT
+  end_switch
+  forget_program
   log "reach-edge $sha is in place; Administration > Network and HTTPS are there for platform administrators"
 }
 
 [[ ${ALLOW_UNPRIVILEGED:-0} == 1 || $(id -u) == 0 ]] || die "run this as root" 2
 take_lock
+[[ ${1:-} == recover ]] || no_switch_left
 # A Core that was asked to make room and is not restarted after all takes calls again.
 trap resume_core EXIT
 case ${1:-} in
@@ -154,9 +198,29 @@ case ${1:-} in
     [[ $("$BIN" status "$EDGE_DIR/edge.json" | jq -r .origin) == "$(jq -r .origin "$LIVE")" ]] ||
       die "the address was changed since: change it back in the portal first" 2
     free_to_restart
+    begin_switch edge "" "$(running_sha)" "" "$(digest "$LIVE")"
     put_back
     mv -f "$EDGE_DIR/edge.json" "$KEPT/edge.json"
+    end_switch
     log "reach-edge is taken away; its certificates and settings stay in $EDGE_STATE"
+    ;;
+  recover)
+    [[ $# == 1 && $(jq -r .mode "$SWITCH" 2>/dev/null) == edge ]] || die "no change of the address service was cut off" 2
+    if [[ -s $KEPT/program.json ]]; then
+      program_back
+      log "the program of before serves the address again"
+    else
+      # Half put in place or half taken away: the nginx site and the configuration of before are what is known to work. Which
+      # configuration the running Core has read cannot be told from its files, so it is started again in any case.
+      if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT" && core_ready; then free_to_restart; fi
+      put_back
+      record_config
+      restart_core || die "the Core does not answer: $READY_WHY" 5
+      [[ ! -e $EDGE_DIR/edge.json ]] || mv -f "$EDGE_DIR/edge.json" "$KEPT/edge.json"
+      rm -f -- "$DRAFT"
+      log "the nginx site and the configuration of before are back"
+    fi
+    end_switch
     ;;
   *) usage ;;
 esac
