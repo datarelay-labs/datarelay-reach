@@ -89,9 +89,10 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  await page.goto(base);
  const watching=await until(page,view=>view.state==="watching"&&view.link==="live");
  assert.deepEqual([watching.control,watching.buttons,watching.address],["AI working",["take","close"],"Finance desktop"]);
- const pictures=new Set();
- for(let i=0;i<20;i++){pictures.add(await page.evaluate(()=>document.getElementById("screen").src));await page.waitForTimeout(150);}
- assert.ok(pictures.size>=4,"the picture moves: "+pictures.size);
+ const pictures=new Set(),seconds=Number(process.env.VIEWER_WATCH_S??3);
+ for(const until=Date.now()+seconds*1000;Date.now()<until;){pictures.add(await page.evaluate(()=>document.getElementById("screen").src));await page.waitForTimeout(150);}
+ assert.ok(pictures.size>=4*seconds/3,"the picture moves: "+pictures.size);
+ assert.deepEqual([(await said(page)).state,(await said(page)).link],["watching","live"]);
  await shot(page,"rdp-01-watching");
  await page.mouse.click(500,300);await page.keyboard.type("no");
  assert.deepEqual([desk.inputs.length,desk.refused],[0,0]);
@@ -138,7 +139,20 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  await shot(page,"rdp-04-reconnecting");
  await context.setOffline(false);
  assert.ok(await until(page,view=>view.link==="live"&&view.state==="watching"));
- // Another page in front: nothing is asked for that nobody sees.
+ // The desktop gets another size: the picture follows, and a click still lands where it is aimed.
+ await desk.screen.setViewportSize({width:1280,height:1024});
+ await page.waitForFunction(()=>{const it=document.getElementById("screen");return it.naturalWidth===1280&&it.naturalHeight===1024;});
+ await page.click("#take");
+ assert.ok(await until(page,view=>view.state==="held"));
+ const now=await page.locator("#screen").boundingBox();
+ assert.ok(Math.abs(now.width/now.height-1280/1024)<0.02);
+ await page.mouse.click(now.x+500*now.width/1280,now.y+300*now.height/1024);
+ for(let i=0;i<60&&desk.inputs.length<sent+2;i++)await pause(50);
+ const aimed=desk.inputs.at(-1);
+ assert.ok(Math.abs(aimed.x-500)<=2&&Math.abs(aimed.y-300)<=2,JSON.stringify(aimed));
+ await page.click("#return");
+ assert.ok(await until(page,view=>view.state==="watching"));
+ await desk.screen.setViewportSize({width:1600,height:900});
  assert.deepEqual(faults.filter(text=>!/ERR_INTERNET_DISCONNECTED|Failed to load/u.test(text)),[]);
  await context.close();
 });
