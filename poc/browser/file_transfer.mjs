@@ -36,10 +36,16 @@ export function createDownloadResponses(){
 // A site may prepare a file for minutes after the click that asked for it, and send it slowly.
 const receiveLimitMs=600_000;
 
+// Where Playwright writes a download that is still coming. It is not part of its public face, so it may be missing; then one
+// download that is too large cannot be told from the others.
+const writtenTo=download=>{try{return download._artifact?._initializer?.absolutePath??null;}catch{return null;}};
+// So many looks at the temporary folder in a row may fail before downloads nobody can measure are ended.
+const blindLimit=20;
+
 // `onDownload` hears of every download by its number: `started`, then `ready` with the artifact, or `failed` with the reason.
 // The call that caused it may have been answered long before; the Core takes a finished file over from this, not from a call.
 export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,onDownload=()=>{}){
- let serial=0, generation=0,poll,arrivals=[],expectations=[];
+ let serial=0, generation=0,poll,arrivals=[],expectations=[],blind=0;
  const pending=new Map(),completed=new Map();
  // The browser announces a download on its own session, so it can arrive after the navigation that started it has
  // already failed. A caller that knows a download began waits here for the announcement instead of settling on nothing.
@@ -52,8 +58,17 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
  }
  // The browser said a download is starting, but its announcement did not arrive within the wait. The download exists even
  // though it cannot be seen yet, and the call that started it must say so.
- function expect(mark){
-   if(!expectations.includes(mark)&&expectations.length<64)expectations.push(mark);
+ function expect(mark,page=null){
+   if(expectations.some(item=>item.mark===mark))return;
+   expectations.push({mark,page});
+   // The oldest gives way: a download that did not come after so many others will not come any more.
+   if(expectations.length>64)expectations.shift();
+ }
+ // The oldest call that still waits for the download it began on this page. What arrives now is that one, and not the doing of
+ // whatever was called since.
+ function expectedBy(page){
+   const at=expectations.findIndex(item=>!item.page||!page||item.page===page);
+   return at<0?null:expectations.splice(at,1)[0].mark;
  }
  function arrival(mark,ms){
    if(serial>mark)return Promise.resolve(true);
@@ -70,12 +85,21 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
    if(poll||!spool)return;
    poll=setTimeout(async()=>{
      try{
-       const status=await spool.checkTemporary(artifacts.fileUsage);
-       if(status)for(const state of pending.values()){
-         if(!state.downloading)continue;
-         state.status??=status;
-         void state.download.cancel().catch(()=>{});
+       const seen=await spool.checkTemporary(artifacts.fileUsage);
+       const coming=[...pending.values()].filter(state=>state.downloading&&!state.status);
+       const end=(state,status)=>{state.status??=status;void state.download.cancel().catch(()=>{});};
+       blind=seen?.unreadable?blind+1:0;
+       if(blind>=blindLimit)for(const state of coming)end(state,"FILE_QUOTA");
+       else if(seen?.too_large.length){
+         const owners=new Map([...pending.values()].map(state=>[writtenTo(state.download),state]));
+         // One that cannot be told apart ends with the others: the limit of one file holds in any case. The file of one that was
+         // ended already lies there until the browser has removed it, and says nothing about the others.
+         const nameless=seen.too_large.some(path=>!owners.has(path));
+         const known=seen.too_large.map(path=>owners.get(path)).filter(state=>coming.includes(state));
+         for(const state of nameless&&!known.length?coming:known)end(state,"FILE_TOO_LARGE");
        }
+       // The room is shared, so the last one to come gives way, and the next look says whether that was enough.
+       else if(seen?.over&&coming.length)end(coming.at(-1),"FILE_QUOTA");
      }finally{
        poll=undefined;
        if(pending.size)startMonitor();
@@ -87,15 +111,18 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
  function listen(context){
    context.on("download",download=>{
      const sequence=++serial,epoch=generation;
+     let page=null;
+     try{page=download.page?.()??null;}catch{}
+     const expected=expectedBy(page);
      if(!canReceive()){
        void download.cancel().catch(()=>{}).then(()=>download.delete()).catch(()=>{});
        announce();
        return;
      }
-     const state={download,downloading:true,status:null,work:null};
+     const state={download,downloading:true,status:null,work:null,page,expected};
      const work=receive(state).then(result=>{
        if(epoch===generation){
-         completed.set(sequence,result);
+         completed.set(sequence,{result,page,expected});
          if(completed.size>64)completed.delete(completed.keys().next().value);
        }
        onDownload(epoch===generation&&result.status==="OK"?{sequence,phase:"ready",id:result.data.id}:
@@ -135,20 +162,23 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
      await download.delete().catch(()=>{});
    }
  }
- async function settle(mark,ms){
-   const active=[...pending].filter(([sequence])=>sequence>mark);
+ // What the call that began at `mark` downloaded. `others` are the pages that were there already and are not its own: what one
+ // of them downloads meanwhile is not the doing of this call. Nor is what an earlier call was still waiting for.
+ async function settle(mark,ms,others=new Set()){
+   const mine=(sequence,{page,expected})=>(expected===null?sequence>mark:expected===mark)&&!(page&&others.has(page));
+   const active=[...pending].filter(([sequence,state])=>mine(sequence,state));
    if(active.length&&ms>0){
      let timer;
      try{await Promise.race([Promise.all(active.map(([,item])=>item.work)),
        new Promise(resolve=>{timer=setTimeout(resolve,ms);})]);}
      finally{clearTimeout(timer);}
    }
-   const results=[...completed].filter(([sequence])=>sequence>mark).map(([,result])=>result);
+   const results=[...completed].filter(([sequence,item])=>mine(sequence,item)).map(([,{result}])=>result);
    // A download that outlasted the wait is neither delivered nor failed: its artifact appears in the store when it
    // finishes. It is counted, so that the caller never concludes that nothing was downloaded. A download whose result is
    // already recorded is not also counted as running, and an announcement that came after it was expected is not unseen.
-   const running=[...pending].filter(([sequence])=>sequence>mark&&!completed.has(sequence)).length;
-   const unseen=expectations.filter(expected=>expected>=mark&&serial<=expected).length;
+   const running=[...pending].filter(([sequence,state])=>mine(sequence,state)&&!completed.has(sequence)).length;
+   const unseen=expectations.filter(expected=>expected.mark===mark).length;
    return {downloads:results.filter(result=>result.status==="OK").map(result=>result.data),
      failures:results.filter(result=>result.status!=="OK").map(result=>result.status),pending:running+unseen};
  }

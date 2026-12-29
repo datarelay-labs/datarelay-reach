@@ -763,17 +763,26 @@ test("original file streaming keeps the marked response private and refuses trun
      request={url,method:"GET",headers:{Accept:marker}};
      cdp.emit("Fetch.requestPaused",{requestId:"file",request,resourceType:"XHR"});
    }};
-   const result=await readOriginalDownload({newCDPSession:async()=>cdp},frame,{url,kind:"image"},500,async()=>null);
+   const got=[];let aborted=0;
+   const receive=async(contract,expected)=>{
+     assert.deepEqual([contract,expected],[{url,kind:"image",mime_type:"image/png"},length]);
+     return {status:"OK",append:chunk=>{got.push(chunk);return {status:"OK"};},abort:()=>{aborted++;},
+       finish:()=>got.reduce((sum,chunk)=>sum+chunk.length,0)===length?{status:"OK"}:{status:"DOWNLOAD_FAILED"}};
+   };
+   const read=await readOriginalDownload({newCDPSession:async()=>cdp},frame,{url,kind:"image"},500,async()=>null,receive);
+   const result=read.finish?read.finish():read;
    assert.equal(result.status??"OK",outcome);
    const continued=calls.find(call=>call.method==="Fetch.continueRequest");
    assert.equal(continued.args.interceptResponse,true);
    assert.notEqual(continued.args.headers[0].value,request.headers.Accept);
    const fulfilled=calls.find(call=>call.method==="Fetch.fulfillRequest");
    if(outcome==="OK"){
-     assert.deepEqual(Buffer.concat(result.chunks),body);
+     assert.deepEqual(Buffer.concat(got),body);
+     assert.equal(aborted,0);
      assert.equal(fulfilled.args.responseCode,204);
      assert.equal(fulfilled.args.body,"");
-   }else{
+   }else if(status!==200){
+     assert.deepEqual(got,[],"nothing of another answer is taken");
      assert.equal(fulfilled,undefined);
      assert.ok(calls.some(call=>call.method==="Fetch.failRequest"));
    }

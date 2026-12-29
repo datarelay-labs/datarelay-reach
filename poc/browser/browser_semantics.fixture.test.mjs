@@ -243,7 +243,7 @@ test("render readiness requires exact visible evidence on the same page",{timeou
  }finally{await browser.close();}
 });
 
-test("readiness counts a witness only in the main document, never inside a frame",{timeout:30000},async()=>{
+test("readiness counts a witness only in the main document, never inside a frame that was not named",{timeout:30000},async()=>{
  const browser=await chromium.launch({headless:true,chromiumSandbox:true});
  try{
    const page=await browser.newPage();
@@ -1729,9 +1729,11 @@ test("a text goes where a key or a click put the caret in a rich-text editor, an
   await act("Body",{kind:"click"});
   await act("Body",{kind:"type",text:"."});
   assert.deepEqual(await lines(),["Hello there","-- signature."]);
-  // A plain field is still appended to.
-  await act("Notes",{kind:"press",key:"Home"});
+  // A plain field is appended to as long as nothing was said about a place, and written in where the caret was put.
   await act("Notes",{kind:"type",text:" two"});
   assert.equal(await page.getByRole("textbox",{name:"Notes"}).inputValue(),"one two");
+  await act("Notes",{kind:"press",key:"Home"});
+  await act("Notes",{kind:"type",text:"zero "});
+  assert.equal(await page.getByRole("textbox",{name:"Notes"}).inputValue(),"zero one two");
  }finally{await browser.close();}
 });

@@ -169,13 +169,15 @@ const validUniversalObserve=input=>{
 // The longest single wait a caller can ask of `ready`; a page that computes for minutes is waited for with a few calls, not dozens.
 const readyWaitMs=20000;
 const readinessLevels=["document","rendering","app_data","task_semantic"];
-const readyOptional=["quiet_ms","level","semantic_witness"];
+const readyOptional=["quiet_ms","level","semantic_witness","frame"];
+const framePath=value=>Array.isArray(value)&&value.length>=1&&value.length<=8&&value.every(index=>Number.isInteger(index)&&index>=0&&index<=63);
 const validWitnesses=(witnesses,max)=>Array.isArray(witnesses)&&witnesses.length>=1&&witnesses.length<=max&&
   witnesses.every(witness=>exact(witness,["role","name",...(Object.hasOwn(witness??{},"selected")?["selected"]:[])])&&
     witnessRoles.has(witness.role)&&text(witness.name)&&!!witness.name.trim()&&
     (!Object.hasOwn(witness,"selected")||(witness.role==="tab"&&typeof witness.selected==="boolean")));
 const validReady=(input,isTarget)=>exact(input,["target","witnesses","wait_ms",...readyOptional.filter(key=>Object.hasOwn(input??{},key))])&&isTarget(input.target)&&
   (!Object.hasOwn(input,"level")||readinessLevels.includes(input.level))&&
+  (!Object.hasOwn(input,"frame")||framePath(input.frame))&&
   (!Object.hasOwn(input,"semantic_witness")||text(input.semantic_witness)&&!!input.semantic_witness.trim())&&
   Number.isInteger(input.wait_ms)&&input.wait_ms>=0&&input.wait_ms<=readyWaitMs&&
   (!Object.hasOwn(input,"quiet_ms")||Number.isInteger(input.quiet_ms)&&input.quiet_ms>=0&&input.quiet_ms<=2000)&&
@@ -198,6 +200,7 @@ export function originalDownloadTarget(value,kind,approvedOrigin,documentOrigin)
 }
 
 export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>false,artifacts=null,transfer=null,browserSettings,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,publicNavigation=()=>null,settleDenials=async()=>{},deviceScaleFactor=1,effectGate=null,requestFailures=()=>[],downloadBrowserOriginal=null,openedPages=null,siteMatcher=createExactOriginMatcher(origin),navigationRecoverable=()=>false,snapshotBudgetMs=8000,compactBudgetMs=4000,denseNodeThreshold=defaultDenseNodeThreshold,resolveMode="auto",loginDominanceK=3,readConcurrency=12,dialogs=null,onDiagnostic=null}={}){
+  const mainPage=page;
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});
@@ -311,6 +314,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const pageClosed=()=>({status:"BROWSER_UNAVAILABLE",data:{reason:"page_closed"}});
   // Set by an activation whose HTML target is another browsing context; read and cleared by the action wrapper.
   let expectNewPage=false;
+  // What this call was to open can be a file: a download that came with it is then how it ends well, not something beside a failure.
+  let becameDownload=false;
   // Set when an operation that acts on the page (an effect lease) has started in the current call; reads never set it.
   let effectStarted=false;
   // This call had to wait for a page that was computing.
@@ -384,7 +389,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     const authorized=async()=>(await verify()).authenticated===true&&generation===clientGeneration;
-    busy=Promise.withResolvers();busySince=performance.now();busyKind=readOnly?"read":"action";expectNewPage=false;effectStarted=false;heldUp=false;
+    busy=Promise.withResolvers();busySince=performance.now();busyKind=readOnly?"read":"action";expectNewPage=false;becameDownload=false;effectStarted=false;heldUp=false;
     const scanUntil=busySince+(scanWaitMs??0);
     let stopWatchingPopups,result,prior;
     const freshPages=()=>openedPages().filter(entry=>!prior.has(entry.id));
@@ -437,6 +442,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
       const mark=trackFiles?transfer?.mark():undefined;
+      const others=mark===undefined?undefined:new Set((page.context?.().pages?.()??[]).filter(other=>other!==page));
       prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
       if(prior)stopWatchingPopups=tracker?.watchPopupNavigations();
       if(dialogs){
@@ -466,9 +472,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(result.data?.dialog)return await authorized()?result:{status:"AUTH_REQUIRED"};
       if(mark!==undefined){
         if(result.status!=="OK")await tracker?.settleNetwork(budget(3000,reservation));
-        const {downloads,failures,pending}=await transfer.settle(mark,budget(3000,reservation));
+        const {downloads,failures,pending}=await transfer.settle(mark,budget(3000,reservation),others);
+        // An action that did not succeed stays what it is, whatever was downloaded beside it.
         if(failures.length||downloads.length||pending)result={...result,
-          status:result.status==="UPLOAD_FAILED"?result.status:failures[0]??"OK",data:{...result.data,...(downloads.length?{downloads}:{}),
+          status:result.status==="OK"||becameDownload?failures[0]??"OK":result.status,data:{...result.data,...(downloads.length?{downloads}:{}),
             ...(pending?{downloads_pending:pending}:{}),...(failures.length?{download_failures:failures}:{})}};
       }
       if(prior&&result.status==="OK"){
@@ -595,7 +602,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
     }
   }
-  function witnessMeasure(witnesses){
+  function witnessMeasure(witnesses,page=mainPage){
     const idle=page.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
     const candidates=witnesses.map(({role,name,selected})=>{
       const visible=page.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
@@ -718,16 +725,20 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return node.isContentEditable&&node.getRootNode().activeElement===node&&selection.rangeCount>0&&
         node.contains(selection.anchorNode)&&node.contains(selection.focusNode);
     }).catch(()=>false)===true;
+    // A caret says something only in the field that had it. A field that gets the focus now has whatever the page left there.
+    const wasFocused=placed&&await hasKeyboardFocus(element).catch(()=>false)===true;
     await element.focus();
     if(!await stillCurrent())return null;
-    const before=await element.evaluate((node,{selector,replaceSelection,holds})=>{
+    const before=await element.evaluate((node,{selector,replaceSelection,holds,placed})=>{
       if(node.closest(selector)||node.getRootNode().activeElement!==node)return null;
       if(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement){
         if(node.selectionStart===null)return null;
         const value=node.value;
-        if(replaceSelection&&node.selectionStart===0&&node.selectionEnd===value.length)return "";
-        node.setSelectionRange(value.length,value.length);
-        return value;
+        if(replaceSelection&&node.selectionStart===0&&node.selectionEnd===value.length)return {start:"",end:""};
+        // Typing never takes away what is marked: it goes on behind it. Where nobody moved the caret, the text is added at the end.
+        const at=placed?node.selectionEnd:value.length;
+        node.setSelectionRange(at,at);
+        return {start:value.slice(0,at),end:value.slice(at)};
       }
       if(!node.isContentEditable)return null;
       const selection=node.ownerDocument.getSelection();
@@ -742,7 +753,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       selection.removeAllRanges();
       selection.addRange(range);
       return false;
-    },{selector:credentialFields,replaceSelection,holds});
+    },{selector:credentialFields,replaceSelection,holds,placed:placed&&wasFocused});
     if(before===null)return null;
     // Every character is a key press of its own, and a page can move the focus with any of them (a code field that jumps to the
     // next box) or turn the field into a protected one. Asking before each one took longer than the typing, and a text of the
@@ -776,7 +787,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(guarded&&await element.evaluate(node=>node.ownerDocument.defaultView.__isocTyping?.end()??false).catch(()=>false)===true)
         throw Error("Keyboard target unavailable");
     }
-    return {expected:before===false?null:before+input.text};
+    return {expected:before===false?null:before.start+input.text+before.end};
   }
   const disposeHandles=handles=>Promise.allSettled(handles.map(handle=>handle.dispose()));
   const visibleMenus=frame=>frame.getByRole("menu").or(frame.getByRole("dialog"))
@@ -1221,7 +1232,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           facts=contextFacts??await settleOutcome(mark,reservation,{deadline:kind==="type"?performance.now()+actionTimeout():deadline});
           detail={outcome_detail:"dispatched"};
         }
-        if(facts.page_closed||detail.outcome_detail==="outcome_unverified")return unverified(facts,detail);
+        if(facts.page_closed||detail.outcome_detail==="outcome_unverified"){
+          // A link that leads to a file leaves the page where it was. The file, if one came, is what was asked for.
+          becameDownload=!facts.page_closed&&!facts.document_changed&&!facts.address_rewritten&&facts.expected!==false;
+          return unverified(facts,detail);
+        }
         if(kind==="press"&&input.modifiers?.length||kind==="dblclick")facts.dispatched=true;
         if(!scope())return {status:"SURFACE_NOT_OBSERVED"};
         if(kind==="slide"){
@@ -1565,14 +1580,21 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const protectedText=credentialFields+",input,textarea,[contenteditable],[role=textbox],[data-secret]";
         // The text is found first and only what was found is asked whether it lies in or around a protected field. Asked of the
         // whole document in the same selector, a nested grid took longer than the wait.
-        const semantic=input.semantic_witness?page.getByText(input.semantic_witness,{exact:true}).filter({visible:true}):null;
-        const semanticShown=()=>semantic.evaluateAll((nodes,selector)=>{
+        // What is asked for is looked for in the page itself or, where the application lives in a frame, in the frame that is named.
+        // That frame has to be one whose content may be read, and is looked up anew each time: a frame that got another document
+        // is judged by what it shows then. Other frames, busy or not, are none of this call's business.
+        const place=async()=>{
+          if(!input.frame)return page;
+          const {entries,denial}=await protectedBrowserView(page,{waitMs:Math.max(250,Math.min(1000,until-performance.now()))});
+          const found=denial?null:entries?.find(entry=>JSON.stringify(entry.path)===JSON.stringify(input.frame));
+          return found&&!found.count?found.frame:null;
+        };
+        const semanticShown=where=>where.getByText(input.semantic_witness,{exact:true}).filter({visible:true}).evaluateAll((nodes,selector)=>{
           const holds=root=>!!root.querySelector(selector)||[...root.querySelectorAll("*")].some(node=>node.shadowRoot&&holds(node.shadowRoot));
           const inside=node=>{for(let at=node;at;at=at.parentElement??at.getRootNode().host)if(at.matches(selector))return true;return false;};
           return nodes.filter(node=>!inside(node)&&!holds(node)&&!(node.shadowRoot&&holds(node.shadowRoot))).length;
         },protectedText);
-        const measure=witnessMeasure(input.witnesses);
-        const busyRegions=()=>page.locator('[aria-busy="true"]:visible').evaluateAll((nodes,selector)=>
+        const busyRegions=where=>where.locator('[aria-busy="true"]:visible').evaluateAll((nodes,selector)=>
           nodes.filter(node=>!node.closest?.(selector)).slice(0,8).map(node=>({
             role:(node.getAttribute("role")||node.localName==="section"&&node.hasAttribute("aria-label")&&"region"||node.localName).slice(0,40),
             name:(node.getAttribute("aria-label")??"").replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim().slice(0,120)
@@ -1596,12 +1618,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             if(page.isClosed?.())return pageClosed();
             if(leftTarget)return changed;
             const surface=signals?.surface;
-            const documentReady=!tracker||!signals.navigation&&
-              (signals.activity?.domLoaded??signals.activity?.loading===false);
-            const sampled=await askedOf(page,Promise.all([measure(),busyRegions()]),Math.max(250,until-performance.now()));
+            const documentReady=(!tracker||!signals.navigation&&
+              (signals.activity?.domLoaded??signals.activity?.loading===false));
+            const where=await place();
+            const sampled=where===null?[input.witnesses.map(()=>({absent:true,available:false,ready:false})),[],false]:
+              await askedOf(page,Promise.all([witnessMeasure(input.witnesses,where)(),busyRegions(where),
+                input.frame?where.evaluate(()=>document.readyState!=="loading").catch(()=>false):true]),Math.max(250,until-performance.now()));
             if(sampled===null)return pageBusy(page)??pageUnresponsive();
-            [results,regions]=sampled;
-            witnessesReady=!regions.length&&results.every(result=>result.ready)&&(!semantic||await semanticShown()===1);
+            let frameLoaded;
+            [results,regions,frameLoaded]=sampled;
+            witnessesReady=frameLoaded&&!regions.length&&results.every(result=>result.ready)&&(!input.semantic_witness||await semanticShown(where)===1);
             // A hand-back or other untracked page has no dispatch evidence. Keep observing it
             // for the original quiet period, including mutation bursts with gaps between frames.
             const quietMs=tracker?(surface?.framesAvailable===false?Math.max(400,input.quiet_ms??0):
@@ -1690,6 +1716,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           witnesses_matched:input.witnesses.filter((_,index)=>results[index].available)};
         if(hitCeiling)tracker?.recordCeilingPending(until-started,ceilingActivity);
         if(state!=="READY"){
+          // A request that takes long is waited for. The caller hears how many there are and since when, and can judge.
+          const long=pending.includes("app_requests")?tracker?.longRunning():null;
+          if(long)data.long_requests=long;
           const blocked=blockedRequests();
           const failures=requestFailures();
           // Readiness keeps failures from background requests that finished after the previous operation.
@@ -1921,8 +1950,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch(error){
       // The browser reports a download on a different channel than the failed navigation, so the announcement can
       // still be on its way: wait for it, so that the download is settled with the call that started it.
-      if(fileMark!==undefined&&/Download is starting/u.test(String(error?.message))&&
-          !await transfer.arrival(fileMark,budget(3000,reservation)))transfer.expect(fileMark);
+      if(fileMark!==undefined&&/Download is starting/u.test(String(error?.message))){
+        becameDownload=true;
+        if(!await transfer.arrival(fileMark,budget(3000,reservation)))transfer.expect(fileMark,page);
+      }
       if(publicContext){
         const nativeError=/net::(ERR_CERT[A-Z_0-9]+|ERR_SSL_[A-Z_0-9]+|ERR_UNSAFE_PORT)\b/u.exec(String(error?.message));
         if(nativeError)return {status:"UPSTREAM_ERROR",reason:nativeError[1]};

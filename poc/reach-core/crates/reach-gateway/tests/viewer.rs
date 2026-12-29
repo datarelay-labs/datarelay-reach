@@ -211,7 +211,6 @@ async fn node_route_vectors() {
             "cache-control",
             "referrer-policy",
             "x-content-type-options",
-            "content-security-policy",
             "content-type",
             "content-length",
             "etag",
@@ -230,6 +229,10 @@ async fn node_route_vectors() {
                 "case {index}: {name}"
             );
         }
+        let policy = response
+            .headers()
+            .get("content-security-policy")
+            .map(|value| value.to_str().unwrap().to_owned());
         let bytes = if case["firstFrame"] == true {
             tokio::time::timeout(
                 std::time::Duration::from_secs(1),
@@ -242,6 +245,25 @@ async fn node_route_vectors() {
         } else {
             to_bytes(response.into_body(), 100_000).await.unwrap()
         };
+        // A page that brings its own style may use that one and no other; everything else is as the reference says.
+        let own_style = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|page| page.split_once("<style>")?.1.split_once("</style>"))
+            .map(|(style, _)| {
+                use base64::Engine as _;
+                let digest =
+                    base64::engine::general_purpose::STANDARD.encode(Sha256::digest(style));
+                format!("; img-src 'self'; style-src 'sha256-{digest}'")
+            })
+            .filter(|_| case["status"] == 404)
+            .unwrap_or_default();
+        assert_eq!(
+            policy,
+            case["responseHeaders"]["content-security-policy"]
+                .as_str()
+                .map(|expected| format!("{expected}{own_style}")),
+            "case {index}: content-security-policy"
+        );
         if let Some(expected) = case["bodySha256"].as_str() {
             assert_eq!(
                 format!("{:x}", Sha256::digest(&bytes)),

@@ -73,7 +73,7 @@ test("persistent binding captures and restores cookies and localStorage before g
  assert.deepEqual(restoreState.origins,[{origin,localStorage:[{name:"token",value:"fixture"}]}]);
  await first.binding.dispose();
  const restored=await open({restoreState,...browserSettings});
- assert.deepEqual(restored.outcomes,[{outcome:"RESTORED"}]);
+ assert.deepEqual(restored.outcomes,[{outcome:"RESTORED",page:"shown"}]);
  assert.equal(restored.revocations,1);
  assert.equal(restored.binding.browserControlAvailable(),true);
  assert.deepEqual(first.binding.browserSettings,{timezone_id:"Asia/Seoul",locale:"ko-KR"});
@@ -167,7 +167,7 @@ test("mouse movement in a restored browser keeps the sign-in past the end it was
  assert.ok(savedEnd>Date.now());
  await first.binding.dispose();
  const restored=await open({...settings,restoreState,onClosed:reason=>ends.push(reason)});
- assert.deepEqual(restored.outcomes,[{outcome:"RESTORED"}]);
+ assert.deepEqual(restored.outcomes,[{outcome:"RESTORED",page:"shown"}]);
  const kept=restored.page.waitForResponse(origin+"/keep");
  await restored.page.mouse.move(40,40);
  await kept;
@@ -196,7 +196,7 @@ test("a restored DP sign-in whose proof and hand-back both pass is handed to the
   return {humanIdentity:identity,identity,logout:async()=>({})};
  }}});
  assert.equal(requests.at(-1),"sid=fixture");
- assert.deepEqual(opened.outcomes,[{outcome:"RESTORED"}],"a good restore names no refusing step");
+ assert.deepEqual(opened.outcomes,[{outcome:"RESTORED",page:"shown"}],"a good restore names no refusing step");
  assert.equal(opened.revocations,1,"the human viewer is revoked once when control returns");
  // Only an AI-held session answers captureState, so a saved state that still carries the restored cookie is the proof that
  // control reached the AI with the sign-in intact.
@@ -277,7 +277,7 @@ test("a restore whose application asks who the person is, without a password fie
  const first=await signedIn(),restoreState=await first.binding.captureState();
  await first.binding.dispose();
  const good=await open({restoreState});
- assert.deepEqual(good.outcomes,[{outcome:"RESTORED"}],"a sign-in the application accepts is still restored");
+ assert.deepEqual(good.outcomes,[{outcome:"RESTORED",page:"shown"}],"a sign-in the application accepts is still restored");
  await good.binding.dispose();
  site.accepted=false;
  const ended=await open({restoreState});

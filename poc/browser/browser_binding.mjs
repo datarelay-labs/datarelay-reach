@@ -344,7 +344,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      }catch{}
      // A failed restore says which step refused it, as one fixed word.
      const reason=restored?undefined:!loaded?"load_failed":binding.restoreFailure?.()??"restore_error";
-     try{await onRestoreResult?.(restored?{outcome:"RESTORED"}:{outcome:"FAILED",reason});}catch{}
+     try{await onRestoreResult?.(restored?{outcome:"RESTORED",...binding.restoreEvidence?.()}:{outcome:"FAILED",reason});}catch{}
      if(restored||signal?.aborted)requireActive();
    }
    const reauthenticate=async (verify,onViewerSignal)=>{

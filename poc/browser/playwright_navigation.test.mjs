@@ -21,7 +21,7 @@ function pointFixture({framed=false}={}){
  const child={childFrames:()=>[],locator:()=>({count:async()=>0})};
  const children=framed?[child]:[];
  const main={childFrames:()=>children};
- const state={hit:{node:{},control:{},inFrame:framed,enabled:true},boxes:[],failMove:false},calls=[];
+ const state={hit:{node:{},control:{matches:()=>false},inFrame:framed,enabled:true},boxes:[],failMove:false},calls=[];
  const handle=value=>({
    evaluate:async(fn,arg)=>fn.name==="pointIdentity"?{role:"img",name:"Chart"}:
      fn.name==="readProjection"?{safeName:true}:fn(value,arg?.value??arg),
@@ -827,10 +827,11 @@ test("adaptive row pages expose only extracted cells and reject foreign or expir
  t.mock.method(Date,"now");
  const now=Date.now(),stale={status:"STALE_REFERENCE",data:{reason:"observation_changed"}};
  const page={url:()=>adaptiveOrigin+"/home",locator:()=>({count:async()=>0}),
-   async evaluate(_extract,[,{index,start,count}]){
+   async evaluate(_extract,[,{index,start,count,resume}]){
      if(index===null)return {status:"OK",tables:2,sizes:[{rows:2,cells:2},{rows:2,cells:2}]};
      const rows=[{row_index:0,cells:["ordinary"]},{row_index:1,cells:["second"]}].slice(start,start+count);
-     return {status:"OK",table_index:index,tables:2,rows,rendered_rows:2,total_rows:2,virtualized:false};
+     const next=(resume?.row??start)+rows.length;
+     return {status:"OK",table_index:index,tables:2,rows,rendered_rows:2,total_rows:2,virtualized:false,...(next<2?{resume:{row:next,logical:next}}:{})};
    }};
  const ui=adaptiveUi(page);
  const first=await ui.observe({view:"rows",table:1,limit:1});
@@ -883,7 +884,7 @@ function resolutionFixture(){
        elementHandles:async()=>Array(control.matches??1).fill(element),
        evaluate:async(fn,arg)=>typeof arg?.selector==="string"?element.evaluate(fn,arg):fn(element,arg),
        locator:()=>({count:async()=>1,getByRole:(role,{name,exact})=>({role,name,exact})}),
-       and:({role,name,exact})=>({count:async()=>Number(exact&&role===control.role&&name===control.name)})
+       and:({role,name,exact})=>({count:async()=>Number(exact&&role===control.role&&name===control.name),evaluate:async(fn,arg)=>fn(element,arg)})
      };
    }
  });
@@ -1697,7 +1698,7 @@ test("C22 rows align split cells with their headers using generic geometry",asyn
   }};
  }};
  const result=await extractRows({evaluate:(fn,args)=>runInNewContext("("+fn.toString()+")(args)",{
-  args,document,NodeFilter:{SHOW_TEXT:4},getComputedStyle:()=>({display:"block",visibility:"visible"})
+  args,document,performance,NodeFilter:{SHOW_TEXT:4},getComputedStyle:()=>({display:"block",visibility:"visible"})
  })});
  assert.deepEqual(JSON.parse(JSON.stringify(result.rows)),[{row_index:0,cells:["39","Alpha"]}]);
  assert.deepEqual(Array.from(result.columns),["ID","Name"]);
@@ -1741,7 +1742,7 @@ test("C22 the settle tracker sees same-document commits and filters app requests
  tracker.dispose();
 });
 
-test("application readiness does not wait on a same-origin request open past the stale limit",async()=>{
+test("application readiness waits for a long request, and not for a stream, a long poll or one that was forgotten",async()=>{
  const {createOutcomeTracker}=await import("./outcome_tracker.mjs");
  const page=new EventEmitter(),main={};
  const origin="https://fixture.invalid";
@@ -1753,12 +1754,32 @@ test("application readiness does not wait on a same-origin request open past the
    {origin:1,count:0,documentUrl:origin+"/mail",idle:1000,loading:false}
  });
  const tracker=createOutcomeTracker(page,{now:()=>now,staleRequestMs:15000});
- page.emit("request",{url:()=>origin+"/poll",resourceType:()=>"xhr"});
- assert.equal((await tracker.readiness()).requests,true);
- now+=15001;
- assert.equal((await tracker.readiness()).requests,false);
- page.emit("request",{url:()=>origin+"/data",resourceType:()=>"fetch"});
- assert.equal((await tracker.readiness()).requests,true);
+ const request=(path,type="fetch")=>({url:()=>origin+path,method:()=>"GET",resourceType:()=>type});
+ const waits=async()=>(await tracker.readiness()).requests;
+ // A report that takes a minute is what the page waits for until it is there.
+ const report=request("/report");
+ page.emit("request",report);
+ for(let second=0;second<60;second+=20){assert.equal(await waits(),true,second+" s");now+=20_000;}
+ assert.deepEqual(tracker.longRunning(),{requests:1,oldest_ms:60_000});
+ page.emit("requestfinished",report);
+ assert.equal(await waits(),false);
+ // An event stream has answered and stays open.
+ const events=request("/events");
+ page.emit("request",events);
+ page.emit("response",{headers:()=>({"content-type":"text/event-stream; charset=utf-8"}),request:()=>events});
+ assert.equal(await waits(),false);
+ // A long poll: open for long, and asked again as soon as it was answered.
+ const poll=request("/poll","xhr");
+ page.emit("request",poll);now+=25_000;
+ assert.equal(await waits(),true,"the first time nobody can know");
+ page.emit("requestfinished",poll);
+ page.emit("request",request("/poll","xhr"));
+ assert.equal(await waits(),false);
+ // One that was never told to be over does not hold the page for good.
+ page.emit("request",request("/lost"));now+=600_001;
+ assert.equal(await waits(),false);
+ page.emit("request",request("/data"));
+ assert.equal(await waits(),true);
  tracker.dispose();
 });
 

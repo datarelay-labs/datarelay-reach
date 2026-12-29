@@ -39,6 +39,49 @@ export function isSecretField(element){
  });
 }
 
+// Elements whose shown text can be a value somebody typed. Form controls are not read as text at all.
+export const secretTextSelector="[data-secret],[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=spinbutton]";
+
+// Whether an element, or one it lies in, holds such a value (isSecretField) or is marked as one. `known` remembers answers.
+export function insideSecret(element,selector,known){
+ for(let node=element.closest(selector);node;node=node.parentElement?.closest(selector)){
+  if(!known.has(node))known.set(node,node.matches("[data-secret]")||isSecretField(node));
+  if(known.get(node))return true;
+ }
+ return false;
+}
+
+// What the secret fields of a document hold, and where the elements lie that take their name from what is in them. The name of a
+// table cell or a button is the text in it, a field's value included.
+// The value of a sign-in field (`credentials`) is never read, not even for this; names around one are withheld as a whole.
+export function secretsInNames([selector,credentials]){
+ const found=[],roots=[document],known=new WeakMap();
+ const rect=element=>{const {x,y,width,height}=element.getBoundingClientRect();return {x:Math.round(x),y:Math.round(y),width:Math.round(width),height:Math.round(height)};};
+ for(let i=0,seen=0;i<roots.length&&found.length<200;i++)for(const node of roots[i].querySelectorAll("*")){
+  if(node.shadowRoot)roots.push(node.shadowRoot);
+  if(!node.matches(selector+",input,textarea")||node.matches(credentials)||++seen>2000||!(node.matches("[data-secret]")||isSecretField(node)))continue;
+  const text=(typeof node.value==="string"?node.value:node.textContent).replace(/\s+/gu," ").trim();
+  if(!text)continue;
+  const boxes=[];
+  for(let at=node,level=0;at&&level<12;at=at.parentElement??at.getRootNode().host,level++)boxes.push(rect(at));
+  found.push({text,boxes});
+  if(found.length>=200)break;
+ }
+ return found;
+}
+
+// The text of an element as a person sees it: without what is hidden, skipped or secret.
+export function shownText(element,skip,selector,known,limit){
+ const walker=document.createTreeWalker(element,NodeFilter.SHOW_TEXT);
+ let text="";
+ for(let node=walker.nextNode(),seen=0;node&&text.length<limit*4&&seen<5000;node=walker.nextNode(),seen++){
+  const parent=node.parentElement;
+  if(!node.nodeValue.trim()){text+=" ";continue;}
+  if(!parent.closest(skip)&&parent.checkVisibility({visibilityProperty:true})&&!insideSecret(parent,selector,known))text+=node.nodeValue;
+ }
+ return text.replace(/\s+/gu," ").trim().slice(0,limit);
+}
+
 // The address of a link without what signs its holder in. The rest of the address is needed to follow it and stays.
 export function withoutSecrets(address){
  const strong=/^(?:.*[_\-.])?(?:token|secret|password|passwd|pwd|passcode|otp|jwt|sig|signature|assertion|samlresponse|samlart|credential|apikey|sessionid|jsessionid|phpsessid|ticket)$/iu;

@@ -22,6 +22,9 @@ const pageOperations=new Set(["navigate","observe","ready","act_ref","act_point"
 const siteOperations=new Set(["capture","preview","artifact_list","file_put"]);
 // A public page is looked at like any other; it takes no files from the member.
 const publicOperations=new Set(["capture","preview"]);
+// Whatever asks the page something can meet one that does not answer any more. Each of these is watched after its deadline: one
+// that never ends takes its browser with it, instead of leaving a page that is busy for good.
+const pageBound=new Set([...pageOperations,...publicOperations,"native_read","native_effect"]);
 const operations=new Map();
 let tracker,decisions,binding,directory,opening,closing,hello=false,draining=false,goodbye=false;
 let retired=false;
@@ -237,7 +240,7 @@ async function operation(name,args,signal,until){
      const expires=binding.sessionExpiresAt();
      return {status:"OK",state,storage,sessionExpiresAt:Number.isFinite(expires)?expires:null,
        ...(state===null&&FIXED_WORD.test(captured.reason??"")?{reason:captured.reason}:{}),
-       ...(state&&FIXED_WORD.test(captured.partial??"")?{partial:captured.partial}:{})};
+       ...(state&&FIXED_WORD.test(captured.partial??"")?{partial:captured.partial}:{}),...(state&&captured.dropped?{dropped:captured.dropped}:{})};
    }
    if(args.phase==="dispose"){
      if(registered&&typeof args.preserve==="boolean")preserveFlag=args.preserve;
@@ -422,7 +425,7 @@ function receive(frame,release){
  }
  const controller=new AbortController();
  const item={controller,deadline,timer:null,release,allocation:payload.operation==="open",
-   browserCall:pageOperations.has(payload.operation)||["native_read","native_effect"].includes(payload.operation)};
+   browserCall:pageBound.has(payload.operation)};
  operations.set(id,item);
  function armDeadline(){
    item.timer=setTimeout(()=>{
