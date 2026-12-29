@@ -139,7 +139,8 @@ fn grab(
     entry: &Arc<Entry>,
     live: &Arc<Live>,
     request: CaptureRequest,
-    now: u64,
+    // When it is, if this is a use of the desktop. To look on is not one.
+    used: Option<u64>,
 ) -> Grabbed {
     let mut args = json!({"format": "png"});
     if let Some(revision) = request.revision {
@@ -173,7 +174,9 @@ fn grab(
     let round_us = asked_at.elapsed().as_micros() as u64;
     match reply.status.as_str() {
         "NOT_MODIFIED" if request.since.is_some() => {
-            entry.session().touched = now;
+            if let Some(now) = used {
+                entry.session().touched = now;
+            }
             return Grabbed::NotModified;
         }
         "OK" => (),
@@ -511,7 +514,11 @@ impl Manager {
         tokio::task::spawn_blocking(move || {
             let until = Instant::now() + FIRST_PICTURE;
             let grabbed = loop {
-                match grab(&manager, &entry, &live, request, now) {
+                let grabbed = {
+                    let _looking = entry.looking.lock().unwrap();
+                    grab(&manager, &entry, &live, request, Some(now))
+                };
+                match grabbed {
                     Grabbed::Failed("NOT_READY")
                         if entry.session().state == "active" && Instant::now() < until =>
                     {
@@ -628,6 +635,7 @@ impl Manager {
         member: &str,
         row: &Arc<Row>,
         since: Option<u64>,
+        used: bool,
     ) -> View {
         if since.is_some_and(|since| since > MAX_REVISION) {
             return View::Failed("BAD_CONTROL");
@@ -641,7 +649,13 @@ impl Manager {
                 since,
                 ..CaptureRequest::default()
             };
-            let (frame, png) = match grab(&manager, &entry, &live, request, now) {
+            let used = used.then_some(now);
+            let grabbed = match entry.looking.try_lock() {
+                Ok(_looking) => grab(&manager, &entry, &live, request, used),
+                Err(std::sync::TryLockError::WouldBlock) => return View::Failed("BUSY"),
+                Err(std::sync::TryLockError::Poisoned(_)) => return View::Failed("NOT_READY"),
+            };
+            let (frame, png) = match grabbed {
                 Grabbed::NotModified => return View::NotModified,
                 // The desktop is there and has sent no picture yet, or the worker is busy with another one.
                 Grabbed::Failed("NOT_READY") if entry.session().state == "active" => {
@@ -651,7 +665,9 @@ impl Manager {
                 Grabbed::Frame(frame, png) => (frame, png),
             };
             let mut session = entry.session();
-            session.touched = now;
+            if let Some(now) = used {
+                session.touched = now;
+            }
             if session.gate.is_ready() {
                 session.gate.set_size(frame.width, frame.height);
             } else {
@@ -765,7 +781,7 @@ impl Manager {
                 ..CaptureRequest::default()
             };
             let grabbed =
-                tokio::task::spawn_blocking(move || grab(&manager, &entry, &live, look, now))
+                tokio::task::spawn_blocking(move || grab(&manager, &entry, &live, look, Some(now)))
                     .await
                     .map_err(|_| "NOT_READY")?;
             match grabbed {

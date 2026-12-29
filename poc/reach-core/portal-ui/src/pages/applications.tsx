@@ -156,12 +156,20 @@ function Detail({ app, viewers }: { app: App; viewers: Map<string, string> }) {
     }
     return <strong>{label}</strong>;
   }
+  // To look at what the AI does takes nothing from it, so it stands beside what asks to be done and never in its place.
+  function watch(state: ConnectionState, work?: Connection["works"][number]) {
+    const url = viewers.get(app.key + (work ? ":" + work.id : ""));
+    return url && state.next_action !== "Open trusted viewer"
+      ? <Button type="button" variant="secondary" aria-label={"Watch AI in " + (work?.label ?? app.name)} onClick={() => { window.open(url, "_blank", "noopener"); }}>Watch AI</Button>
+      : null;
+  }
   const open = c.works.length;
   return <DetailPanel>
     <header className="reach-stack">
       <div className="reach-line"><h2>{app.name}</h2><StatePill status={c.status} label={c.label} /></div>
       <div>{c.reason}{c.progress && ` · ${c.progress}`}</div>
       {action(c, single ? c.works[0] : undefined)}
+      {!open && watch(c)}
       {native && <div className="reach-field reach-stack">
         <div className="reach-line"><strong>Native API</strong><StatePill status={native.status} label={native.label} /></div>
         <div>{native.reason}</div>
@@ -197,7 +205,7 @@ function Detail({ app, viewers }: { app: App; viewers: Map<string, string> }) {
           </>}
           action={!single && (c.works.length > 1 || c.next_action !== w.next_action) &&
             (w.next_action === "Sign in" || w.next_action === "Open trusted viewer" ||
-              (app.desktop && w.status === "action_required")) && action(w, w)} />;
+              (app.desktop && w.status === "action_required")) ? action(w, w) : watch(w, w)} />;
       })}</ItemList>
       {app.desktop && c.works.some(w => w.status === "connected") &&
         <a href="/native-login/member/portal/sessions">Manage desktop sessions</a>}

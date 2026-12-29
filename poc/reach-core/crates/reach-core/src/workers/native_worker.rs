@@ -397,6 +397,9 @@ impl Workers {
         let generation = worker.generation();
         let control_epoch = control.native_epoch.load(Ordering::Acquire);
         let operation = Operation::begin(&control);
+        if !operation.admitted() || !control.ready.load(Ordering::Acquire) {
+            return None;
+        }
         Some(PinnedNative {
             scoped_alert_read: None,
             gate: std::sync::OnceLock::new(),

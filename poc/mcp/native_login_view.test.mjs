@@ -10,7 +10,7 @@ function viewer(inputStatus=503,script=loginScript){
    if(!nodes.has(id))nodes.set(id,{dataset:{},events:{},value:"",removeAttribute(){},addEventListener(name,fn){this.events[name]=fn;}});
    return nodes.get(id);
  };
- const context={location:{host:"reach.example:8443"},document:{getElementById:element},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,
+ const context={location:{host:"reach.example:8443"},document:{getElementById:element,addEventListener(){}},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,
    fetch:async(path,options)=>{requests.push([path,options?.body]);return {ok:path!=="input",status:path==="input"?inputStatus:204};}};
  runInNewContext(script.replace(/void connect\(\);\nvoid checkReadiness\(\);/u,""),context);
  return {element,requests,returnControl:element("return").events.click};
@@ -133,7 +133,7 @@ test("a commit refused while the picture is being replaced also takes the previe
     if (!nodes.has(id)) nodes.set(id, {dataset: {}, events: {}, value: "", hidden: false, removeAttribute() {}, addEventListener(name, fn) { this.events[name] = fn; }});
     return nodes.get(id);
   };
-  const context = {document: {getElementById: element}, window: {addEventListener() {}}, setTimeout, clearTimeout, AbortController,
+  const context = {document: {getElementById: element, addEventListener() {}}, window: {addEventListener() {}}, setTimeout, clearTimeout, AbortController,
     fetch: async (path, options) => { requests.push([path, options?.body]); return {ok: path !== "input", status: path === "input" ? 503 : 204}; }};
   // The test needs to move the viewer between "a picture is acknowledged" and "none is" the way a stream reconnect does.
   const script = loginScriptFor(null, true).replace(/void connect\(\);\nvoid checkReadiness\(\);/u, "")

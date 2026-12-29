@@ -1392,6 +1392,7 @@ mod tests {
             restored: false,
             refused: false,
             restore_failure: None,
+            taking: false,
             elsewhere: false,
         });
         let in_reach = run(

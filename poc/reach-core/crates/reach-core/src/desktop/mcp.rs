@@ -526,6 +526,7 @@ impl Desktop {
             }
         }
         self.reclaim(member, &row).await;
+        let _asked = self.manager.asked(member, &row);
         let rest: Map<String, Value> = map
             .iter()
             .filter(|(key, _)| key.as_str() != "site_id")
@@ -637,13 +638,7 @@ impl Desktop {
         if let Err(refused) = self.active(member, row) {
             return refused;
         }
-        let target = reach_gateway::desktop_login::Target {
-            id: row.key(),
-            alias: row.alias.clone(),
-            fingerprint_prefix: row.fingerprint_prefix().to_owned(),
-            authority: row.authority(),
-        };
-        match self.view.issue(member, target).await {
+        match self.view.issue(member, row.target()).await {
             Ok(issued) => BindingReply::Status(json!({
                 "status": "OK", "site_id": row.id, "kind": "desktop", "control": "human",
                 "control_url": issued.url,

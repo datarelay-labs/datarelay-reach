@@ -816,6 +816,32 @@ fn a_site_without_a_sign_in_opens_at_once_and_the_person_comes_in_only_for_an_ac
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn a_person_watches_the_ai_takes_control_and_returns_it_in_one_viewer() {
+    let world = boot_members(json!({}), 2);
+    let result = world.driver("live_viewer", &[]);
+    journal(&world);
+    let log = fs::read_to_string(world.log.as_ref().unwrap()).unwrap();
+    // Every move of control has a line, with who, where, of what and to whom, and nothing of what was on the screen.
+    for (action, least) in [
+        ("control_taken", 4),
+        ("control_returned", 4),
+        ("control_kept", 1),
+    ] {
+        let count = log.lines().filter(|line| line.contains(action)).count();
+        assert!(count >= least, "{action}: {count}");
+    }
+    assert!(!log.contains("Holds hello"));
+    assert!(result.success());
+}
+
+#[test]
+#[ignore = "a measurement: what a viewer costs the AI's calls"]
+fn what_a_watcher_costs_the_ai() {
+    run("live_viewer_cost", json!({}), &[]);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn team_stop_access_retires_live_browser_and_grant() {
     let mut world = boot_members(json!({}), 2);
     drop(world.core.take());

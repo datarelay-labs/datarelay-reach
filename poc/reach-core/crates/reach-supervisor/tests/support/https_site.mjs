@@ -39,6 +39,18 @@ const server=https.createServer({key,cert},(request,response)=>{
     response.end('<!doctype html><title>Child</title><button onclick="window.close()">Close child</button>');
     return;
   }
+  // A page that takes its time, and one to write on that shows what it holds.
+  if(request.url==="/slow"){
+    setTimeout(()=>response.end("<!doctype html><title>Slow</title><h1>Arrived late</h1>"),4000);
+    return;
+  }
+  if(request.url==="/notes"){
+    response.end("<!doctype html><title>Notes</title><h1>Notes</h1><textarea id=note aria-label=Note style='width:600px;height:200px'></textarea>"+
+      "<h2 id=echo>Holds nothing</h2><h3 id=size></h3><button onclick=\"document.getElementById('echo').textContent='Pressed'\">Press</button>"+
+      "<script>document.getElementById('note').addEventListener('input',event=>{document.getElementById('echo').textContent='Holds '+event.target.value;});"+
+      "const size=()=>{document.getElementById('size').textContent='Window '+innerWidth+'x'+innerHeight;};addEventListener('resize',size);size();</script>");
+    return;
+  }
   // An overview that never stands still: a map whose arcs run, a spinner and a counter, as security consoles have them.
   if(request.url==="/moving"){
     response.end("<!doctype html><title>Moving</title><style>@keyframes s{to{transform:rotate(360deg)}}i{display:block;width:40px;height:40px;border:4px solid #08c;border-top-color:transparent;border-radius:50%;animation:s 1s linear infinite}</style>"+

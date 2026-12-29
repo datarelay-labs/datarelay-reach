@@ -4,7 +4,8 @@ use axum::{
 };
 use futures_util::future::BoxFuture;
 use reach_gateway::viewer::{
-    AuthorizeOwner, DriverCall, LeaseOptions, Viewer, ViewerDriver, ViewerStream,
+    AuthorizeOwner, DriverCall, Facts, Holder, LeaseOptions, LiveSource, Viewer, ViewerDriver,
+    ViewerStream,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -442,4 +443,227 @@ async fn stream_backpressure_heartbeat_and_owner_recheck() {
         notes.iter().map(|(reason, _)| *reason).collect::<Vec<_>>(),
         ["stream_started", "first_frame", "stream_closed"]
     );
+}
+
+/// A session as the Core has it: who has control, and whether the person may look and act.
+struct Session {
+    facts: Mutex<Facts>,
+    may_watch: AtomicBool,
+    driver: Mutex<Option<Arc<StreamFake>>>,
+    left: AtomicU64,
+}
+impl LiveSource for Session {
+    fn watchable(&self) -> bool {
+        self.may_watch.load(Ordering::Relaxed)
+    }
+    fn holdable(&self) -> bool {
+        self.may_watch.load(Ordering::Relaxed)
+    }
+    fn facts(&self) -> Facts {
+        *self.facts.lock().unwrap()
+    }
+    fn watch(&self) -> BoxFuture<'_, Option<Arc<dyn ViewerDriver>>> {
+        Box::pin(async {
+            let driver = stream_fake();
+            *self.driver.lock().unwrap() = Some(driver.clone());
+            Some(driver as Arc<dyn ViewerDriver>)
+        })
+    }
+    fn take(&self) -> Result<(), &'static str> {
+        if !self.watchable() {
+            return Err("access");
+        }
+        self.facts.lock().unwrap().holder = Holder::Taking;
+        Ok(())
+    }
+    fn left(&self) {
+        self.left.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn stream_fake() -> Arc<StreamFake> {
+    Arc::new(StreamFake {
+        live: watch::channel(true).0,
+        frames: watch::channel(None).0,
+        writes: Mutex::default(),
+        stopped: AtomicBool::new(false),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_on_the_server() {
+    let owner = Arc::new(GatedOwner(AtomicBool::new(true)));
+    let viewer = Viewer::new(
+        "https://fixture.invalid".to_owned(),
+        owner.clone(),
+        None,
+        None,
+    )
+    .unwrap();
+    let session = Arc::new(Session {
+        facts: Mutex::new(Facts {
+            holder: Holder::Ai,
+            working: true,
+            idle_s: 0,
+            keeps_s: None,
+            refused: None,
+        }),
+        may_watch: AtomicBool::new(true),
+        driver: Mutex::default(),
+        left: AtomicU64::new(0),
+    });
+    let lease = viewer
+        .attach_live(
+            LeaseOptions {
+                owner: "owner-a".to_owned(),
+                generic: true,
+                secondary: false,
+                site_origin: None,
+            },
+            session.clone(),
+        )
+        .unwrap();
+    let app = viewer.router();
+    let ask = |method: &'static str,
+               action: &'static str,
+               page: Option<uuid::Uuid>,
+               who: &'static str| {
+        let (app, id) = (app.clone(), lease.id);
+        async move {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!("/{id}/{action}"))
+                .header("x-fixture-owner", who)
+                .header("origin", "https://fixture.invalid")
+                .header("content-type", "application/json");
+            if let Some(page) = page {
+                request = request.header("x-reach-page", page.to_string());
+            }
+            app.oneshot(request.body(Body::from("{}")).unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    let state = |who: &'static str| {
+        let answer = ask("GET", "state", None, who);
+        async move {
+            let answer = answer.await;
+            let code = answer.status().as_u16();
+            let body = to_bytes(answer.into_body(), 10_000).await.unwrap();
+            (
+                code,
+                serde_json::from_slice::<Value>(&body).unwrap_or_default(),
+            )
+        }
+    };
+    let (code, told) = state("owner-a").await;
+    assert_eq!(
+        (code, &told["control"], &told["working"]),
+        (200, &json!("ai"), &json!(true))
+    );
+    // Another person, whatever they ask for, is told that there is nothing.
+    for (method, action) in [
+        ("GET", ""),
+        ("GET", "state"),
+        ("GET", "stream"),
+        ("POST", "take"),
+        ("POST", "leave"),
+    ] {
+        assert_eq!(
+            ask(method, action, None, "owner-b").await.status(),
+            404,
+            "{action}"
+        );
+    }
+    // The AI has control: nothing the person sends has anywhere to go.
+    for action in ["input", "viewport", "switch", "return", "cancel", "painted"] {
+        assert_eq!(
+            ask("POST", action, None, "owner-a").await.status(),
+            409,
+            "{action}"
+        );
+    }
+    let (first, second) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let one = ask("GET", "stream", Some(first), "owner-a").await;
+    assert_eq!(
+        (one.status().as_u16(), &one.headers()["x-reach-view"]),
+        (200, &"watch".parse().unwrap())
+    );
+    let watched = session.driver.lock().unwrap().clone().unwrap();
+    let mut one = one.into_body().into_data_stream();
+    let frame = |driver: &StreamFake| {
+        driver.frames.send_replace(Some(Frame {
+            width: 640,
+            height: 480,
+            jpeg: Bytes::from_static(&[0xff, 0xd8, 1]),
+        }))
+    };
+    frame(&watched);
+    assert_eq!(&one.next().await.unwrap().unwrap()[4..8], [0, 0, 0, 1]);
+    // A second window takes the picture over, once: the first is not let back in to take it again.
+    let two = ask("GET", "stream", Some(second), "owner-a").await;
+    assert_eq!(two.status(), 200);
+    assert!(one.next().await.unwrap().is_err());
+    assert!(
+        !*watched.live.borrow(),
+        "nothing is taken from the browser for the window that lost it"
+    );
+    let back = ask("GET", "stream", Some(first), "owner-a").await;
+    assert_eq!(
+        (back.status().as_u16(), &back.headers()["x-reach-view"]),
+        (409, &"elsewhere".parse().unwrap())
+    );
+    // The right to look goes, and the picture with it, although it stands still.
+    let mut two = two.into_body().into_data_stream();
+    session.may_watch.store(false, Ordering::Relaxed);
+    let before = tokio::time::Instant::now();
+    assert!(two.next().await.unwrap().is_err());
+    assert!(before.elapsed() <= std::time::Duration::from_secs(1));
+    assert_eq!(state("owner-a").await.1["ended"], "returned");
+    assert_eq!(ask("POST", "take", None, "owner-a").await.status(), 404);
+    session.may_watch.store(true, Ordering::Relaxed);
+
+    // Control moves in the same viewer, and what the person's driver answers is what is answered.
+    assert_eq!(ask("POST", "take", None, "owner-a").await.status(), 202);
+    assert_eq!(state("owner-a").await.1["control"], "taking");
+    assert_eq!(
+        ask("GET", "stream", Some(second), "owner-a").await.status(),
+        409
+    );
+    let person = Arc::new(Fake::default());
+    *person.fixture.lock().unwrap() = (true, Value::Null, true);
+    lease.hold(person.clone());
+    session.facts.lock().unwrap().holder = Holder::Person;
+    let held = ask("GET", "stream", Some(second), "owner-a").await;
+    assert_eq!(held.headers()["x-reach-view"], "control");
+    assert_eq!(state("owner-a").await.1["mine"], true);
+    assert_eq!(ask("POST", "input", None, "owner-a").await.status(), 422);
+    assert_eq!(ask("POST", "leave", None, "owner-a").await.status(), 204);
+    assert_eq!(session.left.load(Ordering::Relaxed), 1);
+    assert_eq!(ask("POST", "return", None, "owner-a").await.status(), 204);
+    session.facts.lock().unwrap().holder = Holder::Ai;
+    assert_eq!(ask("POST", "input", None, "owner-a").await.status(), 409);
+    let again = ask("GET", "stream", Some(second), "owner-a").await;
+    assert_eq!(again.headers()["x-reach-view"], "watch");
+
+    // The session ends: its picture does, and the page can still ask why.
+    lease.finish("work_ended").await;
+    assert!(again
+        .into_body()
+        .into_data_stream()
+        .next()
+        .await
+        .unwrap()
+        .is_err());
+    assert_eq!(
+        state("owner-a").await.1,
+        json!({"control":"none","ended":"work_ended"})
+    );
+    assert_eq!(state("owner-b").await.0, 404);
+    assert_eq!(
+        ask("GET", "stream", Some(second), "owner-a").await.status(),
+        404
+    );
+    owner.0.store(false, Ordering::Relaxed);
+    assert_eq!(state("owner-a").await.0, 404);
 }

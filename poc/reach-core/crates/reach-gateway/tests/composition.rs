@@ -1136,6 +1136,12 @@ async fn gateway_limits_null_origin_exception_to_desktop_post() {
 /// A desktop view that has no desktop: enough to see which routes the gateway serves and under which rules.
 struct NoView;
 impl ViewBackend for NoView {
+    fn target(&self, _: &str, _: &str) -> Option<desktop::Target> {
+        None
+    }
+    fn standing(&self, _: &str, _: &desktop::Target) -> view::Standing {
+        view::Standing::Ended("closed")
+    }
     fn take<'a>(
         &'a self,
         _: &'a str,
@@ -1155,6 +1161,7 @@ impl ViewBackend for NoView {
         _: &'a str,
         _: &'a desktop::Target,
         _: Option<u64>,
+        _: bool,
     ) -> BoxFuture<'a, ViewFrame> {
         Box::pin(async { ViewFrame::Failed("NOT_READY") })
     }
@@ -1177,6 +1184,26 @@ struct Slow {
 }
 
 impl ViewBackend for Slow {
+    fn target(&self, _: &str, id: &str) -> Option<desktop::Target> {
+        (id == "d1").then(|| desktop::Target {
+            id: "d1".into(),
+            alias: "Lab".into(),
+            fingerprint_prefix: "0123456789ab".into(),
+            authority: "place".into(),
+        })
+    }
+    fn standing(&self, _: &str, _: &desktop::Target) -> view::Standing {
+        let human = self.human.load(Ordering::SeqCst);
+        view::Standing::Live {
+            controller: Some(view::Controller {
+                owner: if human { "human" } else { "ai" },
+                epoch: 1,
+            }),
+            working: false,
+            idle_s: 3,
+            keeps_s: 200,
+        }
+    }
     fn take<'a>(
         &'a self,
         _: &'a str,
@@ -1210,6 +1237,7 @@ impl ViewBackend for Slow {
         _: &'a str,
         _: &'a desktop::Target,
         _: Option<u64>,
+        _: bool,
     ) -> BoxFuture<'a, view::Frame> {
         Box::pin(async { view::Frame::Failed("NOT_READY") })
     }
@@ -1262,6 +1290,168 @@ async fn a_delayed_hand_back_finishes_before_the_new_link_takes_control() {
     assert_eq!(returning.await.code, 200);
     next.await.unwrap();
     assert!(page.holds("alice", "d1") && slow.human.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
+    let auth = member_auth();
+    let cookie = member_cookie(&auth, "alice");
+    let slow = Arc::new(Slow {
+        human: AtomicBool::new(false),
+        gate: tokio::sync::Semaphore::new(8),
+        returning: tokio::sync::Semaphore::new(8),
+    });
+    let page = DesktopViewer::new(auth, slow.clone());
+    let app = page.router();
+    let watched = |id: &'static str, cookie: Option<String>| {
+        let app = app.clone();
+        async move {
+            call(
+                &app,
+                &format!("{}/watch/{id}", view::PREFIX),
+                cookie.as_deref(),
+                None,
+                &[],
+            )
+            .await
+        }
+    };
+    // Without a session there is only the way to one, and a desktop that is not the person's is nothing.
+    assert!(watched("d1", None)
+        .await
+        .text
+        .contains("Sign in to Reach first"));
+    assert_eq!(watched("d2", Some(cookie.clone())).await.code, 400);
+    let mut pages = Vec::new();
+    for _ in 0..2 {
+        let opened = watched("d1", Some(cookie.clone())).await;
+        assert_eq!(opened.code, 303);
+        let path = opened.headers["location"].to_str().unwrap().to_owned();
+        let shown = call(&app, &path, Some(&cookie), None, &[]).await;
+        assert!(
+            shown.text.contains("data-kind=\"desktop\"")
+                && shown.text.contains("data-name=\"Lab\"")
+        );
+        let proof = shown
+            .text
+            .split_once("viewer-proof\" content=\"")
+            .unwrap()
+            .1[..43]
+            .to_owned();
+        pages.push((path, proof));
+    }
+    let ask = |at: usize, action: &'static str, body: Option<&'static str>| {
+        let ((path, proof), app, cookie) = (pages[at].clone(), app.clone(), cookie.clone());
+        async move {
+            let answer = call(
+                &app,
+                &format!("{path}/{action}"),
+                Some(&cookie),
+                body,
+                &[
+                    ("x-viewer-proof", &proof),
+                    ("content-type", "application/json"),
+                ],
+            )
+            .await;
+            let value: Value = serde_json::from_str(&answer.text).unwrap_or_default();
+            (
+                answer.code,
+                value,
+                answer.headers.contains_key("set-cookie"),
+            )
+        }
+    };
+    let press = Some(
+        r#"{"epoch":1,"input":{"type":"input_key","action":"press","key":"KeyA","modifiers":[]}}"#,
+    );
+    let (code, told, renewed) = ask(0, "state", None).await;
+    assert_eq!(
+        (code, &told["control"], &told["mine"], renewed),
+        (200, &json!("ai"), &json!(false), false)
+    );
+    // Neither input nor a hand-back is a watcher's, and the desktop is not asked.
+    assert_eq!(ask(0, "input", press).await.1["status"], "NOT_CONTROLLER");
+    assert_eq!(
+        ask(0, "return", Some("{}")).await.1["status"],
+        "NOT_CONTROLLER"
+    );
+    assert!(!page.holds("alice", "d1"));
+    // Control is one viewer's; the other sees that it is the person's and may not act.
+    assert_eq!(ask(0, "take", Some("{}")).await.0, 200);
+    assert!(page.holds("alice", "d1"));
+    assert_eq!(ask(0, "state", None).await.1["mine"], true);
+    assert_eq!(ask(1, "state", None).await.1["mine"], false);
+    assert_eq!(ask(0, "input", press).await.1["status"], "NOT_READY");
+    assert_eq!(ask(1, "input", press).await.1["status"], "NOT_CONTROLLER");
+    assert_eq!(ask(1, "take", Some("{}")).await.0, 200);
+    assert_eq!(ask(0, "input", press).await.1["status"], "NOT_CONTROLLER");
+    // It is returned where it is held, and that viewer goes on watching.
+    assert_eq!(ask(1, "return", Some("{}")).await.1["status"], "OK");
+    assert!(!slow.human.load(Ordering::SeqCst) && !page.holds("alice", "d1"));
+    assert_eq!(ask(1, "state", None).await.1["control"], "ai");
+    // Whoever leaves with control keeps it, and finds it again where they come back.
+    assert_eq!(ask(0, "take", Some("{}")).await.0, 200);
+    assert_eq!(ask(0, "leave", Some("{}")).await.0, 200);
+    assert_eq!(ask(0, "state", None).await.1["mine"], false);
+    assert!(page.holds("alice", "d1") && slow.human.load(Ordering::SeqCst));
+    let (path, _) = &pages[1];
+    let shown = call(&app, path, Some(&cookie), None, &[]).await;
+    pages[1].1 = shown
+        .text
+        .split_once("viewer-proof\" content=\"")
+        .unwrap()
+        .1[..43]
+        .to_owned();
+    let (path, proof) = pages[1].clone();
+    let state = call(
+        &app,
+        &format!("{path}/state"),
+        Some(&cookie),
+        None,
+        &[
+            ("x-viewer-proof", &proof),
+            ("content-type", "application/json"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&state.text).unwrap()["mine"],
+        true
+    );
+    // A desktop that is over says so to the page that shows it, and takes nothing more.
+    page.clear("alice", Some("d1"));
+    let state = call(
+        &app,
+        &format!("{path}/state"),
+        Some(&cookie),
+        None,
+        &[
+            ("x-viewer-proof", &proof),
+            ("content-type", "application/json"),
+        ],
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&state.text).unwrap()["ended"],
+        "closed"
+    );
+    assert_eq!(
+        call(
+            &app,
+            &format!("{path}/take"),
+            Some(&cookie),
+            Some("{}"),
+            &[
+                ("x-viewer-proof", &proof),
+                ("content-type", "application/json")
+            ]
+        )
+        .await
+        .code,
+        400
+    );
+    assert!(!page.holds("alice", "d1"));
 }
 
 #[tokio::test]

@@ -4,73 +4,102 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { desktopHtml, desktopScript, liveScript } from '../../mcp/native_login_view.mjs';
 
-const source = readFileSync(new URL('../crates/reach-gateway/src/desktop_viewer.js', import.meta.url), 'utf8');
-const tick = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+const tick = async () => { for (let i = 0; i < 30; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 
 function reply(status, headers = {}, json = {}) {
   const lower = Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]));
-  return { status, ok: status >= 200 && status < 300, headers: { get: (name) => lower[name.toLowerCase()] ?? null }, blob: async () => 'blob', json: async () => json };
+  return { status, ok: status >= 200 && status < 300, headers: { get: (name) => lower[name.toLowerCase()] ?? null }, arrayBuffer: async () => new ArrayBuffer(4), json: async () => json };
 }
 
 const FIRST = { 'x-frame-revision': 7, 'x-controller-owner': 'human', 'x-controller-epoch': 1 };
+const MINE = { control: 'person', mine: true, working: false, idle_s: 0, keeps_s: 290, epoch: 1 };
+const WATCHED = { control: 'ai', mine: false, working: false, idle_s: 0, keeps_s: 290, epoch: 2 };
 
-async function page({ answer = () => ({ status: "OK" }), nextFrame = () => new Promise(() => {}), first = reply(200, FIRST), giveBack = { status: 'OK' } } = {}) {
+async function page({ answer = () => ({ status: "OK" }), nextFrame = () => new Promise(() => {}), first = reply(200, FIRST), giveBack = { status: 'OK' }, state = MINE, take = reply(200, {}, { status: 'OK' }) } = {}) {
   const listeners = {};
-  const element = (extra = {}) => ({
-    style: {}, textContent: '', disabled: false, width: 640, height: 480,
-    addEventListener(type, fn) { listeners[`${this.id}:${type}`] = fn; },
-    focus() {}, setPointerCapture() {},
-    getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 240 }),
-    getContext: () => ({ drawImage() {} }),
-    ...extra,
-  });
-  const canvas = element({ id: 'screen' });
-  const state = element({ id: 'state' });
-  const back = element({ id: 'return' });
-  const text = element({ id: 'text', value: '' });
-  const capture = element({ id: 'capture', value: '', focused: 0, focus() { this.focused += 1; }, blur() { listeners['capture:blur']?.({}); } });
-  const others = Object.fromEntries(['type', 'send', 'key-Enter', 'key-Backspace', 'key-Tab', 'key-Escape'].map((id) => [id, element({ id })]));
+  const element = (id) => {
+    const attributes = {};
+    return {
+      id, style: {}, dataset: {}, textContent: '', title: '', value: '', disabled: false, hidden: false, focused: 0, src: '',
+      clientWidth: 320, clientHeight: 240, offsetWidth: 100, scrollWidth: 10, open: false,
+      addEventListener(type, fn) { listeners[`${id}:${type}`] = fn; },
+      setAttribute(name, value) { attributes[name] = String(value); }, getAttribute: (name) => attributes[name] ?? null, removeAttribute(name) { delete attributes[name]; },
+      replaceChildren(...children) { this.firstElementChild = children[0]; this.textContent = children.map((child) => child.textContent).join(''); },
+      focus() { this.focused += 1; }, blur() { listeners[`${id}:blur`]?.({}); }, setPointerCapture() {},
+      showModal() { this.open = true; }, close() { this.open = false; },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 240 }),
+    };
+  };
+  const elements = {};
+  // Only what the page has: a name the script asks for and the page lacks is a mistake of either.
+  const get = (id) => (desktopHtml.includes(`id="${id}"`) ? elements[id] ??= element(id) : null);
+  get('target').dataset.name = 'Lab';
   const posts = [];
-  let frames = 0;
+  const session = { state };
+  let frames = 0, closed = 0;
   const context = {
-    location: { pathname: '/native-login/desktop-view/TOKEN' },
+    location: { pathname: '/native-login/desktop-view/TOKEN', host: 'reach.example', reload() {} },
     document: {
+      hidden: false,
       querySelector: (selector) => (selector === 'meta[name="viewer-proof"]' ? { content: 'PROOF' } : null),
-      body: element({ id: 'body' }),
-      getElementById: (id) => ({ screen: canvas, state, return: back, text, capture, stage: element({ id: 'stage' }), name: element({ id: 'name' }), ...others })[id],
+      createElement: () => element('piece'),
+      getElementById: get,
       addEventListener: (type, fn) => { listeners[`document:${type}`] = fn; },
     },
     fetch: async (url, init = {}) => {
       if (init.method === 'POST') {
         posts.push({ url, headers: init.headers, body: JSON.parse(init.body) });
-        return reply(200, {}, url.endsWith('/return') ? giveBack : answer());
+        if (url.endsWith('/take')) { if (take.ok) session.state = { ...MINE, epoch: 3 }; return take; }
+        if (url.endsWith('/return')) { if (giveBack.status === 'OK') session.state = WATCHED; return reply(200, {}, giveBack); }
+        return reply(200, {}, url.endsWith('/leave') ? { status: 'OK' } : answer());
       }
+      if (url.endsWith('/state')) return reply(200, {}, session.state);
       frames += 1;
       // The first request is answered; the next ones wait, as a desktop that has not changed does not answer.
       return frames === 1 ? first : nextFrame();
     },
-    createImageBitmap: async () => ({ width: 1920, height: 1080, close() {} }),
-    setTimeout,
+    Image: class { naturalWidth = 1920; naturalHeight = 1080; async decode() {} },
+    Blob: class {}, URL: { createObjectURL: () => 'blob:picture', revokeObjectURL() {} },
+    // A page goes on for ever; the test does not.
+    setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref(); return timer; }, clearTimeout,
   };
-  vm.runInNewContext(source, context);
+  context.window = { addEventListener: (type, fn) => { listeners[`window:${type}`] = fn; }, close() { closed += 1; } };
+  vm.runInNewContext(desktopScript, context);
+  await tick();
+  // The next look at the session says who has control from then on.
+  await new Promise((resolve) => setTimeout(resolve, 5));
   await tick();
   const fire = (target, type, event = {}) => listeners[`${target}:${type}`]({ preventDefault() {}, ...event });
-  return { canvas, state, back, text, capture, others, key: (type, event) => fire('capture', type, event), write: (value, isComposing = false) => { capture.value = value; fire('capture', 'input', { isComposing }); }, body: context.document.body, posts, press: (id) => fire(id, 'click'), type: (value) => { text.value = value; fire('type', 'submit'); }, fire: (type, event) => fire('screen', type, event), document: (type, event) => fire('document', type, event), click: () => fire('return', 'click') };
+  const { screen: canvas, capture, text } = elements;
+  const click = async (id) => { await fire(id, 'click'); await tick(); };
+  return { canvas, state: elements.status, who: elements.control, bar: elements.bar, back: elements.return, take: elements.take, leave: elements.leave, text, capture, others: elements, posts, session, frames: () => frames, closed: () => closed,
+    key: (type, event) => fire('capture', type, event), write: (value, isComposing = false) => { capture.value = value; fire('capture', 'input', { isComposing }); },
+    hide: (hidden) => { context.document.hidden = hidden; fire('document', 'visibilitychange'); },
+    press: (id) => fire(id, 'click'), type: (value) => { text.value = value; fire('input', 'submit'); }, fire: (type, event) => fire('screen', type, event), document: (type, event) => fire('document', type, event), click: () => click('return'), choose: click };
 }
 
 const inputs = (view) => view.posts.filter((post) => post.url.endsWith('/input')).map((post) => post.body);
 
 test('the picture sizes the screen and says who has control', async () => {
   const view = await page();
-  assert.equal(view.canvas.width, 1920);
-  assert.equal(view.canvas.height, 1080);
-  assert.equal(view.state.textContent, 'You have control');
+  assert.equal(view.canvas.src, 'blob:picture');
+  assert.equal(view.canvas.style.width, '320px');
+  // The link was asked for by the AI: control is the person's, and offered until they use the desktop.
+  assert.equal(view.who.textContent, 'AI is paused');
   assert.equal(view.back.disabled, false);
+  view.fire('pointerdown', { clientX: 1, clientY: 1, button: 0, pointerId: 1 });
+  assert.equal(view.who.textContent, 'Your control');
 });
 
 test('the pointer is mapped onto the desktop, sent in order, and moves that pile up are replaced by the latest', async () => {
   const view = await page();
+  // A pointer that passes over what is only offered takes nothing.
+  view.fire('pointermove', { clientX: 10, clientY: 10 });
+  await tick();
+  assert.equal(view.posts.length, 0);
+  view.press('take');
   view.fire('pointermove', { clientX: 10, clientY: 10 });
   view.fire('pointermove', { clientX: 20, clientY: 20 });
   view.fire('pointermove', { clientX: 160, clientY: 120 });
@@ -139,35 +168,118 @@ test('a paste is sent as text in pieces the Core accepts, lines as Enter, contro
 });
 
 test('nothing is sent while the AI has control, or the desktop is not there', async () => {
-  const ai = await page({ first: reply(200, { ...FIRST, 'x-controller-owner': 'ai' }) });
-  assert.equal(ai.state.textContent, 'The AI has control');
+  const ai = await page({ state: WATCHED });
+  assert.equal(ai.who.textContent, 'AI control');
   assert.equal(ai.back.disabled, true);
+  assert.equal(ai.capture.disabled, true);
+  ai.fire('pointermove', { clientX: 5, clientY: 5 });
+  ai.fire('wheel', { clientX: 0, clientY: 0, deltaY: 100, deltaMode: 0 });
+  ai.fire('pointerdown', { ...finger(1, 160, 120) });
+  ai.fire('pointerup', { ...finger(1, 160, 120) });
+  ai.write('x');
+  ai.type('x');
+  ai.press('key-Enter');
   ai.fire('pointerdown', { clientX: 1, clientY: 1, button: 0, pointerId: 1 });
   ai.key('keydown', { code: 'KeyA', key: 'a' });
   ai.document('paste', { clipboardData: { getData: () => 'x' } });
   await tick();
   assert.equal(ai.posts.length, 0);
-  const gone = await page({ first: reply(409, {}, { status: 'NOT_READY' }) });
-  assert.match(gone.state.textContent, /not available \(NOT_READY\)/);
+  const gone = await page({ first: reply(409, {}, { status: 'NOT_READY' }), state: { control: 'none', ended: 'work_ended' } });
+  assert.equal(gone.others['notice-title'].textContent, 'Work ended');
+  assert.equal(gone.bar.hidden, true);
   gone.key('keydown', { code: 'KeyA', key: 'a' });
   await tick();
   assert.equal(gone.posts.length, 0);
 });
 
-test('handing back waits for the input before it, ends the page, and nothing is sent after it', async () => {
+test('handing back waits for the input before it, the page goes on watching, and nothing is sent after it', async () => {
   const view = await page();
   view.key('keydown', { code: 'KeyA', key: 'a' });
   await view.click();
-  await tick();
-  assert.deepEqual(view.posts.map((post) => post.url.split('/').at(-1)), ['input', 'return']);
-  assert.match(view.state.textContent, /back with the AI/);
+  // The key that was down is let go first; then control goes.
+  assert.deepEqual(view.posts.map((post) => [post.url.split('/').at(-1), post.body.input?.action]), [['input', 'down'], ['input', 'up'], ['return', undefined]]);
+  assert.equal(view.who.textContent, 'AI control');
+  assert.match(view.state.textContent, /You are watching/);
+  assert.equal(view.bar.hidden, false);
   view.key('keydown', { code: 'KeyB', key: 'b' });
   await tick();
-  assert.equal(view.posts.length, 2);
+  assert.equal(view.posts.length, 3);
   const refused = await page({ giveBack: { status: 'NOT_READY' } });
   await refused.click();
+  assert.match(refused.state.textContent, /could not confirm that control was returned \(NOT_READY\)/);
+  assert.equal(refused.back.disabled, false);
+});
+
+test('control is taken in the page that watches, input goes under the new epoch, and a refusal leaves it watching', async () => {
+  const view = await page({ state: WATCHED });
+  await view.choose('take');
+  assert.equal(view.who.textContent, 'Your control');
+  view.type('hello');
   await tick();
-  assert.match(refused.state.textContent, /could not be handed back \(NOT_READY\)/);
+  assert.deepEqual(inputs(view), [{ epoch: 3, input: { type: 'input_text', text: 'hello' } }]);
+  const refused = await page({ state: WATCHED, take: reply(409, {}, { refused: 'unavailable' }) });
+  await refused.choose('take');
+  assert.equal(refused.who.textContent, 'AI control');
+  assert.match(refused.state.textContent, /could not be taken/);
+  // What the AI does is said only when it is known.
+  const working = await page({ state: { ...WATCHED, working: true } });
+  assert.equal(working.who.textContent, 'AI working');
+  const idle = await page({ state: { ...WATCHED, idle_s: 42 } });
+  assert.equal(idle.who.textContent, 'AI idle');
+  const away = await page({ state: { ...MINE, mine: false } });
+  assert.equal(away.who.textContent, 'Your control, other window');
+  away.type('x');
+  await tick();
+  assert.equal(away.posts.length, 0);
+});
+
+test('closing while watching sends nothing; closing with control asks what becomes of it', async () => {
+  const watching = await page({ state: WATCHED });
+  await watching.choose('close');
+  assert.equal(watching.posts.length, 0);
+  assert.equal(watching.others['notice-title'].textContent, 'Viewer closed');
+  assert.equal(watching.others.again.hidden, false);
+  assert.equal(watching.closed(), 1);
+  const stay = await page();
+  await stay.choose('close');
+  assert.equal(stay.leave.open, true);
+  assert.match(stay.others['leave-text'].textContent, /about 5 minutes/);
+  await stay.choose('leave-stay');
+  assert.deepEqual([stay.leave.open, stay.bar.hidden, stay.posts.length], [false, false, 0]);
+  const paused = await page();
+  await paused.choose('close');
+  await paused.choose('leave-pause');
+  assert.deepEqual(paused.posts.map((post) => post.url.split('/').at(-1)), ['leave']);
+  assert.match(paused.others['notice-title'].textContent, /AI is paused/);
+  const returned = await page();
+  await returned.choose('close');
+  await returned.choose('leave-return');
+  assert.deepEqual(returned.posts.map((post) => post.url.split('/').at(-1)), ['return']);
+  assert.match(returned.others['notice-title'].textContent, /Control returned/);
+});
+
+test('a hidden window that watches asks for no picture', async () => {
+  let release;
+  const view = await page({ state: WATCHED, nextFrame: () => new Promise((resolve) => { release = resolve; }) });
+  while (!release) await new Promise((resolve) => setTimeout(resolve, 10));
+  const { frames } = view;
+  const before = frames();
+  view.hide(true);
+  release(reply(204));
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(frames(), before);
+  view.hide(false);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.ok(frames() > before);
+});
+
+test('the browser and the desktop have one shell: the same script before their own part', () => {
+  const values = (script) => script.replace(/^const (CONTINUE|GENERIC|LIVE|DESKTOP) = .*$/gm, '').split('\nconst ask = ')[0];
+  const end = '// A window the browser brings back from its memory starts anew.';
+  const shell = (script) => values(script).split(end)[0];
+  assert.ok(liveScript.includes(end) && desktopScript.includes(end));
+  assert.equal(shell(liveScript), shell(desktopScript));
+  assert.ok(shell(desktopScript).length > 12_000);
 });
 
 test('the keys the viewer sends as keys are exactly the key vocabulary of the contract file', async () => {
@@ -225,9 +337,6 @@ test('two fingers zoom the page and touch nothing on the desktop, and a drag the
   await tick();
   assert.deepEqual(inputs(view).map((post) => post.input.action), ['down', 'move', 'up']);
   assert.deepEqual(inputs(view).at(-1).input, { type: 'input_pointer', action: 'up', x: 1200, y: 540, button: 'left' });
-  // Nothing on the page is selected by a finger that rests on it.
-  assert.equal(view.body.style.webkitUserSelect, 'none');
-  assert.equal(view.canvas.style.touchAction, 'pinch-zoom');
 });
 
 test('text written in the field is typed on the desktop, and a paste into the field stays in the field', async () => {
@@ -242,7 +351,7 @@ test('text written in the field is typed on the desktop, and a paste into the fi
     ...['Enter', 'Backspace', 'Tab', 'Escape'].map((key) => ({ type: 'input_key', action: 'press', key, modifiers: [] })),
   ]);
   assert.equal(view.text.value, '');
-  const ai = await page({ first: reply(200, { ...FIRST, 'x-controller-owner': 'ai' }) });
+  const ai = await page({ state: WATCHED });
   assert.equal(ai.text.disabled, true);
   ai.type('no');
   await tick();

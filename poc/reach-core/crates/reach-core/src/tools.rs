@@ -1612,6 +1612,7 @@ pub(crate) mod tests {
                 restored,
                 refused: false,
                 restore_failure: None,
+                taking: false,
                 elsewhere: false,
             });
             self
@@ -1627,6 +1628,7 @@ pub(crate) mod tests {
                 restored: false,
                 refused: false,
                 restore_failure: None,
+                taking: false,
                 elsewhere: false,
             });
             self
@@ -1693,6 +1695,7 @@ pub(crate) mod tests {
                         restored: state.restored,
                         refused: state.refused,
                         restore_failure: state.restore_failure.clone(),
+                        taking: false,
                         elsewhere: state.elsewhere,
                     })
                     .collect()
@@ -1833,6 +1836,7 @@ pub(crate) mod tests {
                             restored: ready,
                             refused: false,
                             restore_failure: None,
+                            taking: false,
                             elsewhere: false,
                         });
                     }

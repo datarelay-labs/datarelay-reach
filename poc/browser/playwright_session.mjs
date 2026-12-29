@@ -412,10 +412,12 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   const settleNativeProof=candidate=>Promise.resolve()
     .then(()=>candidate.waitForLoadState("networkidle",{timeout:3000})).catch(()=>{});
   // refuse, when given, is told which step said no, as a fixed word; it never sees a value.
+  // Where the AI goes on after a take-over: the tab the person looks at, or else one that is on the approved site.
+  const landing=candidate=>kept&&!onApprovedSite(candidate)?tabs?.app()[0]?.page??candidate:candidate;
   async function humanReady(candidate,refuse=()=>{}){
     if(phase!=="HUMAN"){refuse("not_human_phase");return false;}
     if(generic){
-      const ready=await genericReady(candidate)&&phase==="HUMAN";
+      const ready=await genericReady(landing(candidate??page))&&phase==="HUMAN";
       if(!ready)refuse("not_ready");
       return ready;
     }
@@ -523,6 +525,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   function returnControl(candidate=page,restoring=false){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
+    candidate=landing(candidate);
     handBack=(async()=>{
       // The step in progress, as the fixed word a throw from it is reported as; the message is never kept.
       let thrownAs="handback_revoke_error";
@@ -535,8 +538,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
           if(!await genericSettled(candidate)||phase!=="VERIFYING")return decline("not_settled");
           if(tabs){
             thrownAs="handback_tabs_error";
-            const authenticationOnly=other=>!onApprovedSite(other)||
-              other!==candidate&&tabs.find(other)?.visitedExternal;
+            const authenticationOnly=other=>!kept?.has(other)&&(!onApprovedSite(other)||
+              other!==candidate&&tabs.find(other)?.visitedExternal);
             await Promise.all(context.pages().filter(authenticationOnly).map(other=>other.close()));
             thrownAs="handback_error";
             if(!await genericSettled(candidate)||phase!=="VERIFYING")return decline("not_settled");
@@ -732,9 +735,12 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     artifacts.clear();
     return true;
   }
-  function beginReauthentication(){
+  // `keep`: the person takes over in the middle of the AI's work, and the tabs that are open belong to it.
+  let kept=null;
+  function beginReauthentication({keep=false}={}){
     if(!generic||phase!=="AI"||tabGate.active()||!clearClientState())return false;
     phase="HUMAN";
+    kept=keep&&generic&&context?new Set(context.pages()):null;
     frames?.wake();
     handBack=null;
     humanFingerprint=null;
@@ -784,6 +790,14 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   });
   return Object.freeze({surface:generic?"browser":"native_api",...(registeredNativeAccount!==undefined?{executeRegisteredNativeRead,executeRegisteredNativeEffect}:{}),proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
     clearClientState,beginReauthentication,
+    // What a person may look at while the AI has the browser. Nothing here acts on a page.
+    ...(registeredSite&&tabs?{watched:Object.freeze({
+      pages:()=>phase==="AI"?tabs.list().map(({id,page,origin})=>({id,page,origin})):[],
+      page:id=>tabs.get(id)?.page??tabs.app()[0]?.page??null,
+      subscribe:notify=>tabs.subscribe(()=>notify()),
+      // A browser at rest draws nothing. It draws for as long as somebody looks.
+      hold:()=>frames?.hold()??(()=>{})
+    })}:{}),
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();
       endBrowserScope();

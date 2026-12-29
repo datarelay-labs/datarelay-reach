@@ -152,6 +152,16 @@ impl Row {
             None => self.id.clone(),
         }
     }
+    /// The desktop as the pages for the person name it.
+    pub(crate) fn target(&self) -> desktop_login::Target {
+        desktop_login::Target {
+            id: self.key(),
+            alias: self.alias.clone(),
+            fingerprint_prefix: self.fingerprint_prefix().to_owned(),
+            authority: self.authority(),
+        }
+    }
+
     pub(crate) fn bind(self: &Arc<Self>, scope: Option<&reach_lease::work::Scope>) -> Arc<Self> {
         match scope {
             None => self.clone(),
@@ -935,12 +945,25 @@ struct Entry {
     order: Arc<tokio::sync::Mutex<()>>,
     /// Inputs that were taken in and wait for their turn, at most `MAX_PENDING_INPUTS`.
     waiting: std::sync::atomic::AtomicUsize,
+    /// One picture is made at a time. The AI waits for the one that is being made for a viewer; a viewer never waits, and never keeps
+    /// the AI waiting for more than that one.
+    looking: Mutex<()>,
+    /// Requests of the AI for this desktop that are running now.
+    asked: std::sync::atomic::AtomicUsize,
     /// Somebody wants to move control or end the session: inputs that still wait make way.
     moving: std::sync::atomic::AtomicUsize,
     /// Captured frames, kept as artifacts for as long as the session lives.
     store: Mutex<Option<ArtifactStore<SessionEnv>>>,
     /// What the AI has seen of the desktop through the MCP tools (revisions and the surface it acts on).
     observed: Mutex<mcp::Observed>,
+}
+
+/// A request of the AI that is under way.
+pub(crate) struct Asked(Arc<Entry>);
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.0.asked.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Entry {
@@ -956,6 +979,8 @@ impl Entry {
             order: Default::default(),
             waiting: Default::default(),
             moving: Default::default(),
+            looking: Mutex::new(()),
+            asked: Default::default(),
             store: Mutex::new(None),
             observed: Mutex::new(mcp::Observed::default()),
             state: Mutex::new(Session {
@@ -1332,6 +1357,60 @@ impl Manager {
             .map(|(_, entry)| entry.clone())
             .collect();
         others.iter().any(|entry| entry.session().state == "active")
+    }
+
+    /// Counts a request of the AI for the desktop for as long as it is held.
+    pub(crate) fn asked(&self, member: &str, row: &Arc<Row>) -> Option<Asked> {
+        let entry = self
+            .lock()
+            .sessions
+            .get(&(member.to_owned(), row.key()))
+            .cloned()?;
+        entry.asked.fetch_add(1, Ordering::AcqRel);
+        Some(Asked(entry))
+    }
+
+    /// How the desktop stands for whoever looks at it.
+    pub(crate) fn standing(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+    ) -> reach_gateway::desktop_viewer::Standing {
+        use reach_gateway::desktop_viewer::{Controller, Standing};
+        let entry = self
+            .lock()
+            .sessions
+            .get(&(member.to_owned(), row.key()))
+            .cloned();
+        let Some(entry) = entry else {
+            return Standing::Ended("closed");
+        };
+        let working = entry.asked.load(Ordering::Acquire) > 0;
+        let (idle, lifetime) = *self.limits.lock().unwrap();
+        let now = (self.clock)();
+        let session = entry.session();
+        if session.state == "disconnected" || session.cancelled {
+            return Standing::Ended(match session.reason {
+                Some("idle" | "prepared_idle") => "idle",
+                Some("lifetime") => "expired",
+                Some("closed") => "closed",
+                Some("core_shutdown") => "restart",
+                _ => "lost",
+            });
+        }
+        let unused = now.saturating_sub(session.touched);
+        let left = idle
+            .saturating_sub(unused)
+            .min(lifetime.saturating_sub(now.saturating_sub(session.started)));
+        Standing::Live {
+            controller: session.gate.controller().map(|now| Controller {
+                owner: now.owner.name(),
+                epoch: now.epoch,
+            }),
+            working,
+            idle_s: unused / 1000,
+            keeps_s: left / 1000,
+        }
     }
 
     pub(crate) fn state(

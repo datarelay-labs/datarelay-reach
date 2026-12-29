@@ -4509,7 +4509,7 @@ async fn the_person_sees_and_drives_the_desktop_in_their_viewer_and_hands_it_bac
         .await["status"],
         "HUMAN_CONTROL"
     );
-    // Handing it back ends the viewer and gives the desktop to the AI at the next epoch.
+    // Handing it back gives the desktop to the AI at the next epoch, and the same viewer goes on watching.
     let back = view(
         &h,
         "POST",
@@ -4529,14 +4529,35 @@ async fn the_person_sees_and_drives_the_desktop_in_their_viewer_and_hands_it_bac
         })
     );
     assert!(!h.desktop.view.holds("rick", &row.id));
-    let gone = view(
+    let watched = view(
         &h,
         "GET",
         &format!("{path}/frame"),
         asking(&cookie, &proof, None),
     )
     .await;
-    assert_eq!(gone.code, 400);
+    assert_eq!(watched.code, 200);
+    // To look on renews nobody's session.
+    assert!(!watched.headers.contains_key("set-cookie"));
+    // It acts no more, at the old epoch or the new one, and the desktop is not even asked.
+    for epoch in [1, 2] {
+        let refused = view(
+            &h,
+            "POST",
+            &format!("{path}/input"),
+            asking(
+                &cookie,
+                &proof,
+                Some(json!({"epoch": epoch, "input": {"type": "input_text", "text": "late"}})),
+            ),
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&refused.body).unwrap(),
+            json!({"status": "NOT_CONTROLLER"})
+        );
+    }
+    assert_eq!(requests_of(&probe, "input_text").len(), 1);
     assert_ne!(
         drive(
             &h,
@@ -4654,11 +4675,23 @@ async fn a_link_alone_opens_nothing_and_only_the_member_it_was_made_for_can_use_
         .await;
         assert_eq!(seen.code, 400, "{query}");
     }
-    // Asking for control again makes a new link; the old one is dead.
+    // Asking for control again makes a new link, and control goes with it: the page of the old one only watches.
     let (newer, _) = opened(&h, &rick).await;
     assert_ne!(newer, path);
     let seen = view(&h, "GET", &frame, asking(&rick, &proof, None)).await;
-    assert_eq!(seen.code, 400);
+    assert_eq!(seen.code, 200);
+    let seen = view(
+        &h,
+        "POST",
+        &input,
+        asking(&rick, &proof, Some(message.clone())),
+    )
+    .await;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&seen.body).unwrap()["status"],
+        "NOT_CONTROLLER"
+    );
+    assert!(requests_of(&probe, "input_text").is_empty());
     assert!(h.desktop.view.holds("rick", &row.id));
     // Closing the desktop ends the viewer with it.
     let _ = h
@@ -4724,6 +4757,106 @@ async fn control_the_person_never_used_or_left_goes_back_to_the_ai() {
         assert_eq!(seen.code, 204);
     }
     assert!(h.desktop.view.holds("rick", &row.id));
+    // A page that went without a word had control: the AI does not get it for that. Only the person gives it back.
+    advance(601_000);
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert_eq!(listed["desktops"][0]["control"], "human", "{listed}");
+    assert_eq!(
+        drive(
+            &h,
+            "browser_scroll",
+            json!({"site_id": "Jump", "pixels": 50})
+        )
+        .await["status"],
+        "HUMAN_CONTROL"
+    );
+    // They come back by the way the Portal shows, to the control they had, and return it there.
+    let place = view(
+        &h,
+        "GET",
+        &format!("/native-login/desktop-view/watch/{}", row.key()),
+        Ask {
+            cookie: Some(&cookie),
+            ..Ask::default()
+        },
+    )
+    .await;
+    assert_eq!(place.code, 303);
+    let path = place.headers["location"].to_str().unwrap().to_owned();
+    let page = view(
+        &h,
+        "GET",
+        &path,
+        Ask {
+            cookie: Some(&cookie),
+            ..Ask::default()
+        },
+    )
+    .await;
+    let proof = proof_of(&page);
+    let state = |seen: Seen| serde_json::from_slice::<Value>(&seen.body).unwrap();
+    let now = state(
+        view(
+            &h,
+            "GET",
+            &format!("{path}/state"),
+            asking(&cookie, &proof, None),
+        )
+        .await,
+    );
+    assert_eq!(
+        (&now["control"], &now["mine"]),
+        (&json!("person"), &json!(true))
+    );
+    let back = state(
+        view(
+            &h,
+            "POST",
+            &format!("{path}/return"),
+            asking(&cookie, &proof, None),
+        )
+        .await,
+    );
+    assert_eq!(back["status"], "OK");
+    let now = state(
+        view(
+            &h,
+            "GET",
+            &format!("{path}/state"),
+            asking(&cookie, &proof, None),
+        )
+        .await,
+    );
+    assert_eq!(
+        (&now["control"], &now["mine"], &now["working"]),
+        (&json!("ai"), &json!(false), &json!(false))
+    );
+    // Looking on keeps nobody's desktop open: it is as unused as it was.
+    let left = now["keeps_s"].as_u64().unwrap();
+    for _ in 0..4 {
+        advance(60_000);
+        assert!(
+            view(
+                &h,
+                "GET",
+                &format!("{path}/frame"),
+                asking(&cookie, &proof, None)
+            )
+            .await
+            .code
+                == 200
+        );
+    }
+    let now = state(
+        view(
+            &h,
+            "GET",
+            &format!("{path}/state"),
+            asking(&cookie, &proof, None),
+        )
+        .await,
+    );
+    assert_eq!(now["keeps_s"].as_u64().unwrap(), left - 240);
     // The desktop ending while the person looks is said, once, and the viewer is not a way back to it.
     h.manager.close("rick", &row).await;
     let ended = view(

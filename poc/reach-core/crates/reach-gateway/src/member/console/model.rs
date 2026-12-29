@@ -841,6 +841,7 @@ fn overview_member_details_and_attention() {
         alias: "Office".into(),
     });
     data.desktops.push(portal::Desktop {
+        viewer: String::new(),
         result: None,
         id: "office".into(),
         alias: "Office".into(),
@@ -1266,6 +1267,7 @@ fn desktop_registration_binds_logins_to_current_member_works() {
             });
         }
         data.desktops.push(portal::Desktop {
+            viewer: String::new(),
             result: None,
             id: if i == 5 { "other" } else { "office" }.into(),
             alias: "Office".into(),

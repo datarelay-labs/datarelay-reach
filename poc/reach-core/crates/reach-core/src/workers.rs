@@ -144,8 +144,14 @@ struct Operation(Arc<Control>);
 
 impl Operation {
     fn begin(control: &Arc<Control>) -> Self {
-        control.running.fetch_add(1, Ordering::AcqRel);
+        // Counted first and asked after: whoever takes control says so first and counts after.
+        control.running.fetch_add(1, Ordering::SeqCst);
         Self(control.clone())
+    }
+
+    /// Whether it may go on: control is not on its way to the person.
+    fn admitted(&self) -> bool {
+        !self.0.taking.load(Ordering::SeqCst)
     }
 }
 
@@ -284,6 +290,8 @@ fn admit(slots: &[Slot], others_in_work: usize, work_capacity: usize) -> Admissi
 }
 
 pub(crate) struct Workers {
+    /// Itself, for what outlives a call: the viewers ask about their session at any time.
+    me: std::sync::Weak<Workers>,
     pub settings: Settings,
     pub stopping: Arc<AtomicBool>,
     /// Whether the Core is making room for a restart, and the calls it still has.
@@ -337,6 +345,7 @@ pub(crate) struct Workers {
 
 mod allocation;
 mod allowed;
+pub(crate) mod live_view;
 struct Live {
     // Only an ordinary first sign-in can be shared by sibling Works.
     forced_login: bool,
@@ -353,6 +362,8 @@ struct Live {
     artifacts: Artifacts,
     spool: PathBuf,
     viewer_url: String,
+    /// The one viewer of this session, whoever has control.
+    view: reach_gateway::viewer::Lease,
     // Independent of both the Work id and the viewer address. Rotated on each takeover.
     handoff_scope: Option<Uuid>,
 }
@@ -416,6 +427,8 @@ pub(crate) struct LiveState {
     /// What the last restore of a saved sign-in came to when it did not bring the session back: the one-word
     /// reason and whether the saved sign-in was kept.
     pub(crate) restore_failure: Option<(String, bool)>,
+    /// The person asked for control and has it in a moment: the request that runs still ends, and none begins.
+    pub(crate) taking: bool,
     /// The browser is another work session's, waiting for the person's sign-in to the site: this work session has no
     /// browser for the site, and opens its own from the saved sign-in once the person is done.
     pub(crate) elsewhere: bool,
@@ -569,6 +582,14 @@ struct Control {
     /// A person has the browser in front of them: a viewer was opened on it or the person's input reached it. A
     /// browser nobody has looked at yet is only waiting for a sign-in and holds nothing of anyone's.
     engaged: AtomicBool,
+    /// The person asked for control and the AI's running request is waited for: nothing new of the AI begins.
+    taking: AtomicBool,
+    /// Why the last taking of control came to nothing.
+    take_refused: Mutex<Option<&'static str>>,
+    /// The person closed the viewer and kept control: the AI stays paused until they come back.
+    paused: AtomicBool,
+    /// How long the browser waits for the person who has it.
+    person_until: Mutex<Instant>,
     last_activity: Mutex<Instant>,
     /// The browser's own locale and time zone, as the worker last reported them.
     settings: Mutex<Option<Value>>,
@@ -632,6 +653,10 @@ impl Control {
             closed: AtomicBool::new(false),
             handoff: AtomicBool::new(false),
             engaged: AtomicBool::new(false),
+            taking: AtomicBool::new(false),
+            take_refused: Mutex::new(None),
+            paused: AtomicBool::new(false),
+            person_until: Mutex::new(Instant::now() + LOGIN_TTL),
             last_activity: Mutex::new(Instant::now()),
             settings: Mutex::new(None),
             end_reason: Mutex::new(None),
@@ -661,7 +686,7 @@ impl Control {
     }
 
     fn running(&self) -> bool {
-        self.running.load(Ordering::Acquire) > 0
+        self.running.load(Ordering::SeqCst) > 0
     }
 
     /// The browser is signed in and its sign-in is saved: the last save wrote it, so the browser can be reclaimed
@@ -737,6 +762,7 @@ impl Control {
             self.native_epoch.fetch_add(1, Ordering::AcqRel);
             self.handoff.store(true, Ordering::Release);
             self.engaged.store(true, Ordering::Release);
+            *self.person_until.lock().unwrap() = Instant::now() + LOGIN_TTL;
             self.touch();
         }
         claimed
@@ -759,6 +785,7 @@ impl Control {
         }
         self.refused.store(false, Ordering::Release);
         self.engaged.store(false, Ordering::Release);
+        self.paused.store(false, Ordering::Release);
         self.ready.store(true, Ordering::Release);
         self.touch();
     }
@@ -796,6 +823,7 @@ impl ViewerDriver for Driver {
     }
     fn open_stream(&self) -> BoxFuture<'_, Result<ViewerStream, u16>> {
         self.control.engage();
+        self.control.paused.store(false, Ordering::Release);
         ViewerDriver::open_stream(&self.socket)
     }
 
@@ -993,7 +1021,8 @@ impl Workers {
         );
         // What a previous run kept is taken back before anything is served.
         evidence.restore();
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             settings,
             stopping,
             restart: Default::default(),
@@ -1823,34 +1852,48 @@ impl Workers {
                 *control.restore_failure.lock().unwrap() = Some((reason.to_owned(), false));
             }
         }
-        let mut viewer_url = String::new();
+        let view = settings
+            .viewer
+            .attach_live(
+                LeaseOptions {
+                    owner: lease.member.clone(),
+                    secondary: false,
+                    generic: true,
+                    site_origin: Some(site.origin.clone()),
+                },
+                Arc::new(live_view::Source {
+                    workers: self.me.clone(),
+                    member: lease.member.clone(),
+                    work: work.to_owned(),
+                    site: site.clone(),
+                    worker: worker.clone(),
+                    control: control.clone(),
+                }),
+            )
+            .map_err(|_| SiteActivation::ViewerUnavailable)?;
+        let viewer_url = format!("{}/native-login/{}/", settings.auth.origin(), view.id);
+        let gone = || {
+            let view = view.clone();
+            tokio::spawn(async move { view.finish("lost").await });
+        };
         if !ready {
             let path = worker
                 .verified_profile()
-                .ok_or(SiteActivation::ViewerUnavailable)?;
+                .ok_or(SiteActivation::ViewerUnavailable)
+                .inspect_err(|_| gone())?;
             let socket = SocketDriver::connect(path.join("viewer.sock"))
                 .await
-                .map_err(|_| SiteActivation::ViewerUnavailable)?;
-            let view = settings
-                .viewer
-                .attach(
-                    LeaseOptions {
-                        owner: lease.member.clone(),
-                        secondary: false,
-                        generic: true,
-                        site_origin: Some(site.origin.clone()),
-                    },
-                    Arc::new(Driver {
-                        socket,
-                        control: control.clone(),
-                    }),
-                )
-                .map_err(|_| SiteActivation::ViewerUnavailable)?;
-            viewer_url = format!("{}/native-login/{}/", settings.auth.origin(), view.id);
+                .map_err(|_| SiteActivation::ViewerUnavailable)
+                .inspect_err(|_| gone())?;
+            view.hold(Arc::new(Driver {
+                socket,
+                control: control.clone(),
+            }));
         }
         let (artifacts, spool) = self
             .artifact_store(&lease.id, &site.origin, &lease.member, &control)
-            .map_err(|_| SiteActivation::OutcomeUnknown)?;
+            .map_err(|_| SiteActivation::OutcomeUnknown)
+            .inspect_err(|_| gone())?;
         self.events(
             worker.clone(),
             artifacts.clone(),
@@ -1871,6 +1914,7 @@ impl Workers {
             artifacts,
             spool,
             viewer_url,
+            view,
             handoff_scope: None,
         })
     }
@@ -2016,16 +2060,20 @@ impl Workers {
                             HandBack::Approved => {
                                 let _handing_back = control.hand_back.lock().unwrap();
                                 control.returned_to_ai();
+                                live_view::told(
+                                    &reach_gateway::viewer::Moved {
+                                        action: "control_returned",
+                                        member: &lease.member,
+                                        work: &work,
+                                        target: &site.alias,
+                                        from: "person",
+                                        to: "ai",
+                                        result: "ok",
+                                    },
+                                    &auth,
+                                );
                                 // The sign-in is saved as soon as it is handed back, so a crash before the first
                                 // periodic save does not lose it.
-                                crate::observe::event(
-                                    "control_returned",
-                                    &[
-                                        ("site", &site.site_id),
-                                        ("session", &lease.session),
-                                        ("to", &"ai"),
-                                    ],
-                                );
                                 let _saving = control.save_lock.lock().unwrap();
                                 let saved = save_state(
                                     &store,
@@ -2138,7 +2186,15 @@ impl Workers {
                 return PageOutcome::Gone;
             };
             let Some(pin) = self.pin_allocation(&(&record).into(), site).await else {
-                return PageOutcome::Gone;
+                // It was the AI's a moment ago, when the call was let in.
+                return if !control.closed.load(Ordering::Acquire)
+                    && (control.taking.load(Ordering::SeqCst)
+                        || !control.ready.load(Ordering::Acquire))
+                {
+                    Self::person_has_it()
+                } else {
+                    PageOutcome::Gone
+                };
             };
             if !Arc::ptr_eq(&pin.worker, &worker) {
                 return PageOutcome::Gone;
@@ -2148,7 +2204,11 @@ impl Workers {
             None
         };
         let operation_guard = if pin.is_none() {
-            Some(Operation::begin(&control))
+            let operation = Operation::begin(&control);
+            if !operation.admitted() {
+                return Self::person_has_it();
+            }
+            Some(operation)
         } else {
             None
         };
@@ -2172,6 +2232,11 @@ impl Workers {
             }
         }
         outcome
+    }
+
+    /// Nothing was done: the person has the browser, or is about to.
+    fn person_has_it() -> PageOutcome {
+        PageOutcome::Bare(json!({"status":"HUMAN_CONTROL","data":{"effect":"none"}}))
     }
 
     /// One page operation on an already routed worker. The caller keeps the operation accounted (a guard for an
@@ -2329,6 +2394,7 @@ impl Workers {
                         restored: entry.control.restored.load(Ordering::Acquire),
                         refused: entry.control.refused.load(Ordering::Acquire),
                         restore_failure: entry.control.restore_failure.lock().unwrap().clone(),
+                        taking: entry.control.taking.load(Ordering::SeqCst),
                         elsewhere: false,
                     },
                 )
@@ -2359,6 +2425,7 @@ impl Workers {
                         restored: false,
                         refused: false,
                         restore_failure: None,
+                        taking: false,
                         elsewhere: true,
                     },
                 )
@@ -2373,7 +2440,8 @@ impl Workers {
     /// shows a viewer for one new lease, the AI has no page until the person returns control (the same hand-back as a
     /// first sign-in), with a fresh link bound to this handoff.
     pub(crate) async fn take_control(&self, member: &str, work: &str, site: &str) -> Takeover {
-        let (worker, control, origin) = {
+        let due;
+        let (worker, control, view, alias) = {
             let mut live = self.live.lock().await;
             let Some(entry) = live
                 .get_mut(&(member.to_owned(), work.to_owned(), site.to_owned()))
@@ -2388,21 +2456,28 @@ impl Workers {
             if entry.control.running() {
                 return Takeover::Busy;
             }
+            // What the site asks a sign-in for starts at the site's own page; any other hand-over leaves the pages as they are.
+            due = entry.control.sign_in_due();
             // One hand-over at a time; a browser the person already has needs none.
             if !entry.control.claim_for_person() {
                 return Takeover::Taken;
             }
             entry.handoff_scope = Some(Uuid::new_v4());
-            entry.viewer_url.clear();
             (
                 entry.worker.clone(),
                 entry.control.clone(),
-                entry.site.origin.clone(),
+                entry.view.clone(),
+                entry.site.alias.clone(),
             )
         };
         let asked = worker.clone();
         let reply = tokio::task::spawn_blocking(move || {
-            request(&asked, "reauthenticate", json!({}), 30_000)
+            let how = if due {
+                json!({})
+            } else {
+                json!({"keep": true})
+            };
+            request(&asked, "reauthenticate", how, 30_000)
         })
         .await;
         let answer = match reply {
@@ -2425,44 +2500,37 @@ impl Workers {
                 };
             }
         }
-        let url = async {
-            let path = worker.verified_profile()?;
-            let socket = SocketDriver::connect(path.join("viewer.sock")).await.ok()?;
-            let view = self
-                .settings
-                .viewer
-                .attach(
-                    LeaseOptions {
-                        owner: member.to_owned(),
-                        secondary: false,
-                        generic: true,
-                        site_origin: Some(origin),
-                    },
-                    Arc::new(Driver {
-                        socket,
-                        control: control.clone(),
-                    }),
-                )
-                .ok()?;
-            Some(format!(
-                "{}/native-login/{}/",
-                self.settings.auth.origin(),
-                view.id
-            ))
-        }
-        .await;
+        let socket = match worker.verified_profile() {
+            Some(path) => SocketDriver::connect(path.join("viewer.sock")).await.ok(),
+            None => None,
+        };
         // The worker waits for a person nobody can reach: end the session instead of leaving the AI without a browser.
-        let Some(url) = url else {
+        let Some(socket) = socket else {
             control.closed.store(true, Ordering::Release);
             return Takeover::Unavailable;
         };
-        let mut live = self.live.lock().await;
+        view.hold(Arc::new(Driver {
+            socket,
+            control: control.clone(),
+        }));
+        live_view::told(
+            &reach_gateway::viewer::Moved {
+                action: "control_taken",
+                member,
+                work,
+                target: &alias,
+                from: "ai",
+                to: "person",
+                result: "ok",
+            },
+            &self.settings.auth,
+        );
+        let live = self.live.lock().await;
         match live
-            .get_mut(&(member.to_owned(), work.to_owned(), site.to_owned()))
+            .get(&(member.to_owned(), work.to_owned(), site.to_owned()))
             .filter(|entry| Arc::ptr_eq(&entry.worker, &worker))
         {
-            Some(entry) => {
-                entry.viewer_url = url;
+            Some(_) => {
                 drop(live);
                 // Keep the console's default selection separate from scoped handoff links.
                 self.attend(member, work, site);
@@ -2668,7 +2736,15 @@ impl Workers {
 
     /// Closes the session; whether everything was released, and whether a sign-in was written for it.
     async fn close_saved(&self, entry: Live, save: bool) -> (bool, bool) {
+        let key = (
+            entry.lease.member.clone(),
+            entry.work.clone(),
+            entry.site.site_id.to_string(),
+        );
+        let (view, word) = (entry.view.clone(), self.end_word(&key, &entry));
         entry.control.closed.store(true, Ordering::Release);
+        // Whoever looks on is told at once, and is not waited for.
+        tokio::spawn(async move { view.finish(word).await });
         let leaving = self.leaving.clone();
         let store = self.settings.store.clone();
         let key = self.settings.state_key.clone();
@@ -4159,6 +4235,7 @@ impl Workers {
         work: &str,
         work_generation: u64,
     ) -> Vec<reach_gateway::member::console::portal::Browser> {
+        let browses = self.browses(member);
         self.live
             .lock()
             .await
@@ -4194,7 +4271,8 @@ impl Workers {
                     ready,
                     phase,
                     control,
-                    viewer: if ready {
+                    // Who has no browser signs in, and does not look on.
+                    viewer: if c.ready.load(Ordering::Acquire) && !browses {
                         String::new()
                     } else {
                         entry.viewer_url.clone()

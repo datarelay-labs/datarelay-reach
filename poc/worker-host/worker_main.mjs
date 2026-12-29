@@ -69,6 +69,23 @@ async function attachViewer({page,tabs,signal:lease,ready,loadIssue,cancelSignIn
  viewerServed=served;
  return Object.freeze({signal:lease,revoke:()=>served.driver.end(),close:()=>served.close()});
 }
+// The picture for a person who looks on while the AI works: one socket for each time it is opened, gone when nobody looks.
+let watchServed=null,watchNumber=0,attention=null;
+async function watch(){
+ await watchServed?.close().catch(()=>{});
+ const {createWatchDriver}=await import("../browser/watch_driver.mjs");
+ const socket=`watch-${++watchNumber}.sock`;
+ watchServed=await serveViewerDriver({path:join(directory,socket),attachDriver:({onEnded})=>createWatchDriver({onEnded,
+   pages:binding.watched.pages,subscribe:binding.watched.subscribe,hold:binding.watched.hold,shown:()=>binding.watched.page(attention)})});
+ return {status:"OK",viewer:{socket}};
+}
+// The AI acts on this page now.
+function turnTo(pageId){
+ watchServed?.driver.acted();
+ if(attention===pageId)return;
+ attention=pageId;
+ watchServed?.driver.moved();
+}
 // The person's "return control" reaches the worker as a driver call. The Core must verify the session first, so the worker
 // announces it and waits for a verdict; the Core then asks for the actual return (return_control) and delivers the verdict.
 function requestHandBack(candidate){
@@ -225,10 +242,16 @@ async function operation(name,args,signal,until){
  if(name==="reauthenticate"){
    // The Core hands the signed-in session to the person: the same browser, page and sign-in, with a viewer for one lease.
    // The AI has no page until the person returns control, which comes back as `hand_back_requested` like a first sign-in.
-   if(!registered||!binding||retired||typeof binding.reauthenticate!=="function")return {status:"INVALID_STATE"};
-   try{await binding.reauthenticate(handBack=>handBack(),()=>{});}
+   // `keep`: the person takes over in the middle of the AI's work, so the pages stay as they are.
+   if(!registered||!binding||retired||typeof binding.reauthenticate!=="function"||args.keep!==undefined&&args.keep!==true)return {status:"INVALID_STATE"};
+   await watchServed?.close().catch(()=>{});
+   try{await binding.reauthenticate(handBack=>handBack(),()=>{},args.keep?{keep:true,page:binding.watched.page(attention)}:{});}
    catch(error){return {status:error?.message==="Native reauthentication unavailable"?"BUSY":"INVALID_STATE"};}
    return {status:"OK",viewer:{socket:"viewer.sock"}};
+ }
+ if(name==="watch"){
+   if(!registered||!binding||retired||!binding.watched)return {status:"INVALID_STATE"};
+   return watch();
  }
  if(name==="pages"){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
@@ -296,6 +319,7 @@ async function operation(name,args,signal,until){
    const execute=name==="native_read"?binding?.executeRegisteredNativeRead:binding?.executeRegisteredNativeEffect;
    if(!binding||retired||typeof execute!=="function")return {status:"AUTH_REQUIRED"};
    if(!text(args.pageId,128)||Object.keys(args).length!==2)return {status:"INVALID_INPUT"};
+   turnTo(args.pageId);
    // A plan or a comment with a long text comes as a file too, like any other long input.
    const input=await operationInput(args);
    if(!object(input))return {status:"INVALID_INPUT"};
@@ -306,6 +330,7 @@ async function operation(name,args,signal,until){
    if(!binding||retired)return {status:"AUTH_REQUIRED"};
    const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
    if(!ui||typeof ui[name]!=="function")return {status:"AUTH_REQUIRED"};
+   turnTo(args.pageId);
    const input=await operationInput(args);
    if(input===unreadable)return {status:"INVALID_INPUT"};
    const outcome=await serveUnder(signal,()=>ui[name](input));
@@ -315,6 +340,7 @@ async function operation(name,args,signal,until){
  if(!binding||retired)return {status:"AUTH_REQUIRED"};
  const ui=binding.listPages().find(({id})=>id===args.pageId)?.ui;
  if(!ui)return {status:"AUTH_REQUIRED"};
+ turnTo(args.pageId);
  const given=await operationInput(args);
  if(given===unreadable)return {status:"INVALID_INPUT"};
  // snapshot takes null for "no parameters"; JSON drops an absent input.

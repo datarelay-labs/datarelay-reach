@@ -4,7 +4,7 @@
 use super::control::{Actor, Controller, Input, Rejection};
 use super::drive::{Delivery, View};
 use super::*;
-use reach_gateway::desktop_viewer::{self as viewer, Backend, Frame};
+use reach_gateway::desktop_viewer::{self as viewer, Backend, Frame, Standing};
 
 pub(super) struct ViewBackend {
     targets: Arc<Targets>,
@@ -41,6 +41,20 @@ fn word(delivery: Delivery) -> &'static str {
 }
 
 impl Backend for ViewBackend {
+    fn target(&self, member: &str, id: &str) -> Option<desktop_login::Target> {
+        let row = self.targets.ticket_row(member, id)?;
+        (self.manager.state(member, &row).0 == "active").then(|| row.target())
+    }
+
+    fn standing(&self, member: &str, target: &desktop_login::Target) -> Standing {
+        match self.row(member, target) {
+            Some(row) => self.manager.standing(member, &row),
+            // The Work it belonged to is over, or the desktop is not the member's any more.
+            None if self.targets.key_row(member, &target.id).is_some() => Standing::Ended("access"),
+            None => Standing::Ended("work_ended"),
+        }
+    }
+
     fn take<'a>(
         &'a self,
         member: &'a str,
@@ -74,12 +88,13 @@ impl Backend for ViewBackend {
         member: &'a str,
         target: &'a desktop_login::Target,
         since: Option<u64>,
+        used: bool,
     ) -> BoxFuture<'a, Frame> {
         Box::pin(async move {
             let Some(row) = self.row(member, target) else {
                 return Frame::Failed("TARGET_UNAVAILABLE");
             };
-            match self.manager.view(member, &row, since).await {
+            match self.manager.view(member, &row, since, used).await {
                 View::NotModified => Frame::NotModified,
                 View::Failed(code) => Frame::Failed(code),
                 View::Frame(picture) => Frame::Picture(viewer::Picture {

@@ -1,0 +1,152 @@
+:root {
+  color-scheme: light dark; font-family: Inter,system-ui,-apple-system,"Segoe UI",sans-serif; font-size: 16px;
+  /* The colours of the portal (DataRelay Foundation). */
+  --page: #f1f1f1; --bar: #ffffff; --panel: #ffffff; --line: #e5e7eb; --line-strong: #808080; --hover: #f1f1f1;
+  --text: #1f2937; --soft: #4b5563; --muted: #606875; --primary: #2563eb; --primary-hover: #1d4ed8; --focus: #2563eb;
+  --yours: #0d9488; --ai: #2563eb; --waiting: #92400e; --lost: #b42318;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111111; --bar: #1f1f1f; --panel: #262626; --line: #454545; --line-strong: #7c7c7c; --hover: #333333;
+    --text: #f7f7f7; --soft: #d1d5db; --muted: #b3b3b3; --focus: #60a5fa; --yours: #2dd4bf; --ai: #60a5fa; --waiting: #f59e0b; --lost: #f87171;
+  }
+  .reach-mark { stroke: #2dd4bf; }
+}
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { margin: 0; display: flex; flex-direction: column; height: 100dvh; background: var(--page); color: var(--text); overflow: hidden;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
+button, input, select { font: inherit; font-size: .84rem; color: inherit; }
+button { padding: 0 .8rem; min-height: 34px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); white-space: nowrap; cursor: pointer; }
+button:hover:enabled { background: var(--hover); }
+button:disabled { cursor: not-allowed; opacity: .55; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* One row. Who has the page is said by the words and by the line under the bar, which has the same colour. */
+#bar { --who: var(--waiting); position: relative; z-index: 2; flex: none; box-sizing: border-box; height: 52px; display: flex; align-items: center; gap: .75rem;
+  padding: 0 .75rem; background: var(--bar); border-bottom: 2px solid var(--who); }
+#bar[data-control="held"] { --who: var(--yours); }
+#bar[data-control="watching"] { --who: var(--ai); }
+#bar[data-link="lost"] { --who: var(--lost); }
+#bar h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#brand { flex: none; display: inline-flex; align-items: center; gap: .5rem; font-weight: 600; font-size: .9rem; white-space: nowrap; }
+#brand svg { width: 26px; height: auto; flex: none; display: block; }
+#address { position: relative; box-sizing: border-box; flex: 0 1 auto; display: flex; align-items: center; gap: .5rem; min-width: 7rem; max-width: 24rem; min-height: 32px; padding-left: .75rem; border-left: 1px solid var(--line); }
+#address-label { flex: none; font-size: .75rem; color: var(--muted); }
+/* The middle of a long address gives way, never its end: the end says whose site it is. */
+#target, #tab-origin { display: flex; min-width: 0; font-size: .84rem; font-weight: 500; white-space: nowrap; overflow: hidden; }
+#target > :first-child, #tab-origin > :first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#target > :last-child:not(:first-child), #tab-origin > :last-child:not(:first-child) { flex: none; max-width: 100%; }
+#address-toggle { flex: none; width: 28px; min-height: 28px; padding: 0; border-color: transparent; background: transparent; }
+#address-toggle::before { content: ""; display: block; width: 7px; height: 7px; margin: -3px auto 0; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+#address-toggle[aria-expanded="true"]::before { margin-top: 5px; transform: rotate(225deg); }
+/* The whole address opens over the picture, so that nothing moves and the remote page keeps its size. */
+#address-toggle[aria-expanded="true"] { margin-left: auto; }
+#address:has([aria-expanded="true"]) > #target, #address:has([aria-expanded="true"]) > #tab-origin {
+  position: absolute; top: calc(100% + 8px); left: 0; display: block; box-sizing: border-box; width: max-content; max-width: min(36rem, calc(100vw - 9rem)); padding: .6rem .75rem;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); white-space: normal; overflow-wrap: anywhere; line-height: 1.45; user-select: all; }
+#control { flex: none; display: inline-flex; align-items: center; gap: .45rem; min-width: 8.4rem; font-size: .84rem; font-weight: 600; white-space: nowrap; }
+#control::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--who); }
+/* What is said changes, its place never does: the stage also sets the size of the remote page. */
+#state { flex: 1 1 10rem; min-width: 0; display: grid; font-size: .78rem; line-height: 1.3; color: var(--soft); align-items: center; }
+#state > * { grid-area: 1 / 1; box-sizing: border-box; width: 100%; block-size: 2.6em; overflow: auto; overflow-wrap: anywhere; scrollbar-width: none; display: flex; flex-direction: column; justify-content: safe center; }
+#state:has(> #status:not(:empty)) > #readiness { opacity: 0; }
+#status { color: var(--text); }
+#status:empty { opacity: 0; pointer-events: none; }
+/* How to go about it is said until the person has the page, then what the page is waiting for. */
+#bar[data-control="offered"] #readiness:has(> #guidance) > #ready-text, #bar:not([data-control="offered"]) #guidance { display: none; }
+/* Whoever looks on is told so, and is offered nothing that would act. */
+#watching-text { display: none; }
+#bar:is([data-control="watching"], [data-control="taking"], [data-control="away"]) :is(#ready-text, #guidance, #more, #return) { display: none; }
+#bar[data-control="watching"] #watching-text { display: inline; }
+#bar:is([data-control="watching"], [data-control="taking"], [data-control="away"]) ~ #work #input { display: none !important; }
+#tab-choices { flex: 0 1 auto; display: flex; align-items: center; gap: .4rem; min-width: 0; font-size: .78rem; color: var(--muted); }
+#tabs { min-width: 0; max-width: 11rem; height: 34px; padding: 0 .4rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--text); }
+#actions { flex: none; display: flex; align-items: center; gap: .5rem; }
+#more { border-color: transparent; background: transparent; }
+#more[aria-expanded="true"] { background: var(--hover); }
+#bar[data-control="offered"] #take, #bar:not([data-control="offered"]) #return, #leave-return, #again { border-color: var(--primary); background: var(--primary); color: #fff; }
+#bar[data-control="offered"] #take:hover:enabled, #bar:not([data-control="offered"]) #return:hover:enabled, #leave-return:hover, #again:hover { background: var(--primary-hover); }
+#bar:is([data-control="held"], [data-control="returning"]) #take { display: none; }
+
+#work { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#stage { position: relative; flex: 1; min-height: 0; overflow: hidden; display: flex; justify-content: center; align-items: flex-start; }
+#screen { display: block; flex: none; width: 100%; height: auto; background: var(--panel); cursor: default; transition: opacity .15s; }
+#bar[data-link="lost"] ~ #work #screen { opacity: .45; }
+/* On a desktop the program behind the picture decides what the pointer does. A finger's drag is the desktop's, two fingers zoom. */
+#bar[data-kind="desktop"]:is([data-control="offered"], [data-control="held"]) ~ #work #screen { cursor: crosshair; touch-action: pinch-zoom; }
+#bar[data-kind="desktop"] ~ #work #screen { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#keys { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .4rem; }
+#screen[data-cursor="text"] { cursor: text; }
+#screen[data-cursor="pointer"] { cursor: pointer; }
+#screen[data-cursor="wait"] { cursor: wait; }
+#screen[data-cursor="not-allowed"] { cursor: not-allowed; }
+#screen[data-cursor="crosshair"] { cursor: crosshair; }
+#screen[data-cursor="grab"] { cursor: grab; }
+.press { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border: 2px solid var(--primary); border-radius: 50%; pointer-events: none; animation: press .45s ease-out forwards; }
+@keyframes press { from { opacity: .9; transform: scale(.4); } to { opacity: 0; transform: scale(1.4); } }
+@media (prefers-reduced-motion: reduce) { .press { animation-duration: .01s; } #screen { transition: none; } }
+#capture { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; }
+
+/* On a computer one types on the page itself. What is needed seldom waits behind More. */
+#input { position: absolute; z-index: 1; top: 8px; right: .75rem; box-sizing: border-box; width: min(22rem, calc(100% - 1.5rem)); display: grid; grid-template-columns: 1fr auto; gap: .6rem; margin: 0; padding: 1rem;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); font-size: .84rem; }
+#bar:not(:has(#more[aria-expanded="true"])) ~ #work #input { display: none; }
+#input > p, #input > label { grid-column: 1 / -1; margin: 0; }
+#hint { padding-bottom: .6rem; border-bottom: 1px solid var(--line); color: var(--soft); line-height: 1.5; }
+#text { box-sizing: border-box; min-width: 0; width: 100%; height: 36px; padding: 0 .6rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--page); }
+#cancel { grid-column: 1 / -1; justify-self: start; color: var(--lost); }
+
+#notice { flex: 1; overflow: auto; display: grid; place-items: center; padding: 1rem; overflow-wrap: anywhere; }
+#card { box-sizing: border-box; width: min(100%, 30rem); padding: 1.75rem; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); line-height: 1.6; font-size: .94rem; }
+#card svg { width: 36px; height: auto; display: block; }
+#card h2 { margin: 1rem 0 .5rem; font-size: 1.25rem; line-height: 1.35; }
+#card p { margin: .5rem 0; color: var(--soft); }
+#again { margin: .75rem .75rem 0 0; }
+#portal { display: inline-block; margin-top: .75rem; color: var(--focus); text-underline-offset: .2em; }
+
+#leave { box-sizing: border-box; width: min(100% - 2rem, 35rem); padding: 1.5rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--text); line-height: 1.55; font-size: .92rem; }
+#leave::backdrop { background: rgb(0 0 0 / .45); }
+#leave h2 { margin: 0 0 .5rem; font-size: 1.15rem; line-height: 1.35; }
+#leave p { margin: 0 0 1.1rem; color: var(--soft); }
+#leave-choices { display: flex; flex-wrap: wrap; gap: .5rem; }
+#leave-choices button { min-height: 40px; }
+
+/* Between a laptop and a phone the words that explain themselves go first. */
+@media (max-width: 1400px) { #address-label { display: none; } #address { max-width: 19rem; } }
+@media (max-width: 1300px) { #brand-name { display: none; } }
+@media (max-width: 1000px) { #address { max-width: 14rem; } #control { min-width: 0; } }
+@media (max-width: 760px) {
+  #bar { height: auto; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .35rem .6rem; padding: .35rem .6rem; }
+  #address { max-width: none; border: none; padding: 0; min-height: 30px; }
+  #address:has([aria-expanded="true"]) > #target, #address:has([aria-expanded="true"]) > #tab-origin { left: -2.4rem; max-width: calc(100vw - 1.2rem); }
+  #address-toggle { width: 36px; min-height: 30px; }
+  #control { min-width: 0; font-size: .78rem; }
+  #state { grid-column: 1 / -1; }
+  #tab-choices { grid-row: 3; grid-column: 1 / 3; }
+  #tab-choices > span { display: none; }
+  #tabs { width: 100%; max-width: none; height: 44px; }
+  #actions { grid-row: 3; grid-column: 3; justify-self: end; }
+  #actions button { min-height: 44px; }
+  #close { width: 44px; padding: 0; }
+  #close > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #close::before { content: "\2715"; font-size: 1rem; }
+  #leave-choices { flex-direction: column; }
+  #leave-choices button { min-height: 44px; }
+  /* Without a choice of tabs the buttons have the row to themselves. */
+  #bar:not(:has(#tab-choices:not([hidden]))) #actions { grid-column: 1 / -1; }
+  #more { display: none; }
+  /* A phone has no keyboard to type on the page before a field is touched: the text box stays at hand. */
+  #input, #bar:not(:has(#more[aria-expanded="true"])) ~ #work #input { position: static; width: auto; display: flex; align-items: center; gap: .4rem; padding: .35rem .6rem; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: var(--bar); }
+  #input label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #hint { display: none; }
+  #text { flex: 1 1 4rem; height: 40px; font-size: 1rem; }
+  #input button { flex: none; min-height: 40px; }
+  /* A desktop's own keys have a row under the text. */
+  #bar[data-kind="desktop"] ~ #work #input { flex-wrap: wrap; }
+  #keys { flex: 1 1 100%; flex-wrap: nowrap; }
+  #keys button { flex: 1 1 auto; min-height: 44px; }
+}
+@media (max-width: 420px) { #actions button { padding: 0 .6rem; } #input button { padding: 0 .5rem; } #tab-choices { grid-column: 1 / 3; } }
+/* An open on-screen keyboard leaves a short window: give the remote page what the fixed rows can spare. */
+@media (max-width: 760px) and (max-height: 560px) { #state { font-size: .72rem; } #bar { gap: .2rem .6rem; } }
