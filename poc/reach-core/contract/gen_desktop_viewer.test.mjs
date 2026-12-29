@@ -65,7 +65,7 @@ test('the picture sizes the screen and says who has control', async () => {
   const view = await page();
   assert.equal(view.canvas.width, 1920);
   assert.equal(view.canvas.height, 1080);
-  assert.equal(view.state.textContent, 'You have control.');
+  assert.equal(view.state.textContent, 'You have control');
   assert.equal(view.back.disabled, false);
 });
 
@@ -140,7 +140,7 @@ test('a paste is sent as text in pieces the Core accepts, lines as Enter, contro
 
 test('nothing is sent while the AI has control, or the desktop is not there', async () => {
   const ai = await page({ first: reply(200, { ...FIRST, 'x-controller-owner': 'ai' }) });
-  assert.equal(ai.state.textContent, 'The AI has control.');
+  assert.equal(ai.state.textContent, 'The AI has control');
   assert.equal(ai.back.disabled, true);
   ai.fire('pointerdown', { clientX: 1, clientY: 1, button: 0, pointerId: 1 });
   ai.key('keydown', { code: 'KeyA', key: 'a' });

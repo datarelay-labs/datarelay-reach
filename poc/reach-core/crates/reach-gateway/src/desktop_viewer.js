@@ -88,7 +88,7 @@
     if (own !== undefined && result.status !== 'NOT_CONTROLLER') { if (own === line) lost(); return; }
     if (result.status === 'UNKNOWN') { complain('It is not known whether the desktop took that. Look at it before you do it again.'); return; }
     if (result.status === 'NOT_CONTROLLER') {
-      say(owner === 'human' ? 'Control moved; the next picture will say who has it.' : 'The AI has control.');
+      say(owner === 'human' ? 'Control moved; the next picture will say who has it.' : 'The AI has control');
     } else if (result.status === 'NOT_READY' || result.status === 'VIEWER_UNAVAILABLE') {
       complain('The desktop did not take that. Try again in a moment.');
     } else if (result.status === 'OUT_OF_BOUNDS') {
@@ -291,7 +291,7 @@
     event.preventDefault();
     if (!mine()) return;
     trouble = '';
-    line += 1;
+    // One that was sent before and is still on its way stays valid: only what follows a lost one is not sent.
     type(text.value, line);
     text.value = '';
     text.focus();
@@ -313,7 +313,7 @@
     enable(false);
     // The answer is shown on the button the person just pressed: the state line sits above a large picture and is out
     // of sight once the page is scrolled or zoomed.
-    back.textContent = 'Returning control…';
+    back.textContent = 'Returning control';
     await chain.catch(() => {});
     let result;
     try { result = await post('/return'); } catch { result = { status: 'VIEWER_UNAVAILABLE' }; }
@@ -342,7 +342,7 @@
           revision = Number(response.headers.get('x-frame-revision')) || revision;
           owner = response.headers.get('x-controller-owner') || 'none';
           epoch = Number(response.headers.get('x-controller-epoch')) || 0;
-          say(owner === 'human' ? 'You have control.' : owner === 'ai' ? 'The AI has control.' : 'Waiting for the desktop.');
+          say(owner === 'human' ? 'You have control' : owner === 'ai' ? 'The AI has control' : 'Waiting for the desktop.');
           back.disabled = owner !== 'human';
           enable(mine());
         } else if (response.status === 409) {
