@@ -39,7 +39,7 @@ pub const MAX_EVIDENCE_BYTES: u64 = 512 * 1024 * 1024;
 pub const EVIDENCE_RECORD: &str = "record.rcev";
 /// How many of the newest unread observation batches are given up last when room is needed.
 const RECENT_BATCHES: usize = 1;
-pub const FILE_CHUNK: u64 = 512 * 1024;
+pub const FILE_CHUNK: u64 = 512 * 1024; // as `reach_gateway::limits::FILE_CHUNK`; a test of the Core holds them together
 const ATTACH_FROM_PATH_BYTES: u64 = 45 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

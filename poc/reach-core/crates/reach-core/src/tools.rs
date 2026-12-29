@@ -1047,7 +1047,10 @@ pub(crate) struct CorePlane {
 
 impl Plane for CorePlane {
     fn sites(&self, member: &str) -> Result<Vec<Site>, Status> {
-        self.registry.list(member)
+        // Without the browser a web application is of no use, and is not offered.
+        let mut sites = self.registry.list(member)?;
+        sites.retain(|site| self.workers.signs_in_to(member, site.kind));
+        Ok(sites)
     }
 
     fn scoped(&self, work: &str) -> Option<Arc<dyn Plane>> {
@@ -1116,6 +1119,12 @@ impl Plane for CorePlane {
             // The destination checks take time; the member and the connection must still stand afterwards.
             if !self.workers.connection_current(member) {
                 return Err("AUTH_REQUIRED");
+            }
+            if added
+                .iter()
+                .any(|site| !self.workers.signs_in_to(member, site.kind))
+            {
+                return Err("ROUTE_UNAVAILABLE");
             }
             self.registry.add(member, added.clone())?;
             Ok(added)

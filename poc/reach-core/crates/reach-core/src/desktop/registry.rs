@@ -174,28 +174,37 @@ impl Targets {
         roster: &DesktopRoster,
         members: &[MemberRecord],
     ) -> io::Result<OfFile> {
+        // Which networks are in force is known only with the state. A file is not taken over while that cannot be read: it
+        // would put its own networks in the place of the ones an administrator chose.
+        self.networks_in_state().map_err(|_| {
+            io::Error::other(
+                "the networks of Remote Desktop cannot be read from the state; nothing was changed",
+            )
+        })?;
         OfFile::read(roster, members, Some(&self.file()))
+    }
+
+    /// Whether the state holds the networks, or the file still does. An error is neither.
+    fn networks_in_state(&self) -> io::Result<bool> {
+        Ok(self.book()?.is_some_and(|book| book.networks.is_some()))
+    }
+
+    pub(super) fn book(&self) -> io::Result<Option<Book>> {
+        self.shelf
+            .get()
+            .map(|shelf| Book::read(&*shelf.store.begin_read()?))
+            .transpose()
     }
 
     /// Puts a file that was read again in force. Returns the desktops that are other ones than before, or none.
     pub(crate) fn adopt(&self, file: OfFile) -> Vec<String> {
         let file = Arc::new(file);
         let before = std::mem::replace(&mut *self.file.write().unwrap(), file.clone());
-        let in_state = self
-            .shelf
-            .get()
-            .and_then(|shelf| {
-                shelf
-                    .store
-                    .begin_read()
-                    .ok()
-                    .and_then(|txn| Book::read(&txn).ok())
-            })
-            .is_some_and(|book| book.networks.is_some());
-        if in_state {
-            self.follow_file();
-        } else {
-            *self.allowed.write().unwrap() = Arc::new(file.networks.clone());
+        match self.networks_in_state() {
+            Ok(true) => self.follow_file(),
+            Ok(false) => *self.allowed.write().unwrap() = Arc::new(file.networks.clone()),
+            // It could be read a moment ago (`read_file`). What was in force stays in force.
+            Err(_) => observe::event("desktop_networks_unreadable", &[]),
         }
         before
             .rows

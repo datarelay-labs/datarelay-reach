@@ -8651,6 +8651,13 @@ async fn public_soc_build_approval() {
     }
 }
 
+/// Somebody who has Native API and not the browser signs in to the DP and works there; the pages stay closed to them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "synthetic loopback DP and Chromium"]
+async fn public_soc_without_the_browser() {
+    run_fixture(Fault::PublicSoc("api_only")).await;
+}
+
 /// The browser, or the whole Work, ends while the product still holds the answer to a sent comment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "synthetic loopback DP and Chromium"]
@@ -8741,6 +8748,114 @@ fn unknown_build_calls<'a>(
     })
 }
 
+type Ask<'a> =
+    &'a (dyn Fn(&'static str, Value) -> futures_util::future::BoxFuture<'a, Value> + Sync);
+
+/// The tools of Native API were offered to such a person, and the sign-in they need was refused with the browser.
+fn api_only_calls<'a>(
+    app: &'a crate::Application,
+    scope: &'a reach_lease::work::Scope,
+    site: &'a str,
+    ask: Ask<'a>,
+) -> futures_util::future::BoxFuture<'a, ()> {
+    use reach_gateway::{
+        mcp::{BindingRuntime, Identity},
+        member::{accounts, team::Engine},
+        sites::Kind,
+    };
+    Box::pin(async move {
+        let workers = &app.workers;
+        let member = scope.member.as_str();
+        // A web application registered while the person still had the browser.
+        let mut web = workers.settings.registry.list(member).unwrap()[0].clone();
+        web.site_id = Uuid::new_v4();
+        web.kind = Kind::Generic;
+        web.account = None;
+        web.origin = "https://web.example".into();
+        web.alias = "web".into();
+        let web_id = web.site_id.to_string();
+        workers.settings.registry.add(member, vec![web]).unwrap();
+        let allow = |off: Vec<Engine>| {
+            let draft = accounts::Draft {
+                id: member.into(),
+                team: None,
+                grade: accounts::Grade::Member,
+                disabled: false,
+                engines_off: off,
+                desktops: None,
+            };
+            app.auth
+                .operate_account(&accounts::Change::Update(draft), None)
+                .unwrap();
+        };
+        allow(vec![Engine::Browser]);
+        let identity = Identity {
+            member: member.into(),
+            connection: "native-fixture".into(),
+        };
+        let offered = |name: &str| app.runtime.tool_enabled(&identity, name);
+        for name in [
+            "execute_operation",
+            "native_preview_query",
+            "site_list",
+            "site_login",
+            "auth_status",
+            "logout",
+        ] {
+            assert!(offered(name), "{name}");
+        }
+        let at = |mut args: Value| {
+            args["work_session"] = json!(scope.work);
+            args
+        };
+        for name in [
+            "browser_navigate",
+            "browser_observe",
+            "browser_act_ref",
+            "browser_capture",
+            "browser_batch",
+        ] {
+            assert!(!offered(name), "{name}");
+            // Not only hidden: a call that names it all the same reaches no page.
+            let refused = ask(name, at(json!({"site_id": site}))).await;
+            assert_eq!(refused["status"], "ROUTE_UNAVAILABLE", "{name} {refused}");
+        }
+        let cases = at(json!({"site_id":site,"operation_id":"soc.case.list",
+            "parameters":{"selected_tenant_id":"tenant-a"}}));
+        let v = ask("execute_operation", cases).await;
+        assert_eq!(v["status"], "OK", "{v}");
+
+        // Only the DP is there for this person, and the browser it is read through cannot be taken over to work in.
+        let v = ask("site_list", at(json!({}))).await;
+        let listed = v["sites"].as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{v}");
+        assert_eq!(listed[0]["site_id"], site, "{v}");
+        let v = ask("site_login", at(json!({"site_id": web_id}))).await;
+        assert_ne!(v["status"], "OK", "{v}");
+        assert!(!v.to_string().contains("/native-login/"), "{v}");
+        assert!(matches!(
+            workers.take_control(member, &scope.work, site).await,
+            crate::workers::Takeover::Unavailable
+        ));
+
+        // The sign-in is gone with its browser, as after an expiry: the person is asked for it, by a page of Reach.
+        assert!(workers.close_work_site(member, &scope.work, site).await);
+        assert!(workers.forget_saved_sign_in(member, site));
+        let v = ask("site_login", at(json!({"site_id": site}))).await;
+        assert!(v.to_string().contains("/native-login/"), "{v}");
+        assert_ne!(v["status"], "ROUTE_UNAVAILABLE", "{v}");
+
+        // Without either there is no sign-in at all.
+        allow(vec![Engine::Browser, Engine::Api]);
+        for name in ["site_login", "execute_operation", "browser_observe"] {
+            assert!(!offered(name), "{name}");
+        }
+        let v = ask("site_login", at(json!({"site_id": site}))).await;
+        assert_eq!(v["status"], "ROUTE_UNAVAILABLE", "{v}");
+        eprintln!("API_ONLY_WITNESS read without the browser, sign-in offered again after its loss, no page tool, no web application");
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn public_fixture(
     app: &crate::Application,
@@ -8788,6 +8903,19 @@ async fn public_fixture(
             body
         }
     };
+    if mode == "api_only" {
+        let ask =
+            |name: &'static str, arguments: Value| -> futures_util::future::BoxFuture<'_, Value> {
+                let pending = call(name, arguments);
+                Box::pin(async move {
+                    let BindingReply::Status(body) = pending.await else {
+                        panic!("expected status")
+                    };
+                    body
+                })
+            };
+        return api_only_calls(app, scope, site, &ask).await;
+    }
     let pair = |r: &Value| json!({"id":r["id"],"sha256":r["sha256"]});
     let reference = json!({"id":"12345678-1234-4123-8123-123456789aba1797468000000-YWVsbGEtc2VyLWZpeHR1cmU=","index":"aella-ser-fixture"});
     let assessment = json!({"summary":format!("Synthetic observation{}", " with a long account of it".repeat(120)),"verdict":"unknown_inconclusive","confidence":40,

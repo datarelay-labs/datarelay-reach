@@ -96,7 +96,7 @@ impl AuthorizeOwner for MemberViewer {
         Box::pin(async {
             self.0
                 .identify(&request.headers)
-                .filter(|m| self.0.allows(m, member::team::Engine::Browser))
+                .filter(|m| self.0.signs_in(m))
         })
     }
 
@@ -107,7 +107,7 @@ impl AuthorizeOwner for MemberViewer {
         Box::pin(async {
             self.0
                 .renew(&request.headers)
-                .filter(|(m, _)| self.0.allows(m, member::team::Engine::Browser))
+                .filter(|(m, _)| self.0.signs_in(m))
                 .map(|(member, cookie)| (member, Some(cookie)))
         })
     }

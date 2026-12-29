@@ -189,6 +189,35 @@ fn team_engine_policy() {
 }
 
 #[test]
+fn signing_in_to_a_dp_goes_with_native_api_and_everything_else_with_the_browser() {
+    use reach_gateway::{member::team::Engine, sites::Kind};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = StateStore::open(tmp.path().join("metadata")).unwrap();
+    bootstrap(&store, "admin", "a", false).unwrap();
+    let a = auth(&store);
+    let set = |engine, on| {
+        a.apply_membership_change("admin", "a", "admin", Action::Engine(engine, on))
+            .unwrap();
+    };
+    let may = || {
+        (
+            a.signs_in("admin"),
+            a.signs_in_to("admin", Kind::Dp),
+            a.signs_in_to("admin", Kind::Generic),
+        )
+    };
+    assert_eq!(may(), (true, true, true));
+    set(Engine::Browser, false);
+    assert_eq!(may(), (true, true, false));
+    set(Engine::Api, false);
+    assert_eq!(may(), (false, false, false));
+    // A desktop is another matter altogether.
+    assert!(a.allows("admin", Engine::Rdp));
+    set(Engine::Browser, true);
+    assert_eq!(may(), (true, true, true));
+}
+
+#[test]
 fn team_history_records_actions_and_stays_bounded() {
     let tmp = tempfile::tempdir().unwrap();
     let store = StateStore::open(tmp.path().join("metadata")).unwrap();

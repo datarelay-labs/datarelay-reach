@@ -22,7 +22,7 @@ import {prepareRestore} from "./session_restore.mjs";
 
 export async function openBrowserBinding({origin,pin,connectAddress,nativeCertificateException,resolveDestination,resolveDial,checkRegisteredOrigin,externalProxy=null,workerOwned=false,onWorkerPages,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,allowRequest,attachHuman,attachReauthentication,onClosed=()=>{},
   signal=null,loginTtlMs,sessionTtlMs,idleTtlMs=null,captureAllowed=()=>false,headless=true,onDiagnostic=null,onDownload,native=null,
-  restoreState,onRestoreResult,beforeIdleClose,preserveOnDispose,timezoneId="Asia/Seoul",locale,loginRetryDelays=[1000,2500,5000]}){
+  restoreState,onRestoreResult,beforeIdleClose,preserveOnDispose,timezoneId="UTC",locale,loginRetryDelays=[1000,2500,5000]}){
  // A worker owns a public context, or one registered site that signs in through the generic Universal Browser.
  if(workerOwned&&!publicContext&&!(registeredSite&&generic))throw Error("Invalid browser allocation");
  const target=publicContext?{origin:null}:settings(origin,pin);
@@ -192,7 +192,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    if(universal)observeNativeBrowser(context,nativeEvents);
    const tabs=generic?createNativePageRegistry(context,target.origin,siteMatcher):null;
    page=context.pages()[0]??await context.newPage();
-   const browserSettings=Object.freeze({timezone_id:timezoneId,locale:locale??await page.evaluate(()=>navigator.language)});
+   // Read from the page: what the browser really has, not what it was asked to have.
+   const browserSettings=Object.freeze({timezone_id:await page.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().timeZone),locale:locale??await page.evaluate(()=>navigator.language)});
    loginPage=page;
    if(universal){
      await observeNativeDownloadHeaders(context,page,nativeEvents);

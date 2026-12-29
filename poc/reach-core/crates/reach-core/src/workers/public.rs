@@ -113,6 +113,7 @@ impl Workers {
         let settings = &self.settings;
         let supervisor = Arc::clone(&settings.supervisor);
         let headless = settings.headless;
+        let zone = super::zone_of(&settings.auth, member);
         let owner = member.to_owned();
         let proxy = Arc::new(
             Proxy::open(ProxyConfig {
@@ -144,7 +145,7 @@ impl Workers {
             let reply = request(
                 &worker,
                 "open",
-                json!({ "headless": headless, "proxy": proxy_arguments }),
+                json!({ "headless": headless, "timezoneId": zone, "proxy": proxy_arguments }),
                 60_000,
             );
             let result = reply

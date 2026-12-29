@@ -156,6 +156,9 @@ pub(super) struct Followed {
     allowed: Vec<String>,
     /// What the file said when it was last looked at.
     file: Vec<String>,
+    /// Counts every change, so that what a page shows and what is in force can be held against each other.
+    #[serde(default)]
+    generation: u64,
 }
 
 impl Followed {
@@ -178,6 +181,7 @@ impl Followed {
         let before = Self {
             allowed: self.file.clone(),
             file: vec![],
+            generation: 0,
         }
         .networks();
         let mut networks = self.networks();
@@ -192,6 +196,7 @@ impl Followed {
         }
         self.allowed = networks.texts();
         self.file = file.texts();
+        self.generation += 1;
         true
     }
 }
@@ -260,7 +265,15 @@ impl Targets {
                 .map(|(alias, _)| alias.clone())
                 .collect(),
         });
+        let targets = self.clone();
+        let kept = tokio::task::spawn_blocking(move || targets.kept_networks()).await;
+        let (readable, generation) = match kept {
+            Ok(Ok(kept)) => (true, kept.as_ref().map(|kept| kept.generation)),
+            _ => (false, None),
+        };
         DesktopNetworks {
+            readable,
+            generation,
             networks: networks.collect(),
             outside: places
                 .iter()
@@ -268,6 +281,10 @@ impl Targets {
                 .map(|(alias, _)| alias.clone())
                 .collect(),
         }
+    }
+
+    fn kept_networks(&self) -> std::io::Result<Option<Followed>> {
+        self.book().map(|book| book.and_then(|book| book.networks))
     }
 
     fn change_networks(
@@ -278,7 +295,11 @@ impl Targets {
         places: &Places,
     ) -> Result<(String, Vec<String>), NetworkRefusal> {
         self.write(|book, txn| {
-            let before = self.allowed();
+            // What the state says, and not what this process remembers of it.
+            let before = book
+                .networks
+                .as_ref()
+                .map_or_else(|| self.file().networks.clone(), Followed::networks);
             let (after, network) = before.changed(change)?;
             let lost = lost(places, &before, &after);
             let (action, mut summary) = match change {
@@ -297,9 +318,11 @@ impl Targets {
             if !lost.is_empty() {
                 summary.push_str(&format!("; out of reach now: {}", lost.join(", ")));
             }
+            let generation = book.networks.as_ref().map_or(0, |kept| kept.generation) + 1;
             book.networks = Some(Followed {
                 allowed: after.texts(),
                 file: self.file().networks.texts(),
+                generation,
             });
             let entry = Told {
                 actor,
@@ -612,5 +635,55 @@ mod tests {
         assert_eq!(targets.networks(), ["192.0.2.0/24", "10.0.0.0/16"]);
         // The start of a server compares with the file it has then: here the one before.
         assert_eq!(opened(&store).networks(), ["192.0.2.0/24", "10.0.0.0/8"]);
+    }
+
+    /// A reload that could not read the state took the networks of the file, which may be more, or others, than an
+    /// administrator had chosen.
+    #[test]
+    fn a_state_that_cannot_be_read_never_lets_the_file_decide() {
+        let (_root, store) = shelf();
+        let targets = opened(&store);
+        let none = Places::new();
+        targets
+            .change_networks("boss", 7, &add("192.0.2.0/24"), &none)
+            .unwrap();
+        targets
+            .change_networks("boss", 7, &remove("10.0.0.0/8"), &none)
+            .unwrap();
+        assert_eq!(targets.networks(), ["192.0.2.0/24"]);
+        assert_eq!(targets.kept_networks().unwrap().unwrap().generation, 2);
+
+        let good = store
+            .begin()
+            .unwrap()
+            .get("desktops", "registered.json")
+            .unwrap()
+            .unwrap()
+            .to_vec();
+        let write = |bytes: Vec<u8>| {
+            let mut txn = store.begin().unwrap();
+            txn.put("desktops", "registered.json", bytes).unwrap();
+            txn.commit().unwrap();
+        };
+        write(b"[\"not the book\"]".to_vec());
+        // The file is refused as a whole before anything of it holds, and one that is under way changes no network.
+        let wide = roster(
+            &["10.0.0.0/8", "198.51.100.0/24"],
+            vec![target("File desk", "10.0.0.5", &["rick"])],
+        );
+        assert!(targets.read_file(&wide, &records(&["rick"])).is_err());
+        targets.adopt(file(&["10.0.0.0/8", "198.51.100.0/24"]));
+        assert_eq!(targets.networks(), ["192.0.2.0/24"]);
+        assert_eq!(
+            targets.change_networks("boss", 7, &add("203.0.113.0/24"), &none),
+            Err(NetworkRefusal::Unavailable)
+        );
+        assert_eq!(targets.networks(), ["192.0.2.0/24"]);
+
+        // Readable again, it goes on from what was chosen, and takes from the file only what is new in it.
+        write(good);
+        targets.adopt(file(&["10.0.0.0/8", "198.51.100.0/24"]));
+        assert_eq!(targets.networks(), ["192.0.2.0/24", "198.51.100.0/24"]);
+        assert_eq!(targets.kept_networks().unwrap().unwrap().generation, 3);
     }
 }

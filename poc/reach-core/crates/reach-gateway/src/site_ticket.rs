@@ -295,11 +295,11 @@ async fn handle(State(tickets): State<SiteTickets>, request: Request) -> Respons
         (selection, session)
     };
     let (member, key, cookie) = session;
-    if !tickets
-        .auth
-        .allows(&member, crate::member::team::Engine::Browser)
-    {
-        return link_page(StatusCode::FORBIDDEN, "Browser disabled".into());
+    if !tickets.auth.signs_in(&member) {
+        return link_page(
+            StatusCode::FORBIDDEN,
+            "Browser and Native API are off for your account".into(),
+        );
     }
     let mut current = RequestOwner {
         tickets: &tickets,

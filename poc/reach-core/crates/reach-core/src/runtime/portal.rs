@@ -372,6 +372,10 @@ impl Portal for MemberPortal {
                         true
                     }
                 }
+                // Browsers that were open for Native API alone have no use left. Their sign-ins are saved.
+                Engine::Api if !self.runtime.auth.allows(owner, Engine::Browser) => {
+                    self.workers.close_scope_browsers(owner).await
+                }
                 Engine::Api => true,
             }
         })
@@ -398,12 +402,6 @@ impl Portal for MemberPortal {
         })
     }
 
-    fn native_state(&self, member: &str, site: uuid::Uuid) -> &'static str {
-        if !self.runtime.auth.allows(member, Engine::Api) {
-            return "disabled";
-        }
-        self.workers.portal_native_state(member, &site.to_string())
-    }
     fn desktop_catalog(&self) -> Vec<DesktopTarget> {
         self.runtime.desktop.as_ref().map_or_else(Vec::new, |d| {
             d.targets

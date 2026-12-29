@@ -95,10 +95,10 @@ Clock: the floor compares with the largest time the store has seen, never with a
 
 | ID | Finding | Evidence in `bdf54e8` | Kind | State |
 |---|---|---|---|---|
-| FW-101 | A person with Native API only sees its tools and cannot sign in | `runtime.rs` `tool_enabled`, dispatch `ROUTE_UNAVAILABLE`; `workers.rs` `open`; `site_ticket.rs`; `lib.rs` `MemberViewer`; three routes in `member/console.rs` | DEFECT | CONFIRMED |
+| FW-101 | A person with Native API only sees its tools and cannot sign in | `runtime.rs` `tool_enabled`, dispatch `ROUTE_UNAVAILABLE`; `workers.rs` `open`; `site_ticket.rs`; `lib.rs` `MemberViewer`; three routes in `member/console.rs` | DEFECT | BUILT |
 | FW-102 | A sign-in, its saving and the return of control are not separate facts for every caller | `session_saved`, S-4, S-9 of the audit of 12-24 | DEFECT | CHECK |
 | FW-103 | Sign-ins of several Works for one site at the same time | S-9 repaired in part | DEFECT | CHECK |
-| FW-104 | Words that promise read-only while the Browser writes | documents and tool texts | DEFECT | CHECK |
+| FW-104 | Words that promise read-only while the Browser writes | documents and tool texts | DEFECT | no such text in the portal, the tools or the product pages (searched 2026-12-29) |
 | FW-201 | `member_workers` can only raise a sum of other limits, so the set value is not the limit | `lib.rs` `with_member_workers(max(contexts + works))` | DEFECT | CONFIRMED |
 | FW-202 | Browser and RDP use one budget without a floor; desktops are not counted for the person | `reach-scheduler` `admit_additional`, `refusal_for` | DEFECT | CONFIRMED |
 | FW-203 | No fairness and no line: first come takes all | `reach-scheduler` `refusal_for` | DEFECT | CONFIRMED |
@@ -107,7 +107,7 @@ Clock: the floor compares with the largest time the store has seen, never with a
 | FW-206 | Registered desktops of the file at most 16; accounts at most 256 | `desktop.rs`, `accounts.rs` | DEFECT / LIMIT | CONFIRMED |
 | FW-207 | Client metadata: eight fetches, 128 kept, for everybody | `client_metadata.rs` | LIMIT | CHECK |
 | FW-208 | Capacity cannot be seen or changed in full in Administration | `administration`, `platform.rs` | DEFECT | CHECK |
-| FW-301 | `file_put` declares 512 KiB, the Core refuses a body above 64 KiB | `runtime.rs` `file_staging: false`, `mcp.rs` `NORMAL_BODY` | DEFECT | CONFIRMED |
+| FW-301 | `file_put` declares 512 KiB, the Core refuses a body above 64 KiB, and so does the web server before it | `runtime.rs` `file_staging: false`, `mcp.rs` `NORMAL_BODY`, `reach-edge` `render.rs` and `nginx.example.conf` `client_max_body_size 64k` | DEFECT | BUILT |
 | FW-302 | An original that was not obtained can read like success | download, export and capture answers | DEFECT | CHECK |
 | FW-303 | Desktop text 512 characters, browser text another limit, documents a third | `desktop/control.rs` `MAX_TEXT_CODE_POINTS` | DEFECT | CONFIRMED in part |
 | FW-304 | PWA, service workers, QUIC, RDS Broker, RDP file transfer | `serviceWorkers: "block"` | OUT | to be named as unsupported |
@@ -119,18 +119,18 @@ Clock: the floor compares with the largest time the store has seen, never with a
 | FW-504 | Deleted desktops, smaller networks and changed pins come back with a restore | `migrate.rs` `keep_what_was_ended` has no `desktops` | DEFECT | CONFIRMED |
 | FW-505 | Recovery was shown on the same machine only | history | LIVE | needs an approved new VM |
 | FW-506 | Ways to lose MFA without a word | `member/mfa.rs`, restore, rollback | DEFECT | CHECK |
-| FW-601 | An unreadable state lets a reload put the networks of the file in force | `desktop/registry.rs` `adopt` (`ok()`, `is_some_and`) | DEFECT | CONFIRMED |
-| FW-602 | `restored` is written before the web server is reloaded and asked | `reach-edge` `go_back` | DEFECT | CONFIRMED |
+| FW-601 | An unreadable state lets a reload put the networks of the file in force | `desktop/registry.rs` `adopt` (`ok()`, `is_some_and`) | DEFECT | BUILT |
+| FW-602 | `restored` is written before the web server is reloaded and asked | `reach-edge` `go_back` | DEFECT | BUILT |
 | FW-603 | Networks and pins for web and DP need a file and a restart | `config.rs` `dp`, `DECISIONS.md` | DEFECT | CONFIRMED |
-| FW-701 | The state of the Native API is the best one of all Works; a busy table reads as `unavailable` | `workers.rs` `portal_native_state` | DEFECT | CONFIRMED |
-| FW-702 | The zone of the browser is a constant; the Core never sends one | `browser_binding.mjs` `timezoneId="Asia/Seoul"`, `workers.rs` `launch` | DEFECT | CONFIRMED |
+| FW-701 | Over several Works the state of the Native API puts a verified one before one that is refused or not approved | `member/console/connection.rs` (`REQUIRED`, `CONNECTED`, then everything else); `workers.rs` `portal_native_state` said the same and had no caller | DEFECT | BUILT |
+| FW-702 | The zone of the browser is a constant; the Core never sends one | `browser_binding.mjs` `timezoneId="Asia/Seoul"`, `workers.rs` `launch` | DEFECT | BUILT |
 | FW-703 | Effect of a change of role, group, MFA or password on open sessions is not shown before | `api.rs` `preview` | DEFECT | CHECK |
 | FW-704 | Installation is a build from source on a development server | `deploy-core.sh` | DEFECT | CONFIRMED |
 | FW-801 | The journey generator does not read the Admin JSON API and drops pages with a hyphen | `reach_user_journey_plan.py`: `"([a-z]+)"` in `TASKS`, `api.rs` not in its sources | DEFECT | BUILT |
 | FW-802 | A measurement above its limit can pass | bench reports, `reach_user_journey_run.py` takes a PASS without the number | DEFECT | BUILT |
 | FW-803 | The result of some gates reads as coverage of all | summary of the runner | DEFECT | BUILT |
 | FW-804 | Declared, enabled and proven tools are not told apart | plan surfaces | DEFECT | BUILT |
-| FW-805 | Browser tests that pass on a second run | `target_locate` (`nat28e`), UB01, C27, C29 | DEFECT | cause open |
+| FW-805 | Browser tests that pass on a second run | `target_locate` (`nat28e`, `projection_failed`) and `big_table` (its second run, `lookup_deadline`; other builds ran beside it, load 15 to 19). Both are limits of two seconds by the wall clock on a machine that has no processor free. `bdf54e8` is not counted as passed | DEFECT | cause open |
 
 The findings of the audits of 2026-12-24 (F, N, G, S, B, R, D) are settled in the tracker of that audit, with `55e6c24` and later. What was left open there and belongs here: F-07 (event search as a public tool) is the owner's decision; R-02 (reconnecting a desktop) would keep a Windows password and is not done; R-03, N-32 and F-08 are `LIVE`.
 

@@ -86,6 +86,10 @@ pub struct DesktopNetwork {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DesktopNetworks {
+    /// Whether the state they are kept in can be read. If not, `networks` is what stays in force, and nothing can be changed.
+    pub readable: bool,
+    /// Counts the changes made in the portal; `None` while the networks are those of the file.
+    pub generation: Option<u64>,
     pub networks: Vec<DesktopNetwork>,
     /// Desktops that are registered and lie in none of them: Reach does not connect to these.
     pub outside: Vec<String>,
@@ -340,9 +344,6 @@ pub trait Portal: Send + Sync {
         Vec::new()
     }
     // No native capability is inferred from a DP registration or saved state.
-    fn native_state(&self, _member: &str, _site: uuid::Uuid) -> &'static str {
-        "unavailable"
-    }
 }
 
 pub(super) fn routes() -> Router<Console> {

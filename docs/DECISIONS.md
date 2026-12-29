@@ -288,3 +288,21 @@ No row touches another member.
   wants to open, and the proxy of the browsers. One value that is replaced as a whole would serve all three. What differs is what a
   change means: an approved certificate is trust for the sign-ins of people, and taking a network away has to end the connections
   browsers have open there. That needs a decision of its own.
+
+## Foundation rework: signing in, sizes, networks, address, time (2026-12-29)
+
+- **Signing in is not browsing.** Native API works with the person's own sign-in to a DP. The permission for the browser was asked at
+  the sign-in link, at the viewer, at three routes of the portal and in the Core, so somebody with Native API alone was offered
+  tools that could never work. `MemberAuth::signs_in_to` is now the one question. It is yes for a DP with either of the two, and for
+  a web application with the browser only. The page tools ask for the browser as before, and a browser that is signed in cannot be
+  taken over by somebody who may only sign in.
+- **One table of sizes** (`reach-gateway/src/limits.rs`). The schema of `file_put` allowed 512 KiB, the Core and the web server
+  before it 64 KiB. `reach-edge` compiles the same file, and a test sends what the schema allows.
+- **State that cannot be read decides nothing.** A reload took the networks of the file when the state was unreadable. It is refused
+  as a whole now, and what was in force stays in force.
+- **`restored` is what the running service answered.** The way back to a former address is kept as `returning` until the web server
+  and the Core answer there. It survives a restart of `reach-edge`, is tried again with growing pauses, and nothing else is
+  changed meanwhile. A right file does not pass for a running configuration at the start either.
+- **A browser has the zone of its person,** else the one of the server, else UTC. `Asia/Seoul` was a constant in the worker. The
+  answer names what the page has, not what was asked for. A change holds for browsers that are opened after it.
+- **Over several Works the worst state is shown and counted.** One that is refused disappeared behind one that is verified.

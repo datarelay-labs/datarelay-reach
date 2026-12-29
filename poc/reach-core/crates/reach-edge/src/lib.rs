@@ -126,6 +126,11 @@ fn block_width(text: &str) -> Option<(bool, u8)> {
     (width <= full).then_some((address.is_ipv6(), width))
 }
 
+/// The sizes the Core takes, from the very file it takes them from.
+#[path = "../../reach-gateway/src/limits.rs"]
+#[allow(dead_code)]
+mod limits;
+
 /// What the operator sets once on the machine (`/etc/reach-edge/edge.json`). The portal cannot change it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

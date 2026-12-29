@@ -60,14 +60,18 @@ fn proxied(site: &Site<'_>) -> String {
     error_page 502 504 =503 /__reach/offline;
 "
     );
+    let kib = |bytes: usize| format!("{}k", bytes.div_ceil(1024));
+    let (call, file_call) = (kib(crate::limits::CALL), kib(crate::limits::FILE_CALL));
     for (location, body, read) in [
+        // A call that carries a chunk of a file. The Core tells such a call from the others and holds those to less.
+        ("= /mcp", file_call.as_str(), "90s"),
         (
-            r"~ ^/(mcp|register|token|revoke|\.well-known/oauth-protected-resource(/mcp)?|\.well-known/oauth-authorization-server)$",
-            "64k",
+            r"~ ^/(register|token|revoke|\.well-known/oauth-protected-resource(/mcp)?|\.well-known/oauth-authorization-server)$",
+            call.as_str(),
             "90s",
         ),
         // Connecting an AI client waits here for the person to agree.
-        ("= /authorize", "64k", "330s"),
+        ("= /authorize", call.as_str(), "330s"),
         // The Administration pages: a certificate with its chain and key is larger than a form.
         ("^~ /native-login/member/api/", "256k", "120s"),
         ("^~ /native-login/", "16k", "30s"),
@@ -199,6 +203,23 @@ mod tests {
             former: former.iter().map(|f| (f, files())).collect(),
             challenged,
         })
+    }
+
+    #[test]
+    fn a_call_with_a_chunk_of_a_file_is_let_through_and_other_requests_keep_the_small_size() {
+        let conf = text(&settings(), &[], &[]);
+        let place = |start: &str| {
+            let from = conf.find(start).unwrap();
+            conf[from..from + conf[from..].find('}').unwrap()].to_owned()
+        };
+        let largest = crate::limits::FILE_CALL.div_ceil(1024);
+        assert!(place("location = /mcp {").contains(&format!("client_max_body_size {largest}k;")));
+        for start in ["location ~ ^/(register|", "location = /authorize"] {
+            assert!(
+                place(start).contains("client_max_body_size 64k;"),
+                "{start}"
+            );
+        }
     }
 
     #[test]

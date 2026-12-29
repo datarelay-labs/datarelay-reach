@@ -17,6 +17,8 @@ type Edge = {
   revision: string; active: Settings; desired: Settings; origin: string; desiredOrigin: string; pendingApply: boolean;
   trial: null | { phase: "applying" | "waiting"; origin: string; previousOrigin: string; secondsLeft: number; actor: string };
   trialSeconds: number;
+  standing?: string;
+  returning?: null | { gone: string; reason: string; tries: number; problem: string | null };
   last: null | { outcome: string; reason: string; origin: string; time: number };
   former: string[]; certificate: Certificate | null; certificates: Certificate[]; canIssue: boolean;
   job: null | { kind: string; state: "running" | "done" | "failed"; message: string };
@@ -267,7 +269,14 @@ function Head({ edge, error, moving, admin }: { edge: Edge | null; error: string
     <>
       {error && !moving && !edge?.trial && <div role="alert"><Alert tone="critical" title="The address settings cannot be read">{error}</Alert></div>}
       {!edge && !error && <p role="status">Loading…</p>}
-      {edge?.last?.outcome === "restored" && !edge.trial && (
+      {edge?.returning && (
+        <div role="alert">
+          <Alert tone={edge.returning.problem ? "critical" : "warning"} title={edge.returning.problem ? "The former address does not answer yet" : "Going back to the former address"}>
+            <p>{edge.returning.gone} was given up. {edge.returning.reason} {edge.origin} is being put back{edge.returning.problem ? `, and that has not worked ${edge.returning.tries} ${edge.returning.tries === 1 ? "time" : "times"}. Reach goes on trying. The journal of reach-edge says why.` : "."}</p>
+          </Alert>
+        </div>
+      )}
+      {edge?.last?.outcome === "restored" && !edge.trial && !edge.returning && (
         <Alert tone="warning" title="The last change was taken back">
           <p>{edge.last.origin} was given up at {time(edge.last.time)}. {edge.last.reason}</p>
         </Alert>

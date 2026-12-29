@@ -5,6 +5,7 @@ pub mod client_metadata;
 pub mod confirmation;
 pub mod desktop_login;
 pub mod desktop_viewer;
+pub mod limits;
 pub mod mcp;
 pub mod member;
 pub mod oauth;

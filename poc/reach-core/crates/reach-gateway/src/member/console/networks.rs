@@ -73,7 +73,15 @@ pub(super) async fn read(c: &Console, actor: &Actor) -> Answer {
         .iter()
         .map(|n| json!({"network": n.network, "desktops": n.desktops}))
         .collect();
-    Ok(json!({"networks": networks, "outside": state.outside}))
+    let source = if state.generation.is_some() {
+        "portal"
+    } else {
+        "file"
+    };
+    Ok(
+        json!({"networks": networks, "outside": state.outside, "readable": state.readable,
+              "generation": state.generation, "source": source}),
+    )
 }
 
 fn told(impact: &NetworkImpact) -> Value {

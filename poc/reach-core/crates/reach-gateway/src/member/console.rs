@@ -1368,7 +1368,7 @@ async fn target(State(console): State<Console>, request: Request) -> Response {
     let Some((member, cookie)) = console
         .auth
         .renew(&headers)
-        .filter(|(m, _)| console.auth.allows(m, super::team::Engine::Browser))
+        .filter(|(m, _)| console.auth.signs_in(m))
     else {
         return status(StatusCode::UNAUTHORIZED);
     };
@@ -1435,7 +1435,7 @@ async fn batch(State(console): State<Console>, request: Request) -> Response {
     let Some((member, cookie)) = console
         .auth
         .renew(&headers)
-        .filter(|(m, _)| console.auth.allows(m, super::team::Engine::Browser))
+        .filter(|(m, _)| console.auth.signs_in(m))
     else {
         return status(StatusCode::UNAUTHORIZED);
     };
@@ -1485,7 +1485,7 @@ async fn site_action(State(console): State<Console>, request: Request) -> Respon
     let Some((member, cookie)) = console
         .auth
         .renew(&headers)
-        .filter(|(m, _)| console.auth.allows(m, super::team::Engine::Browser))
+        .filter(|(m, _)| console.auth.signs_in(m))
     else {
         return status(StatusCode::UNAUTHORIZED);
     };

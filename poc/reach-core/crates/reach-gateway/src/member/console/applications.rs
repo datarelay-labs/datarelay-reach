@@ -116,6 +116,15 @@ fn distinct(
     ))))
 }
 
+/// A web application is used in the browser only. A DP also serves Native API, so it may be registered with that alone.
+fn browser_off() -> Refused {
+    Refused::new(
+        StatusCode::FORBIDDEN,
+        "FORBIDDEN",
+        "Browser is off for your account. Your group administrator can allow it.",
+    )
+}
+
 pub(super) async fn write(
     c: &Console,
     headers: &HeaderMap,
@@ -130,12 +139,8 @@ pub(super) async fn write(
             "This server does not offer this.",
         )
     })?;
-    if !c.auth.allows(member, super::super::team::Engine::Browser) {
-        return Err(Refused::new(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN",
-            "Browser is off for your account. Your group administrator can allow it.",
-        ));
+    if !c.auth.signs_in(member) {
+        return Err(browser_off());
     }
     let list = || sites.list(member).map_err(refused);
     let found = |id: &str| {
@@ -158,6 +163,9 @@ pub(super) async fn write(
                 "dp" => Kind::Dp,
                 _ => return Err(Refused::invalid("Invalid request.")),
             };
+            if !c.auth.signs_in_to(member, kind) {
+                return Err(browser_off());
+            }
             let account = asked.account.trim();
             if kind == Kind::Dp && !crate::sites::valid_account(account) {
                 return Err(Refused::invalid(

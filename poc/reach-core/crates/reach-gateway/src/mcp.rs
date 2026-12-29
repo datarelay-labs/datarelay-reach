@@ -1,5 +1,5 @@
 //! MCP transport and admission for an injected, trusted binding runtime.
-use crate::catalog;
+use crate::{catalog, limits};
 use axum::{
     body::{to_bytes, Body, Bytes},
     extract::State,
@@ -22,8 +22,6 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-const NORMAL_BODY: usize = 65536;
-const STAGING_BODY: usize = 768 * 1024;
 const VERSIONS: &[&str] = &[
     "2025-11-25",
     "2025-06-18",
@@ -46,7 +44,6 @@ pub struct Identity {
 
 pub struct BindingCapabilities {
     pub profile: &'static str,
-    pub file_staging: bool,
 }
 
 pub struct ToolCall<'a> {
@@ -331,7 +328,10 @@ impl Mcp {
             match parse(
                 headers,
                 body,
-                pending.is_some() && capabilities.as_ref().is_some_and(|c| c.file_staging),
+                // Whoever is offered the tool may send what its schema allows. It used to be a switch of its own, which was off.
+                pending.is_some()
+                    && capabilities.is_some()
+                    && self.runtime.tool_enabled(&owner, "file_put"),
             )
             .await
             {
@@ -915,7 +915,7 @@ async fn handle(State(mcp): State<Mcp>, request: Request<Body>) -> Response {
     response
 }
 
-async fn parse(headers: &HeaderMap, body: Body, staging: bool) -> Result<Value, u16> {
+async fn parse(headers: &HeaderMap, body: Body, files: bool) -> Result<Value, u16> {
     let content_type = single(headers, "content-type")
         .ok()
         .flatten()
@@ -929,7 +929,11 @@ async fn parse(headers: &HeaderMap, body: Body, staging: bool) -> Result<Value, 
     {
         return Err(415);
     }
-    let cap = if staging { STAGING_BODY } else { NORMAL_BODY };
+    let cap = if files {
+        limits::FILE_CALL
+    } else {
+        limits::CALL
+    };
     if single(headers, "content-length").is_ok_and(|length| {
         length.is_some_and(|length| length.parse::<usize>().map_or(true, |length| length > cap))
     }) {
@@ -937,7 +941,7 @@ async fn parse(headers: &HeaderMap, body: Body, staging: bool) -> Result<Value, 
     }
     let bytes = to_bytes(body, cap).await.map_err(|_| 413u16)?;
     let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| 400u16)?;
-    if bytes.len() > NORMAL_BODY
+    if bytes.len() > limits::CALL
         && (parsed["method"] != "tools/call" || parsed["params"]["name"] != "file_put")
     {
         return Err(413);

@@ -131,6 +131,13 @@ fn browser_settings(value: &Value) -> Option<Value> {
     (!kept.is_empty()).then_some(Value::Object(kept))
 }
 
+/// The zone a browser of this person is opened in: the person's own, else the one of the server, else UTC. The browser says
+/// which one it has (`browser_settings`), and a change holds for the browsers that are opened after it.
+fn zone_of(auth: &MemberAuth, member: &str) -> String {
+    let (own, server) = auth.timezones(member);
+    own.or(server).unwrap_or_else(|| "UTC".to_owned())
+}
+
 /// A page operation in flight in a browser, for as long as it is held.
 struct Operation(Arc<Control>);
 
@@ -1001,15 +1008,23 @@ impl Workers {
                 .unwrap_or(false)
     }
 
+    /// Whether the person may sign in to an application of this kind here, for whichever engine uses it.
+    pub(crate) fn signs_in_to(&self, member: &str, kind: reach_gateway::sites::Kind) -> bool {
+        self.settings.auth.signs_in_to(member, kind)
+    }
+
+    /// Whether the person has the browser itself, beyond signing in with it.
+    fn browses(&self, member: &str) -> bool {
+        self.settings
+            .auth
+            .allows(member, reach_gateway::member::team::Engine::Browser)
+    }
+
     /// Opens a site for the member whose console request is in flight (the trusted sign-in route). The browser is the
     /// one the person's request is about: the work session that asked for the sign-in or the hand-over, else the
     /// member's most recently used browser for the site, else one of the console's own.
     async fn open(&self, member: &str, id: &str) -> SiteActivation {
-        if !self
-            .settings
-            .auth
-            .allows(member, reach_gateway::member::team::Engine::Browser)
-        {
+        if !self.settings.auth.signs_in(member) {
             return SiteActivation::SiteUnavailable;
         }
         let current = || self.current_member(member);
@@ -1283,6 +1298,9 @@ impl Workers {
         else {
             return refused("site_unknown", id, work);
         };
+        if !self.signs_in_to(member, site.kind) {
+            return refused("engine_off", id, work);
+        }
         let Ok(target) = self
             .settings
             .registry
@@ -1607,6 +1625,7 @@ impl Workers {
         )
         .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
+        let zone = zone_of(&settings.auth, &lease.member);
         let native_account = if settings.native_reads && site.kind == reach_gateway::sites::Kind::Dp
         {
             site.account.clone()
@@ -1667,7 +1686,7 @@ impl Workers {
                 "kind":"registered", "origin":target.origin, "pin":target.pin,
                 "connectAddress":target.connect_address,
                 "nativeCertificateException":target.source == reach_netproxy::policy::Source::Operator,
-                "headless":headless, "loginTtlMs":LOGIN_TTL.as_millis() as u64, "sessionTtlMs":86_400_000, "idleTtlMs":null,
+                "headless":headless, "timezoneId":zone, "loginTtlMs":LOGIN_TTL.as_millis() as u64, "sessionTtlMs":86_400_000, "idleTtlMs":null,
                 "proxy":proxy_arguments
             });
             if let Some(account) = native_account {
@@ -2326,6 +2345,10 @@ impl Workers {
             else {
                 return Takeover::Required;
             };
+            // For a person without the browser it is there to sign in, not to work in.
+            if !self.browses(member) && !entry.control.sign_in_due() {
+                return Takeover::Unavailable;
+            }
             if entry.control.running() {
                 return Takeover::Busy;
             }
@@ -3992,40 +4015,6 @@ impl Workers {
     /// Whether this deployment runs Native API reads at all (the `off` state of every browser otherwise).
     pub(crate) fn portal_native_deployed(&self) -> bool {
         self.settings.native_reads
-    }
-
-    /// The best Native state of a site over the member's open Work. Conservative: a busy table answers `unavailable`.
-    pub(crate) fn portal_native_state(&self, member: &str, site: &str) -> &'static str {
-        let Ok(live) = self.live.try_lock() else {
-            return "unavailable";
-        };
-        let mut best = "unavailable";
-        for ((owner, work, entry_site), entry) in live.iter() {
-            if owner != member || entry_site != site || entry.control.closed.load(Ordering::Acquire)
-            {
-                continue;
-            }
-            let generation = entry
-                .control
-                .native_tenant
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map_or(0, |binding| binding.work_generation());
-            let current = generation != 0 && self.settings.works.is_current(work, generation);
-            let state = self.native_status(entry, if current { generation } else { 0 });
-            let rank = |s: &str| match s {
-                "tenant verified" => 4,
-                "candidate" => 3,
-                "refused" | "sign_in" => 2,
-                "off" | "unverified_build" | "unsupported" => 1,
-                _ => 0,
-            };
-            if rank(state) > rank(best) {
-                best = state;
-            }
-        }
-        best
     }
 
     pub(crate) async fn portal_browsers(

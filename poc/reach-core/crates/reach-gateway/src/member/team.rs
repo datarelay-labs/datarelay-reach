@@ -622,6 +622,15 @@ impl MemberAuth {
                     .is_some_and(|t| !t.disabled.contains(&e))
             })
     }
+    /// Signing in is not browsing. Native API works with the person's own sign-in to a DP, so whoever has it may sign in
+    /// there without having the browser: the sign-in page is shown to the person, and no tool reaches the pages.
+    pub fn signs_in(&self, key: &str) -> bool {
+        self.allows(key, Engine::Browser) || self.allows(key, Engine::Api)
+    }
+    pub fn signs_in_to(&self, key: &str, kind: crate::sites::Kind) -> bool {
+        self.allows(key, Engine::Browser)
+            || (kind == crate::sites::Kind::Dp && self.allows(key, Engine::Api))
+    }
     /// Storage owners for the startup sweep, including invitees and secondary teams.
     pub fn active_owners(&self) -> Vec<String> {
         let s = self.state.lock().unwrap();

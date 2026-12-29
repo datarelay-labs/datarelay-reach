@@ -51,10 +51,7 @@ impl BindingRuntime for Runtime {
     }
 
     fn capabilities(&self, _identity: &Identity) -> Option<BindingCapabilities> {
-        Some(BindingCapabilities {
-            profile: "generic",
-            file_staging: false,
-        })
+        Some(BindingCapabilities { profile: "generic" })
     }
 
     fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
@@ -258,10 +255,7 @@ impl BindingRuntime for Linking {
     }
 
     fn capabilities(&self, _identity: &Identity) -> Option<BindingCapabilities> {
-        Some(BindingCapabilities {
-            profile: "generic",
-            file_staging: false,
-        })
+        Some(BindingCapabilities { profile: "generic" })
     }
 
     fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
@@ -363,4 +357,170 @@ async fn a_client_is_offered_resource_links_only_from_the_protocol_that_follows_
     })
     .await
     .unwrap();
+}
+
+/// Answers every call with how much file text came through.
+struct Taking {
+    files: bool,
+}
+impl BindingRuntime for Taking {
+    fn authorize<'a>(&'a self, token: &'a str) -> BoxFuture<'a, Option<Identity>> {
+        Linking.authorize(token)
+    }
+    fn capabilities(&self, _identity: &Identity) -> Option<BindingCapabilities> {
+        Some(BindingCapabilities {
+            profile: "registered_workspace_with_public_context",
+        })
+    }
+    fn tool_enabled(&self, _identity: &Identity, name: &str) -> bool {
+        self.files || name != "file_put"
+    }
+    fn tool<'a>(&'a self, call: ToolCall<'a>) -> BoxFuture<'a, BindingReply> {
+        Box::pin(async move {
+            let got = call.arguments["data_base64"].as_str().map_or(0, str::len);
+            BindingReply::Status(json!({"status":"OK","taken":got}))
+        })
+    }
+}
+
+/// Every length the schema of a tool allows for this field, wherever it is written.
+fn longest(schema: &Value, field: &str, out: &mut Vec<u64>) {
+    match schema {
+        Value::Object(object) => {
+            for (key, inner) in object {
+                if key == field {
+                    out.extend(inner["maxLength"].as_u64());
+                }
+                longest(inner, field, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| longest(item, field, out)),
+        _ => (),
+    }
+}
+
+/// The schema offered 512 KiB of a file in one call, and the server refused every call above 64 KiB: a file of more than about
+/// 48 KiB could not be sent at all. What the schema allows is sent here as a client sends it.
+#[tokio::test]
+async fn the_largest_chunk_the_schema_allows_goes_through_and_nothing_else_grows_with_it() {
+    use reach_gateway::limits;
+    let serve = |files: bool| {
+        let directory = Tree::new();
+        let leases = Arc::new(
+            LeaseManager::new(
+                StateStore::open(directory.0.join("state")).unwrap(),
+                2,
+                1,
+                None,
+            )
+            .unwrap(),
+        );
+        let mcp = Mcp::new(
+            Config {
+                host: "127.0.0.1:1".to_owned(),
+                allowed_origins: vec!["https://fixture.invalid".to_owned()],
+                resource_metadata: None,
+                request_timeout: Duration::from_secs(5),
+                audit_capacity: 32,
+            },
+            leases,
+            Arc::new(Taking { files }),
+        )
+        .unwrap();
+        (directory, mcp.router())
+    };
+    let a = Some("synthetic-a");
+    let (_kept, app) = serve(true);
+    let opened = request(app.clone(), "POST", a, None, initialize()).await;
+    let sid = session(&opened);
+    let listed = json_body(
+        request(
+            app.clone(),
+            "POST",
+            a,
+            Some(&sid),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        )
+        .await,
+    )
+    .await;
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let offered = tools
+        .iter()
+        .find(|tool| tool["name"] == "file_put")
+        .unwrap();
+    let mut allowed = vec![];
+    longest(&offered["inputSchema"], "data_base64", &mut allowed);
+    assert!(
+        !allowed.is_empty()
+            && allowed
+                .iter()
+                .all(|n| *n == limits::FILE_CHUNK_BASE64 as u64),
+        "{allowed:?}"
+    );
+
+    // The longest name of a file beside the largest chunk, as the schema has them.
+    let put = |name: &str, bytes: usize| {
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":{
+            "work_session":"ws_00000000000000000000000000000000","upload_id":"00000000-0000-4000-8000-000000000001",
+            "name":"\u{d30c}".repeat(80) + ".bin","mime_type":"application/octet-stream","total_bytes":limits::FILE_CHUNK,
+            "sha256":"0".repeat(64),"offset":0,"data_base64":"A".repeat(bytes)}}})
+    };
+    let largest = request(
+        app.clone(),
+        "POST",
+        a,
+        Some(&sid),
+        put("file_put", limits::FILE_CHUNK_BASE64),
+    )
+    .await;
+    assert_eq!(largest.status(), 200);
+    let answer = json_body(largest).await.to_string();
+    assert!(
+        answer.contains(&limits::FILE_CHUNK_BASE64.to_string()),
+        "{}",
+        &answer[..answer.len().min(400)]
+    );
+
+    // Everything else keeps the small limit, and a file call has one too.
+    let other = request(
+        app.clone(),
+        "POST",
+        a,
+        Some(&sid),
+        put("auth_status", limits::CALL),
+    )
+    .await;
+    assert_eq!(other.status(), 413);
+    let beyond = request(
+        app.clone(),
+        "POST",
+        a,
+        Some(&sid),
+        put("file_put", limits::FILE_CALL),
+    )
+    .await;
+    assert_eq!(beyond.status(), 413);
+    // Nobody who is not signed in, and nobody without the tool, sends that much.
+    let stranger = request(
+        app,
+        "POST",
+        Some("nobody"),
+        Some(&sid),
+        put("file_put", limits::FILE_CHUNK_BASE64),
+    )
+    .await;
+    assert_eq!(stranger.status(), 401);
+    let (_kept, app) = serve(false);
+    let opened = request(app.clone(), "POST", a, None, initialize()).await;
+    let sid = session(&opened);
+    let without = request(
+        app,
+        "POST",
+        a,
+        Some(&sid),
+        put("file_put", limits::FILE_CHUNK_BASE64),
+    )
+    .await;
+    assert_eq!(without.status(), 413);
 }

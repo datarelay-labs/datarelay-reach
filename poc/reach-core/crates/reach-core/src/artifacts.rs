@@ -1528,6 +1528,15 @@ mod tests {
         member_resource(plane, "alice", &wanted, uri).await
     }
 
+    /// The store, the schema, the server and the web server before it are to mean the same chunk.
+    #[test]
+    fn a_chunk_is_the_same_size_wherever_it_is_counted() {
+        assert_eq!(FILE_CHUNK, reach_gateway::limits::FILE_CHUNK as u64);
+        let nginx = include_str!("../../../deploy/nginx.example.conf");
+        let largest = reach_gateway::limits::FILE_CALL.div_ceil(1024);
+        assert!(nginx.contains(&format!("client_max_body_size {largest}k;")));
+    }
+
     #[test]
     fn a_resource_uri_names_one_artifact_and_nothing_else() {
         let id = "11111111-1111-4111-8111-111111111111";

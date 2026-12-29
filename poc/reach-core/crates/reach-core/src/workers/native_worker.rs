@@ -38,9 +38,6 @@ impl NativeTenantBinding {
             && self.worker_generation == worker_generation
             && self.tenant == tenant
     }
-    pub(super) fn work_generation(&self) -> u64 {
-        self.work_generation
-    }
     /// A provider-confirmed tenant is recorded for this exact Work generation, worker and control epoch.
     pub(super) fn current(&self, work_generation: u64, worker_generation: u64, epoch: u64) -> bool {
         self.verified

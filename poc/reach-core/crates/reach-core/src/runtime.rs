@@ -360,6 +360,8 @@ impl BindingRuntime for CoreRuntime {
             return self.auth.allows(key, Engine::Rdp);
         }
         self.auth.allows(key, Engine::Browser)
+            // The applications of a person and the sign-in to them, which Native API stands on as well.
+            || (tools::is_site_tool(name) && self.auth.signs_in(key))
             || (self.auth.allows(key, Engine::Rdp)
                 && self.desktop.as_ref().is_some_and(|d| d.has_targets(key))
                 && desktop::routed(name))
@@ -385,7 +387,6 @@ impl BindingRuntime for CoreRuntime {
                 (true, false) => "desktop",
                 (false, false) => PROFILE,
             },
-            file_staging: false,
         })
     }
 
@@ -612,6 +613,7 @@ impl CoreRuntime {
                 desktop_reply
             } else if !self.auth.allows(member, Engine::Browser)
                 && !artifacts::is_artifact_tool(call.name)
+                && !(tools::is_site_tool(call.name) && self.auth.signs_in(member))
             {
                 return BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"));
             } else if let Some(plane) = plane {

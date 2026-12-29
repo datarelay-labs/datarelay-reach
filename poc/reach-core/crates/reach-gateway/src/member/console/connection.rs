@@ -294,6 +294,39 @@ fn native(value: &str) -> State {
         .called("Try again"),
     }
 }
+/// The state of an application over several Works. Where they differ, what is wrong comes first and is counted: a Work that is
+/// refused used to disappear behind another one that is verified.
+fn over_works(states: &[&State]) -> Option<State> {
+    let gravity = |s: &State| match s.status {
+        REQUIRED => 0,
+        "expired" => 1,
+        UNAVAILABLE => 2,
+        READY => 3,
+        _ => 4,
+    };
+    let worst = *states.iter().min_by_key(|s| gravity(s))?;
+    let mut out = worst.clone();
+    let alike =
+        |s: &&&State| (s.status, s.label, &s.reason) == (worst.status, worst.label, &worst.reason);
+    let same = states.iter().filter(alike).count();
+    if same < states.len() {
+        let mut others = std::collections::BTreeMap::<&str, usize>::new();
+        for s in states.iter().filter(|s| !alike(s)) {
+            *others.entry(s.label).or_default() += 1;
+        }
+        let others = others
+            .iter()
+            .map(|(label, count)| format!("{count} {label}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.reason = format!(
+            "In {same} of {} Works: {}. The others: {others}. Each Work below has its own state",
+            states.len(),
+            worst.reason
+        );
+    }
+    Some(out)
+}
 fn desktop(d: &Desktop) -> State {
     let mut s = match d.state.as_str() {
         "active" | "connected" => state(CONNECTED, "Desktop connected", CHECK),
@@ -557,28 +590,19 @@ impl Console {
         c.impacts.insert("remove", format!("Delete application closes it everywhere{count} and deletes its registration and saved sign-in. Work records, AI client access and other apps stay. Remote logout is not guaranteed."));
         c.impacts.insert("close", format!("End app sessions closes this app’s browsers in all your Works{count} and saves sign-in where possible."));
         let api = matches!(site.kind, crate::sites::Kind::Dp).then(|| {
-            let mut s = natives
-                .iter()
-                .min_by_key(|r| match r.state.status {
-                    REQUIRED => 0,
-                    CONNECTED => 1,
-                    _ => 2,
-                })
-                .map_or_else(
-                    || {
-                        native(match (data, c.state.browser_phase) {
-                            (None, _) => "unavailable",
-                            (Some(d), _) if !d.native_deployed => "off",
-                            _ if site.account.as_deref().is_none_or(str::is_empty) => "unsupported",
-                            (_, Some("ready" | "saved_live" | "saving" | "restored" | "saved")) => {
-                                "idle"
-                            }
-                            (_, Some("unavailable")) => "unavailable",
-                            _ => "sign_in",
-                        })
-                    },
-                    |r| r.state.clone(),
-                );
+            let mut s = over_works(&natives.iter().map(|r| &r.state).collect::<Vec<_>>())
+                .unwrap_or_else(|| {
+                    native(match (data, c.state.browser_phase) {
+                        (None, _) => "unavailable",
+                        (Some(d), _) if !d.native_deployed => "off",
+                        _ if site.account.as_deref().is_none_or(str::is_empty) => "unsupported",
+                        (_, Some("ready" | "saved_live" | "saving" | "restored" | "saved")) => {
+                            "idle"
+                        }
+                        (_, Some("unavailable")) => "unavailable",
+                        _ => "sign_in",
+                    })
+                });
             if s.status == CONNECTED {
                 s.reason = format!("{} · {}", s.reason, s.target_auth.scope);
             }
@@ -785,6 +809,32 @@ mod tests {
             assert!(seen.insert(s.reason.clone()), "{value}");
             assert_parity(&s);
         }
+    }
+    #[test]
+    fn a_work_that_is_refused_does_not_disappear_behind_one_that_is_verified() {
+        let (good, ready, refused, old, due) = (
+            native("tenant verified"),
+            native("candidate"),
+            native("refused"),
+            native("unverified_build"),
+            native("sign_in"),
+        );
+        let over = |states: &[&State]| over_works(states).unwrap();
+        for bad in [&refused, &old, &due] {
+            let s = over(&[&good, bad, &good]);
+            assert_eq!((s.status, s.label), (bad.status, bad.label));
+            assert!(
+                s.reason.starts_with("In 1 of 3 Works: ") && s.reason.contains("2 Verified"),
+                "{}",
+                s.reason
+            );
+            assert_parity(&s);
+        }
+        assert_eq!(over(&[&good, &due, &refused]).status, REQUIRED);
+        assert_eq!(over(&[&good, &ready]).status, READY);
+        // Nothing is added where there is nothing to tell apart.
+        assert_eq!(over(&[&good, &good]).reason, good.reason);
+        assert!(over_works(&[]).is_none());
     }
     #[test]
     fn a_site_that_opens_without_a_sign_in_asks_for_nothing() {

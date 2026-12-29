@@ -69,15 +69,44 @@ struct Trial {
     actor: String,
 }
 
+/// Where a change stands, in one word. `verified` and `restored` rest on what the machine answered just now.
+fn standing(kept: &Kept, working: bool) -> &'static str {
+    match (&kept.trial, &kept.returning) {
+        (Some(trial), _) if trial.phase == Phase::Applying => "applying",
+        (Some(_), _) => "trial",
+        (None, Some(returning)) if returning.problem.is_some() => "restore_failed",
+        (None, Some(_)) => "restoring",
+        _ if !working => "not_answering",
+        _ if kept.desired != kept.active => "pending",
+        _ => "verified",
+    }
+}
+
 /// The reason given when somebody asked to go back.
 pub const WENT_BACK: &str = "An administrator went back.";
+
+/// The way back to the former address, until the machine was seen to serve it again.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Returning {
+    /// What was given up, how it was counted, and why.
+    gone: String,
+    revision: u64,
+    reason: String,
+    since: u64,
+    tries: u32,
+    /// When it is tried again.
+    next: u64,
+    /// Why the last try did not get there.
+    problem: Option<String>,
+}
 
 /// How the last change came out.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Last {
     revision: u64,
-    /// `kept` or `restored`.
+    /// `kept`, `restored`, or `restore_failed` while the former address does not answer.
     outcome: String,
     reason: String,
     origin: String,
@@ -92,6 +121,8 @@ struct Kept {
     active_revision: u64,
     desired: Settings,
     trial: Option<Trial>,
+    #[serde(default)]
+    returning: Option<Returning>,
     last: Option<Last>,
     former: Vec<Former>,
 }
@@ -110,11 +141,14 @@ struct Inner {
     challenged: Vec<String>,
     /// The certificate nginx has read, so that one renewed in place is noticed.
     loaded: String,
+    /// Somebody is on the way back right now.
+    bringing: bool,
 }
 
 pub struct Edge {
     machine: Machine,
     inner: Mutex<Inner>,
+    reachable: Duration,
 }
 
 fn log(event: &str, detail: Value) {
@@ -150,7 +184,9 @@ impl Edge {
                 job: None,
                 challenged: vec![],
                 loaded: String::new(),
+                bringing: false,
             }),
+            reachable: REACHABLE,
         };
         edge.save(&edge.lock().kept)?;
         Ok(edge)
@@ -193,6 +229,7 @@ impl Edge {
             active_revision: 1,
             desired: settings,
             trial: None,
+            returning: None,
             last: None,
             former: vec![],
         })
@@ -305,19 +342,35 @@ impl Edge {
 
     /// Whether the address answers on this machine with this configuration, and the Core behind it.
     fn answers(&self, settings: &Settings, revision: u64) -> bool {
-        let page = |path: &str| {
-            system::page(
-                &self.machine.curl,
-                &settings.host,
-                settings.https_port,
-                path,
-            )
-            .unwrap_or((0, String::new()))
-        };
-        let (status, body) = page("/__reach/edge");
+        self.serves(settings, revision) && self.page(settings, "/native-login/member/").0 == 200
+    }
+
+    /// Whether the web server that runs has read this configuration. What stands in its file does not say so.
+    fn serves(&self, settings: &Settings, revision: u64) -> bool {
+        let (status, body) = self.page(settings, "/__reach/edge");
         status == 200
             && serde_json::from_str::<Value>(&body).is_ok_and(|v| v["revision"] == revision)
-            && page("/native-login/member/").0 == 200
+    }
+
+    fn page(&self, settings: &Settings, path: &str) -> (u16, String) {
+        system::page(
+            &self.machine.curl,
+            &settings.host,
+            settings.https_port,
+            path,
+        )
+        .unwrap_or((0, String::new()))
+    }
+
+    fn wait_for(&self, settings: &Settings, revision: u64) -> bool {
+        let until = now_ms() + self.reachable.as_millis() as u64;
+        while !self.answers(settings, revision) {
+            if now_ms() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        true
     }
 
     /// Makes what is on the machine what this service keeps. Called at the start.
@@ -330,6 +383,11 @@ impl Edge {
             .is_some_and(|trial| trial.phase == Phase::Applying);
         if unfinished {
             self.go_back("The change was interrupted.");
+            return;
+        }
+        // The way back was not finished when this service ended.
+        if self.lock().kept.returning.is_some() {
+            self.bring_back();
             return;
         }
         let (origin, wanted) = {
@@ -351,12 +409,20 @@ impl Edge {
         }
         let there = fs::read_to_string(&self.machine.nginx_file).ok();
         match wanted {
-            Ok(wanted) if there.as_ref() == Some(&wanted) => (),
+            Ok(wanted) if there.as_ref() == Some(&wanted) && self.serves_active() => (),
             _ => match self.serve() {
                 Ok(()) => log("configuration_written", json!(origin)),
                 Err(error) => log("configuration_not_written", json!(error.to_string())),
             },
         }
+    }
+
+    fn serves_active(&self) -> bool {
+        let (active, revision) = {
+            let inner = self.lock();
+            (inner.kept.active.clone(), inner.kept.active_revision)
+        };
+        self.serves(&active, revision)
     }
 
     // ---- moving to another address
@@ -381,14 +447,11 @@ impl Edge {
             if moved {
                 self.tell_core(&settings.origin())?;
             }
-            let until = now_ms() + REACHABLE.as_millis() as u64;
-            while !self.answers(&settings, revision) {
-                if now_ms() > until {
-                    return Err(io::Error::other("the new address does not answer"));
-                }
-                std::thread::sleep(Duration::from_millis(500));
+            if self.wait_for(&settings, revision) {
+                Ok(())
+            } else {
+                Err(io::Error::other("the new address does not answer"))
             }
-            Ok(())
         })();
         if let Err(error) = done {
             log("change_failed", json!(error.to_string()));
@@ -413,42 +476,112 @@ impl Edge {
         log("trial_started", json!(settings.origin()));
     }
 
-    /// Serves again what was served before the trial.
+    /// Gives a trial up. What was served before is what counts from here on; that it is served again is said only when the
+    /// machine was asked (`bring_back`).
     fn go_back(&self, reason: &str) {
-        let (from, moved) = {
+        let kept = {
             let mut inner = self.lock();
             let kept = &mut inner.kept;
             let Some(trial) = kept.trial.take() else {
                 return;
             };
-            let gone = std::mem::replace(&mut kept.active, trial.from.clone());
-            kept.last = Some(Last {
-                revision: kept.active_revision,
-                outcome: "restored".into(),
+            let gone = std::mem::replace(&mut kept.active, trial.from);
+            let revision = kept.active_revision;
+            kept.returning = Some(Returning {
+                gone: gone.origin(),
+                revision,
                 reason: reason.into(),
-                origin: gone.origin(),
-                time: now_ms(),
+                since: now_ms(),
+                tries: 0,
+                next: 0,
+                problem: None,
             });
             kept.revision += 1;
             kept.active_revision = kept.revision;
             kept.desired = kept.active.clone();
-            (trial.from.origin(), gone.origin() != kept.active.origin())
+            kept.clone()
         };
-        let kept = self.lock().kept.clone();
+        // Written before anything is done, so that a service that ends on the way goes on from here.
         if let Err(error) = self.save(&kept) {
             log("state_not_written", json!(error.to_string()));
         }
-        // Each step is tried whatever became of the one before: the more of the old address is back, the better.
-        if let Err(error) = self.serve() {
-            log("restore_incomplete", json!(error.to_string()));
-        }
-        let told = fs::read_to_string(&self.machine.origin_file).unwrap_or_default();
-        if moved || !told.contains(&format!("\"{from}\"")) {
-            if let Err(error) = self.tell_core(&from) {
-                log("restore_incomplete", json!(error.to_string()));
+        log(
+            "restoring",
+            json!({"origin": kept.active.origin(), "reason": reason}),
+        );
+        self.bring_back();
+    }
+
+    /// One try to serve the former address again. It is over when the web server and the Core answer there.
+    fn bring_back(&self) {
+        let kept = {
+            let mut inner = self.lock();
+            if inner.bringing || inner.kept.returning.is_none() {
+                return;
             }
+            inner.bringing = true;
+            inner.kept.clone()
+        };
+        let problem = self.former_again(&kept).err();
+        let kept = {
+            let mut inner = self.lock();
+            inner.bringing = false;
+            let kept = &mut inner.kept;
+            let Some(returning) = &mut kept.returning else {
+                return;
+            };
+            let last = Last {
+                revision: returning.revision,
+                outcome: if problem.is_none() {
+                    "restored"
+                } else {
+                    "restore_failed"
+                }
+                .into(),
+                reason: returning.reason.clone(),
+                origin: returning.gone.clone(),
+                time: now_ms(),
+            };
+            returning.tries += 1;
+            // Soon at first, and every five minutes in the end.
+            returning.next = now_ms() + (5_000 << returning.tries.min(6)).min(300_000);
+            returning.problem = problem.as_ref().map(ToString::to_string);
+            if problem.is_none() {
+                kept.returning = None;
+            }
+            kept.last = Some(last);
+            kept.clone()
+        };
+        if let Err(error) = self.save(&kept) {
+            log("state_not_written", json!(error.to_string()));
         }
-        log("restored", json!({"origin": from, "reason": reason}));
+        match problem {
+            None => log("restored", json!({"origin": kept.active.origin()})),
+            Some(error) => log("restore_failed", json!(error.to_string())),
+        }
+    }
+
+    fn former_again(&self, kept: &Kept) -> io::Result<()> {
+        // Each step is tried whatever became of the one before: the more of the old address is back, the better.
+        let served = self.serve();
+        let origin = kept.active.origin();
+        let told = fs::read(&self.machine.origin_file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|value| value["origin"] == origin.as_str());
+        // The Core is started again only when it was told another address, or does not answer.
+        let core = if told && self.answers(&kept.active, kept.active_revision) {
+            Ok(())
+        } else {
+            self.tell_core(&origin)
+        };
+        served?;
+        core?;
+        if self.wait_for(&kept.active, kept.active_revision) {
+            Ok(())
+        } else {
+            Err(io::Error::other("the former address does not answer"))
+        }
     }
 
     /// Looks every second whether a trial is over, and now and then after the certificate.
@@ -462,6 +595,15 @@ impl Edge {
                 });
                 if over {
                     self.go_back("Nobody confirmed the new address in time.");
+                }
+                let again = self
+                    .lock()
+                    .kept
+                    .returning
+                    .as_ref()
+                    .is_some_and(|returning| returning.tries > 0 && returning.next <= now_ms());
+                if again {
+                    self.bring_back();
                 }
                 if now_ms().saturating_sub(looked) > 3_600_000 {
                     looked = now_ms();
@@ -573,6 +715,8 @@ impl Edge {
                 "actor": trial.actor,
             })),
             "trialSeconds": self.machine.trial_seconds,
+            "standing": standing(&kept, working),
+            "returning": kept.returning,
             "last": kept.last,
             "former": kept.former.iter().map(|f| origin_of(&f.host, f.https_port)).collect::<Vec<_>>(),
             "certificate": certificate.as_ref().map(shown),
@@ -672,6 +816,12 @@ impl Edge {
     fn free(inner: &Inner) -> Result<(), Refused> {
         if inner.kept.trial.is_some() {
             return Err("A change is on trial. Confirm it or go back first.".into());
+        }
+        if inner.kept.returning.is_some() {
+            return Err(
+                "Reach is still going back to the former address. Wait until it answers there."
+                    .into(),
+            );
         }
         if inner.job.as_ref().is_some_and(|job| job.state == "running") {
             return Err("A certificate is being issued. Wait until that is done.".into());
@@ -1117,3 +1267,6 @@ pub fn ask(
     }
     Ok(Ok(reply["ok"].take()))
 }
+
+#[cfg(test)]
+mod tests;
