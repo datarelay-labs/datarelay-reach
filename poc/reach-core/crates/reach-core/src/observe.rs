@@ -3,7 +3,7 @@
 //! any other value of a sign-in. Events are rare (a session opens, is saved, ends), so the journal stays small.
 
 use reach_sync::Mutex;
-use std::{fmt::Display, sync::Arc};
+use std::{fmt::Display, io::Write, sync::Arc};
 
 /// The line `Reach Core event <kind> name=value ...`. A value is made one word: whitespace and control characters
 /// become underscores, so a line is always one record.
@@ -29,7 +29,13 @@ pub(crate) fn line(kind: &str, fields: &[(&str, &dyn Display)]) -> String {
 
 /// Writes one event to the journal.
 pub(crate) fn event(kind: &str, fields: &[(&str, &dyn Display)]) {
-    eprintln!("{}", line(kind, fields));
+    say(&line(kind, fields));
+}
+
+/// A line for the journal. While the journal is away (it restarts too, or its disk is full) the line is lost and nothing else:
+/// `println!` would end the work that was about to be told of.
+pub(crate) fn say(line: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
 /// Where a part of the Core writes its events: the journal, or (in a test) a list that the test reads back, so that a

@@ -1,18 +1,4 @@
 {
- "upload refusals #1": {
-  "data": {
-   "next_offset": 3,
-   "upload_id": "aaaaaaaa-0000-4000-8000-000000000002"
-  },
-  "status": "INVALID_INPUT"
- },
- "upload refusals #2": {
-  "data": {
-   "next_offset": 3,
-   "upload_id": "aaaaaaaa-0000-4000-8000-000000000002"
-  },
-  "status": "INVALID_INPUT"
- },
  "capture memory limits #8": {
   "data": {
    "bytes": 33,

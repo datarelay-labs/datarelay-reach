@@ -88,8 +88,8 @@ pub struct Config {
     #[serde(default = "idle_ms")]
     pub(crate) idle_ms: u64,
     pub(crate) max_workers: Option<usize>,
-    /// How many browsers one member may hold at once: a registered site each and the public context. 4 by default,
-    /// the Node gateway's three sites and a public browser; never more than a connection's four leases.
+    /// How many browsers one member may hold at once, over all of their Works: a registered site each and the public context.
+    /// It is the first content of the policy that Administration changes. Without it, a part of what the server has.
     pub(crate) member_workers: Option<usize>,
     /// How many registered sites one member may have open at once. 3 by default, the Node gateway's capacity; opening
     /// one more closes the least recently used with its sign-in saved.
@@ -566,7 +566,7 @@ impl Config {
                 .is_some_and(|limit| !(1..=64).contains(&limit))
             || self
                 .member_workers
-                .is_some_and(|limit| !(1..=4).contains(&limit))
+                .is_some_and(|limit| !(1..=64).contains(&limit))
             || self
                 .member_sites
                 .is_some_and(|limit| !(1..=4).contains(&limit))
@@ -1033,17 +1033,16 @@ mod tests {
     }
 
     #[test]
-    fn a_member_may_hold_one_to_four_browsers() {
+    fn a_member_may_hold_as_many_browsers_as_a_server() {
         let load = |workers: serde_json::Value| {
             let mut value = base();
             value["member_workers"] = workers;
             serde_json::from_value::<Config>(value).map(|config| config.validate())
         };
-        for accepted in [1, 3, 4] {
+        for accepted in [1, 4, 5, 64] {
             assert!(load(json!(accepted)).unwrap().is_ok(), "{accepted}");
         }
-        // More than a connection's four leases could never be used.
-        for refused in [0, 5, 64] {
+        for refused in [0, 65] {
             assert!(load(json!(refused)).unwrap().is_err(), "{refused}");
         }
         assert!(load(json!(-1)).is_err());
@@ -1052,7 +1051,7 @@ mod tests {
                 .unwrap()
                 .member_workers,
             None,
-            "unset means the default of four, set where the scheduler is built"
+            "unset means a part of what the server has (`admission::initialize`)"
         );
     }
 

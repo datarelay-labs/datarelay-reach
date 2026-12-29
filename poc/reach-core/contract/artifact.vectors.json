@@ -399,10 +399,18 @@
           "status": "OK"
         },
         {
-          "status": "INVALID_OFFSET"
+          "data": {
+            "next_offset": 3,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000002"
+          },
+          "status": "INVALID_INPUT"
         },
         {
-          "status": "INVALID_OFFSET"
+          "data": {
+            "next_offset": 3,
+            "upload_id": "aaaaaaaa-0000-4000-8000-000000000002"
+          },
+          "status": "INVALID_INPUT"
         },
         {
           "data": {
@@ -3818,7 +3826,7 @@
           "status": "OK"
         },
         {
-          "status": "INVALID_DOWNLOAD"
+          "status": "FILE_TOO_LARGE"
         },
         {
           "data": {

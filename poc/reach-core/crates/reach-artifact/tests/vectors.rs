@@ -458,8 +458,6 @@ fn vectors() -> Value {
 /// * A capture nobody has read is an observation: when room is needed a newer capture replaces it, and the answer lists what was
 ///   replaced. Node refused the new capture with `ARTIFACT_LIMIT`, so a long job that looks at the screen again and again stopped
 ///   working (`tests/lifecycle.rs`).
-/// * An upload goes on after a part that did not fit, where Node gave all of it up; the same part may come twice
-///   (`tests/upload.rs`).
 fn deliberate() -> Map<String, Value> {
     serde_json::from_str(include_str!("deliberate.json")).expect("deliberate differences")
 }

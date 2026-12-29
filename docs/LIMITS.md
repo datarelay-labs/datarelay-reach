@@ -25,6 +25,7 @@ exist already. **Another group** means storage of its own ([ADMINISTRATION](ADMI
 |---|---|---|
 | 12 open Works per person (`work_sessions`) | `LIMIT_EXCEEDED` names it. Close one in Sessions | |
 | 3 application browsers and 1 public browser per Work (`member_sites`) | The own browser unused longest gives way, with its sign-in saved. One that works, or that a person holds, never does | |
+| Three of four browser places of the server for one person, until an administrator says otherwise | A new browser waits three seconds for a place. Then the answer is `CAPACITY_WAIT` with the reason, the place in the line and when to ask again. Capacity in Administration changes it without a restart | |
 | 50 registered applications per person | Adding one is refused with the number. This is not how many can be open at once | `reach-gateway/src/sites.rs LIMIT` |
 | A browser unused for 15 minutes ends (`idle_ms`) | The next call opens it again from the saved sign-in | |
 | A Work unused for 24 hours ends (`work_idle_ms`) | Its files that were not kept go with it. Open a new one | |

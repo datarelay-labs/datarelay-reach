@@ -336,10 +336,7 @@ fn assemble_with(
     admission::initialize(
         &store,
         &scheduler,
-        config
-            .member_workers
-            .or(config.member_contexts)
-            .unwrap_or(4),
+        config.member_workers.or(config.member_contexts),
         config.rdp.as_ref().map(|r| (r.capacity, r.member_capacity)),
     )?;
     observe::event(
@@ -368,10 +365,7 @@ fn assemble_with(
     // left in the artifact root belongs to a Core that did not end cleanly, and nothing can read it any more.
     let leftovers = sweep_artifact_root(&artifact_root);
     if leftovers > 0 {
-        println!(
-            "{}",
-            json!({"event":"artifact_spool_swept","count":leftovers})
-        );
+        observe::say(&json!({"event":"artifact_spool_swept","count":leftovers}).to_string());
     }
     // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
     let desktop_service = match (&roster.desktop, &config.rdp) {
@@ -890,7 +884,7 @@ pub async fn run(
     // Grants of members who are no longer on the roster are removed from the sealed file now, not at their first use.
     let swept = enrollment.sweep_stale().await;
     if swept > 0 {
-        println!("{}", json!({"event":"stale_grants_removed","count":swept}));
+        observe::say(&json!({"event":"stale_grants_removed","count":swept}).to_string());
     }
     let reloads = {
         let enrollment = enrollment.clone();
@@ -958,13 +952,11 @@ pub async fn run(
                                 );
                             });
                         }
-                        println!(
-                            "{}",
-                            json!({"event":"roster_reloaded","members":done.members,"added":done.added,
-                                   "removed":done.removed,"rotated":done.rotated,"revoked":done.ended.len()})
-                        );
+                        let told = json!({"event":"roster_reloaded","members":done.members,"added":done.added,
+                            "removed":done.removed,"rotated":done.rotated,"revoked":done.ended.len()});
+                        observe::say(&told.to_string());
                     }
-                    Err(_) => println!("{}", json!({"event":"roster_reload_failed"})),
+                    Err(_) => observe::say(&json!({"event":"roster_reload_failed"}).to_string()),
                 }
             }
         })

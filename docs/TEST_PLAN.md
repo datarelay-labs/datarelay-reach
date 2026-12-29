@@ -1535,5 +1535,7 @@ audit item [AUDIT_VERDICTS](AUDIT_VERDICTS.md).
 | `release/test-install-real.sh ARCHIVE [NEXT]` | The same with the real programs, nginx and browser of an archive, below a folder | By hand, before a release. It needs the archive |
 | `deploy/test-native-history-real.sh` | The record of changes with the real program | By hand, when that record changes |
 | Node.js floor | `reach-core/src/node.rs`: a Node.js below 22.24.0, 24.24.0 or 26.15.1, or of another line, is refused by name before anything is stopped. CI installs a version at or above the floor | CI, POC-CI-NODE-001 and the Core tests |
-| `reach-core/tests/work_sessions.rs` | Ten people fill the server, an eleventh waits, one is taken off the roster | CI, POC-CORE-PEOPLE-001 |
+| `reach-core/tests/work_sessions.rs` | Ten people fill the server, an eleventh waits, an administrator disables one | CI, POC-CORE-PEOPLE-001 |
 | [INSTALLATION_VM_TEST](INSTALLATION_VM_TEST.md) | Installation, reboot, upgrade and recovery on a new server | By hand, on a server the owner approves |
+| `an_upgrade_from_the_previous_core_…` | The build that serves now, this one, the former again and this one again, on one state with real browsers. `REACH_PREVIOUS_CORE` and `REACH_PREVIOUS_WORKER` name the former build; without them it fails and does not pass | By hand, before a deployment |
+| Every other scenario of `work_sessions.rs` | Works, people and AI clients, 25 of them | Nightly, POC-CORE-WORKS-001 |

@@ -181,16 +181,6 @@ fn sign_in(address: SocketAddr, member: &str) -> String {
     cookie
 }
 
-fn sign_in_with_code(address: SocketAddr, member: &str) -> String {
-    let body = format!("member={member}&code={}", invitation(member));
-    let reply = send(address, "POST", "/native-login/member/session", "", &body);
-    status(&reply, "303");
-    let cookie = reply
-        .lines()
-        .find_map(|line| line.strip_prefix("set-cookie: "));
-    cookie.unwrap().split(';').next().unwrap().to_owned()
-}
-
 /// A member's invitation: every member has one of their own.
 fn invitation(member: &str) -> String {
     if member == "alice" {
@@ -587,13 +577,24 @@ fn ten_members_open_and_work_at_once() {
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
-fn ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_taken_from_the_roster_is_out() {
-    let world = boot_members(json!({"max_workers": 10}), 11);
-    let roster = world._dir.path().join("members");
-    let status = world.driver(
-        "eleven",
-        &[("REACH_ROSTER", roster.to_string_lossy().into_owned())],
-    );
+fn ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_who_is_disabled_is_out() {
+    let mut world = boot_members(json!({"max_workers": 10}), 11);
+    drop(world.core.take());
+    let team = ["team", "bootstrap", "--config"];
+    let first = ["--team", "red", "--member", "m1"];
+    for words in [&team[..], &["account", "grant-admin"][..]] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_reach-core"));
+        command.args(words).arg(&world.config);
+        if words == team {
+            command.args(first);
+        } else {
+            command.arg("m1");
+        }
+        assert!(command.status().unwrap().success());
+    }
+    world.restart();
+    let admin = sign_in(world.address, "m1");
+    let status = world.driver("eleven", &[("REACH_TEST_ADMIN", admin)]);
     if !status.success() {
         journal(&world);
     }
@@ -713,8 +714,7 @@ fn an_upgrade_from_the_previous_core_keeps_connections_works_and_target_sign_ins
     let (Some(previous), Some(worker)) =
         (named("REACH_PREVIOUS_CORE"), named("REACH_PREVIOUS_WORKER"))
     else {
-        eprintln!("NOT RUN: no previous build is named");
-        return;
+        panic!("NOT RUN: REACH_PREVIOUS_CORE and REACH_PREVIOUS_WORKER name no build");
     };
     let mut world = boot(json!({"work_binding": "required"}));
     let state = world._dir.path().join("driver-state.json");
@@ -738,12 +738,7 @@ fn an_upgrade_from_the_previous_core_keeps_connections_works_and_target_sign_ins
         }
         fs::write(&world.config, config.to_string()).unwrap();
         world.restart_with(program);
-        // The build before knows no passwords: the code of before is good there, also after the way back.
-        world.cookie = if program == previous {
-            sign_in_with_code(world.address, &member_name(0))
-        } else {
-            sign_in(world.address, &member_name(0))
-        };
+        world.cookie = sign_in(world.address, &member_name(0));
         let result = world.driver(scenario, &more);
         if !result.success() {
             journal(&world);

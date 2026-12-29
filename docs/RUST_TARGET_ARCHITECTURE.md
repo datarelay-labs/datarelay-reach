@@ -20,7 +20,7 @@ Status: ACTIVE from 2026-12-14. Authority: the Owner's execution-strategy direct
 ## 2. Process topology (unchanged from O-16)
 
 - Reach Core (Rust, one process, modules not microservices): Gateway, Session and Lease Manager, Worker Supervisor, Resource Scheduler, Artifact and File Engine, Network Proxy, State Storage, Telemetry, Native Login backend.
-- Browser Worker (Node, one process per registered site and one for the public context, at most `member_workers` (default 4) per member): Chromium, Playwright, DOM/AX/CDP, observation, navigation, Native API execution.
+- Browser Worker (Node, one process per registered site and one for the public context, at most as many per member as the capacity policy says): Chromium, Playwright, DOM/AX/CDP, observation, navigation, Native API execution.
 - RDP Worker (Rust, one process per session): IronRDP, TLS/NLA, graphics pipeline, frame revision, encoding, SHA-256, spool, binary streaming, dynamic resolution.
 - All three talk over worker protocol v1 (docs/WORKER_PROTOCOL.md): Core is the only requester; workers answer and emit events; bulk bytes travel as spool handles, never inline.
 

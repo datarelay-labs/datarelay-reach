@@ -336,3 +336,13 @@ No row touches another member.
   people or history of the former one. What the former one had is still found by a Platform Administrator.
 - **What Reach sent to products is kept until somebody deletes it.** Sealed parts are at least 30 days old when they can go, and a
   change without a known outcome never goes.
+- **One person may hold three of four browser places when nobody decided otherwise** (`admission.rs`). The number four, which was
+  the limit of one connection once, stopped a person with several chats although the server was empty. While people wait, the fair
+  share decides.
+- **An access token does not outlive the Core.** The sealed receipt of a renewal keeps the pair for a client that never got it. That
+  client shows the refresh token it still has, and only then the access token of the receipt holds.
+- **A journal that is away costs a line and nothing else.** `println!` ends the task it stands in when its stream is closed, and a
+  reload of the members would have stopped half way.
+- **The Core and its worker read one file of approved product builds,** the one the release ships beside the worker.
+- **“Not sent” is said of a change that is not in the sealed history and that no call can send any more.** “Unknown” for it would
+  have held one of the few uncertain changes a person may have, for ever.

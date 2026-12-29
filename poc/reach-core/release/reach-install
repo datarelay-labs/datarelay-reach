@@ -263,7 +263,7 @@ core_config() { # RELEASE: how many browsers a server carries follows its memory
     const [listen,origin,state,key,members,openssl,curl,workers,run,edge]=process.argv.slice(1);
     process.stdout.write(JSON.stringify({listen,origin,state_dir:state,state_key_file:key,members_file:members,openssl,
       redirects:["https://claude.ai/api/mcp/auth_callback","https://claude.com/api/mcp/auth_callback","https://chatgpt.com/connector_platform_oauth_redirect"],
-      client_metadata:{curl,deadline_ms:8000},max_workers:+workers,member_workers:Math.min(4,+workers),native_reads:true,
+      client_metadata:{curl,deadline_ms:8000},max_workers:+workers,native_reads:true,
       rdp:{directory:run+"/rdp",capacity:Math.max(1,Math.floor(workers/4)),member_capacity:1},
       edge:{socket:edge+"/edge.sock",origin_file:edge+"/origin.json"}}))' \
     "127.0.0.1:$CORE_PORT" "$origin" "$VAR/state" "$KEY" "$ETC/members.json" "$OPENSSL" "$CURL" "$workers" "$RUN" "$EDGE_RUN" >"$ETC/first.json"

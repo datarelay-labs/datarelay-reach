@@ -1393,12 +1393,14 @@ impl<E: Env> ArtifactStore<E> {
             self.limits.file
         };
         if self.spool.is_none()
-            || contract.bytes > limit
             || !is_mime_value(&contract.mime_type)
             || !["image", "link"].contains(&contract.kind.as_str())
             || surface.is_empty()
         {
             return Reply::status("INVALID_DOWNLOAD");
+        }
+        if contract.bytes > limit {
+            return Reply::status("FILE_TOO_LARGE");
         }
         let Ok(destination) = url::Url::parse(&contract.url) else {
             return Reply::status("INVALID_DOWNLOAD");

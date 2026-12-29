@@ -102,7 +102,7 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 | R10-02 | A second connection replaced the consent page of the first | REPAIRED | `oauth/provider/browser.rs` | `reach-gateway/tests/browser_contract.rs` |
 | R11-02 | The line of desktop inputs had no real limit | REPAIRED | `desktop/drive.rs` | `desktop/tests.rs` |
 | R16-07 | A failed Native call left its page handle behind | REPAIRED | `registered_native_reads.mjs` | `registered_native_reads.test.mjs` |
-| R7-03 | The files of an ended Work ended at ten | REPAIRED | `reach-artifact/src/store.rs` | `reach-artifact/tests/evidence_files.rs` |
+| R7-03 | The files of an ended Work ended at ten | REPAIRED | `workers.rs`: every one is listed | tests of `evidence.rs` |
 | R10-07 | One file that is too large ended the others | REPAIRED | `file_transfer.mjs` | `one download that is too large ends alone, and one that nobody can measure ends in time` |
 | R11-04 | Text for a desktop went on over an unknown state | REPAIRED | `desktop_viewer.js`: one line of changes | `gen_desktop_viewer.test.mjs`. Korean input on a real Windows: NOT_RUN |
 | R15-06 | One ending Work made the whole list of files fail | REPAIRED | `runtime/portal.rs` | `runtime/portal/tests.rs` |
@@ -172,7 +172,7 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 | T-R02 | A number above its limit passed | REPAIRED | `reach_user_journey_run.py` | its tests |
 | T-R03 | One figure stood for four kinds of coverage | REPAIRED | `reach_user_journey_plan.py`: declared, enabled and proven apart | its tests |
 | T-R04 | Reasons of failures were not kept | REPAIRED | A failure needs its cause before the row can pass | its tests |
-| T-R05 | Ten people at once were never shown | PARTLY | `ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_taken_from_the_roster_is_out`, real browsers and stand-in targets | With Browser, Native API and real Windows together: NOT_RUN |
+| T-R05 | Ten people at once were never shown | PARTLY | `ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_who_is_disabled_is_out`, real browsers and stand-in targets | With Browser, Native API and real Windows together: NOT_RUN |
 | T-R06 | Changed files of a worker went unnoticed | REPAIRED | `config.rs`, `worker-bundle.mjs`: every byte of packages and browser | `a_tree_is_known_by_every_byte_name_link_and_right_to_run_in_it` |
 | T-R07 | A benchmark of nothing was a result | REPAIRED | `bench_stats.mjs` | `a benchmark of nothing and one with a failed step are no result` |
 | T-R08 | A comparison accepted any difference | REPAIRED | `deliberate.json`: each has to be the one that is meant | `reach-artifact/tests/vectors.rs` |
@@ -188,7 +188,7 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 |---|---|---|---|---|
 | R08 | Browsers and desktops took each other's places | REPAIRED | `reach-scheduler`: each has a floor and borrows above it | `capacity_random_orders_preserve_floors_and_exact_accounting` |
 | R10 | One connection could fill the limits of all | REPAIRED | `oauth/provider.rs`: unapproved ones have a pool of their own | `capacity_mixed_load` |
-| B06 | More could be registered than could be kept | REPAIRED | 1,024 accounts, desktops and sites are written and read | `capacity_account_book_round_trip`, `capacity_registered_desktops_round_trip`, `capacity_site_registry_round_trip` |
+| B06 | More could be registered than could be kept | REPAIRED | As much as the limits allow is written and read back: 1,024 accounts, 1,024 desktops, 50 applications for a person | `capacity_account_book_round_trip`, `capacity_registered_desktops_round_trip`, `capacity_site_registry_round_trip` |
 | R3-04 | Strangers could hold up everybody's sign-in | REPAIRED | `accounts/slots.rs`: a line in turn by source, with an end | `deadline_removes_a_turn`, `capacity_mixed_load` |
 | R3-07 | One host could fill the reading of client metadata | REPAIRED | `client_metadata.rs` | `capacity_one_host_cannot_fill_metadata_flights` |
 | R13-05 | Slow name lookups of one person held up the others | REPAIRED | `sites.rs` | `slow_lookups_leave_space_for_other_members` |

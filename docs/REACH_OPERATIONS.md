@@ -156,7 +156,7 @@ a server without one, or taking it away, needs a restart. The journal says `desk
 
 **Worker policy.** At first start Core writes generation 1 to `administration/capacity.json` in the state store.
 The total comes from `max_workers`. The personal limit comes from `member_workers`, then the legacy
-`member_contexts` if supplied, otherwise four. The desktop reserve starts at `rdp.capacity` with room
+`member_contexts` if supplied, otherwise three quarters of the total and at least four. The desktop reserve starts at `rdp.capacity` with room
 for one browser where possible. The desktop limit per account starts at `rdp.member_capacity`.
 With total 10, desktop capacity 2 and member capacity 1 the initial floors are 1 and 2.
 Each account can queue two starts across its groups. Starts wait up to three seconds. Change the stored

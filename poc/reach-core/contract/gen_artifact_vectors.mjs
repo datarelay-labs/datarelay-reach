@@ -385,8 +385,14 @@ async function run(scenario) {
         case "download": {
           const chunks = step.chunks.map(chunk => Buffer.from(expand(chunk)));
           const all = Buffer.concat(chunks);
-          result = store.storeDownload(chunks, {url: step.url, kind: step.kind, mime_type: step.mime, bytes: step.bytes ?? all.length,
-            sha256: step.sha === "bad" ? sha("bad") : sha(all)}, step.surface, {original: true});
+          // The worker receives an original as it comes. Its digest is counted here, so a file that is said to have another one is
+          // for whoever was told so to refuse: the store of the Core does.
+          const received = store.receiveOriginal({url: step.url, kind: step.kind, mime_type: step.mime}, step.surface, step.bytes ?? all.length);
+          result = received;
+          if (received.status !== "OK") break;
+          for (const chunk of chunks) if (result.status === "OK") result = received.append(chunk);
+          if (step.sha === "bad") {received.abort(); result = {status: "FILE_HASH_MISMATCH"};}
+          if (result.status === "OK") result = received.finish();
           break;
         }
         case "ingest": {

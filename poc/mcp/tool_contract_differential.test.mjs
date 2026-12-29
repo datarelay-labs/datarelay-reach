@@ -502,11 +502,12 @@ test("tools/list advertises the measured contracts across six workspace states",
     [...baseNames, ...artifactNames, ...siteNames],
     [...baseNames, ...artifactNames, ...siteNames]
   ].map((names, index) => index < 4 ? names : [...names].sort()).slice(0, 4).concat([[...baseNames, ...artifactNames, ...siteNames].sort(), [...baseNames, ...artifactNames, ...siteNames].sort()]));
+  // A batch takes the steps of the other tools: `ready` may name a frame since 2026-12-29.
   const resultExpectationDigests = {
     browser_act_ref: "cd9a4d4792",
     browser_act_point: "3cc46dabc6",
     browser_navigate: "e98c1bfb44",
-    browser_batch: "3014a2f1b5"
+    browser_batch: "377b211bad"
   };
   for (const {toolDigests} of Object.values(states)) {
     assert.deepEqual(Object.fromEntries(toolDigests

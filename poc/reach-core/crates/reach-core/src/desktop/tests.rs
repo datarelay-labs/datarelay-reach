@@ -131,12 +131,15 @@ fn targets_refuse_every_unsafe_or_malformed_entry() {
         target("Lab", "10.0.0.5", &["rick"]),
         target("lab", "10.0.0.6", &["tester2"]),
     ]));
-    // More targets than are kept, or no allow-list, or a malformed block.
+    // More targets than are kept, or a malformed block.
     let many: Vec<Value> = (0..=registry::LIMIT)
         .map(|n| target(&format!("t{n}"), "10.0.0.5", &["rick"]))
         .collect();
     assert!(!accepted(many));
-    assert!(Targets::new(&roster(&[], vec![]), &members).is_err());
+    // A new server has no network until an administrator allows one. A desktop of the file that nobody could reach is a mistake.
+    assert!(Targets::new(&roster(&[], vec![]), &members).is_ok());
+    let nowhere = vec![target("t", "10.0.0.5", &["rick"])];
+    assert!(Targets::new(&roster(&[], nowhere), &members).is_err());
     assert!(Targets::new(&roster(&["10.0.0.0/33"], vec![]), &members).is_err());
     assert!(Targets::new(&roster(&["not-a-block"], vec![]), &members).is_err());
 }

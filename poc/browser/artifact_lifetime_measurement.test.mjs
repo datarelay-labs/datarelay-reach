@@ -25,8 +25,11 @@ const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42
 const origin="https://fixture.invalid";
 const verify=async()=>({authenticated:true});
 const capture=(store,bytes=png)=>store.store(bytes,"page");
-const download=(store,bytes)=>store.storeDownload([bytes],{url:origin+"/file",kind:"link",
- mime_type:"application/octet-stream",bytes:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")},"page",{original:true});
+const download=(store,bytes)=>{
+ const file=store.receiveOriginal({url:origin+"/file",kind:"link",mime_type:"application/octet-stream"},"dash",bytes.length);
+ assert.equal(file.append(bytes).status,"OK");
+ return file.finish();
+};
 function makeStore(t,limits){
  const directory=mkdtempSync(join(tmpdir(),"isoc-lifetime-"));
  const store=createSessionArtifacts({origin,verify,limits,evictDelivered:true,spool:{directory,usage:()=>({binding:0,global:0})}});

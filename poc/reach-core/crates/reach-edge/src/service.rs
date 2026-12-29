@@ -45,7 +45,7 @@ fn failed(error: io::Error) -> Refused {
     if error.kind() == io::ErrorKind::InvalidInput {
         Refused(error.to_string())
     } else {
-        eprintln!("{error}");
+        log("failed", json!(error.to_string()));
         Refused("The server could not do this. The system journal of reach-edge says why.".into())
     }
 }
@@ -154,7 +154,9 @@ pub struct Edge {
 }
 
 fn log(event: &str, detail: Value) {
-    println!("{}", json!({"event": event, "detail": detail}));
+    // A journal that is away for a moment must not end what is being done.
+    let line = json!({"event": event, "detail": detail});
+    let _ = writeln!(io::stdout().lock(), "{line}");
 }
 
 impl Edge {

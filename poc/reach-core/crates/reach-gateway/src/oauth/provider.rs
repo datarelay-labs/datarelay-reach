@@ -988,6 +988,16 @@ impl Enrollment {
                         if stamp.saturating_sub(spent.record.at) <= retry
                             && state.refresh.contains_key(&digest(&tokens.refresh)) =>
                     {
+                        if spent.restored {
+                            let hash = digest(&tokens.access);
+                            let again = RefreshDigest {
+                                digest: hash.clone(),
+                                owner: spent.record.owner.clone(),
+                                client: spent.record.client.clone(),
+                                expires: tokens.expires,
+                            };
+                            state.access.insert(hash, again);
+                        }
                         Rotation::Reply(tokens)
                     }
                     (Some(grant), _)
@@ -1403,16 +1413,7 @@ impl ProviderState {
                         {
                             return None;
                         }
-                        let hash = digest(access);
-                        self.access.insert(
-                            hash.clone(),
-                            RefreshDigest {
-                                digest: hash,
-                                owner: record.owner.clone(),
-                                client: record.client.clone(),
-                                expires: *expires,
-                            },
-                        );
+                        // The access token of before holds again only for the client that shows that it never got it.
                         Some(RefreshResult::Issued(Tokens {
                             access: access.clone(),
                             refresh: refresh.clone(),
@@ -1616,9 +1617,6 @@ impl Enrollment {
         let account = self.runtime.account_key(member);
         let member = account.as_str();
         let state = self.state.lock().unwrap();
-        if !self.config.allow_replacement && state.grants.len() >= self.connection_limit() {
-            return Some(Full::Everybody);
-        }
         let held = state
             .grants
             .values()
@@ -1630,7 +1628,12 @@ impl Enrollment {
                     == Some(member)
             })
             .count();
-        (held >= self.config.max_grants_per_member).then_some(Full::Member(held))
+        // What the person can do something about comes first.
+        if held >= self.config.max_grants_per_member {
+            return Some(Full::Member(held));
+        }
+        (!self.config.allow_replacement && state.grants.len() >= self.connection_limit())
+            .then_some(Full::Everybody)
     }
 
     fn token_rate(&self, fields: Option<&Fields>) -> Rate {

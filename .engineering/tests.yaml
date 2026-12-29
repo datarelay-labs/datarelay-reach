@@ -1034,13 +1034,39 @@ scenarios:
       cd ../reach-core
       run() { cargo test --locked -p reach-core --test work_sessions -- --ignored --exact --test-threads=1 "$@" | tee /tmp/people.log; grep -q "^test result: ok. $# passed; 0 failed" /tmp/people.log; }
       run \
-        ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_taken_from_the_roster_is_out \
+        ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_who_is_disabled_is_out \
         a_browser_nobody_uses_ends_by_itself_and_comes_back_signed_in \
         independent_work_sessions_share_nothing_but_the_saved_sign_in \
         where_a_work_session_is_required_a_call_without_one_is_refused_and_a_named_one_works \
         work_sessions_that_end_together_leave_one_whole_saved_sign_in
     invariants:
-      - "Ten people work at once, an eleventh is told to wait and gets in when one leaves; a person taken from the roster loses browser, connection and sign-in at once and nobody else does"
+      - "Ten people work at once, an eleventh is told to wait and gets in when one leaves; a person an administrator disables loses browser, connection and sign-in at once and nobody else does"
       - "An unused browser ends by itself and the next call brings it back signed in"
       - "Every call of a client is found in the journal one by one, with its Work and its connection"
     release_gate: true
+
+  - id: POC-CORE-WORKS-001
+    cost: expensive
+    estimated_seconds: 1500
+    timeout_seconds: 3600
+    agent_default: false
+    scope: integration
+    name: Every scenario of people, Works and AI clients on the Core with real browsers
+    level: integration
+    domains: [core, native-integration]
+    triggers: [nightly, preflight]
+    platforms: [linux]
+    command: |
+      set -euo pipefail
+      (cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund)
+      cd poc/browser
+      npm ci --ignore-scripts --no-audit --no-fund
+      npx --no-install playwright install chromium
+      command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools
+      cd ../reach-core
+      # The way from the build before has to be given that build: REACH_PREVIOUS_CORE and REACH_PREVIOUS_WORKER.
+      cargo test --locked -p reach-core --test work_sessions -- --ignored --test-threads=1 --skip an_upgrade_from_the_previous_core
+    invariants:
+      - "Works, connections, sign-ins and public browsers of one person and of several stay apart, also over a reconnect and a restart"
+      - "Up to ten Works of one person and ten people work at once; a person who is stopped loses everything at once and nobody else does"
+    release_gate: false

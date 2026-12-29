@@ -15,10 +15,22 @@ use std::{cell::Cell, io, time::Duration};
 const KEY: &str = "capacity.json";
 type Budget = Scheduler<LinuxUsageReader>;
 
+/// What one person may hold when nobody decided it: three of four places. Somebody with many chats is not stopped at the first
+/// few, and somebody who comes later finds a place. While people wait, the fair share decides and not this.
+fn for_one_person(total: usize) -> usize {
+    (total * 3 / 4).max(4).min(total)
+}
+
+#[test]
+fn one_person_never_gets_all_of_a_server_that_has_room_for_two() {
+    let given: Vec<_> = [1, 2, 4, 5, 6, 10, 16, 64].map(for_one_person).to_vec();
+    assert_eq!(given, [1, 2, 4, 4, 4, 7, 12, 48]);
+}
+
 pub fn initialize(
     store: &StateStore,
     budget: &Budget,
-    personal: usize,
+    personal: Option<usize>,
     rdp: Option<(usize, usize)>,
 ) -> io::Result<()> {
     let mut tx = store.begin()?;
@@ -30,7 +42,7 @@ pub fn initialize(
             let policy = Policy {
                 total,
                 generation: 1,
-                personal,
+                personal: personal.unwrap_or_else(|| for_one_person(total)),
                 personal_desktops: personal_desktops.min(64),
                 desktop_floor: desktop.min(total - 1),
                 browser_floor: usize::from(total > 1),

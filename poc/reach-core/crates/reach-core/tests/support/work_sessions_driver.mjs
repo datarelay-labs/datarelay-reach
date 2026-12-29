@@ -684,7 +684,7 @@ async function longDay(chats, pages, count, minutes) {
 
 /** The same load from N members, each with one work session and one browser on its own registration of the site, so that N browsers
  *  can be compared where they are N members and where they are N work sessions of one member. */
-// Ten people work, an eleventh comes: the server serves ten browsers. Then one of the ten is taken from the roster.
+// Ten people work, an eleventh comes: the server serves ten browsers. Then an administrator disables one of the ten.
 async function eleven() {
   const roster = JSON.parse(env.REACH_MEMBERS);
   const chats = await Promise.all(roster.map((member, index) => connect(`member-${index}`, member)));
@@ -703,10 +703,10 @@ async function eleven() {
   check("then the eleventh gets in", (await signInAsThePerson(last)).ok && (await readySite(last, undefined, 180)).ok && browsers().length === 10, `${browsers().length}`);
   check("and the nine others go on as before", await own([0]));
 
-  const gone = ten[2], file = env.REACH_ROSTER;
-  fs.writeFileSync(file, JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8")).filter(member => member.id !== "m2")));
-  process.kill(CORE, "SIGHUP");
-  check("a person taken from the roster loses the browser at once", await eventually(() => browsers().length === 9), `${browsers().length}`);
+  const gone = ten[2];
+  const stopped = await changeUser("m2", { teamRef: "red", status: "disabled" });
+  check("an administrator disables one of them", stopped.json.applied === true && !stopped.json.warning, words(stopped.json));
+  check("that person loses the browser at once", await eventually(() => browsers().length === 9), `${browsers().length}`);
   check("their AI connection is refused", (await rpc(gone, "tools/list", {})).status === 401);
   const refresh = await request("POST", "/token", { headers: formHeaders(), body: form({ grant_type: "refresh_token", client_id: gone.clientId, refresh_token: gone.refresh, resource: ORIGIN + "/mcp" }) });
   check("and cannot be renewed", refresh.status === 400 && JSON.parse(refresh.text).error === "invalid_grant", `${refresh.status}`);
@@ -1104,24 +1104,28 @@ async function viewer_isolation() {
     await resolve(pending) === original && (await get(original)).status === 200);
 }
 
+async function administer(method, path, body) {
+  const reply = await request(method, `/native-login/member/api/${path}`, {
+    headers: { cookie: env.REACH_TEST_ADMIN, origin: ORIGIN, "content-type": "application/json" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  return { status: reply.status, json: JSON.parse(reply.text) };
+}
+
+/** What an administrator does to a user, looked at first and then done. */
+async function changeUser(id, wanted) {
+  const { json: seen } = await administer("GET", "users");
+  const { featureRefs } = seen.accounts.find(account => account.id === id);
+  const draft = { operation: "update", accountId: id, username: id, roleRef: "member", status: "active",
+    expectedRevision: seen.revision, passwordChange: false, featureRefs, ...wanted };
+  const looked = await administer("POST", "users/preview", { draft });
+  return administer("POST", "users/apply", { draft, previewToken: looked.json.token });
+}
+
 async function team_stop() {
   const chat = await connect("red");
   const work = (await openWork(chat, "red")).id;
-  const api = async (method, path, body) => {
-    const reply = await request(method, `/native-login/member/api/${path}`, {
-      headers: { cookie: env.REACH_TEST_ADMIN, origin: ORIGIN, "content-type": "application/json" },
-      ...(body ? { body: JSON.stringify(body) } : {}),
-    });
-    return { status: reply.status, json: JSON.parse(reply.text) };
-  };
-  const place = async teamRef => {
-    const { json: seen } = await api("GET", "users");
-    const { featureRefs } = seen.accounts.find(account => account.id === "alice");
-    const draft = { operation: "update", accountId: "alice", username: "alice", roleRef: "member", status: "active",
-      expectedRevision: seen.revision, passwordChange: false, teamRef, featureRefs };
-    const looked = await api("POST", "users/preview", { draft });
-    return api("POST", "users/apply", { draft, previewToken: looked.json.token });
-  };
+  const place = teamRef => changeUser("alice", { teamRef });
   check("a member of two teams becomes a plain member of the first", (await place("red")).json.applied === true);
   check("red sign-in", (await signInAsThePerson(chat, work)).ok && (await readySite(chat, work)).ok);
   const state = await tool(chat, "site_request_control", { site_id: SITE, work_session: work });
