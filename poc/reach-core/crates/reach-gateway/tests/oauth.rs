@@ -355,7 +355,8 @@ async fn replay_node_oauth_endpoints_and_inspect_grant_isolation() {
             authorizer = provider.grant_authorizer();
             assert!(provider.authorize_token(&bindings["access"]).is_none());
             assert!(authorizer.authorize_grant(&bindings["access"]).is_none());
-            // A retry of the newest spent token after restart is refused, but its successor survives.
+            // A lost reply is recoverable across restart only as the same committed pair.
+            // The next rotation and replay checks below still retire its predecessor.
             let mut payload = url::form_urlencoded::Serializer::new(String::new());
             payload
                 .append_pair("grant_type", "refresh_token")
@@ -374,7 +375,13 @@ async fn replay_node_oauth_endpoints_and_inspect_grant_isolation() {
                 )
                 .await
                 .unwrap();
-            assert_eq!(retry.status(), 400);
+            assert_eq!(retry.status(), 200);
+            let recovered: Value =
+                serde_json::from_slice(&to_bytes(retry.into_body(), 16384).await.unwrap()).unwrap();
+            assert!(recovered["refresh_token"].as_str() == Some(bindings["next"].as_str()));
+            assert!(provider
+                .authorize_token(recovered["access_token"].as_str().unwrap())
+                .is_some());
             assert!(runtime.revoked.lock().unwrap().is_empty());
         }
         if step == 16 {
@@ -693,10 +700,12 @@ async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_s
             serde_json::from_slice(&to_bytes(reply.into_body(), 16384).await.unwrap()).unwrap();
         (status, body)
     };
+    let mut refreshes = Vec::new();
     let mut tokens = Vec::new();
     for _ in 0..2 {
         let (status, issued) = connect().await;
-        assert_eq!(status, 200, "{issued}");
+        assert_eq!(status, 200);
+        refreshes.push(issued["refresh_token"].as_str().unwrap().to_owned());
         tokens.push(issued["access_token"].as_str().unwrap().to_owned());
     }
     let (status, refused) = connect().await;
@@ -710,11 +719,36 @@ async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_s
         std::fs::set_permissions(tree.0.join("state"), std::fs::Permissions::from_mode(mode))
             .unwrap();
     };
-    let ended = provider.authorize_token(&tokens[0]).unwrap();
+    let post = |path: &str, fields: Vec<(&str, &str)>| {
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", client_id)
+            .extend_pairs(fields)
+            .finish();
+        app.clone().oneshot(
+            Request::post(path)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(form))
+                .unwrap(),
+        )
+    };
+    let rotate = || {
+        post(
+            "/token",
+            vec![
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refreshes[1]),
+                ("resource", resource),
+            ],
+        )
+    };
     lock(0o500);
-    provider
-        .revoke_connection(&ended, GrantEnd::ClientRevoked)
-        .await;
+    let failed = rotate().await.unwrap();
+    assert_eq!(failed.status(), 503);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(failed.into_body(), 16384).await.unwrap()).unwrap();
+    assert!(body.get("access_token").is_none() && body.get("refresh_token").is_none());
+    let failed = post("/revoke", vec![("token", &tokens[0])]).await.unwrap();
+    assert_eq!(failed.status(), 503);
     assert!(provider.authorize_token(&tokens[0]).is_none());
     assert!(provider.authorize_token(&tokens[1]).is_some());
     assert_eq!(held(), 2, "a failed write takes nothing away");
@@ -726,6 +760,7 @@ async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_s
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(provider.authorize_token(&tokens[1]).is_some());
+    assert_eq!(rotate().await.unwrap().status(), 200);
     upkeep.abort();
 }
 

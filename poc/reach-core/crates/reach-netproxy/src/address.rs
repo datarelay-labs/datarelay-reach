@@ -75,39 +75,41 @@ pub fn parse_address(input: &str, strip_trailing_dot: bool) -> Option<Address> {
     {
         return None;
     }
-    let (host, port): (String, u32) =
-        if input.len() >= 8 && input[..8].eq_ignore_ascii_case("https://") {
-            if input.contains(['?', '#']) {
-                return None;
-            }
-            let parsed = url::parse(input)?;
-            if parsed.scheme != "https"
-                || parsed.has_userinfo
-                || parsed.path != "/"
-                || parsed.has_query
-                || parsed.has_fragment
-            {
-                return None;
-            }
-            // A host that is not a name or literal, or a name the policy would not accept, never reaches here.
-            let host = match &parsed.host {
-                Host::Name(name) => name.clone(),
-                Host::Ip(ip) => {
-                    if ip.is_v6() {
-                        format!("[{}]", ip.canonical())
-                    } else {
-                        ip.canonical()
-                    }
+    let (host, port): (String, u32) = if input
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        if input.contains(['?', '#']) {
+            return None;
+        }
+        let parsed = url::parse(input)?;
+        if parsed.scheme != "https"
+            || parsed.has_userinfo
+            || parsed.path != "/"
+            || parsed.has_query
+            || parsed.has_fragment
+        {
+            return None;
+        }
+        // A host that is not a name or literal, or a name the policy would not accept, never reaches here.
+        let host = match &parsed.host {
+            Host::Name(name) => name.clone(),
+            Host::Ip(ip) => {
+                if ip.is_v6() {
+                    format!("[{}]", ip.canonical())
+                } else {
+                    ip.canonical()
                 }
-            };
-            (host, u32::from(parsed.port.unwrap_or(443)))
-        } else {
-            let (host, port) = split_bare(input)?;
-            (
-                host,
-                port.map_or(443, |digits| digits.parse().unwrap_or(u32::MAX)),
-            )
+            }
         };
+        (host, u32::from(parsed.port.unwrap_or(443)))
+    } else {
+        let (host, port) = split_bare(input)?;
+        (
+            host,
+            port.map_or(443, |digits| digits.parse().unwrap_or(u32::MAX)),
+        )
+    };
     let bare_host = host.strip_prefix('[').unwrap_or(&host);
     let bare_host = bare_host.strip_suffix(']').unwrap_or(bare_host);
     let trailing_dot = strip_trailing_dot && bare_host.ends_with('.');

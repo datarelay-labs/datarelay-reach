@@ -26,7 +26,7 @@ const KNOWN: [&str; 8] = [
 
 #[derive(Clone)]
 pub(super) struct Browser {
-    console: Console,
+    pub(super) console: Console,
     state: Arc<Mutex<State>>,
 }
 
@@ -36,7 +36,7 @@ struct State {
     pending: HashMap<Hash, Timed<(Fields, Identity)>>,
     returns: HashMap<Hash, Timed<(Fields, Hash)>>,
     /// Per person and browser: approving a second connection from another device leaves the first one alone.
-    flights: HashMap<(String, Hash), Flight>,
+    flights: HashMap<(String, Hash, String), Flight>,
 }
 
 fn make_room<T>(pool: &mut HashMap<Hash, Timed<T>>, source: &str, total: usize) {
@@ -289,7 +289,11 @@ async fn get(
         }
         let member = escape(&identity.0);
         let source = provider.runtime.account_key(&identity.0);
-        make_room(&mut state.pending, &source, 128);
+        make_room(
+            &mut state.pending,
+            &source,
+            provider.connection_limit().max(128),
+        );
         state.pending.insert(
             digest(&token),
             Timed {
@@ -361,6 +365,19 @@ async fn post(provider: &Enrollment, browser: &Browser, parts: Parts, fields: Fi
     if identity != bound {
         return member_cookie(reject(StatusCode::FORBIDDEN), Some(cookie));
     }
+    let Some(binding) = browser
+        .console
+        .auth()
+        .consent_binding(&bound.0)
+        .filter(|b| b.0 == bound.1)
+    else {
+        return reject(StatusCode::FORBIDDEN);
+    };
+    let mut parts = parts;
+    parts.extensions.insert(Consent {
+        owner: bound.0.clone(),
+        binding,
+    });
     member_cookie(
         finish(provider, browser, parts, params, bound, decision).await,
         Some(cookie),
@@ -419,15 +436,24 @@ async fn finish(
     let (member, fingerprint) = bound;
     let id = Uuid::new_v4();
     let cancel = CancellationToken::new();
-    let place = (member, digest(&key));
+    let mut place = (member, digest(&key), "1".to_owned());
     {
         let mut state = browser.state.lock().unwrap();
         if state.closed {
             return reject(StatusCode::SERVICE_UNAVAILABLE);
         }
         state.sweep((provider.config.clock)());
-        if !state.flights.contains_key(&place) && state.flights.len() >= 64 {
-            return reject(StatusCode::TOO_MANY_REQUESTS);
+        if state.flights.contains_key(&place) {
+            place.2 = id.to_string();
+        }
+        if state.flights.len() >= provider.connection_limit().max(64)
+            || state.flights.keys().filter(|k| k.0 == place.0).count() >= 8
+        {
+            let mut reply = reject(StatusCode::TOO_MANY_REQUESTS);
+            reply
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            return reply;
         }
         state.flights.insert(
             place.clone(),
@@ -441,6 +467,7 @@ async fn finish(
             },
         );
     }
+    let continuation = format!("/authorize?continue={}", place.2);
     let provider = provider.clone();
     let browser = browser.clone();
     tokio::spawn(async move {
@@ -466,11 +493,7 @@ async fn finish(
         }
     });
     set_browser_cookie(
-        redirect(
-            StatusCode::SEE_OTHER,
-            "/authorize?continue=1",
-            Some(&origin),
-        ),
+        redirect(StatusCode::SEE_OTHER, &continuation, Some(&origin)),
         &key,
         FLIGHT_TTL,
     )
@@ -488,14 +511,16 @@ fn continue_flight(
     let Some((member, fingerprint)) = identity.filter(|_| {
         ignored == 0
             && fields.len() == 1 + usize::from(returned)
-            && fields.get("continue").is_some_and(|value| value == "1")
+            && fields
+                .get("continue")
+                .is_some_and(|value| value == "1" || Uuid::parse_str(value).is_ok())
     }) else {
         return reject(StatusCode::FORBIDDEN);
     };
     let Some(key) = browser_key(headers).map(digest) else {
         return reject(StatusCode::FORBIDDEN);
     };
-    let place = (member, key);
+    let place = (member, key, fields["continue"].clone());
     let mut state = browser.state.lock().unwrap();
     state.sweep((provider.config.clock)());
     let Some(flight) = state

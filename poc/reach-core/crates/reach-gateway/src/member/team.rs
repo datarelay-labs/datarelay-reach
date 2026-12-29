@@ -586,6 +586,9 @@ impl MemberAuth {
         self.scope_access(key)
             .filter(|_| self.allows(key, Engine::Rdp))
     }
+    pub(crate) fn consent_binding(&self, key: &str) -> Option<(String, u64, u64, u64)> {
+        self.state.lock().unwrap().binding(key)
+    }
     pub fn scope_access(&self, key: &str) -> Option<String> {
         self.state.lock().unwrap().scoped(key)
     }
@@ -610,7 +613,9 @@ impl MemberAuth {
         }
     }
     pub fn allows(&self, key: &str, e: Engine) -> bool {
-        let s = self.state.lock().unwrap();
+        Self::allowed(&self.state.lock().unwrap(), key, e)
+    }
+    pub(super) fn allowed(s: &State, key: &str, e: Engine) -> bool {
         let person = s.directory.owner(key).map_or(key, |x| &x.member);
         s.scoped(key).is_some()
             && s.account(person)
@@ -679,11 +684,25 @@ impl MemberAuth {
         m: &str,
         a: Action,
     ) -> Result<Change, Refusal> {
+        self.membership_as(None, actor, t, m, a)
+    }
+
+    pub(crate) fn membership_as(
+        &self,
+        caller: Option<&Caller>,
+        actor: &str,
+        t: &str,
+        m: &str,
+        a: Action,
+    ) -> Result<Change, Refusal> {
         // Changes follow one another here. The state itself is not locked while one is written: every call of every member
         // asks it who is calling.
         let _one_at_a_time = self.changing.lock().unwrap();
         let s = self.state.lock().unwrap();
-        if s.closed || matches!(a, Action::Bootstrap(_)) {
+        if caller.is_some_and(|c| c.actor.member != actor || !s.accepts(c))
+            || s.closed
+            || matches!(a, Action::Bootstrap(_))
+        {
             return Err(Refusal::Forbidden);
         }
         let server = s.authority(actor) == Some(accounts::Authority::Server);

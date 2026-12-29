@@ -113,6 +113,76 @@ struct State {
     closed: bool,
 }
 
+#[derive(Clone)]
+pub struct Caller {
+    auth: MemberAuth,
+    session: Hash,
+    actor: console::portal::Actor,
+    binding: (String, u64, u64, u64),
+}
+
+impl MemberAuth {
+    pub(crate) fn caller(
+        &self,
+        actor: &console::portal::Actor,
+        headers: &HeaderMap,
+    ) -> Option<Caller> {
+        let session = digest(console_token(headers)?.as_bytes());
+        let binding = self.consent_binding(&actor.member)?;
+        (binding.0 == actor.fingerprint && !actor.cancelled.is_cancelled()).then(|| Caller {
+            auth: self.clone(),
+            session,
+            actor: actor.clone(),
+            binding,
+        })
+    }
+}
+
+impl Caller {
+    pub fn administrator<T>(&self, rdp: bool, write: impl FnOnce(&str) -> T) -> Option<T> {
+        let _change = self.auth.changing.lock().unwrap();
+        let state = self.auth.state.lock().unwrap();
+        let key = &self.actor.member;
+        if !state.accepts(self)
+            || state.authority(key) != Some(accounts::Authority::Server)
+            || (rdp && !MemberAuth::allowed(&state, key, team::Engine::Rdp))
+        {
+            return None;
+        }
+        Some(write(state.person_of(key)))
+    }
+}
+
+impl State {
+    fn accepts(&self, caller: &Caller) -> bool {
+        let actor = &caller.actor;
+        self.signed_in(&caller.auth.config, &caller.session, &actor.member)
+            && self.live_browser(
+                &caller.session,
+                self.person_of(&actor.member),
+                caller.auth.clock_ms(),
+                &caller.auth.config,
+            )
+            && !actor.cancelled.is_cancelled()
+            && self.binding(&actor.member).as_ref() == Some(&caller.binding)
+    }
+
+    fn binding(&self, key: &str) -> Option<(String, u64, u64, u64)> {
+        let account = self.account(self.person_of(key));
+        let team = self
+            .directory
+            .owner(key)
+            .and_then(|x| self.directory.teams.get(&x.team))
+            .map_or(0, |t| t.revision);
+        Some((
+            self.scoped(key)?,
+            account.map_or(0, |a| a.authority_epoch),
+            account.map_or(0, |a| a.credential),
+            team,
+        ))
+    }
+}
+
 struct Member {
     /// What the access of the person is derived from.
     seed: Hash,
@@ -229,8 +299,13 @@ impl MemberAuth {
         Ok(change)
     }
 
+    pub(crate) fn authority_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.changing.lock().unwrap()
+    }
+
     fn replace_roster(&self, members: &[MemberRecord]) -> Result<MemberReload, &'static str> {
         roster(members)?;
+        let _guard = self.authority_guard();
         let mut state = self.state.lock().unwrap();
         if state.closed {
             return Err("Member channel closed");

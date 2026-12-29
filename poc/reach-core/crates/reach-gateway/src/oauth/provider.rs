@@ -185,7 +185,15 @@ struct ProviderState {
     storage_failed: bool,
 }
 
+#[derive(Clone)]
+struct Consent {
+    owner: String,
+    binding: (String, u64, u64, u64),
+}
+
 struct Code {
+    consent: Option<Consent>,
+    extra: Option<String>,
     client: String,
     owner: Uuid,
     redirect: String,
@@ -194,7 +202,7 @@ struct Code {
 }
 
 struct Flight {
-    order: std::time::Instant,
+    consent: Option<Consent>,
     client: String,
     cancellation: CancellationToken,
 }
@@ -216,6 +224,7 @@ struct Spent {
 enum RefreshResult {
     Pending,
     Issued(Tokens),
+    Unsaved(Tokens),
     Failed,
 }
 
@@ -525,13 +534,26 @@ impl Enrollment {
             state.access.retain(|_, token| token.expires > now);
             let mut codes = Vec::new();
             state.codes.retain(|_, code| {
-                if code.expires <= now {
+                if code.expires <= now || !self.current_consent(code) {
                     codes.push(code.owner);
                     false
                 } else {
                     true
                 }
             });
+            for flight in state.approvals.values().chain(state.exchanges.values()) {
+                if let Some(c) = &flight.consent {
+                    if self
+                        .browser
+                        .as_ref()
+                        .and_then(|b| b.console.auth().consent_binding(&c.owner))
+                        .as_ref()
+                        != Some(&c.binding)
+                    {
+                        flight.cancellation.cancel();
+                    }
+                }
+            }
             let expired = state
                 .grants
                 .values()
@@ -542,8 +564,12 @@ impl Enrollment {
             let stamp = (self.config.clock)();
             for spent in state.spent.values_mut() {
                 if stamp.saturating_sub(spent.record.at) > retry
-                    && matches!(*spent.result.borrow(), RefreshResult::Issued(_))
+                    && matches!(
+                        *spent.result.borrow(),
+                        RefreshResult::Issued(_) | RefreshResult::Unsaved(_)
+                    )
                 {
+                    spent.record.receipt = None;
                     spent.result.send_replace(RefreshResult::Failed);
                 }
             }
@@ -701,6 +727,10 @@ impl Enrollment {
             return Err(REQUEST);
         }
         scope(fields)?;
+        let consent = request.extensions.get::<Consent>().cloned();
+        if self.browser.is_some() && consent.is_none() {
+            return Err(PROOF);
+        }
         let owner = Uuid::new_v4();
         let cancellation = CancellationToken::new();
         {
@@ -712,29 +742,21 @@ impl Enrollment {
                 return Err(CAPACITY);
             }
             // Consent still in progress never occupies an account's grant.
-            let same = state
+            let local = state
                 .approvals
                 .values()
-                .filter(|f| f.client == client)
-                .count()
-                >= 8;
-            if same || state.approvals.len() >= 128 {
-                if let Some(id) = state
-                    .approvals
-                    .iter()
-                    .filter(|(_, f)| !same || f.client == client)
-                    .min_by_key(|(_, f)| f.order)
-                    .map(|(id, _)| *id)
-                {
-                    if let Some(f) = state.approvals.remove(&id) {
-                        f.cancellation.cancel();
-                    }
-                }
+                .filter(|f| match (&consent, &f.consent) {
+                    (Some(a), Some(b)) => a.owner == b.owner,
+                    _ => f.client == client,
+                })
+                .count();
+            if local >= 8 || state.approvals.len() >= self.connection_limit().max(128) {
+                return Err(CAPACITY);
             }
             state.approvals.insert(
                 owner,
                 Flight {
-                    order: std::time::Instant::now(),
+                    consent: consent.clone(),
                     client: client.to_owned(),
                     cancellation: cancellation.clone(),
                 },
@@ -780,6 +802,8 @@ impl Enrollment {
         state.codes.insert(
             digest(&issued),
             Code {
+                consent,
+                extra: self.runtime.persistence_extra(owner),
                 client: client.to_owned(),
                 owner,
                 redirect: redirect.to_owned(),
@@ -790,6 +814,16 @@ impl Enrollment {
         state.approvals.remove(&owner);
         guard.armed = false;
         Ok(issued)
+    }
+
+    fn current_consent(&self, code: &Code) -> bool {
+        code.consent.as_ref().is_none_or(|consent| {
+            self.browser
+                .as_ref()
+                .and_then(|b| b.console.auth().consent_binding(&consent.owner))
+                .as_ref()
+                == Some(&consent.binding)
+        }) && self.runtime.persistence_extra(code.owner) == code.extra
     }
 
     async fn exchange(&self, client: &str, fields: &Fields) -> Reply {
@@ -828,7 +862,7 @@ impl Enrollment {
             state.exchanges.insert(
                 code.owner,
                 Flight {
-                    order: std::time::Instant::now(),
+                    consent: code.consent.clone(),
                     client: client.to_owned(),
                     cancellation: cancellation.clone(),
                 },
@@ -842,18 +876,26 @@ impl Enrollment {
             armed: true,
             cancellation: cancellation.clone(),
         };
+        if !self.current_consent(&code) {
+            return Err(PROOF);
+        }
         let mut record = StoredGrant {
             id: code.owner.to_string(),
             client: client.to_owned(),
             expires: self.now() + self.config.grant_idle.as_secs(),
             hard: self.now() + self.config.grant_lifetime.as_secs(),
-            extra: self.runtime.persistence_extra(code.owner),
+            extra: code.extra.clone(),
         };
         if !self.proof(&record, &cancellation).await || code.expires <= self.now() {
             return Err(PROOF);
         }
+        let _authority = self
+            .browser
+            .as_ref()
+            .map(|b| b.console.auth().authority_guard());
         let mut state = self.state.lock().unwrap();
         if cancellation.is_cancelled()
+            || !self.current_consent(&code)
             || state.storage_failed
             || state.grants.len() >= self.connection_limit()
         {
@@ -942,7 +984,7 @@ impl Enrollment {
                     .filter(|grant| grant.record.expires > now);
                 match (live, result) {
                     (Some(_), RefreshResult::Pending) => Rotation::Join(spent.result.subscribe()),
-                    (Some(_), RefreshResult::Issued(tokens))
+                    (Some(_), RefreshResult::Issued(tokens) | RefreshResult::Unsaved(tokens))
                         if stamp.saturating_sub(spent.record.at) <= retry
                             && state.refresh.contains_key(&digest(&tokens.refresh)) =>
                     {
@@ -990,6 +1032,7 @@ impl Enrollment {
                     hash.clone(),
                     Spent {
                         record: SpentDigest {
+                            receipt: None,
                             digest: hash.clone(),
                             owner: record.owner.clone(),
                             client: client.to_owned(),
@@ -1057,15 +1100,21 @@ impl Enrollment {
                     let grant = state.grants.get_mut(&record.id).unwrap();
                     grant.record = record.clone();
                     grant.refreshing = None;
+                    let last = grant.spent.back().cloned();
+                    if let (Some(hash), Some(pair)) = (last, tokens.as_ref()) {
+                        state.spent.get_mut(&hash).unwrap().record.receipt =
+                            Some((pair.access.clone(), pair.refresh.clone(), pair.expires));
+                    }
                     state.last_used.insert(record.id.clone(), now);
                 }
                 tokens
             };
             if let Some(tokens) = issued {
-                // The new token is known to the state before it is written, and the client has it only afterwards. When it
-                // cannot be written, it is still the client's: the state goes on and is written as soon as it can be.
-                self.persist();
-                result.send_replace(RefreshResult::Issued(tokens));
+                if self.persist() {
+                    result.send_replace(RefreshResult::Issued(tokens));
+                } else {
+                    result.send_replace(RefreshResult::Unsaved(tokens));
+                }
                 return;
             }
         }
@@ -1081,6 +1130,7 @@ impl Enrollment {
                 RefreshResult::Pending => results.changed().await.map_err(|_| PROOF)?,
                 RefreshResult::Issued(tokens) => return Ok(tokens.reply(self.now())),
                 RefreshResult::Failed => return Err(PROOF),
+                RefreshResult::Unsaved(_) => return Err(STORAGE),
             }
         }
     }
@@ -1169,7 +1219,7 @@ impl ProviderState {
 
     // A dynamic registration without consent is disposable. Active clients
     // must remain resolvable for refresh and for the lifetime of a code.
-    fn make_registration_room(&mut self) {
+    fn make_registration_room(&mut self, limit: usize) {
         let protected = self
             .codes
             .values()
@@ -1186,7 +1236,7 @@ impl ProviderState {
             .clients
             .iter()
             .filter(|(id, _)| !protected.contains(id));
-        if pending.clone().count() >= 32 {
+        if pending.clone().count() >= limit {
             if let Some(oldest) = pending
                 .min_by_key(|(_, client)| client.last_used)
                 .map(|(id, _)| id.clone())
@@ -1264,7 +1314,11 @@ impl ProviderState {
                         expires: grant.record.expires,
                     });
                 } else {
-                    snapshot.spent.push(spent.record.clone());
+                    let mut row = spent.record.clone();
+                    if grant.spent.back() != Some(digest) {
+                        row.receipt = None;
+                    }
+                    snapshot.spent.push(row);
                 }
             }
         }
@@ -1333,12 +1387,44 @@ impl ProviderState {
                         self.spent.remove(&old);
                     }
                 }
+                let receipt = record
+                    .receipt
+                    .as_ref()
+                    .and_then(|(access, refresh, expires)| {
+                        if (config.clock)().saturating_sub(record.at)
+                            > config.refresh_retry.as_millis() as u64
+                            || *expires <= now
+                            || *expires > grant.record.expires
+                            || !opaque(access)
+                            || !opaque(refresh)
+                            || !self.refresh.get(&digest(refresh)).is_some_and(|r| {
+                                r.owner == record.owner && r.client == record.client
+                            })
+                        {
+                            return None;
+                        }
+                        let hash = digest(access);
+                        self.access.insert(
+                            hash.clone(),
+                            RefreshDigest {
+                                digest: hash,
+                                owner: record.owner.clone(),
+                                client: record.client.clone(),
+                                expires: *expires,
+                            },
+                        );
+                        Some(RefreshResult::Issued(Tokens {
+                            access: access.clone(),
+                            refresh: refresh.clone(),
+                            expires: *expires,
+                        }))
+                    });
                 self.spent.insert(
                     record.digest.clone(),
                     Spent {
                         record,
                         restored: true,
-                        result: watch::channel(RefreshResult::Failed).0,
+                        result: watch::channel(receipt.unwrap_or(RefreshResult::Failed)).0,
                     },
                 );
             }
@@ -1513,6 +1599,11 @@ impl Enrollment {
     }
 
     /// Why no further connection of this member would be made, if so. Asked before the person approves one.
+    fn registration_limit(&self) -> usize {
+        self.runtime
+            .account_count()
+            .map_or(20, |n| n.saturating_mul(3).clamp(20, MAX_GRANTS))
+    }
     fn connection_limit(&self) -> usize {
         self.runtime
             .account_count()

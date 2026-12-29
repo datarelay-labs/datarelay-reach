@@ -323,20 +323,24 @@ impl Inner {
         if !addresses.iter().all(|address| metadata_address(address)) {
             return None;
         }
-        let address = addresses.first()?.parse().ok()?;
-        let timeout = self
-            .deadline
-            .checked_sub(started.elapsed())
-            .filter(|duration| !duration.is_zero())?;
-        let response = self
-            .fetch
-            .fetch(FetchRequest {
-                address,
+        let mut response = None;
+        for (index, ip) in addresses.iter().enumerate() {
+            let remaining = self.deadline.checked_sub(started.elapsed())?;
+            let timeout = remaining.checked_div((addresses.len() - index).try_into().ok()?)?;
+            if timeout.is_zero() {
+                return None;
+            }
+            let request = FetchRequest {
+                address: ip.parse().ok()?,
                 url: url.clone(),
                 timeout,
-            })
-            .await
-            .ok()?;
+            };
+            if let Ok(Ok(answer)) = tokio::time::timeout(timeout, self.fetch.fetch(request)).await {
+                response = Some(answer);
+                break;
+            }
+        }
+        let response = response?;
         if started.elapsed() >= self.deadline
             || response.status != 200
             || response.body.len() > MAX_DOCUMENT

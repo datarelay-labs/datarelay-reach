@@ -441,9 +441,31 @@ impl Manager {
         keys
     }
 
+    #[cfg(test)]
     pub(crate) async fn change_networks(
         self: &Arc<Self>,
         actor: &str,
+        now: u64,
+        change: NetworkChange,
+        reviewed: Option<String>,
+    ) -> Result<NetworkDone, NetworkRefusal> {
+        self.change_checked(actor, None, now, change, reviewed)
+            .await
+    }
+    pub(crate) async fn change_networks_as(
+        self: &Arc<Self>,
+        actor: &reach_gateway::member::Caller,
+        now: u64,
+        change: NetworkChange,
+        reviewed: Option<String>,
+    ) -> Result<NetworkDone, NetworkRefusal> {
+        self.change_checked("", Some(actor.clone()), now, change, reviewed)
+            .await
+    }
+    async fn change_checked(
+        self: &Arc<Self>,
+        actor: &str,
+        caller: Option<reach_gateway::member::Caller>,
         now: u64,
         change: NetworkChange,
         reviewed: Option<String>,
@@ -452,12 +474,22 @@ impl Manager {
         let (targets, who) = (self.targets.clone(), actor.to_owned());
         let (after, _) = targets.allowed().changed(&change)?;
         let sessions = self.sessions_lost(&after);
-        let (network, desktops) = tokio::task::spawn_blocking(move || {
-            let agreed = reviewed.as_deref().map(|review| Agreed {
-                review,
-                sessions: &sessions,
-            });
-            targets.change_networks(&who, now, &change, &places, agreed)
+        let ((network, desktops), actor) = tokio::task::spawn_blocking(move || {
+            let write = |name: &str| {
+                let agreed = reviewed.as_deref().map(|review| Agreed {
+                    review,
+                    sessions: &sessions,
+                });
+                targets
+                    .change_networks(name, now, &change, &places, agreed)
+                    .map(|done| (done, name.to_owned()))
+            };
+            match caller {
+                Some(caller) => caller
+                    .administrator(false, write)
+                    .unwrap_or(Err(NetworkRefusal::Unavailable)),
+                None => write(&who),
+            }
         })
         .await
         .unwrap_or(Err(NetworkRefusal::Unavailable))?;
@@ -469,7 +501,7 @@ impl Manager {
                 if sessions == 1 { "session" } else { "sessions" },
                 if clean { "" } else { "; not all are closed yet" }
             );
-            self.targets.tell(actor, now, &network, ended);
+            self.targets.tell(&actor, now, &network, ended);
         }
         observe::event("desktop_networks_changed", &[("ended", &sessions)]);
         Ok(NetworkDone {

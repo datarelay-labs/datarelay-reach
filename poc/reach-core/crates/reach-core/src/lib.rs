@@ -796,6 +796,11 @@ pub async fn run(
             .with_graceful_shutdown(server_signal.cancelled_owned())
             .await
     });
+    let expiry = {
+        let provider = enrollment.clone();
+        let stop = server_stop.clone();
+        tokio::spawn(async move { provider.run_expiry(stop).await })
+    };
     let maintenance = {
         let workers = workers.clone();
         let desktops = desktop_manager.clone();
@@ -974,6 +979,9 @@ pub async fn run(
         },
         || async {
             let maintenance = maintenance.await;
+            expiry
+                .await
+                .map_err(|_| io::Error::other("OAuth upkeep stopped unexpectedly"))?;
             reloads.abort();
             rounds.abort();
             workers.drain_admission().await;

@@ -244,7 +244,9 @@ async fn capability(c: &Console, actor: &portal::Actor, input: Value) -> Answer 
         .ok_or_else(|| Refused::invalid("Invalid request."))?
         .1;
     let person = c.auth.display_member(&actor.member);
-    let change = c.auth.apply_membership_change(
+    let caller = c.caller.clone().ok_or_else(Refused::forbidden)?;
+    let change = c.auth.membership_as(
+        Some(&caller),
         &actor.member,
         &input.group,
         &person,
@@ -282,9 +284,13 @@ async fn end(
     action: Action,
     what: Open,
 ) -> Answer {
-    let change = c
-        .auth
-        .apply_membership_change(&actor.member, group, person, action)?;
+    let change = c.auth.membership_as(
+        Some(&c.caller.clone().ok_or_else(Refused::forbidden)?),
+        &actor.member,
+        group,
+        person,
+        action,
+    )?;
     let target = change
         .directory
         .active(person, group)

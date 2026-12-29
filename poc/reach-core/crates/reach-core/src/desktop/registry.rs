@@ -341,9 +341,27 @@ impl Targets {
     }
 
     /// Registers a desktop, or changes the one `wanted.id` names. Returns its id.
+    #[cfg(test)]
     pub(crate) fn keep(
         &self,
         actor: &str,
+        now: u64,
+        wanted: &DesktopSetting,
+    ) -> Result<String, DesktopRefusal> {
+        self.keep_checked(actor, None, now, wanted)
+    }
+    pub(crate) fn keep_as(
+        &self,
+        actor: &reach_gateway::member::Caller,
+        now: u64,
+        wanted: &DesktopSetting,
+    ) -> Result<String, DesktopRefusal> {
+        self.keep_checked("", Some(actor), now, wanted)
+    }
+    fn keep_checked(
+        &self,
+        actor: &str,
+        caller: Option<&reach_gateway::member::Caller>,
         now: u64,
         wanted: &DesktopSetting,
     ) -> Result<String, DesktopRefusal> {
@@ -369,66 +387,74 @@ impl Targets {
         {
             return Err(DesktopRefusal::Taken);
         }
-        self.write(|book, txn| {
-            if book
-                .desktops
-                .iter()
-                .any(|d| d.id != wanted.id && d.alias.to_lowercase() == lowered)
-            {
-                return Err(DesktopRefusal::Taken);
-            }
-            let fresh = wanted.id.is_empty();
-            let id = if fresh {
-                if book.desktops.len() >= LIMIT {
-                    return Err(DesktopRefusal::Full);
-                }
-                random_id().map_err(|_| DesktopRefusal::Storage)?
-            } else {
-                wanted.id.clone()
-            };
-            let next = Kept {
-                id: id.clone(),
-                alias: alias.clone(),
-                host: host.clone(),
-                port: wanted.port,
-                certificate_sha256: wanted.certificate.clone(),
-            };
-            let place = format!("{host} port {}", wanted.port);
-            let summary = if fresh {
-                book.desktops.push(next);
-                format!("Registered {place}")
-            } else {
-                let old = book
+        let write = |actor: &str| {
+            self.write(|book, txn| {
+                if book
                     .desktops
-                    .iter_mut()
-                    .find(|d| d.id == id)
-                    .ok_or(DesktopRefusal::Gone)?;
-                let mut told = Vec::new();
-                if old.alias != next.alias {
-                    told.push(format!("renamed from {}", old.alias));
+                    .iter()
+                    .any(|d| d.id != wanted.id && d.alias.to_lowercase() == lowered)
+                {
+                    return Err(DesktopRefusal::Taken);
                 }
-                if (&old.host, old.port) != (&next.host, next.port) {
-                    told.push(format!("moved to {place}"));
-                }
-                if old.certificate_sha256 != next.certificate_sha256 {
-                    told.push("another certificate accepted".into());
-                }
-                if told.is_empty() {
-                    return Err(DesktopRefusal::Same);
-                }
-                *old = next;
-                let mut text = told.join(", ");
-                text[..1].make_ascii_uppercase();
-                text
-            };
-            let action = if fresh {
-                "desktop_registered"
-            } else {
-                "desktop_changed"
-            };
-            Self::told(txn, now, actor, action, &alias, summary)?;
-            Ok(id)
-        })
+                let fresh = wanted.id.is_empty();
+                let id = if fresh {
+                    if book.desktops.len() >= LIMIT {
+                        return Err(DesktopRefusal::Full);
+                    }
+                    random_id().map_err(|_| DesktopRefusal::Storage)?
+                } else {
+                    wanted.id.clone()
+                };
+                let next = Kept {
+                    id: id.clone(),
+                    alias: alias.clone(),
+                    host: host.clone(),
+                    port: wanted.port,
+                    certificate_sha256: wanted.certificate.clone(),
+                };
+                let place = format!("{host} port {}", wanted.port);
+                let summary = if fresh {
+                    book.desktops.push(next);
+                    format!("Registered {place}")
+                } else {
+                    let old = book
+                        .desktops
+                        .iter_mut()
+                        .find(|d| d.id == id)
+                        .ok_or(DesktopRefusal::Gone)?;
+                    let mut told = Vec::new();
+                    if old.alias != next.alias {
+                        told.push(format!("renamed from {}", old.alias));
+                    }
+                    if (&old.host, old.port) != (&next.host, next.port) {
+                        told.push(format!("moved to {place}"));
+                    }
+                    if old.certificate_sha256 != next.certificate_sha256 {
+                        told.push("another certificate accepted".into());
+                    }
+                    if told.is_empty() {
+                        return Err(DesktopRefusal::Same);
+                    }
+                    *old = next;
+                    let mut text = told.join(", ");
+                    text[..1].make_ascii_uppercase();
+                    text
+                };
+                let action = if fresh {
+                    "desktop_registered"
+                } else {
+                    "desktop_changed"
+                };
+                Self::told(txn, now, actor, action, &alias, summary)?;
+                Ok(id)
+            })
+        };
+        match caller {
+            Some(caller) => caller
+                .administrator(wanted.id.is_empty(), write)
+                .unwrap_or(Err(DesktopRefusal::Unavailable)),
+            None => write(actor),
+        }
     }
 
     pub(crate) fn forget(&self, actor: &str, now: u64, id: &str) -> Result<(), DesktopRefusal> {

@@ -24,28 +24,53 @@ const STORAGE: Status = "OUTCOME_UNKNOWN";
 /// Bounded DNS worker pool admission. A timed-out system call keeps its slot until it exits.
 pub struct SystemResolver {
     timeout: Duration,
-    active: Arc<Mutex<usize>>,
+    pool: Arc<DnsPool>,
+}
+
+#[derive(Default)]
+struct DnsPool {
+    active: std::sync::Mutex<Vec<String>>,
+    returned: std::sync::Condvar,
 }
 
 impl SystemResolver {
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
-            active: Default::default(),
+            pool: Default::default(),
         }
+    }
+
+    fn admit(&self, member: &str) -> Result<DnsSlot, Refusal> {
+        let active = self.pool.active.lock().map_err(|_| Refusal::DnsBusy)?;
+        let full = |slots: &Vec<String>| {
+            slots.len() >= 8 || slots.iter().filter(|m| m.as_str() == member).count() >= 2
+        };
+        let (mut active, _) = self
+            .pool
+            .returned
+            .wait_timeout_while(
+                active,
+                self.timeout.min(Duration::from_millis(100)),
+                |slots| full(slots),
+            )
+            .map_err(|_| Refusal::DnsBusy)?;
+        if full(&active) {
+            return Err(Refusal::DnsBusy);
+        }
+        active.push(member.to_owned());
+        Ok(DnsSlot(self.pool.clone(), member.to_owned()))
     }
 }
 
 impl Resolver for SystemResolver {
     fn resolve(&self, hostname: &str) -> Result<Vec<String>, Unavailable> {
-        let slot = {
-            let mut active = self.active.lock().unwrap();
-            if *active >= 8 {
-                return Err(Unavailable);
-            }
-            *active += 1;
-            DnsSlot(self.active.clone())
-        };
+        self.resolve_for("", hostname).map_err(|_| Unavailable)
+    }
+
+    fn resolve_for(&self, member: &str, hostname: &str) -> Result<Vec<String>, Refusal> {
+        let started = std::time::Instant::now();
+        let slot = self.admit(member)?;
         let (tx, rx) = mpsc::sync_channel(1);
         let hostname = hostname.to_owned();
         std::thread::Builder::new()
@@ -66,16 +91,34 @@ impl Resolver for SystemResolver {
                     .map_err(|_| Unavailable);
                 let _ = tx.send(answer);
             })
-            .map_err(|_| Unavailable)?;
-        rx.recv_timeout(self.timeout).map_err(|_| Unavailable)?
+            .map_err(|_| Refusal::DnsBusy)?;
+        rx.recv_timeout(self.timeout.saturating_sub(started.elapsed()))
+            .map_err(|_| Refusal::AddressUnresolved)?
+            .map_err(|_| Refusal::AddressUnresolved)
     }
 }
 
-struct DnsSlot(Arc<Mutex<usize>>);
+struct DnsSlot(Arc<DnsPool>, String);
 impl Drop for DnsSlot {
     fn drop(&mut self) {
-        *self.0.lock().unwrap() -= 1;
+        if let Ok(mut active) = self.0.active.lock() {
+            if let Some(index) = active.iter().position(|m| m == &self.1) {
+                active.swap_remove(index);
+            }
+            self.0.returned.notify_all();
+        }
     }
+}
+
+#[test]
+fn slow_lookups_leave_space_for_other_members() {
+    let resolver = SystemResolver::new(Duration::from_millis(5));
+    let first = resolver.admit("one").unwrap();
+    let _second = resolver.admit("one").unwrap();
+    assert!(matches!(resolver.admit("one"), Err(Refusal::DnsBusy)));
+    let _other = resolver.admit("two").unwrap();
+    drop(first);
+    assert!(resolver.admit("one").is_ok());
 }
 
 #[derive(Clone)]
@@ -106,11 +149,17 @@ impl Destination {
     }
 
     pub async fn prepare(&self, kind: Kind, origin: String) -> Result<Target, Status> {
-        self.checked(kind, origin).await?.map_err(|_| INVALID)
+        self.checked("", kind, origin).await?.map_err(|_| INVALID)
     }
 
     /// The same check, with the reason why an address is not accepted.
-    async fn checked(&self, kind: Kind, origin: String) -> Result<Result<Target, Refusal>, Status> {
+    async fn checked(
+        &self,
+        member: &str,
+        kind: Kind,
+        origin: String,
+    ) -> Result<Result<Target, Refusal>, Status> {
+        let member = member.to_owned();
         let destination = self.clone();
         tokio::task::spawn_blocking(move || {
             let mode = match kind {
@@ -125,7 +174,7 @@ impl Destination {
             let target = destination.policy.validate(
                 mode,
                 &origin,
-                destination.resolver.as_ref(),
+                &reach_netproxy::policy::MemberResolver(destination.resolver.as_ref(), &member),
                 destination.prober.as_ref(),
             )?;
             // Ensure only an origin and canonical SPKI accepted by the downstream verifier can be used.
@@ -144,7 +193,7 @@ pub enum Kind {
     Dp,
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, Eq)]
 pub struct Site {
     pub site_id: Uuid,
     pub alias: String,
@@ -154,6 +203,35 @@ pub struct Site {
     pub account: Option<String>,
     pub created: String,
     pub updated: String,
+}
+
+// Live routes compare the authority they opened. Registry edits also compare the displayed name.
+impl PartialEq for Site {
+    fn eq(&self, other: &Self) -> bool {
+        self.site_id == other.site_id
+            && self.origin == other.origin
+            && self.kind == other.kind
+            && self.account == other.account
+            && self.created == other.created
+            && self.updated == other.updated
+    }
+}
+
+pub fn target_in(txn: &Txn, member: &str, id: &str) -> Result<String, Status> {
+    let site = read(txn, &key(member))?
+        .into_iter()
+        .find(|s| s.site_id.to_string() == id)
+        .ok_or(UNAVAILABLE)?;
+    let bytes = serde_json::to_vec(&(
+        site.site_id,
+        site.origin,
+        site.kind,
+        site.account,
+        site.created,
+        site.updated,
+    ))
+    .map_err(|_| STORAGE)?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
 pub struct Entry {
@@ -195,8 +273,35 @@ impl Registry {
     }
 
     pub async fn check(&self, kind: Kind, origin: String) -> Result<Target, Refusal> {
+        self.check_for("", kind, origin).await
+    }
+
+    pub async fn prepare_for(
+        &self,
+        member: &str,
+        kind: Kind,
+        origin: String,
+    ) -> Result<Target, Status> {
         self.destination
-            .checked(kind, origin)
+            .checked(member, kind, origin)
+            .await?
+            .map_err(|why| {
+                if why == Refusal::DnsBusy {
+                    "DNS_BUSY"
+                } else {
+                    INVALID
+                }
+            })
+    }
+
+    pub async fn check_for(
+        &self,
+        member: &str,
+        kind: Kind,
+        origin: String,
+    ) -> Result<Target, Refusal> {
+        self.destination
+            .checked(member, kind, origin)
             .await
             .unwrap_or(Err(Refusal::TlsUnreachable))
     }
@@ -228,7 +333,10 @@ impl Registry {
         for mut entry in entries {
             // The words before the address, so that a wrong one costs no connection.
             entry.valid()?;
-            entry.origin = self.prepare(entry.kind(), entry.origin).await?.origin;
+            entry.origin = self
+                .prepare_for(member, entry.kind(), entry.origin)
+                .await?
+                .origin;
             sites.push(self.made(entry, clock())?);
         }
         Ok(sites)
@@ -266,9 +374,16 @@ impl Registry {
             }
             site.alias = alias.trim().to_owned();
         }
-        site.updated = iso_date(now);
         if let Some(origin) = patch.origin {
-            site.origin = self.prepare(previous.kind, origin).await?.origin;
+            if origin != previous.origin {
+                site.origin = self.prepare(previous.kind, origin).await?.origin;
+                if site.origin != previous.origin {
+                    site.updated = iso_date(now);
+                    if site.updated <= previous.updated {
+                        return Err("SITE_BUSY");
+                    }
+                }
+            }
         }
         Ok(site)
     }
@@ -297,6 +412,7 @@ impl Registry {
             return Err("SITE_BUSY");
         }
         site.updated = revision;
+        reach_lease::openings::end_site(&mut tx, member, site.site_id).map_err(|_| STORAGE)?;
         tx.delete(
             "session-state",
             &format!(
@@ -315,12 +431,11 @@ impl Registry {
         let mut sites = read(&transaction, &key)?;
         let index = sites
             .iter()
-            .position(|site| site == previous)
+            .position(|site| site == previous && site.alias == previous.alias)
             .ok_or(UNAVAILABLE)?;
-        if next
-            .as_ref()
-            .is_none_or(|next| next.origin != previous.origin)
-        {
+        if next.as_ref().is_none_or(|next| next != previous) {
+            reach_lease::openings::end_site(&mut transaction, member, previous.site_id)
+                .map_err(|_| STORAGE)?;
             transaction
                 .delete(
                     "session-state",
@@ -521,4 +636,46 @@ fn capacity_site_registry_round_trip() {
     let key = key("person");
     save(store.begin().unwrap(), &key, &rows).unwrap();
     assert_eq!(read(&store.begin().unwrap(), &key).unwrap().len(), LIMIT);
+}
+
+#[test]
+fn a_name_is_not_a_new_destination() {
+    let root = tempfile::tempdir().unwrap();
+    let store = StateStore::open(root.path().join("state")).unwrap();
+    let original = Site {
+        site_id: Uuid::new_v4(),
+        alias: "Desk".into(),
+        origin: "https://example.invalid".into(),
+        kind: Kind::Dp,
+        account: Some("one".into()),
+        created: iso_date(0),
+        updated: iso_date(0),
+    };
+    let binding = |site: &Site| {
+        save(
+            store.begin().unwrap(),
+            &key("member"),
+            std::slice::from_ref(site),
+        )
+        .unwrap();
+        target_in(
+            &store.begin_read().unwrap(),
+            "member",
+            &site.site_id.to_string(),
+        )
+        .unwrap()
+    };
+    let target = binding(&original);
+    let mut renamed = original.clone();
+    renamed.alias = "New name".into();
+    assert!(renamed == original);
+    assert_eq!(target, binding(&renamed));
+    let mut changed = renamed.clone();
+    changed.account = Some("two".into());
+    assert_ne!(target, binding(&changed));
+    changed = renamed.clone();
+    changed.origin = "https://other.invalid".into();
+    assert_ne!(target, binding(&changed));
+    renamed.updated = iso_date(1);
+    assert_ne!(target, binding(&renamed));
 }

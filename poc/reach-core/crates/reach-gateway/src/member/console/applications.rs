@@ -60,6 +60,7 @@ fn address_refused(why: Refusal, address: &str) -> Refused {
     Refused::conflict(match why {
         Refusal::AddressInvalid => format!("“{address}” is not an address Reach can open. Enter it as https://app.example.com, with a port when it needs one."),
         Refusal::AddressForbidden => format!("{address} is outside what this Reach may open. The operator of the server sets which addresses are allowed (dp.allowCidrs)."),
+        Refusal::DnsBusy => "DNS lookups are busy. Try again shortly.".to_owned(),
         Refusal::AddressUnresolved => format!("No server was found under {address}. Check the spelling, and whether the name is known where Reach runs."),
         Refusal::TlsUnreachable => format!("{address} does not answer over HTTPS. Check the address and the port, and whether it can be reached from where Reach runs."),
         Refusal::TlsUntrusted => format!("The certificate of {address} is not trusted. The operator of the server can approve it (dp.approvedPins)."),
@@ -177,7 +178,7 @@ pub(super) async fn write(
             let (typed, alias) = (origin(&asked.address)?, name(&asked.name)?);
             let _reservation = sites.reserve(member, None).map_err(refused)?;
             let target = sites
-                .check(kind, typed.clone())
+                .check_for(member, kind, typed.clone())
                 .await
                 .map_err(|why| address_refused(why, &typed))?;
             distinct(
@@ -199,10 +200,8 @@ pub(super) async fn write(
                 )
                 .map_err(refused)?;
             let (id, name) = (site.site_id.to_string(), site.alias.clone());
-            c.commit_for(headers, member, "AUTH_REQUIRED", || {
-                sites.add(member, vec![site])
-            })
-            .map_err(refused)?;
+            c.commit_sites(headers, member, &[kind], || sites.add(member, vec![site]))
+                .map_err(refused)?;
             Ok(json!({"id": id, "name": name}))
         }
         "change" => {
@@ -216,7 +215,7 @@ pub(super) async fn write(
                 next
             } else {
                 sites
-                    .check(site.kind, next.clone())
+                    .check_for(member, site.kind, next.clone())
                     .await
                     .map_err(|why| address_refused(why, &next))?
                     .origin
@@ -247,7 +246,7 @@ pub(super) async fn write(
             let asked: One = parsed(input)?;
             let site = found(&asked.id)?;
             let target = sites
-                .check(site.kind, site.origin.clone())
+                .check_for(member, site.kind, site.origin.clone())
                 .await
                 .map_err(|why| address_refused(why, &site.origin))?;
             if target.origin != site.origin {

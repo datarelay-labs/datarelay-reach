@@ -96,6 +96,7 @@ impl SiteActivation {
 
 #[derive(Clone)]
 pub struct Console {
+    caller: Option<super::Caller>,
     mcp: Option<crate::mcp::Mcp>,
     auth: MemberAuth,
     workspace: Arc<dyn Workspace>,
@@ -146,6 +147,7 @@ impl Console {
         Ok(Self {
             auth,
             workspace,
+            caller: None,
             mcp: None,
             portal: None,
             platform: None,
@@ -1232,13 +1234,58 @@ impl Console {
         action: impl FnOnce() -> Result<T, crate::sites::Status>,
     ) -> Result<T, crate::sites::Status> {
         let token = super::console_token(headers).ok_or(denied)?;
+        let _changing = self.auth.changing.lock().unwrap();
         let state = self.auth.state.lock().unwrap();
-        if !state.signed_in(&self.auth.config, &digest(token.as_bytes()), member) {
+        if !state.signed_in(&self.auth.config, &digest(token.as_bytes()), member)
+            || !state.live_browser(
+                &digest(token.as_bytes()),
+                state.person_of(member),
+                self.auth.clock_ms(),
+                &self.auth.config,
+            )
+        {
             return Err(denied);
         }
         action()
     }
 
+    /// Writes a registration while the browser, the person and the engines the applications need are what they were when it was
+    /// asked for. `kinds` is empty when something is only taken away, which needs no engine.
+    fn commit_sites<T>(
+        &self,
+        headers: &HeaderMap,
+        member: &str,
+        kinds: &[crate::sites::Kind],
+        action: impl FnOnce() -> Result<T, crate::sites::Status>,
+    ) -> Result<T, crate::sites::Status> {
+        use super::team::Engine;
+        let _changing = self.auth.changing.lock().unwrap();
+        let cookie = digest(
+            super::console_token(headers)
+                .ok_or("AUTH_REQUIRED")?
+                .as_bytes(),
+        );
+        let state = self.auth.state.lock().unwrap();
+        if self
+            .caller
+            .as_ref()
+            .is_some_and(|caller| !state.accepts(caller))
+            || !state.signed_in(&self.auth.config, &cookie, member)
+            || !state.live_browser(
+                &cookie,
+                state.person_of(member),
+                self.auth.clock_ms(),
+                &self.auth.config,
+            )
+            || !kinds.is_empty()
+                && !MemberAuth::allowed(&state, member, Engine::Browser)
+                && (kinds.contains(&crate::sites::Kind::Generic)
+                    || !MemberAuth::allowed(&state, member, Engine::Api))
+        {
+            return Err("AUTH_REQUIRED");
+        }
+        action()
+    }
     async fn add(
         &self,
         headers: &HeaderMap,
@@ -1250,9 +1297,8 @@ impl Console {
         let added = sites
             .prepare_entries(member, entries, self.auth.config.clock)
             .await?;
-        self.commit_for(headers, member, "AUTH_REQUIRED", || {
-            sites.add(member, added)
-        })
+        let kinds: Vec<_> = added.iter().map(|s| s.kind).collect();
+        self.commit_sites(headers, member, &kinds, || sites.add(member, added))
     }
 }
 
@@ -1274,7 +1320,8 @@ impl Console {
             ),
             None => None,
         };
-        self.commit_for(headers, member, "SITE_UNAVAILABLE", || Ok(()))?;
+        let kinds: &[_] = if next.is_some() { &[site.kind] } else { &[] };
+        self.commit_sites(headers, member, kinds, || Ok(()))?;
         if next.as_ref().is_none_or(|next| next.origin != site.origin)
             && !self
                 .workspace
@@ -1283,9 +1330,7 @@ impl Console {
         {
             return Err("OUTCOME_UNKNOWN");
         }
-        self.commit_for(headers, member, "SITE_UNAVAILABLE", || {
-            sites.change(member, site, next)
-        })
+        self.commit_sites(headers, member, kinds, || sites.change(member, site, next))
     }
 
     /// The page that says why something about an application was not done.
@@ -1348,7 +1393,7 @@ impl Console {
             crate::sites::Kind::Generic
         };
         let target = destination.prepare(kind, entry.origin.clone()).await?;
-        self.commit_for(headers, member, "AUTH_REQUIRED", || {
+        self.commit_sites(headers, member, &[kind], || {
             self.profiles.lock().unwrap().insert(
                 member.to_owned(),
                 Profile {

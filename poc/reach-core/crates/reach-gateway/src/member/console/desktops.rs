@@ -170,7 +170,7 @@ async fn give(c: &Console, actor: &Actor, id: &str) -> Result<(), Refused> {
 
 pub(super) async fn write(c: &Console, actor: &Actor, action: &str, input: Value) -> Answer {
     let api = offered(c)?;
-    let own = c.auth.display_member(&actor.member);
+    let caller = c.caller.as_ref().ok_or_else(Refused::forbidden)?;
     let now = c.auth.clock_ms();
     // Whoever has it hears of a change: their AI client is offered other desktops now.
     let holders = |id: &str| -> Vec<String> {
@@ -221,7 +221,7 @@ pub(super) async fn write(c: &Console, actor: &Actor, action: &str, input: Value
                 managed: true,
             };
             let place = setting.host.clone();
-            let id = match api.keep_desktop(&own, now, setting).await {
+            let id = match api.keep_desktop(caller, now, setting).await {
                 Ok((id, _)) => id,
                 Err(why) => return Err(refused_there(api, why, &place).await),
             };
@@ -247,7 +247,7 @@ pub(super) async fn write(c: &Console, actor: &Actor, action: &str, input: Value
                 managed: true,
             };
             let place = setting.host.clone();
-            let (id, clean) = match api.keep_desktop(&own, now, setting).await {
+            let (id, clean) = match api.keep_desktop(caller, now, setting).await {
                 Ok(done) => done,
                 Err(why) => return Err(refused_there(api, why, &place).await),
             };
@@ -259,7 +259,7 @@ pub(super) async fn write(c: &Console, actor: &Actor, action: &str, input: Value
             let one: One = parsed(input)?;
             let owners = holders(&one.id);
             let clean = api
-                .forget_desktop(&own, now, &one.id)
+                .forget_desktop(caller, now, &one.id)
                 .await
                 .map_err(|why| refused(why, ""))?;
             tell(owners);

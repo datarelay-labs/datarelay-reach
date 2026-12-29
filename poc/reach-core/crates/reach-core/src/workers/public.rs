@@ -128,7 +128,10 @@ impl Workers {
         let proxy = Arc::new(
             Proxy::open(ProxyConfig {
                 context: Context::Public,
-                destinations: settings.destinations.clone(),
+                destinations: Arc::new(reach_netproxy::proxy::MemberDestinations(
+                    settings.destinations.clone(),
+                    member.to_owned(),
+                )),
                 probe: settings.probe.clone(),
                 diagnostics: None,
                 now_ms: wall_clock_ms,

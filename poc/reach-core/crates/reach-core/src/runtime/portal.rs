@@ -460,7 +460,7 @@ impl Portal for MemberPortal {
     }
     fn change_desktop_networks<'a>(
         &'a self,
-        actor: &'a str,
+        actor: &'a reach_gateway::member::Caller,
         now: u64,
         change: NetworkChange,
         reviewed: Option<String>,
@@ -469,7 +469,9 @@ impl Portal for MemberPortal {
             let desktop = self.runtime.desktop.as_ref();
             let desktop = desktop.ok_or(NetworkRefusal::Unavailable)?;
             let manager = &desktop.manager;
-            manager.change_networks(actor, now, change, reviewed).await
+            manager
+                .change_networks_as(actor, now, change, reviewed)
+                .await
         })
     }
     fn desktop_certificate<'a>(
@@ -488,7 +490,7 @@ impl Portal for MemberPortal {
     }
     fn keep_desktop<'a>(
         &'a self,
-        actor: &'a str,
+        actor: &'a reach_gateway::member::Caller,
         now: u64,
         wanted: DesktopSetting,
     ) -> BoxFuture<'a, Result<(String, bool), DesktopRefusal>> {
@@ -497,7 +499,7 @@ impl Portal for MemberPortal {
             let desktop = desktop.ok_or(DesktopRefusal::Unavailable)?;
             let (targets, actor) = (desktop.targets.clone(), actor.to_owned());
             let fresh = wanted.id.is_empty();
-            let id = tokio::task::spawn_blocking(move || targets.keep(&actor, now, &wanted))
+            let id = tokio::task::spawn_blocking(move || targets.keep_as(&actor, now, &wanted))
                 .await
                 .unwrap_or(Err(DesktopRefusal::Storage))?;
             let clean = fresh || desktop.manager.end_desktop(&id).await;
@@ -506,7 +508,7 @@ impl Portal for MemberPortal {
     }
     fn forget_desktop<'a>(
         &'a self,
-        actor: &'a str,
+        actor: &'a reach_gateway::member::Caller,
         now: u64,
         id: &'a str,
     ) -> BoxFuture<'a, Result<bool, DesktopRefusal>> {
@@ -514,9 +516,13 @@ impl Portal for MemberPortal {
             let desktop = self.runtime.desktop.as_ref();
             let desktop = desktop.ok_or(DesktopRefusal::Unavailable)?;
             let (targets, actor, gone) = (desktop.targets.clone(), actor.to_owned(), id.to_owned());
-            tokio::task::spawn_blocking(move || targets.forget(&actor, now, &gone))
-                .await
-                .unwrap_or(Err(DesktopRefusal::Storage))?;
+            tokio::task::spawn_blocking(move || {
+                actor
+                    .administrator(false, |name| targets.forget(name, now, &gone))
+                    .unwrap_or(Err(DesktopRefusal::Unavailable))
+            })
+            .await
+            .unwrap_or(Err(DesktopRefusal::Storage))?;
             Ok(desktop.manager.end_desktop(id).await)
         })
     }

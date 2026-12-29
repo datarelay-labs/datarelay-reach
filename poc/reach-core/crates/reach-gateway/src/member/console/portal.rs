@@ -310,7 +310,7 @@ pub trait Portal: Send + Sync {
     /// Changes the networks at once, for everybody, and ends what is open on a desktop that is out of reach now.
     fn change_desktop_networks<'a>(
         &'a self,
-        _actor: &'a str,
+        _actor: &'a crate::member::Caller,
         _now: u64,
         _change: NetworkChange,
         _reviewed: Option<String>,
@@ -327,7 +327,7 @@ pub trait Portal: Send + Sync {
     /// Registers a desktop or changes one. Returns its id and whether what was open on it is closed.
     fn keep_desktop<'a>(
         &'a self,
-        _actor: &'a str,
+        _actor: &'a crate::member::Caller,
         _now: u64,
         _wanted: DesktopSetting,
     ) -> BoxFuture<'a, Result<(String, bool), DesktopRefusal>> {
@@ -335,7 +335,7 @@ pub trait Portal: Send + Sync {
     }
     fn forget_desktop<'a>(
         &'a self,
-        _actor: &'a str,
+        _actor: &'a crate::member::Caller,
         _now: u64,
         _id: &'a str,
     ) -> BoxFuture<'a, Result<bool, DesktopRefusal>> {

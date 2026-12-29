@@ -193,6 +193,26 @@ fn grant_snapshot(snapshot: &Value) -> bool {
 fn validate_plaintext(aad: &[u8], value: &Value) -> io::Result<()> {
     let valid = if aad == OAUTH_AAD {
         grant_snapshot(value)
+    } else if aad == b"reach-grant-rotation-v1" {
+        value.as_object().is_some_and(|entries| {
+            entries.len() <= MAX_CONNECTIONS
+                && entries.iter().all(|(id, pair)| {
+                    id.len() == 64
+                        && id.bytes().all(|b| b.is_ascii_hexdigit())
+                        && pair.as_array().is_some_and(|p| {
+                            p.len() == 3
+                                && p[..2].iter().all(|v| {
+                                    v.as_str().is_some_and(|token| {
+                                        token.len() == 43
+                                            && token.bytes().all(|b| {
+                                                b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+                                            })
+                                    })
+                                })
+                                && natural(&p[2])
+                        })
+                })
+        })
     } else if aad.starts_with(b"reach-grant-display-v1\0") {
         exact(value, &["host", "created"], &[])
             && value["created"].is_u64()

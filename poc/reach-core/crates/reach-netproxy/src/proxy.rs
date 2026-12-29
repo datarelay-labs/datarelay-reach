@@ -43,6 +43,22 @@ pub trait Destinations: Send + Sync + 'static {
     fn public(&self, hostname: &str, port: u16) -> Option<Vec<IpAddr>>;
     /// A registered site's own resources: one numeric address, decided in the site's form.
     fn site(&self, hostname: &str) -> Option<IpAddr>;
+    fn public_for(&self, _member: &str, hostname: &str, port: u16) -> Option<Vec<IpAddr>> {
+        self.public(hostname, port)
+    }
+    fn site_for(&self, _member: &str, hostname: &str) -> Option<IpAddr> {
+        self.site(hostname)
+    }
+}
+
+pub struct MemberDestinations(pub Arc<dyn Destinations>, pub String);
+impl Destinations for MemberDestinations {
+    fn public(&self, hostname: &str, port: u16) -> Option<Vec<IpAddr>> {
+        self.0.public_for(&self.1, hostname, port)
+    }
+    fn site(&self, hostname: &str) -> Option<IpAddr> {
+        self.0.site_for(&self.1, hostname)
+    }
 }
 
 /// Reads the certificate a peer presents at a numeric address. The verification error is the

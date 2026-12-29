@@ -167,7 +167,12 @@ pub(super) async fn write(
         return Err(ask_password());
     }
     let done = api
-        .change_desktop_networks(&own, c.auth.clock_ms(), change, review)
+        .change_desktop_networks(
+            c.caller.as_ref().ok_or_else(Refused::forbidden)?,
+            c.auth.clock_ms(),
+            change,
+            review,
+        )
         .await
         .map_err(|why| refused(why, &typed))?;
     let mut answer = told(&done.impact);

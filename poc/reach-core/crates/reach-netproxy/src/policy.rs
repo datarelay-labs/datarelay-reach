@@ -17,6 +17,7 @@ pub enum Refusal {
     AddressInvalid,
     AddressForbidden,
     AddressUnresolved,
+    DnsBusy,
     TlsUnreachable,
     TlsUntrusted,
 }
@@ -26,6 +27,7 @@ impl Refusal {
         match self {
             Refusal::AddressInvalid => "DP_ADDRESS_INVALID",
             Refusal::AddressForbidden => "DP_ADDRESS_FORBIDDEN",
+            Refusal::DnsBusy => "DNS_BUSY",
             Refusal::AddressUnresolved => "DP_ADDRESS_UNRESOLVED",
             Refusal::TlsUnreachable => "DP_TLS_UNREACHABLE",
             Refusal::TlsUntrusted => "DP_TLS_UNTRUSTED",
@@ -80,6 +82,20 @@ pub struct Unavailable;
 
 pub trait Resolver {
     fn resolve(&self, hostname: &str) -> Result<Vec<String>, Unavailable>;
+    fn resolve_for(&self, _member: &str, hostname: &str) -> Result<Vec<String>, Refusal> {
+        self.resolve(hostname)
+            .map_err(|_| Refusal::AddressUnresolved)
+    }
+}
+
+pub struct MemberResolver<'a>(pub &'a dyn Resolver, pub &'a str);
+impl Resolver for MemberResolver<'_> {
+    fn resolve(&self, host: &str) -> Result<Vec<String>, Unavailable> {
+        self.0.resolve_for(self.1, host).map_err(|_| Unavailable)
+    }
+    fn resolve_for(&self, _member: &str, host: &str) -> Result<Vec<String>, Refusal> {
+        self.0.resolve_for(self.1, host)
+    }
 }
 
 pub trait Prober {
@@ -306,9 +322,7 @@ impl DpPolicy {
         let addresses = if Ip::parse(hostname).is_some() {
             vec![hostname.to_string()]
         } else {
-            let answer = resolver
-                .resolve(hostname)
-                .map_err(|Unavailable| unresolved)?;
+            let answer = resolver.resolve_for("", hostname)?;
             if answer.is_empty() || answer.len() > 16 {
                 return Err(unresolved);
             }
