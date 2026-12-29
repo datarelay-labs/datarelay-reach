@@ -1,7 +1,7 @@
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
 import {callEnded,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
-import {baselineMainDocument,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe,askedOf,pageBusy,pageFree,pageUnresponsive} from "./playwright_protected_view.mjs";
+import {baselineMainDocument,frameVersion,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe,askedOf,pageBusy,pageFree,pageUnresponsive} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
 import {refPressKeys,refPressModifiers,refTypeMaxLength,refFillMaxLength,universalBoundKinds,universalPointActions,universalRefActions} from "./universal_policy.mjs";
@@ -315,7 +315,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // Set by an activation whose HTML target is another browsing context; read and cleared by the action wrapper.
   let expectNewPage=false;
   // What this call was to open can be a file: a download that came with it is then how it ends well, not something beside a failure.
-  let becameDownload=false;
+  let becameDownload=false,fileMark;
   // Set when an operation that acts on the page (an effect lease) has started in the current call; reads never set it.
   let effectStarted=false;
   // This call had to wait for a page that was computing.
@@ -441,7 +441,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
       if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
       if(reservation?.expect&&!targetIsCurrent(reservation.expect))return {status:"PRECONDITION_FAILED"};
-      const mark=trackFiles?transfer?.mark():undefined;
+      const mark=fileMark=trackFiles?transfer?.mark(page):undefined;
       const others=mark===undefined?undefined:new Set((page.context?.().pages?.()??[]).filter(other=>other!==page));
       prior=trackFiles&&openedPages?new Set(openedPages().map(entry=>entry.id)):null;
       if(prior)stopWatchingPopups=tracker?.watchPopupNavigations();
@@ -526,7 +526,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if((error?.name==="TimeoutError"||error?.message==="timeout")&&await authorized())
         return {status:"OBSERVATION_FAILED",data:{reason:"read_timeout",effect:"none"}};
       return await authorized()?{status:"BROWSER_UNAVAILABLE"}:{status:"AUTH_REQUIRED"};
-    }finally{stopWatchingPopups?.();busy.resolve();busy=null;busySince=null;busyKind=null;}
+    }finally{transfer?.finish?.(fileMark);fileMark=undefined;stopWatchingPopups?.();busy.resolve();busy=null;busySince=null;busyKind=null;}
   }
   // A page that stops answering after the action does not make what the call itself established unknown. Only two booleans of
   // it are kept, and only for a page that does not answer: that the address moved and that the document is still loading,
@@ -1553,6 +1553,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       baselineMainDocument(page);
       const addressed=input.target.path!==undefined||input.target.url!==undefined;
       const startingOrigin=new URL(page.url()).origin;
+      const atPath=()=>input.frame?.reduce((parent,index)=>parent?.childFrames()[index],page.mainFrame?.());
+      const witnessFrame=atPath();
+      const approved=frame=>{
+        if(!frame||frame!==witnessFrame||frame.isDetached())return false;
+        while(frame&&["about:blank","about:srcdoc"].includes(frame.url()))frame=frame.parentFrame();
+        try{
+          const url=new URL(frame.url());
+          return publicContext?url.origin===startingOrigin:siteMatcher.contains(url);
+        }catch{return false;}
+      };
       let navigation=0,leftTarget=false;
       // Inside a batch the next step observes whatever document is there, so a page that replaces its own document at the same
       // origin (an application shell that reloads itself) is still the page this step was asked to wait for. Alone, the call
@@ -1587,7 +1597,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(!input.frame)return page;
           const {entries,denial}=await protectedBrowserView(page,{waitMs:Math.max(250,Math.min(1000,until-performance.now()))});
           const found=denial?null:entries?.find(entry=>JSON.stringify(entry.path)===JSON.stringify(input.frame));
-          return found&&!found.count?found.frame:null;
+          return found&&!found.count&&approved(found.frame)?found.frame:null;
         };
         const semanticShown=where=>where.getByText(input.semantic_witness,{exact:true}).filter({visible:true}).evaluateAll((nodes,selector)=>{
           const holds=root=>!!root.querySelector(selector)||[...root.querySelectorAll("*")].some(node=>node.shadowRoot&&holds(node.shadowRoot));
@@ -1621,6 +1631,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             const documentReady=(!tracker||!signals.navigation&&
               (signals.activity?.domLoaded??signals.activity?.loading===false));
             const where=await place();
+            const version=input.frame&&where?frameVersion(page,where):null;
             const sampled=where===null?[input.witnesses.map(()=>({absent:true,available:false,ready:false})),[],false]:
               await askedOf(page,Promise.all([witnessMeasure(input.witnesses,where)(),busyRegions(where),
                 input.frame?where.evaluate(()=>document.readyState!=="loading").catch(()=>false):true]),Math.max(250,until-performance.now()));
@@ -1658,6 +1669,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             if(sampledNavigation!==navigation||met&&(!needsWitness||witnessesReady)||remaining<=0){
               const final=await protectedBrowserView(page,{waitMs:Math.max(0,until-performance.now())});
               if(final.denial)return final.denial;
+              if(input.frame&&where){
+                if(atPath()!==where||!approved(where))return changed;
+                if(frameVersion(page,where)!==version){
+                  if(performance.now()>=until)return changed;
+                  continue;
+                }
+              }
               if(leftTarget||navigation&&!targetIsCurrent(input.target,true)||
                  !followsReplacement&&mark?.origin!=null&&signals?.activity&&signals.activity.origin!==mark.origin)return changed;
               if(!targetIsCurrent(input.target,true))return {status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}};
@@ -1691,6 +1709,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           }catch(error){
             if(page.isClosed?.())return pageClosed();
             if(!isDocumentReplacementError(error))throw error;
+            // A child can replace its document while a witness is being counted. Sample it afresh.
+            if(input.frame&&witnessFrame&&atPath()===witnessFrame&&approved(witnessFrame)&&
+               !leftTarget&&performance.now()<until)continue;
             // The context can disappear before Playwright reports the main frame navigation.
             recordNavigation();
             trackCause("settle_content");
@@ -1889,7 +1910,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       {surface:target.surface},reservation,true),reservation,{document:true}),reservation,true,publicContext||reservation===null);
   }
   async function followTarget(parameters,path,reservation,exactAddress=false,expect){
-    const fileMark=transfer?.mark();
+    const navigationMark=fileMark;
     try{
       const destination=publicContext?publicWebUrl(path):new URL(path,origin);
       if(!destination||!siteMatcher.contains(destination))return {status:"INVALID_INPUT"};
@@ -1955,9 +1976,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }catch(error){
       // The browser reports a download on a different channel than the failed navigation, so the announcement can
       // still be on its way: wait for it, so that the download is settled with the call that started it.
-      if(fileMark!==undefined&&/Download is starting/u.test(String(error?.message))){
+      if(navigationMark!==undefined&&/Download is starting/u.test(String(error?.message))){
         becameDownload=true;
-        if(!await transfer.arrival(fileMark,budget(3000,reservation)))transfer.expect(fileMark,page);
+        if(!await transfer.arrival(navigationMark,budget(3000,reservation)))transfer.expect(navigationMark,page);
       }
       if(publicContext){
         const nativeError=/net::(ERR_CERT[A-Z_0-9]+|ERR_SSL_[A-Z_0-9]+|ERR_UNSAFE_PORT)\b/u.exec(String(error?.message));

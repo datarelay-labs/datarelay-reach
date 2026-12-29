@@ -53,6 +53,7 @@ class MaterializeArtifactTest(unittest.TestCase):
             self.assertFalse((root / "tampered").exists())
 
     def test_the_limits_are_those_of_reach(self):
+        self.assertEqual(m.MAX_RECORDS, (320 * 1024 * 1024) // (16 * 1024))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             # A client that asked for small parts: more of them than 64 MiB in the largest parts would be.

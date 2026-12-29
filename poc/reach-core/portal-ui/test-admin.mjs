@@ -35,6 +35,7 @@ const edge = () => ({
 
 test("sign-in and Administration", async (t) => {
   const csp = json("csp.json").portal;
+  let signIn = "first";
   let page, going = "", answers, calls;
   const start = (m, given = {}) => { assert.ok(validate(m), JSON.stringify(validate.errors)); page = m; answers = given; calls = []; going = ""; };
   const server = createServer(async (req, res) => {
@@ -61,7 +62,7 @@ test("sign-in and Administration", async (t) => {
     const open = ["admin", "applications"].includes(page.page) ? csp.replace("connect-src 'none'", "connect-src 'self'") : csp;
     res.setHeader("content-security-policy", open);
     res.setHeader("content-type", "text/html; charset=utf-8");
-    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p>${going}</div><script type="application/json" id="reach-model">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`);
+    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><meta name="reach-drafts" content="${signIn}"><div id="reach-root"><p id="fallback">Fallback</p>${going}</div><script type="application/json" id="reach-model">${JSON.stringify(page).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -476,6 +477,22 @@ test("sign-in and Administration", async (t) => {
     history: [{ time: "2026-12-28T03:38:00Z", text: "uat1 was added", result: "Done" }],
   });
 
+  await t.test("a group distinguishes an unreadable registry from an empty one and recovers", async () => {
+    const now = group(), person = now.people[0], saved = person.applications;
+    person.applications = null;
+    start(model("groups"), { "GET groups": () => [200, now], "GET network": () => [200, edge()] });
+    const p = await open(PORTAL + "administration/groups?group=lab");
+    const row = p.locator('[data-person="uat1"]');
+    await row.locator("summary").click();
+    assert.match(await row.innerText(), /applications not known now[^]*They cannot be read just now/);
+    person.applications = saved;
+    await p.reload();
+    await row.locator("summary").click();
+    assert.match(await row.innerText(), /1 application[^]*https:\/\/example.com/);
+    assert.doesNotMatch(await row.innerText(), /not known now/);
+    await close(p);
+  });
+
   await t.test("a group holds its users, and under each user what is theirs", async () => {
     for (const [width, scheme] of [[390, "light"], [1280, "dark"]]) {
       const now = group();
@@ -611,6 +628,30 @@ test("sign-in and Administration", async (t) => {
   const desk = { id: "d1", name: "Lab desk", host: "10.0.0.5", port: 3389, certificate: PIN, managed: true, outside: false };
   const desktops = (more = {}) => ({ offered: true, allowed: true, mine: [], mayRegister: false, ...more });
   const administrator = { mayRegister: true, registered: [desk, { ...desk, id: "d2", name: "File desk", managed: false }], networks: ["10.0.0.0/8"] };
+
+  await t.test("another sign-in in this tab cannot inherit a desktop draft even with the same display name", async () => {
+    start(json("fixtures/applications-empty.json"), {
+      "GET desktops": () => [200, desktops(administrator)],
+      "POST desktops/check": () => [409, { error: "OUTSIDE", message: "Outside.", hint: "192.0.2.7" }],
+      "GET desktop-networks": () => [200, { networks: [], outside: [] }],
+      "GET network": () => [200, edge()],
+    });
+    const p = await open("/native-login/member/?add=desktop");
+    const form = p.getByRole("form", { name: "Register a desktop" });
+    await form.getByLabel("Name", { exact: true }).fill("Private desk");
+    await form.getByLabel("Host name or IP address").fill("192.0.2.7");
+    await form.getByRole("button", { name: "Check the desktop" }).click();
+    page = model("desktop-networks", { offers: ["network", "desktops"] });
+    await form.getByRole("button", { name: "Allow this network" }).click();
+    await p.waitForURL(/administration\/desktop-networks$/);
+    assert.equal(await p.getByLabel("Address or network").inputValue(), "192.0.2.7");
+    signIn = "second";
+    page = json("fixtures/applications-empty.json");
+    await p.goto(base + "/native-login/member/?add=desktop");
+    assert.equal(await form.getByLabel("Name", { exact: true }).inputValue(), "");
+    assert.equal(await form.getByLabel("Host name or IP address").inputValue(), "");
+    await close(p);
+  });
 
   await t.test("a Platform Administrator registers a desktop by looking at it first, on a phone and on a desktop", async () => {
     const outside = "192.0.2.1 is outside the networks this Reach may open desktops in.";

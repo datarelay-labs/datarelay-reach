@@ -1099,6 +1099,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_missing_download_does_not_discard_other_steps() {
+        let (_, plane) = open_site();
+        let steps: Vec<_> = ["first", "lost", "last"]
+            .map(|id| json!({"data":{"id":id,"uri":format!("isoc-artifact://download/{id}")}}))
+            .into();
+        let plane = plane
+            .with_store()
+            .worker_download("first", "one.txt", "text/plain", vec![1])
+            .worker_download("last", "two.txt", "text/plain", vec![2])
+            .then(done(json!({"status":"OK","data":{"results":steps}})));
+        let result = call(&plane, "browser_act_ref", json!({"site_id":"Docs"})).await;
+        assert_eq!(result["data"]["artifacts_not_kept"], 1, "{result}");
+        let steps = &result["data"]["results"];
+        assert_eq!(steps[1]["data"], json!({"artifact_status":"NOT_OBSERVED"}));
+        for i in [0, 2] {
+            assert!(steps[i]["data"]["sha256"].is_string(), "{result}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_file_that_could_not_be_taken_over_does_not_take_the_rest_of_the_answer_with_it() {
         let named = |id: &str| json!({"id": id, "uri": format!("isoc-artifact://download/{id}"), "name": "a.txt"});
         let (docs, plane) = open_site();

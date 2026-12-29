@@ -256,3 +256,35 @@ test("worker environment has only explicit runtime variables",async t=>{
  const response=await supervisor.request("environment",{});
  assert.deepEqual(response.result.keys,Object.keys(workerEnvironment()).sort());
 });
+
+test("hung capture and preview retire their workers while a peer keeps answering",{timeout:30000},async t=>{
+ // Keep the wire, deadlines and worker intact. Only the browser is a fixture.
+ const source=`export async function openBrowserBinding(){
+  const hang=()=>new Promise(()=>{});
+  const ui={capture:hang,preview:hang,observe:async()=>({status:"OK"})};
+  return {listPages:()=>[{id:"page",ui}],dispose:async()=>{}};
+ }`;
+ const preload=`import {registerHooks} from "node:module";
+ registerHooks({load(url,context,next){
+  return url.endsWith("/browser/browser_binding.mjs")?
+   {format:"module",source:${JSON.stringify(source)},shortCircuit:true}:next(url,context);
+ }});`;
+ const open=async()=>{
+  const supervisor=new BrowserWorkerSupervisor({sweep:async()=>[],spawnWorker:(file,args,settings)=>
+   spawn(file,["--import","data:text/javascript,"+encodeURIComponent(preload),...args],settings)});
+  t.after(()=>supervisor.close());
+  await start(supervisor);
+  assert.equal((await supervisor.request("open",{})).status,"OK");
+  return supervisor;
+ };
+ const peer=await open(),args={pageId:"page",input:{}};
+ const check=async()=>assert.equal((await peer.request("observe",args)).result.body.status,"OK");
+ await Promise.all(["capture","preview"].map(async operation=>{
+  const stuck=await open(),ended=once(stuck,"bindingEnded");
+  assert.equal((await stuck.request(operation,args,{deadlineMs:100})).status,"DEADLINE_EXCEEDED");
+  await check();
+  await ended;
+  assert.equal((await stuck.request("observe",args)).result.status,"AUTH_REQUIRED");
+ }));
+ await check();
+});

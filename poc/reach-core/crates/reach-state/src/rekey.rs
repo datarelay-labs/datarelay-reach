@@ -149,7 +149,8 @@ mod tests {
             NativeIntentKey::from_state_key(&[2; 32]),
         );
         old.provision_new(&store).unwrap();
-        let owner = NativeLedgerOwner::work("alice", "site", "ws_11111111111111111111111111111111").unwrap();
+        let owner = NativeLedgerOwner::work("alice", "site", "ws_11111111111111111111111111111111")
+            .unwrap();
         let reserve = |key: &NativeIntentKey, id: &str, owner: NativeLedgerOwner<'_>| {
             let request = key.mint_request(&store).unwrap();
             let intent = key
@@ -224,7 +225,9 @@ mod tests {
         }
         drop(txn);
         // The change that may have happened is not made a second time by anybody, and another one is.
-        let other = NativeLedgerOwner::work("carol", "place", "ws_22222222222222222222222222222222").unwrap();
+        let other =
+            NativeLedgerOwner::work("carol", "place", "ws_22222222222222222222222222222222")
+                .unwrap();
         assert!(matches!(
             reserve(&new, "sent", other).1,
             Ok(Admission::TargetBusy)

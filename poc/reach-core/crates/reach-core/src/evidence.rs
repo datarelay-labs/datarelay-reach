@@ -1000,7 +1000,7 @@ pub(crate) mod tests {
         assert!(matches!(read, ReadOutcome::Status(_)));
     }
 
-    fn download(store: &mut ArtifactStore<VaultEnv>, mark: u8, size: usize) -> String {
+    pub(crate) fn download(store: &mut ArtifactStore<VaultEnv>, mark: u8, size: usize) -> String {
         let bytes = vec![mark; size];
         let worker = Uuid::new_v4().to_string();
         let described = json!({"id": worker, "uri": format!("isoc-artifact://download/{worker}"), "kind": "download",
@@ -1014,7 +1014,10 @@ pub(crate) mod tests {
         reply.data.unwrap()["id"].as_str().unwrap().to_owned()
     }
 
-    fn spooled(root: &std::path::Path, usage: &Arc<SharedUsage>) -> ArtifactStore<VaultEnv> {
+    pub(crate) fn spooled(
+        root: &std::path::Path,
+        usage: &Arc<SharedUsage>,
+    ) -> ArtifactStore<VaultEnv> {
         fs::create_dir_all(root).unwrap();
         ArtifactStore::new(
             VaultEnv,

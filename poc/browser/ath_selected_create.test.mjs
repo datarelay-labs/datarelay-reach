@@ -42,6 +42,7 @@ function world(t,{build="1d34e22e",origin=aio}={}){
    return Response.json({data:[{cust_id:"",cust_name:"root_tenant"},{cust_id:tenant,cust_name:"Lab"},{cust_id:other,cust_name:"Other"}]});
   if(url==="/api/tenants/"+tenant)return Response.json({data:{cust_id:tenant,org_id:w.ownerOrg}});
   if(url==="/api/queries/query-1")return w.query?Response.json({data:w.query}):Response.json({},{status:404});
+  if(url==="/api/alert_watchers")return Response.json({data:w.rows.filter(row=>row._id)});
   if(url==="/api/alert_watchers?cust_id="+tenant)return Response.json({data:w.rows});
   const row=w.rows.find(r=>url==="/api/alert_watchers/"+encodeURIComponent(r.id));
   return row?Response.json({data:row}):Response.json({},{status:404});
@@ -246,4 +247,14 @@ test("Node permits only the exact body it can rebuild",()=>{
  assert.equal(selectedAthBody({},base,owner),false);
  assert.equal(selectedAthBody({},{...base,alert:null},owner),false);
  assert.equal(selectedAthBody({},base,""),false);
+});
+
+test("the selected rule comes back through definition detail with its hit threshold",async t=>{
+ const w=world(t),plan=await w.plan();
+ assert.equal((await w.create(plan)).status,"NATIVE_CREATION_RECEIPT");
+ const result=await catalog.browserRead({origin:aio,op:{id:"alert.watcher.detail",path:"/api/alert_watchers",method:"GET"},
+  field:"trusted_binding",expected:owner,denial:false,approvedBuilds:catalog.approvedBuilds,binding:pin,
+  strictAthInventory:true,nativeDefinitionRead:true,parameters:{id:w.rows.at(-1)._id,selected_tenant_id:tenant}});
+ assert.equal(result.status,"OK",JSON.stringify(result));
+ assert.deepEqual(result.data.definition.configuration_evidence.total_hits_gte,[parameters.minimum_hits],JSON.stringify(result.data.definition));
 });

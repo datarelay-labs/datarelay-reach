@@ -377,9 +377,13 @@ fn tell(
         return Ok(None);
     };
     let webhook = book.webhook_revision;
+    let revision = book.revision;
     let wanted = || {
-        load(store)
-            .is_ok_and(|now| now.webhook_revision == webhook && now.target(&rule.id).is_some())
+        load(store).is_ok_and(|now| {
+            now.revision == revision
+                && now.webhook_revision == webhook
+                && now.target(&rule.id).is_some()
+        })
     };
     let body = message(&rule, text, "monitor", origin);
     let Some((delivered, detail)) = deliver(curl, &url, &body, wanted) else {
@@ -826,10 +830,20 @@ mod tests {
             book.rested("disk_low", crate::now()),
             "the new one has heard nothing"
         );
+        // A changed policy can still have the same target and rule.
+        std::thread::scope(|scope| {
+            let sending = scope.spawn(tell);
+            while times() == 1 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            change(&|book| book.revision += 1);
+            assert_eq!(sending.join().unwrap(), Some(false));
+        });
+        assert_eq!(times(), 2);
         // Switched off since the round looked: nothing goes out, and nothing is written.
         change(&|book| book.monitor = false);
         assert_eq!(tell(), None);
-        assert_eq!((times(), load(&store).unwrap().history.len()), (1, 1));
+        assert_eq!((times(), load(&store).unwrap().history.len()), (2, 2));
     }
 
     #[test]

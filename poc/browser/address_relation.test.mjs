@@ -26,3 +26,12 @@ test("an address relates to the asked one as same, extended, child, rewritten or
   assert.equal(relateAddresses("not a url", site + "/cases"), "other");
   assert.equal(sameAddress(site + "/a?x=1&y=2", site + "/a?y=2&x=1"), true);
 });
+
+test("repeated values retain both order and multiplicity",()=>{
+ const asked=site+"/?a=1&a=1&a=2";
+ for(const query of ["a=1&a=2","a=1&a=2&a=1"]){
+  assert.equal(sameAddress(site+"/?"+query,asked),false);
+  assert.equal(relateAddresses(site+"/?"+query,asked),"rewritten");
+ }
+ assert.equal(relateAddresses(asked+"&b=2",asked),"extended");
+});

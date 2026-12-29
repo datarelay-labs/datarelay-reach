@@ -932,7 +932,7 @@ struct Entry {
     notify: Notify,
     state: Mutex<Session>,
     /// Held while an input or a hand-over is in flight, so what reaches the worker keeps its order.
-    order: Mutex<()>,
+    order: Arc<tokio::sync::Mutex<()>>,
     /// Inputs that were taken in and wait for their turn, at most `MAX_PENDING_INPUTS`.
     waiting: std::sync::atomic::AtomicUsize,
     /// Somebody wants to move control or end the session: inputs that still wait make way.
@@ -953,7 +953,7 @@ impl Entry {
     ) -> Arc<Self> {
         Arc::new(Self {
             notify: Notify::new(),
-            order: Mutex::new(()),
+            order: Default::default(),
             waiting: Default::default(),
             moving: Default::default(),
             store: Mutex::new(None),

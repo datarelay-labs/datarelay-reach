@@ -1115,7 +1115,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    const isolation=await protectedView();
    const entry=isolation.denial?null:isolation.entries.find(candidate=>sameScope(candidate.path,path));
    const wanted=value.replace(/\s+/gu," ").trim().toLowerCase();
-   for(const [position,{place,...row}] of rows.entries()){
+   for(const [position,{place,written,...row}] of rows.entries()){
      const locator=place&&entry?frame.locator("css="+place):null;
      let handle=locator&&(await held.evaluateHandle(({elements},at)=>elements[at],position).catch(()=>null))?.asElement();
      if(handle&&(await locator.count().catch(()=>0)!==1||!await locator.evaluate((node,pin)=>node===pin,handle).catch(()=>false))){
@@ -1123,7 +1123,12 @@ export function createSemanticObserver(page,fileTransfer=false,
        handle=null;
      }
      // A value that is not written in the row (an icon's name) cannot be asked for again; the element itself still is.
-     const holds=handle&&await handle.evaluate(holdsValue,wanted).catch(()=>false)?wanted:undefined;
+     const holds=written?wanted:undefined;
+     if(handle&&written&&!await handle.evaluate(holdsValue,wanted).catch(()=>false)){
+       void handle.dispose().catch(()=>{});
+       out.push(row);
+       continue;
+     }
      const identity=await handle?.evaluate(fastElementIdentity,{selector:credentialFields,generic:false,link:false}).catch(()=>null);
      const sources=identity?await handle.evaluate(nameSources,{selector:credentialFields,generic:false,link:false}).catch(()=>null):null;
      if(!identity||sources===null){void handle?.dispose().catch(()=>{});out.push(row);continue;}

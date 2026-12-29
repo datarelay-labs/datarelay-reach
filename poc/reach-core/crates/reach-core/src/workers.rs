@@ -454,7 +454,15 @@ impl Place {
         store: &mut ArtifactStore<ArtifactSession>,
         worker_artifact: &str,
     ) -> reach_artifact::Reply {
-        let mut reply = adopt_artifact(worker, store, worker_artifact).reply;
+        let reply = adopt_artifact(worker, store, worker_artifact).reply;
+        self.preserve(store, reply)
+    }
+
+    fn preserve<E: reach_artifact::Env>(
+        &self,
+        store: &mut ArtifactStore<E>,
+        mut reply: reach_artifact::Reply,
+    ) -> reach_artifact::Reply {
         let Some(Value::Object(data)) = reply.data.as_mut().filter(|_| reply.status == "OK") else {
             return reply;
         };
@@ -1544,10 +1552,9 @@ impl Workers {
     /// The browsers open now, as counts only.
     pub(crate) async fn session_counts(&self) -> SessionCounts {
         let live = self.live.lock().await;
-        tally(
-            live.values().map(|entry| entry.control.as_ref()),
-            LOGIN_WAIT_GRACE,
-        )
+        let public = self.public.lock().await;
+        let public = public.values().filter(|entry| entry.open()).count();
+        tally_browsers(live.values().map(|entry| entry.control.as_ref()), public)
     }
 
     /// Why a site the member had open ended on its own, and whether a saved sign-in is kept for it.
@@ -3442,10 +3449,36 @@ pub(crate) struct SessionCounts {
     pub login_wait: usize,
     /// All that are open, each once. The other numbers say what they are doing and overlap.
     pub open: usize,
+    /// Of those, the ones of registered applications, and the ones of the open web, which hold no sign-in.
+    pub managed: usize,
+    pub public: usize,
     /// Signed in with nothing saved yet.
     pub save_pending: usize,
     /// Signed in and the last save was not complete (failed, refused or partial).
     pub save_incomplete: usize,
+}
+
+fn tally_browsers<'a>(
+    managed: impl IntoIterator<Item = &'a Control>,
+    public: usize,
+) -> SessionCounts {
+    let counts = tally(managed, LOGIN_WAIT_GRACE);
+    SessionCounts {
+        managed: counts.open,
+        public,
+        open: counts.open + public,
+        ..counts
+    }
+}
+
+#[test]
+fn both_kinds_of_browser_count_once() {
+    let control = Control::new(true);
+    control.engage();
+    let counts = serde_json::to_value(tally_browsers([&control], 2)).unwrap();
+    assert_eq!(counts["open"], 3);
+    assert_eq!(counts["managed"], 1);
+    assert_eq!(counts["public"], 2);
 }
 
 fn tally<'a>(controls: impl IntoIterator<Item = &'a Control>, grace: Duration) -> SessionCounts {
@@ -4449,6 +4482,108 @@ mod tests {
     }
 
     #[test]
+    fn a_download_that_cannot_be_kept_lives_until_close() {
+        use crate::evidence::{
+            tests::{download, spooled},
+            Durable,
+        };
+        use reach_artifact::{ReadOptions, ReadOutcome};
+        let root = tempfile::tempdir().unwrap();
+        let usage = Arc::new(SharedUsage::default());
+        let mut live = spooled(&root.path().join("session"), &usage);
+        let id = download(&mut live, 7, 10);
+        let blocked = root.path().join("blocked");
+        std::fs::write(&blocked, b"file").unwrap();
+        let place = Place {
+            member: "alice".into(),
+            work: "ws_one".into(),
+            site: "site".into(),
+            evidence: EvidenceVault::new(usage, Some(Durable::new(blocked, &[7; 32]))),
+        };
+        let reply = place.preserve(
+            &mut live,
+            reach_artifact::Reply {
+                status: "OK",
+                data: Some(json!({"id":id,"kind":"download"})),
+            },
+        );
+        let data = reply.data.unwrap();
+        assert_eq!(data["preserved"], "work_session");
+        assert_eq!(data["not_preserved"], "DOWNLOAD_FAILED");
+        assert!(
+            matches!(live.read(&id,&ReadOptions::default()),ReadOutcome::Data{bytes,..} if bytes==[7;10])
+        );
+        live.close();
+        assert!(matches!(
+            live.read(&id, &ReadOptions::default()),
+            ReadOutcome::Status(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn all_downloads_of_an_ended_work_are_listed_and_readable() {
+        use crate::evidence::{
+            tests::{download, spooled},
+            VaultEnv,
+        };
+        use reach_artifact::{ReadOptions, ReadOutcome};
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::tests::central::portal_fixture(root.path());
+        let workers = &app.workers;
+        let work = workers.settings.works.open("alice", "conn", "one").unwrap();
+        let mut live = spooled(&root.path().join("session"), &workers.artifact_usage());
+        for i in 0..32 {
+            let id = download(&mut live, i, 10);
+            assert_eq!(
+                workers
+                    .evidence
+                    .keep_download(&mut live, "alice", "site", &work.id, &id)
+                    .status,
+                "OK"
+            );
+        }
+        live.close();
+        workers
+            .settings
+            .works
+            .close("alice", "conn", &work.id)
+            .unwrap();
+        let ArtifactAnswer::Reply(list) = workers.listed(
+            "alice",
+            "other",
+            "site",
+            None,
+            // The next Work has a store of its own, with nothing in it.
+            spooled(&root.path().join("next"), &workers.artifact_usage()).list(),
+        ) else {
+            panic!()
+        };
+        let data = list.data.unwrap();
+        let left = data["from_ended_work"].as_array().unwrap();
+        assert_eq!(left.len(), 32);
+        let mut marks = vec![];
+        for row in left {
+            let id = row["id"].as_str().unwrap().to_owned();
+            let read = workers.evidence.serve_work::<VaultEnv>(
+                None,
+                "alice",
+                "site",
+                &work.id,
+                ArtifactOp::Read {
+                    id,
+                    options: ReadOptions::default(),
+                },
+            );
+            let Ok(Some(ArtifactAnswer::Read(ReadOutcome::Data { bytes, .. }))) = read else {
+                panic!()
+            };
+            marks.push(bytes[0]);
+        }
+        marks.sort();
+        assert_eq!(marks, (0..32).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn artifact_identities_are_in_the_stores_own_form() {
         // The store refuses to read an identity of another shape, so a Core that issued 32 unbroken digits could take
         // an artifact over and never serve it.
@@ -4556,6 +4691,30 @@ mod tests {
             ),
             HandBack::Retire
         );
+    }
+
+    #[test]
+    fn a_truncated_save_is_restorable_but_incomplete() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("state")).unwrap();
+        let site = Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let cut = json!({"state":{"cookies":[{"value":"kept"}],"origins":[]},"partial":"limit_exceeded","sessionExpiresAt":now()+30_000});
+        let saved = persist_state(&store, &[7; 32], "alice", "ws_test", &site, cut).unwrap();
+        assert_eq!(
+            restore(&store, &[7; 32], "alice", &site, 86_400_000)
+                .unwrap()
+                .unwrap()["cookies"][0]["value"],
+            "kept"
+        );
+        assert_eq!(saved, Save::WrittenPartial);
     }
 
     #[test]

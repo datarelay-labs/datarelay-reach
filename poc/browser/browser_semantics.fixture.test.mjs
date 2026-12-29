@@ -1734,6 +1734,16 @@ test("a text goes where a key or a click put the caret in a rich-text editor, an
   assert.equal(await page.getByRole("textbox",{name:"Notes"}).inputValue(),"one two");
   await act("Notes",{kind:"press",key:"Home"});
   await act("Notes",{kind:"type",text:"zero "});
-  assert.equal(await page.getByRole("textbox",{name:"Notes"}).inputValue(),"zero one two");
+  const notes=page.getByRole("textbox",{name:"Notes"});
+  assert.equal(await notes.inputValue(),"zero one two");
+  await act("Notes",{kind:"press",key:"ArrowLeft"});
+  await act("Notes",{kind:"type",text:"!"});
+  assert.equal(await notes.inputValue(),"zero! one two");
+  const rect=await notes.boundingBox(),revision=(await ui.observe({view:"interactive"})).data.revision;
+  assert.equal((await ui.act_point({revision,x:Math.round(rect.x+27),y:Math.round(rect.y+9),kind:"click"})).status,"OK");
+  const at=await notes.evaluate(node=>node.selectionStart);
+  assert.ok(at>0&&at<13);
+  await act("Notes",{kind:"type",text:"?"});
+  assert.equal(await notes.inputValue(),"zero! one two".slice(0,at)+"?"+"zero! one two".slice(at));
  }finally{await browser.close();}
 });

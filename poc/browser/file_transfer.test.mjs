@@ -63,7 +63,7 @@ test("waiting for a download announcement is bounded and ignores downloads annou
  const started=performance.now();
  assert.equal(await transfer.arrival(mark,60),false);
  assert.ok(performance.now()-started<1000);
- assert.equal(await transfer.arrival(mark-1,60),true,"an earlier announcement already counts for an earlier mark");
+ assert.equal(await transfer.arrival(mark.sequence-1,60),true,"an earlier announcement already counts for an earlier mark");
 });
 
 test("a download that outlasts the wait is reported as pending, then delivered when it finishes",async()=>{
@@ -138,14 +138,14 @@ test("a download is told to the call that began it, not to one that came later o
  // The first call began a download that had not been announced when it was answered.
  const first=transfer.mark();
  transfer.expect(first,mine);
- const second=transfer.mark()+0;
+ const second=transfer.mark();
  // A page that was open before sends a file of its own; it answers nobody's expectation.
  from(other,"other-page");
  const later=transfer.mark();
  from(mine,"of-the-first");
  assert.deepEqual((await transfer.settle(first,1000,new Set([other]))).downloads,[{id:"of-the-first"}]);
  assert.deepEqual(await transfer.settle(later,1000),{downloads:[],failures:[],pending:0},"it came during the later call and is not its doing");
- assert.equal(second,first);
+ assert.notEqual(second,first);
  from(mine,"of-the-later");
  assert.deepEqual((await transfer.settle(later,1000)).downloads,[{id:"of-the-later"}]);
 });
@@ -173,4 +173,29 @@ test("one download that is too large ends alone, and one that nobody can measure
  seen={too_large:[],over:false,unreadable:true};
  assert.deepEqual((await transfer.settle(0,6000)).failures,["FILE_TOO_LARGE","FILE_QUOTA"]);
  assert.deepEqual(canceled,["big","small"]);
+});
+
+test("delayed announcements on one page cannot be assigned by order or swallowed by another tab",async()=>{
+ const context=new EventEmitter(),a={},b={};
+ const transfer=createBrowserFileTransfer({ingest:async(_path,name)=>({status:"OK",data:{id:name}})},undefined,undefined,()=>true);
+ transfer.listen(context);
+ const calls=Array.from({length:65},()=>{
+  const mark=transfer.mark(a);
+  transfer.expect(mark,a);
+  return mark;
+ });
+ assert.equal(new Set(calls).size,65);
+ const peer=transfer.mark(b);
+ const send=(page,name)=>context.emit("download",{...announcedDownload(),page:()=>page,suggestedFilename:()=>name});
+ send(b,"peer");
+ assert.deepEqual((await transfer.settle(peer,1000)).downloads,[{id:"peer"}]);
+ for(const mark of calls){
+  send(a,"unknown");
+  const result=await transfer.settle(mark,1000);
+  assert.deepEqual(result.downloads,[]);
+  assert.deepEqual(result.failures,["OUTCOME_UNVERIFIED"]);
+ }
+ const fresh=transfer.mark(a);
+ send(a,"own");
+ assert.deepEqual((await transfer.settle(fresh,1000)).downloads,[{id:"own"}]);
 });

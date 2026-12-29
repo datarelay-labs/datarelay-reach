@@ -9,14 +9,14 @@ export function draftIn<T extends object>(key: string, texts: (keyof T)[]) {
   KEYS.push(key);
   const keep = (value: T | null) => {
     try {
-      if (value) sessionStorage.setItem(key, JSON.stringify({ ...value, whose, at: Date.now() }));
+      if (value && whose) sessionStorage.setItem(key, JSON.stringify({ ...value, whose, at: Date.now() }));
       else sessionStorage.removeItem(key);
     } catch { /* Without storage it is entered again. */ }
   };
   const draft = (): T | null => {
     try {
       const kept = JSON.parse(sessionStorage.getItem(key) ?? "null");
-      return kept && kept.whose === whose && Math.abs(Date.now() - kept.at) < LASTS_MS && texts.every((text) => typeof kept[text] === "string") ? kept : null;
+      return whose && kept && kept.whose === whose && Math.abs(Date.now() - kept.at) < LASTS_MS && texts.every((text) => typeof kept[text] === "string") ? kept : null;
     } catch {
       return null;
     }

@@ -313,3 +313,16 @@ test("an unused browser whose application goes back to such a sign-in ends as si
  for(let left=80;left&&!ends.length;left--)await new Promise(resolve=>setTimeout(resolve,250));
  assert.deepEqual(ends,["UPSTREAM_SIGNED_OUT"]);
 });
+
+test("a partial capture reports what was cut and restores only what fit",{timeout:60000},async t=>{
+ const {open,origin}=await fixture(t),first=await open();
+ await first.page.goto(origin+"/login");
+ await first.page.evaluate(()=>{for(let i=0;i<500;i++)localStorage.setItem("item"+i,"x");});
+ assert.equal(await first.binding.returnControl(),true);
+ const saved=await first.binding.captureStateExplained();
+ assert.equal(saved.partial,"limit_exceeded");
+ assert.deepEqual(saved.dropped,{cookies:0,items:1});
+ await first.binding.dispose();
+ const restored=await open({restoreState:JSON.parse(JSON.stringify(saved.state))});
+ assert.equal(await restored.page.evaluate(()=>localStorage.length),500);
+});

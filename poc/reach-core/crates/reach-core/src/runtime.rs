@@ -989,6 +989,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restart_waits_for_an_unfinished_resource_read() {
+        use crate::tools::tests::{site, Fake};
+        let restart = Arc::new(crate::restart::Restart::default());
+        let docs = site(
+            "Docs",
+            "https://docs.example",
+            reach_gateway::sites::Kind::Generic,
+            None,
+        );
+        let plane = Arc::new(
+            Fake::new(vec![docs.clone()])
+                .with_live(true, false, &docs)
+                .with_store(),
+        );
+        plane.pause_read.set(Default::default()).unwrap();
+        let runtime = with_desktops()
+            .with_plane(plane.clone())
+            .with_restart(restart.clone());
+        let uri = format!(
+            "isoc-artifact://download/{}/11111111-1111-4111-8111-111111111111",
+            docs.site_id
+        );
+        let who = identity("alice");
+        let mut read = runtime.resource(&who, "session", &uri);
+        assert!(futures_util::poll!(&mut read).is_pending());
+        restart.drain(true);
+        assert_eq!(restart.calls(), 1);
+        assert_eq!(
+            runtime.resource(&who, "session", &uri).await,
+            Some(artifacts::coming_back())
+        );
+        plane.pause_read.get().unwrap().notify_one();
+        read.await;
+        assert_eq!(restart.calls(), 0);
+    }
+
+    #[tokio::test]
     async fn a_resource_read_counts_as_a_call_and_none_begins_while_the_service_goes_down() {
         let restart = Arc::new(crate::restart::Restart::default());
         let runtime = with_desktops().with_restart(restart.clone());

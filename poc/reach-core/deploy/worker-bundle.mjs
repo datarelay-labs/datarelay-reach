@@ -101,8 +101,6 @@ const line = version => version.split('.')[0];
 for (const [key,value] of Object.entries(inventory())) {
   // A security update replaces the Node.js of the server and must not take the way back to the release before. Its line stays.
   if (key === 'node') { check(line(m.node) === line(value),'worker runtime mismatch: Node.js was '+m.node); continue; }
-  // A release from before these were recorded. That they are missing is a part of the manifest, whose digest is pinned.
-  if (m[key] === undefined && ['modules_sha256','browsers'].includes(key)) continue;
   check(JSON.stringify(m[key]) === JSON.stringify(value),'worker runtime mismatch: '+key);
 }
 for (const name of m.packages) check(json('package-lock.json').packages['node_modules/'+name] &&

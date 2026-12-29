@@ -258,6 +258,7 @@ impl Input {
 /// Why the gate refused an input before it reached the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rejection {
+    Busy,
     NotReady,
     NotController,
     OutOfBounds,
@@ -280,6 +281,7 @@ impl Rejection {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Busy => "SESSION_BUSY",
             Self::NotReady => "NOT_READY",
             Self::NotController => "NOT_CONTROLLER",
             Self::OutOfBounds => "OUT_OF_BOUNDS",

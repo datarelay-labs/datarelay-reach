@@ -957,7 +957,7 @@ async fn administration_task(
     if !permitted(&c, &a.member, who) {
         return failure("DENIED");
     }
-    set_cookie(administered(&c, &a, &task), cookie)
+    set_cookie(administered(&c, &a, &headers, &task), cookie)
 }
 
 fn permitted(c: &Console, member: &str, who: &str) -> bool {
@@ -985,8 +985,9 @@ pub(super) async fn teams_before(OriginalUri(uri): OriginalUri) -> Response {
     redirect(&to, false)
 }
 
-fn administered(c: &Console, a: &Actor, task: &str) -> Response {
+fn administered(c: &Console, a: &Actor, headers: &HeaderMap, task: &str) -> Response {
     let mut model = Model::member("admin", &c.auth.display_member(&a.member));
+    model.scope_drafts(&a.member, headers);
     model.zone(&api::zone(c, &a.member));
     if c.auth.admin(&a.member) {
         model.team_menu(task == "groups")
@@ -1114,7 +1115,7 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
         return signed_out(&c, &headers);
     };
     if page == "administration" {
-        return set_cookie(administered(&c, &a, "hub"), cookie);
+        return set_cookie(administered(&c, &a, &headers, "hub"), cookie);
     }
     let page = if page == "workspace-status" {
         "administration".to_owned()
@@ -1125,6 +1126,7 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
         return failure("DENIED");
     };
     let mut model = Model::member(&page, &c.auth.display_member(&a.member));
+    model.scope_drafts(&a.member, &headers);
     model.zone(&api::zone(&c, &a.member));
     if c.auth.admin(&a.member) {
         model.team_menu(false)
@@ -2175,6 +2177,56 @@ async fn portal_http_permissions_and_stream_integrity() {
         }],
         ..Default::default()
     };
+    // A saved sign-in is sealed for the registered destination and remains there after a rename.
+    use reach_state::legacy;
+    let store = reach_state::StateStore::open(&root).unwrap();
+    let registry = console.sites.as_ref().unwrap();
+    let saved = &rows[0];
+    let path = |site: &crate::sites::Site| {
+        format!("{}/{}.enc", legacy::member_hash("alice"), site.site_id)
+    };
+    let aad = |site: &crate::sites::Site| {
+        legacy::saved_sign_in_aad("alice", &site.site_id.to_string(), &site.origin).unwrap()
+    };
+    let mut tx = store.begin().unwrap();
+    let sealed = legacy::seal_envelope(
+        &[42; 32],
+        &aad(saved),
+        &serde_json::json!({"savedAt": 1, "state": {}}),
+    )
+    .unwrap();
+    tx.put("session-state", &path(saved), sealed).unwrap();
+    tx.commit().unwrap();
+    let renamed = registry
+        .prepare_change(
+            saved,
+            crate::sites::Change {
+                alias: Some("New name".into()),
+                origin: None,
+            },
+            1000,
+        )
+        .await
+        .unwrap();
+    registry.change("alice", saved, Some(renamed)).unwrap();
+    let renamed = registry
+        .list("alice")
+        .unwrap()
+        .into_iter()
+        .find(|s| s.alias == "New name")
+        .unwrap();
+    assert_eq!(renamed.updated, saved.updated);
+    {
+        let tx = store.begin_read().unwrap();
+        let bytes = tx.get("session-state", &path(&renamed)).unwrap().unwrap();
+        assert_eq!(
+            legacy::open_envelope(&[42; 32], &aad(&renamed), bytes).unwrap()["savedAt"],
+            1
+        );
+    }
+    registry
+        .change("alice", &renamed, Some(saved.clone()))
+        .unwrap();
     // Same display names cannot join unrelated registrations or Work generations.
     let mut aliases = rows.clone();
     aliases[0].alias = aliases[1].alias.clone();
@@ -2195,6 +2247,17 @@ async fn portal_http_permissions_and_stream_integrity() {
             native_writes: None,
         }],
     });
+    for other in [None, Some(0), Some(1)] {
+        data.works[0].browsers[0].native_writes = Some(2);
+        data.works[1].browsers[0].native_writes = other;
+        let (_, api) = console.connections(&aliases[1], "ready", Some(&data));
+        let message = api.unwrap().impacts["writes"].clone();
+        assert!(message.contains("varies by Work"), "{message}");
+        assert!(!message.contains("2 kinds"));
+    }
+    for work in &mut data.works {
+        work.browsers[0].native_writes = None;
+    }
     let (ready, native) = console.connections(&aliases[1], "ready", Some(&data));
     let (other, _) = console.connections(&aliases[0], "none", Some(&data));
     assert_eq!(ready.state.status, "connected");

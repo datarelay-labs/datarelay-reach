@@ -39,6 +39,8 @@ async function once(path: string, body: unknown, id: string, within: number): Pr
       ...(body === undefined ? {} : { headers: { "content-type": "application/json", ...(id ? { "x-reach-request": id } : {}) }, body: JSON.stringify(body) }),
     });
     if (reply.type === "opaqueredirect") return { status: 0, value: null };
+    // Reach never answers with these. They are of something in front of it, which does not know what became of a change.
+    if (reply.status === 502 || reply.status === 504) return null;
     const value: any = await reply.json();
     const known = value !== null && typeof value === "object" && (reply.ok || typeof value.error === "string");
     return known ? { status: reply.status, value } : null;

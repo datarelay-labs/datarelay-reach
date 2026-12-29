@@ -19,7 +19,7 @@ pub(super) struct PublicLive {
 }
 
 impl PublicLive {
-    fn open(&self) -> bool {
+    pub(super) fn open(&self) -> bool {
         !self.control.closed.load(Ordering::Acquire) && self.worker.ended().is_none()
     }
 
@@ -29,10 +29,7 @@ impl PublicLive {
     }
 
     pub(super) fn idle(&self, limit: Duration) -> bool {
-        !self.open()
-            || (self.control.last_activity.lock().unwrap().elapsed() >= limit
-                && !self.control.running()
-                && !self.control.downloading())
+        !self.open() || idle(&self.control, limit)
     }
 }
 
@@ -356,4 +353,19 @@ impl Workers {
             .get(&(member.to_owned(), work.to_owned()))?
             .route(context)
     }
+}
+
+fn idle(control: &Control, limit: Duration) -> bool {
+    control.last_activity.lock().unwrap().elapsed() >= limit
+        && !control.running()
+        && !control.downloading()
+}
+
+#[test]
+fn a_public_browser_with_a_call_is_not_idle() {
+    let control = Arc::new(Control::new(true));
+    let call = Operation::begin(&control);
+    assert!(!idle(&control, Duration::ZERO));
+    drop(call);
+    assert!(idle(&control, Duration::ZERO));
 }

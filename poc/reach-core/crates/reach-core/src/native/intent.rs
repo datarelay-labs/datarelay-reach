@@ -7303,6 +7303,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn settlement_between_reads_changes_pending_to_cancelled() {
+        use reach_lease::Settled;
+        let dir = tempfile::tempdir().unwrap();
+        let store = StateStore::open(dir.path()).unwrap();
+        let key = NativeIntentKey::from_state_key(&[42; 32]);
+        key.provision_new(&store).unwrap();
+        let manager = LeaseManager::new(store.clone(), 5, 5, None).unwrap();
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        let session = manager.open_session("member", "conn").unwrap();
+        let lease = manager
+            .acquire_site(&session, &dp.site_id.to_string())
+            .unwrap();
+        let ledger = manager.native_ledger(&lease);
+        let request = Uuid::new_v4();
+        let (intent, _permit) = AthPlan::parse(&dp, &params(), &plan())
+            .unwrap()
+            .reserve(&store, &manager, &lease, &key, request)
+            .unwrap();
+        assert!(matches!(
+            ledger.how_far(&key, request).unwrap(),
+            Settled::Open
+        ));
+        assert!(matches!(
+            ledger.cancel_native_before_dispatch(&key, &intent).unwrap(),
+            reach_state::native_intent::Cancellation::Cancelled
+        ));
+        assert!(matches!(
+            ledger.how_far(&key, request).unwrap(),
+            Settled::Cancelled
+        ));
+    }
+
+    #[tokio::test]
     async fn abandoned_pre_dispatch_recovery_cancels_without_ipc() {
         let dir = tempfile::tempdir().unwrap();
         let store = StateStore::open(dir.path()).unwrap();

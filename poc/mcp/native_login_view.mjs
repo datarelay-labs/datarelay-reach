@@ -404,7 +404,7 @@ async function acknowledge(stream,sequence,request) {
   for (let attempt = 0; attempt < 6 && !over(); attempt++) {
     try {
       const response = await fetch("painted",{method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({stream,sequence}),signal:request.signal});
+        body:JSON.stringify({stream,sequence}),signal:AbortSignal.any([request.signal,AbortSignal.timeout(1500)])});
       if (over()) return;
       if (response.ok) { acknowledgedStream = stream; return; }
     } catch { if (over()) return; }

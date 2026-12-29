@@ -141,7 +141,7 @@ function mount() {
     return keepFallback();
   }
   setZone(model.principal?.timezone);
-  draftsOf(model.page === "login" ? undefined : model.principal?.displayName);
+  draftsOf(model.principal && model.page !== "login" ? document.querySelector<HTMLMetaElement>('meta[name="reach-drafts"]')?.content : undefined);
   // Keep opaque continuation values and trusted viewer URLs out of JSON.
   // Move the original region so pending.js retains its live DOM reference.
   const pending = root.querySelector<HTMLElement>("#pending-logins");

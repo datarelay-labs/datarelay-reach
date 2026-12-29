@@ -16,7 +16,8 @@ import tempfile
 
 MAX_FILE = 320 * 1024 * 1024
 MAX_CHUNK = 524288
-MAX_RECORDS = 16384  # 320 MiB in parts of 20 KiB; the manifest itself stays a small file
+MIN_CHUNK = 16 * 1024
+MAX_RECORDS = (MAX_FILE + MIN_CHUNK - 1) // MIN_CHUNK
 
 
 def digest(data):

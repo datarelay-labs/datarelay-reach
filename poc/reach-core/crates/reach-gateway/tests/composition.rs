@@ -1171,6 +1171,7 @@ impl ViewBackend for NoView {
 
 /// A desktop whose control moves only when the test says so.
 struct Slow {
+    returning: tokio::sync::Semaphore,
     human: AtomicBool,
     gate: tokio::sync::Semaphore,
 }
@@ -1196,6 +1197,7 @@ impl ViewBackend for Slow {
         _: &'a desktop::Target,
     ) -> BoxFuture<'a, Result<view::Controller, &'static str>> {
         Box::pin(async {
+            self.returning.acquire().await.unwrap().forget();
             self.human.store(false, Ordering::SeqCst);
             Ok(view::Controller {
                 owner: "ai",
@@ -1223,10 +1225,51 @@ impl ViewBackend for Slow {
 }
 
 #[tokio::test]
+async fn a_delayed_hand_back_finishes_before_the_new_link_takes_control() {
+    let auth = member_auth();
+    let cookie = member_cookie(&auth, "alice");
+    let slow = Arc::new(Slow {
+        human: AtomicBool::new(false),
+        gate: tokio::sync::Semaphore::new(2),
+        returning: tokio::sync::Semaphore::new(0),
+    });
+    let page = DesktopViewer::new(auth, slow.clone());
+    let target = desktop::Target {
+        id: "d1".into(),
+        alias: "Lab".into(),
+        fingerprint_prefix: "0123456789ab".into(),
+        authority: "place".into(),
+    };
+    let app = page.router();
+    let url = page.issue("alice", target.clone()).await.unwrap().url;
+    let path = url.strip_prefix(ORIGIN).unwrap();
+    let opened = call(&app, path, Some(&cookie), None, &[]).await;
+    let proof = &opened
+        .text
+        .split_once("viewer-proof\" content=\"")
+        .unwrap()
+        .1[..43];
+    let back = format!("{path}/return");
+    let headers = [("x-viewer-proof", proof)];
+    let returning = call(&app, &back, Some(&cookie), Some("{}"), &headers);
+    tokio::pin!(returning);
+    assert!(futures_util::poll!(&mut returning).is_pending());
+    assert!(!page.holds("alice", "d1"));
+    let next = page.issue("alice", target);
+    tokio::pin!(next);
+    assert!(futures_util::poll!(&mut next).is_pending());
+    slow.returning.add_permits(1);
+    assert_eq!(returning.await.code, 200);
+    next.await.unwrap();
+    assert!(page.holds("alice", "d1") && slow.human.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
 async fn a_desktop_view_ends_with_its_own_link_and_not_with_an_older_one() {
     let auth = member_auth();
     let _cookie = member_cookie(&auth, "alice");
     let slow = Arc::new(Slow {
+        returning: tokio::sync::Semaphore::new(1),
         human: AtomicBool::new(false),
         gate: tokio::sync::Semaphore::new(0),
     });

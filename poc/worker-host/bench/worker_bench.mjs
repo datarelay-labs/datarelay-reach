@@ -281,7 +281,11 @@ export async function main(args, output = console) {
   if (options.json) output.log(JSON.stringify(report, null, 2));
   else output.log(path, "\n", report.errors.count + "/" + report.errors.attempts + " calls returned errors",
     JSON.stringify({close_error:report.close_error, leftovers:report.leftovers}));
-  return report.close_error || Object.values(report.leftovers).some(items => items.length) ? 1 : 0;
+  return benchmarkExitCode(report);
+}
+
+export function benchmarkExitCode(report) {
+  return report.errors.count || report.close_error || Object.values(report.leftovers).some(items => items.length) ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

@@ -546,6 +546,15 @@ fn closure_is_not_confirmed_while_a_handler_is_still_running() {
 
 #[test]
 fn a_plain_http_request_of_a_public_page_is_relayed_without_hop_headers() {
+    check_relay("/a?b=1");
+}
+
+#[test]
+fn escaped_path_and_query_reach_the_server_unchanged() {
+    check_relay("/a%20b/%E2%82%AC?q=x%26y%23z");
+}
+
+fn check_relay(target: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let seen = Arc::new(Mutex::new(String::new()));
@@ -569,7 +578,7 @@ fn a_plain_http_request_of_a_public_page_is_relayed_without_hop_headers() {
         .unwrap();
     write!(
         stream,
-        "GET http://page.test:{port}/a?b=1 HTTP/1.1\r\nHost: page.test:{port}\r\nProxy-Authorization: {auth}\r\nProxy-Connection: keep-alive\r\nAccept: text/html\r\n\r\n"
+        "GET http://page.test:{port}{target} HTTP/1.1\r\nHost: page.test:{port}\r\nProxy-Authorization: {auth}\r\nProxy-Connection: keep-alive\r\nAccept: text/html\r\n\r\n"
     )
     .unwrap();
     let mut response = String::new();
@@ -580,7 +589,10 @@ fn a_plain_http_request_of_a_public_page_is_relayed_without_hop_headers() {
         .to_ascii_lowercase()
         .contains("x-isoc-destination-denied"));
     let request = seen.lock().unwrap().clone();
-    assert!(request.starts_with("GET /a?b=1 HTTP/1.1\r\n"), "{request}");
+    assert!(
+        request.starts_with(&format!("GET {target} HTTP/1.1\r\n")),
+        "{request}"
+    );
     assert!(request.contains(&format!("Host: page.test:{port}")));
     assert!(!request.to_ascii_lowercase().contains("proxy-"));
     assert!(request.contains("accept: text/html"));

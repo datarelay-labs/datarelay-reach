@@ -13,13 +13,18 @@ const names=/^isoc-(?:playwright|relay|files)-[A-Za-z0-9]{6}$/;
 const settleMs=2*60*1000;
 export const ownerMarker=".isoc-owner";
 
-export async function processStart(pid){
+export async function processStart(pid,read=readFile){
  if(!/^[1-9][0-9]{0,9}$/.test(String(pid)))return null;
  try{
-   const stat=await readFile("/proc/"+pid+"/stat","utf8");
+   const stat=await read("/proc/"+pid+"/stat","utf8");
    // The command name may contain spaces or parentheses; fields follow the last ")".
-   return stat.slice(stat.lastIndexOf(")")+2).split(" ")[19]??null;
- }catch{return null;}
+   const start=stat.slice(stat.lastIndexOf(")")+2).split(" ")[19];
+   if(!stat.includes(")")||!/^\d+$/u.test(start))throw Error("Unreadable process start");
+   return start;
+ }catch(error){
+   if(error.code==="ENOENT"||error.code==="ESRCH")return null;
+   throw error;
+ }
 }
 
 export async function markBrowserProfile(directory,pid=process.pid){
@@ -28,7 +33,7 @@ export async function markBrowserProfile(directory,pid=process.pid){
  await writeFile(join(directory,ownerMarker),pid+" "+start+"\n",{mode:0o600,flag:"wx"});
 }
 
-export async function sweepStaleBrowserProfiles({root="/dev/shm",now=Date.now(),uid=process.getuid(),filesOnly=false,workersOnly=false,ownerIdentity=null,reap=reapBrowserProcesses,strict=false}={}){
+export async function sweepStaleBrowserProfiles({root="/dev/shm",now=Date.now(),uid=process.getuid(),filesOnly=false,workersOnly=false,ownerIdentity=null,reap=reapBrowserProcesses,strict=false,start=processStart}={}){
  const removed=[];
  let entries;
  try{entries=await readdir(root);}catch{return removed;}
@@ -46,10 +51,10 @@ export async function sweepStaleBrowserProfiles({root="/dev/shm",now=Date.now(),
      try{
        const parts=(await readFile(join(directory,ownerMarker),"utf8")).trim().split(" ");
        if(parts.length===2&&/^[1-9][0-9]{0,9}$/.test(parts[0])&&/^[0-9]+$/.test(parts[1]))owner=parts;
-     }catch{}
+     }catch(error){if(error.code!=="ENOENT")throw error;}
      if(ownerIdentity&&(owner?.[0]!==String(ownerIdentity.pid)||owner?.[1]!==ownerIdentity.start))continue;
      if(owner){
-       if(await processStart(owner[0])===owner[1])continue;
+       if(await start(owner[0])===owner[1])continue;
      }else if(now-info.mtimeMs<settleMs)continue; // allocation still writing its marker
      if(workerOwned)await reap(directory);
      await rm(directory,{recursive:true,force:true});

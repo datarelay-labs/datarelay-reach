@@ -622,7 +622,8 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     for(const id of entries.keys())remove(id);
   }
   function close(){
-    if(closed)return;
+    // What could not be deleted the first time is tried again.
+    if(closed){sweep();return;}
     closed=true;
     clear();
   }

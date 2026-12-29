@@ -679,6 +679,43 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn restore_keeps_a_withdrawal_and_the_new_certificate() {
+        let (_a, live) = shelf();
+        let (_b, backup) = shelf();
+        let desk = |id: &str, pin: &str| Kept {
+            id: id.repeat(64),
+            alias: id.into(),
+            host: "10.0.0.9".into(),
+            port: 3389,
+            certificate_sha256: pin.repeat(64),
+        };
+        for (store, desktops) in [
+            (&live, vec![desk("a", "c")]),
+            (&backup, vec![desk("a", "b"), desk("d", "e")]),
+        ] {
+            let mut tx = store.begin().unwrap();
+            tx.put(
+                NAMESPACE,
+                KEY,
+                serde_json::to_vec(&Book {
+                    desktops,
+                    ..Default::default()
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let mut restored = backup.begin().unwrap();
+        carry_access(&live.begin_read().unwrap(), &mut restored, None).unwrap();
+        restored.commit().unwrap();
+        assert_eq!(
+            recovery_desktops(&backup).unwrap(),
+            recovery_desktops(&live).unwrap()
+        );
+    }
+
+    #[test]
     fn a_registered_desktop_is_there_at_once_and_after_a_restart_beside_those_of_the_file() {
         let (_root, store) = shelf();
         let targets = opened(&store);

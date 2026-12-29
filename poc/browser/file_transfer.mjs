@@ -49,29 +49,43 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
  const pending=new Map(),completed=new Map();
  // The browser announces a download on its own session, so it can arrive after the navigation that started it has
  // already failed. A caller that knows a download began waits here for the announcement instead of settling on nothing.
- function announce(){
-   for(const waiter of arrivals.filter(item=>serial>item.mark)){
+ const active=new Set();
+ // A mark identifies a call even when the event counter has not advanced.
+ function mark(page=null){
+   const call={page,sequence:serial,seen:false,unknown:false};
+   if(page)active.add(call);
+   return call;
+ }
+ function announce(expected){
+   for(const waiter of [...arrivals]){
+     if(expected===null?serial<=(waiter.mark.sequence??waiter.mark):expected!==waiter.mark&&!waiter.mark.unknown)continue;
      clearTimeout(waiter.timer);
      waiter.resolve(true);
+     arrivals.splice(arrivals.indexOf(waiter),1);
    }
-   arrivals=arrivals.filter(item=>serial<=item.mark);
  }
- // The browser said a download is starting, but its announcement did not arrive within the wait. The download exists even
- // though it cannot be seen yet, and the call that started it must say so.
  function expect(mark,page=null){
-   if(expectations.some(item=>item.mark===mark))return;
+   if(mark.unknown||mark.seen||expectations.some(item=>item.mark===mark))return;
+   active.delete(mark);
    expectations.push({mark,page});
-   // The oldest gives way: a download that did not come after so many others will not come any more.
-   if(expectations.length>64)expectations.shift();
  }
- // The oldest call that still waits for the download it began on this page. What arrives now is that one, and not the doing of
- // whatever was called since.
  function expectedBy(page){
-   const at=expectations.findIndex(item=>!item.page||!page||item.page===page);
-   return at<0?null:expectations.splice(at,1)[0].mark;
+   const matches=item=>!item.page||!page||item.page===page;
+   const waiting=expectations.filter(matches);
+   const candidates=[...waiting.map(item=>item.mark),...[...active].filter(matches)];
+   if(!candidates.length)return null;
+   // Announcements carry a page but no action ID. Consume one outstanding announcement
+   // without assigning its file when several calls could have caused it.
+   if(waiting.length)expectations.splice(expectations.indexOf(waiting[0]),1);
+   if(candidates.length>1||candidates[0].unknown){
+     for(const call of candidates)call.unknown=true;
+     return false;
+   }
+   candidates[0].seen=true;
+   return candidates[0];
  }
  function arrival(mark,ms){
-   if(serial>mark)return Promise.resolve(true);
+   if(mark.seen||mark.unknown||(!mark.page&&serial>(mark.sequence??mark)))return Promise.resolve(true);
    return new Promise(resolve=>{
      const waiter={mark,resolve,timer:setTimeout(()=>{
        arrivals=arrivals.filter(item=>item!==waiter);
@@ -116,7 +130,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
      const expected=expectedBy(page);
      if(!canReceive()){
        void download.cancel().catch(()=>{}).then(()=>download.delete()).catch(()=>{});
-       announce();
+       announce(expected);
        return;
      }
      const state={download,downloading:true,status:null,work:null,page,expected};
@@ -137,7 +151,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
      pending.set(sequence,state);
      onDownload({sequence,phase:"started"});
      startMonitor();
-     announce();
+     announce(expected);
    });
  }
  async function receive(state){
@@ -165,7 +179,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
  // What the call that began at `mark` downloaded. `others` are the pages that were there already and are not its own: what one
  // of them downloads meanwhile is not the doing of this call. Nor is what an earlier call was still waiting for.
  async function settle(mark,ms,others=new Set()){
-   const mine=(sequence,{page,expected})=>(expected===null?sequence>mark:expected===mark)&&!(page&&others.has(page));
+   const mine=(sequence,{page,expected})=>(expected===null?!mark.page&&sequence>(mark.sequence??mark):expected===mark)&&!(page&&others.has(page));
    const active=[...pending].filter(([sequence,state])=>mine(sequence,state));
    if(active.length&&ms>0){
      let timer;
@@ -178,12 +192,14 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
    // finishes. It is counted, so that the caller never concludes that nothing was downloaded. A download whose result is
    // already recorded is not also counted as running, and an announcement that came after it was expected is not unseen.
    const running=[...pending].filter(([sequence,state])=>mine(sequence,state)&&!completed.has(sequence)).length;
+   if(mark.unknown)return {downloads:[],failures:["OUTCOME_UNVERIFIED"],pending:0};
    const unseen=expectations.filter(expected=>expected.mark===mark).length;
    return {downloads:results.filter(result=>result.status==="OK").map(result=>result.data),
      failures:results.filter(result=>result.status!=="OK").map(result=>result.status),pending:running+unseen};
  }
  function clear(){
    generation++;
+   active.clear();
    expectations=[];
    responses?.clear();
    completed.clear();
@@ -257,5 +273,5 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
      selected?.release?.();
    }
  }
- return {listen,settle,arrival,expect,mark:()=>serial,clear,attach};
+ return {listen,settle,arrival,expect,mark,finish:call=>active.delete(call),clear,attach};
 }

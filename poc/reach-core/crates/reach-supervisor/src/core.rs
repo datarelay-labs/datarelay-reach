@@ -51,6 +51,8 @@ impl Drop for Outgoing {
     fn drop(&mut self) {
         if self.secret {
             wipe(&mut self.bytes);
+            #[cfg(test)]
+            wipe_tests::DROPPED.with(|seen| seen.set(Some(self.bytes.clone())));
         }
     }
 }
@@ -1654,6 +1656,23 @@ impl Core {
 
 #[cfg(test)]
 mod wipe_tests {
+    thread_local! {
+        pub(super) static DROPPED: std::cell::Cell<Option<Vec<u8>>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn losing_the_worker_wipes_queued_credentials() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(super::Outgoing {
+            bytes: vec![42; 32],
+            secret: true,
+        })
+        .unwrap();
+        drop(rx);
+        drop(tx);
+        assert_eq!(DROPPED.with(|seen| seen.take()), Some(vec![0; 32]));
+    }
+
     #[test]
     fn credential_bytes_are_zeroed_in_place() {
         let mut bytes = b"hunter2-with-more".to_vec();

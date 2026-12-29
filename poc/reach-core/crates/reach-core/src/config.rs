@@ -498,7 +498,7 @@ impl Config {
     pub(crate) fn verify_installed(&self) -> io::Result<()> {
         #[derive(Deserialize)]
         struct Installed {
-            modules_sha256: Option<String>,
+            modules_sha256: String,
             #[serde(default)]
             browsers: BTreeMap<String, String>,
         }
@@ -509,13 +509,11 @@ impl Config {
             invalid(format!("the browser worker's {what} are not those of this release; deploy the release again"))
         };
         let installed: Installed = serde_json::from_slice(&fs::read(root.join("WORKER.json"))?)?;
-        if let Some(expected) = installed.modules_sha256 {
-            if tree_digest(&root.join("node_modules"))? != expected {
-                return Err(refused("packages"));
-            }
+        if tree_digest(&root.join("node_modules"))? != installed.modules_sha256 {
+            return Err(refused("packages"));
         }
         if installed.browsers.is_empty() {
-            return Ok(());
+            return Err(refused("browser files"));
         }
         let browsers = env::var_os("PLAYWRIGHT_BROWSERS_PATH")
             .map(PathBuf::from)
@@ -863,6 +861,23 @@ mod tests {
             assert_eq!(&read, value, "{key}");
         }
         assert!(Config::from_variable("MAX_WORKERS", "many".into()).is_err());
+    }
+
+    #[test]
+    fn installed_packages_and_browser_need_digests() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config: Config = serde_json::from_value(base()).unwrap();
+        config.worker_manifest_sha256 = Some("pin".into());
+        config.worker_script = root.path().join("worker-host/main.mjs");
+        let modules = root.path().join("node_modules");
+        fs::create_dir(&modules).unwrap();
+        for manifest in [
+            json!({}),
+            json!({"modules_sha256":tree_digest(&modules).unwrap(),"browsers":{}}),
+        ] {
+            fs::write(root.path().join("WORKER.json"), manifest.to_string()).unwrap();
+            assert!(config.verify_installed().is_err());
+        }
     }
 
     #[test]

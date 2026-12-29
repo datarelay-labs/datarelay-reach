@@ -743,6 +743,7 @@ async fn home(
         );
     }
     let mut model = Model::member("applications", &console.auth.display_member(&member));
+    model.scope_drafts(&member, &headers);
     model.zone(&api::zone(&console, &member));
     if console.auth.admin(&member) {
         model.team_menu(false)

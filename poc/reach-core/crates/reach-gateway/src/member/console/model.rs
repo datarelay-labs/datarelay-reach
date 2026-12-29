@@ -308,6 +308,8 @@ pub(super) struct Card {
 }
 #[derive(Serialize, Default)]
 pub(super) struct Model {
+    #[serde(skip)]
+    draft_scope: String,
     version: u8,
     page: String,
     title: String,
@@ -423,6 +425,15 @@ impl Model {
         self
     }
     /// The time zone the person reads times in.
+    // A new sign-in in the same tab must not pick up the previous form, even under the same name.
+    pub fn scope_drafts(&mut self, member: &str, headers: &HeaderMap) {
+        use sha2::{Digest, Sha256};
+        if let Some(token) = crate::member::console_token(headers) {
+            self.draft_scope =
+                format!("{:x}", Sha256::digest(format!("drafts\0{member}\0{token}")));
+        }
+    }
+
     pub fn zone(&mut self, zone: &str) {
         if let Some(principal) = &mut self.principal {
             principal["timezone"] = json!(zone);
@@ -584,7 +595,8 @@ impl Model {
         let mut r = html(
             code,
             format!(
-                r#"<link rel="icon" type="image/svg+xml" href="{PREFIX}/assets/reach-favicon.svg"><link rel="stylesheet" href="{PREFIX}/reach.css"><link rel="stylesheet" href="{PREFIX}/assets/portal.css"><div id="reach-root">{body}</div><script type="application/json" id="reach-model">{}</script><script defer src="{PREFIX}/assets/portal.js"></script>"#,
+                r#"<link rel="icon" type="image/svg+xml" href="{PREFIX}/assets/reach-favicon.svg"><link rel="stylesheet" href="{PREFIX}/reach.css"><link rel="stylesheet" href="{PREFIX}/assets/portal.css"><meta name="reach-drafts" content="{}"><div id="reach-root">{body}</div><script type="application/json" id="reach-model">{}</script><script defer src="{PREFIX}/assets/portal.js"></script>"#,
+                self.draft_scope,
                 self.encoded()
             ),
             false,

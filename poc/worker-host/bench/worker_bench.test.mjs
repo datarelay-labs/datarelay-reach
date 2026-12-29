@@ -5,7 +5,7 @@ import {spawn} from "node:child_process";
 import {join} from "node:path";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
-import {main, profileNamesOf, runBenchmark} from "./worker_bench.mjs";
+import {benchmarkExitCode, main, profileNamesOf, runBenchmark} from "./worker_bench.mjs";
 import {assembleRun, compareRuns, parseOptions} from "./worker_bench_report.mjs";
 
 const environment = {commit_sha:"head", source_sha256:"source", node:"v24", chromium:"Chrome 155",
@@ -143,6 +143,7 @@ test("runs two members and two rounds through the C52 fake worker", {timeout:200
   assert.equal(report.operations.observe_interactive.count, 4);
   // The C52 fake implements navigation only. Its observation replies have no body.
   assert.deepEqual(report.errors, {attempts:16, count:8, rate:0.5, by_status:{HARNESS_ERROR:8}});
+  assert.equal(benchmarkExitCode(report), 1);
   assert.ok(report.wall_ms >= report.window.wall_ms);
   assert.ok(Number.isFinite(report.event_loop_delay_ms.p99));
   assert.ok(Number.isFinite(report.window.core_cpu_seconds));

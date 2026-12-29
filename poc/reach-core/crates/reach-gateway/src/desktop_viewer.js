@@ -78,15 +78,18 @@
   // What the person types on the picture is one line of changes, each made on the one before it. When it is not known that one
   // arrived, the ones after it would change something else: they are not sent, and nothing is sent twice.
   let line = 0;
+  let waiting = false;
   const lost = () => {
+    waiting = true;
+    enable(false);
     line += 1;
     settle();
-    complain('Some of what you typed may not have arrived. Look at the desktop, then go on.');
+    complain('Some of what you typed may not have arrived. Wait for a new picture before typing again.');
   };
   const finishInput = (result, own) => {
     if (result.status === 'OK') return;
     if (own !== undefined && result.status !== 'NOT_CONTROLLER') { if (own === line) lost(); return; }
-    if (result.status === 'UNKNOWN') { complain('It is not known whether the desktop took that. Look at it before you do it again.'); return; }
+    if (result.status === 'UNKNOWN') { lost(); return; }
     if (result.status === 'NOT_CONTROLLER') {
       say(owner === 'human' ? 'Control moved; the next picture will say who has it.' : 'The AI has control');
     } else if (result.status === 'NOT_READY' || result.status === 'VIEWER_UNAVAILABLE') {
@@ -201,7 +204,7 @@
   capture.addEventListener('compositionstart', () => { composing = true; });
   capture.addEventListener('compositionend', () => { composing = false; });
   capture.addEventListener('input', () => {
-    if (!mine()) { settle(); return; }
+    if (!mine() || waiting) { settle(); return; }
     trouble = '';
     const now = Array.from(capture.value);
     let same = 0;
@@ -240,7 +243,7 @@
     return code.startsWith('Digit') && key === code[5] ? code : null;
   }
   capture.addEventListener('keydown', (event) => {
-    if (!mine()) return;
+    if (!mine() || waiting) return;
     // Key code 229 is a key an input method took; what it makes of it comes as input.
     if (event.isComposing || composing || event.key === 'Process' || event.keyCode === 229) return;
     // A paste is sent as the text itself by the paste handler; the chord must not also reach the desktop.
@@ -276,7 +279,7 @@
     });
   }
   document.addEventListener('paste', (event) => {
-    if (!mine() || event.target === text) return;
+    if (!mine() || waiting || event.target === text) return;
     event.preventDefault();
     // The Ctrl of the paste is still down on the desktop, where it would make something else of the text.
     release();
@@ -289,7 +292,7 @@
   // For a keyboard that does not work with the picture: what is written here is typed on the desktop when it is sent.
   document.getElementById('type').addEventListener('submit', (event) => {
     event.preventDefault();
-    if (!mine()) return;
+    if (!mine() || waiting) return;
     trouble = '';
     // One that was sent before and is still on its way stays valid: only what follows a lost one is not sent.
     type(text.value, line);
@@ -301,6 +304,7 @@
     // Pressed while typing on the picture, it leaves the keyboard where it is.
     control.addEventListener('mousedown', (event) => event.preventDefault());
     control.addEventListener('click', () => {
+      if (waiting) return;
       settle();
       send({ type: 'input_key', action: 'press', key, modifiers: [] });
     });
@@ -328,6 +332,7 @@
     while (!ended) {
       let wait = 150;
       try {
+        const requestedLine = line;
         const response = await fetch(base + '/frame' + (revision ? '?since=' + revision : ''), {
           cache: 'no-store', credentials: 'same-origin', headers,
         });
@@ -339,12 +344,18 @@
           }
           context.drawImage(bitmap, 0, 0);
           if (bitmap.close) bitmap.close();
-          revision = Number(response.headers.get('x-frame-revision')) || revision;
+          const shown = Number(response.headers.get('x-frame-revision'));
+          // A picture already on its way when the answer was lost may predate the input.
+          if (waiting && requestedLine === line && shown > revision) {
+            waiting = false;
+            trouble = '';
+          }
+          revision = shown || revision;
           owner = response.headers.get('x-controller-owner') || 'none';
           epoch = Number(response.headers.get('x-controller-epoch')) || 0;
           say(owner === 'human' ? 'You have control' : owner === 'ai' ? 'The AI has control' : 'Waiting for the desktop.');
           back.disabled = owner !== 'human';
-          enable(mine());
+          enable(mine() && !waiting);
         } else if (response.status === 409) {
           const body = await response.json();
           if (ENDED.has(body.status)) {

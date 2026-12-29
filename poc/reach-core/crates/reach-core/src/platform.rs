@@ -60,6 +60,37 @@ pub(crate) struct Server {
     pub engines: Vec<(&'static str, bool)>,
 }
 
+async fn restart_for_restore(calls: Arc<crate::restart::Restart>, restart: CancellationToken) {
+    // Give the answer time to go out before refusing new calls.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    calls.drain(true);
+    let until = Instant::now() + RESTORE_WAITS;
+    while calls.calls() > 0 && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    restart.cancel();
+}
+
+#[tokio::test]
+async fn restore_drains_existing_calls_and_takes_no_new_ones() {
+    let calls = Arc::new(crate::restart::Restart::default());
+    let running = calls.enter().unwrap();
+    let restart = CancellationToken::new();
+    let task = tokio::spawn(restart_for_restore(calls.clone(), restart.clone()));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !calls.draining() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(calls.enter().is_none());
+        assert!(!restart.is_cancelled());
+        drop(running);
+        task.await.unwrap();
+        assert!(restart.is_cancelled());
+    })
+    .await
+    .unwrap();
+}
+
 pub(crate) struct Upload {
     id: String,
     owner: String,
@@ -733,18 +764,10 @@ impl Server {
                     true,
                     "Reach restarts and puts the backup back".into(),
                 );
-                let (restart, workers) = (self.restart.clone(), self.workers.clone());
-                tokio::spawn(async move {
-                    // The answer goes out first. Then new calls are told to come back, and those under way have their time to end:
-                    // what they still write is a part of the state that is kept beside the restored one.
-                    tokio::time::sleep(Duration::from_millis(800)).await;
-                    workers.restart.drain(true);
-                    let until = Instant::now() + RESTORE_WAITS;
-                    while workers.restart.calls() > 0 && Instant::now() < until {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
-                    restart.cancel();
-                });
+                tokio::spawn(restart_for_restore(
+                    self.workers.restart.clone(),
+                    self.restart.clone(),
+                ));
                 Ok(json!({"restarting": true, "job": job.id}))
             }
             "export" => self.export(asker, parsed(input)?).await,
@@ -931,8 +954,12 @@ impl Server {
             .map_err(|_| unavailable("Cannot read the upload."))?;
         let (directory, store) = (backups_dir(&self.state_dir), self.store.clone());
         let key = self.workers.settings.state_key.clone();
-        let made =
-            apart(move || bring_in(&store, &directory, &bytes, &input.passphrase, &key)).await?;
+        let (auth, asked) = (self.auth.clone(), asker.id.clone());
+        let made = apart(move || {
+            let still = || auth.server_admin(&asked);
+            import_checked(&store, &directory, &bytes, &input.passphrase, &key, still)
+        })
+        .await?;
         let (good, target, text) = match &made {
             Ok((backup, fits)) => (
                 true,
@@ -998,12 +1025,25 @@ fn passphrase_fits(passphrase: &str) -> Result<(), Refused> {
     }
 }
 
+#[cfg(test)]
 fn bring_in(
     store: &StateStore,
     directory: &Path,
     bytes: impl Read,
     passphrase: &str,
     key: &[u8; 32],
+) -> Result<(Backup, bool), &'static str> {
+    import_checked(store, directory, bytes, passphrase, key, || true)
+}
+
+/// Takes a backup file in. Opening it takes a while, so whether the person may do this is asked again before it is listed.
+fn import_checked(
+    store: &StateStore,
+    directory: &Path,
+    bytes: impl Read,
+    passphrase: &str,
+    key: &[u8; 32],
+    authorized: impl FnOnce() -> bool,
 ) -> Result<(Backup, bool), &'static str> {
     const IO: &str = "The file could not be written. Look at the free space of the server.";
     if list(directory).len() >= BACKUPS {
@@ -1044,6 +1084,11 @@ fn bring_in(
                 checked: Some(crate::now()),
             };
             let text = serde_json::to_vec(&backup).map_err(|_| IO)?;
+            if !authorized() {
+                return Err(
+                    "The person who sent the file does not administer this server any more.",
+                );
+            }
             let mut info = fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
@@ -1144,17 +1189,59 @@ struct Swept {
     left: usize,
 }
 
+/// Deletes one backup that was due, unless the policy is another one by now. Nobody changes it in between: the state is held
+/// from the look at it until the backup is gone.
+fn remove_due(
+    store: &StateStore,
+    directory: &Path,
+    id: &str,
+    begun: &Policy,
+    before: impl FnOnce(),
+) -> io::Result<bool> {
+    before();
+    let held = store.begin()?;
+    if policy_in(&held)? != *begun {
+        return Ok(false);
+    }
+    remove(directory, id)?;
+    Ok(true)
+}
+
+#[test]
+fn turning_retention_off_before_removal_keeps_the_backup() {
+    let root = tempfile::tempdir().unwrap();
+    let store = tests::store(root.path());
+    let directory = backups_dir(root.path());
+    let made = take(&store, &directory, "rick", "manual", |_| Ok(())).unwrap();
+    let mut policy = Policy::default();
+    policy.backups.enabled = true;
+    let save = |p: &Policy| {
+        let mut tx = store.begin().unwrap();
+        tx.put(
+            journal::NAMESPACE,
+            RETENTION,
+            serde_json::to_vec(p).unwrap(),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    };
+    save(&policy);
+    assert!(!remove_due(&store, &directory, &made.id, &policy, || save(
+        &Policy::default()
+    ))
+    .unwrap());
+    assert_eq!(list(&directory).len(), 1);
+}
+
 /// Deletes what is due. The policy that counts is the one of the moment something is deleted: an administrator who keeps records
 /// longer from now on loses none to a round that had begun before.
 fn sweep(store: &StateStore, directory: &Path, actor: &str) -> io::Result<Swept> {
     let mut swept = Swept::default();
     let begun = policy(store)?;
     for id in due(store, directory, &begun)?.1 {
-        if policy(store)? != begun {
-            break;
-        }
-        match remove(directory, &id) {
-            Ok(()) => swept.backups += 1,
+        match remove_due(store, directory, &id, &begun, || {}) {
+            Ok(false) => break,
+            Ok(true) => swept.backups += 1,
             Err(error) => crate::observe::event("backup_not_deleted", &[("error", &error)]),
         }
     }
@@ -1398,8 +1485,8 @@ impl Server {
             Some(counts.open.to_string()),
             "good",
             &format!(
-                "{} signed in, {} with a person at a sign-in or in control, {} waiting for a sign-in to begin.",
-                counts.signed_in, counts.with_person, counts.login_wait
+                "{} of registered applications ({} signed in, {} with a person at a sign-in or in control, {} waiting for a sign-in to begin) and {} of the open web.",
+                counts.managed, counts.signed_in, counts.with_person, counts.login_wait, counts.public
             ),
         ));
         if let Some(desktops) = &self.desktops {
@@ -1665,7 +1752,7 @@ impl Platform for Server {
 mod tests {
     use super::*;
 
-    fn store(root: &Path) -> StateStore {
+    pub(super) fn store(root: &Path) -> StateStore {
         StateStore::open(root.join("metadata")).unwrap()
     }
 
@@ -1909,6 +1996,8 @@ mod tests {
         .is_err());
         assert!(bring_in(&store, &directory, &b"something else"[..], pass, &[2; 32]).is_err());
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        assert!(import_checked(&store, &directory, &file[..], pass, &[2; 32], || false).is_err());
+        assert!(list(&directory).is_empty());
         let (backup, fits) = bring_in(&store, &directory, &file[..], pass, &[2; 32]).unwrap();
         assert!(fits);
         assert_eq!(

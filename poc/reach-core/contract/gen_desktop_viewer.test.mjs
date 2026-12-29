@@ -15,7 +15,7 @@ function reply(status, headers = {}, json = {}) {
 
 const FIRST = { 'x-frame-revision': 7, 'x-controller-owner': 'human', 'x-controller-epoch': 1 };
 
-async function page({ first = reply(200, FIRST), giveBack = { status: 'OK' } } = {}) {
+async function page({ answer = () => ({ status: "OK" }), nextFrame = () => new Promise(() => {}), first = reply(200, FIRST), giveBack = { status: 'OK' } } = {}) {
   const listeners = {};
   const element = (extra = {}) => ({
     style: {}, textContent: '', disabled: false, width: 640, height: 480,
@@ -44,11 +44,11 @@ async function page({ first = reply(200, FIRST), giveBack = { status: 'OK' } } =
     fetch: async (url, init = {}) => {
       if (init.method === 'POST') {
         posts.push({ url, headers: init.headers, body: JSON.parse(init.body) });
-        return reply(200, {}, url.endsWith('/return') ? giveBack : { status: 'OK' });
+        return reply(200, {}, url.endsWith('/return') ? giveBack : answer());
       }
       frames += 1;
       // The first request is answered; the next ones wait, as a desktop that has not changed does not answer.
-      return frames === 1 ? first : new Promise(() => {});
+      return frames === 1 ? first : nextFrame();
     },
     createImageBitmap: async () => ({ width: 1920, height: 1080, close() {} }),
     setTimeout,
@@ -343,4 +343,34 @@ test('keys still held when the page loses the keyboard, or a paste comes, are le
   view.key('blur');
   await tick();
   assert.deepEqual(inputs(view).map(({ input }) => input.text ?? `${input.key} ${input.action}`), ['ControlLeft down', 'ControlLeft up', 'x', 'ShiftLeft down', 'ShiftLeft up']);
+});
+
+test('uncertain typing waits for a newer picture requested after the lost answer', async () => {
+  let show, calls = 0;
+  const view = await page({
+    answer: () => ({ status: calls++ ? 'OK' : 'UNKNOWN' }),
+    nextFrame: () => new Promise(resolve => { show = resolve; }),
+  });
+  const frame = async revision => {
+    while (!show) await new Promise(resolve => setTimeout(resolve, 10));
+    show(reply(200, { ...FIRST, 'x-frame-revision': revision }));
+    show = null;
+    await tick();
+  };
+  while (!show) await new Promise(resolve => setTimeout(resolve, 10));
+  view.write('ㅎ');
+  view.write('한');
+  await tick();
+  assert.match(view.state.textContent, /wait.*picture/i);
+  view.type('blocked');
+  await frame(8);
+  view.write('still blocked');
+  await frame(8);
+  view.write('same picture');
+  await tick();
+  assert.equal(inputs(view).length, 1);
+  await frame(9);
+  view.write('글');
+  await tick();
+  assert.deepEqual(inputs(view).map(post => post.input.text), ['ㅎ', '글']);
 });

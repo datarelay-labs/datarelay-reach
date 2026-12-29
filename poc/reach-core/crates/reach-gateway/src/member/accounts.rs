@@ -1358,9 +1358,18 @@ impl MemberAuth {
         current: &str,
         new: &str,
     ) -> Result<Applied, PasswordRefused> {
-        let (id, cookie, expected) = self
+        let proof = self
             .prove(headers, current)
             .map_err(PasswordRefused::Proof)?;
+        self.change_proven_password(proof, current, new)
+    }
+
+    fn change_proven_password(
+        &self,
+        (id, cookie, expected): (String, Hash, u64),
+        current: &str,
+        new: &str,
+    ) -> Result<Applied, PasswordRefused> {
         if let Some(why) = password_problem(&id, new) {
             return Err(PasswordRefused::Unfit(why));
         }
@@ -1714,7 +1723,20 @@ fn delayed_changes_require_the_same_browser_authority_and_zone_revision() {
         headers
     };
     let browser = login(&initial);
+    let old = auth.prove(&browser, &initial).unwrap();
     auth.change_password(&browser, &initial, &chosen).unwrap();
+    let next = uuid::Uuid::new_v4().to_string();
+    assert!(matches!(
+        auth.change_proven_password(old, &initial, &next),
+        Err(PasswordRefused::Proof(Proof::SignedOut))
+    ));
+    let ended = login(&chosen);
+    let proof = auth.prove(&ended, &chosen).unwrap();
+    auth.logout(&ended).unwrap();
+    assert!(matches!(
+        auth.change_proven_password(proof, &chosen, &next),
+        Err(PasswordRefused::Proof(Proof::SignedOut))
+    ));
     let other = login(&chosen);
     let (member, fingerprint, _) = auth.session(&browser, false).unwrap();
     let actor = console::portal::Actor {
@@ -1808,4 +1830,43 @@ fn a_new_group_under_the_name_of_a_deleted_one_has_nothing_of_it() {
     std::thread::sleep(std::time::Duration::from_millis(3));
     change(Change::Create(person("ann", "lab"))).unwrap();
     assert_eq!(auth.former_owners(&key("lab")), []);
+}
+
+/// An AI connection is derived from `scope_access`, and a consent that was not used yet from `consent_binding`. Neither may be
+/// what it was before the account was switched off, whatever it is allowed again afterwards.
+#[test]
+fn an_account_that_was_off_for_a_moment_has_nothing_of_before() {
+    let root = tempfile::tempdir().unwrap();
+    let store = StateStore::open(root.path().join("state")).unwrap();
+    let mut config = Config::new("https://fixture.invalid".into());
+    config.passwords = true;
+    let auth = MemberAuth::new(config, &[]).unwrap();
+    auth.attach(store).unwrap();
+    auth.operate_account(&Change::CreateTeam("lab".into()), None)
+        .unwrap();
+    let mut draft = Draft {
+        id: "ann".into(),
+        team: Some("lab".into()),
+        grade: Grade::Member,
+        disabled: false,
+        engines_off: vec![],
+        desktops: None,
+    };
+    let first = uuid::Uuid::new_v4().to_string();
+    auth.operate_account(&Change::Create(draft.clone()), Some(&first))
+        .unwrap();
+    // A person has what they have under the key of their group.
+    let key = &auth.global_keys("ann")[0];
+    let before = (auth.scope_access(key), auth.consent_binding(key));
+    assert!(before.0.is_some() && before.1.is_some());
+    draft.disabled = true;
+    auth.operate_account(&Change::Update(draft.clone()), None)
+        .unwrap();
+    assert!(auth.consent_binding(key) != before.1);
+    draft.disabled = false;
+    auth.operate_account(&Change::Update(draft), None).unwrap();
+    let after = (auth.scope_access(key), auth.consent_binding(key));
+    assert!(after.0.is_some() && after.1.is_some());
+    assert!(after.0 != before.0, "a connection of before is over");
+    assert!(after.1 != before.1, "a consent of before is over");
 }

@@ -107,6 +107,16 @@ class Plan(unittest.TestCase):
         self.swap(plan.GATE + "member/console/groups.rs", '        "capability" => capability(c, actor, input).await,', '        "capability" => capability(c, actor, input).await,\n        "audit" => capability(c, actor, input).await,', "Portal action without a check: groups/audit")
         self.swap(plan.GATE + "member/console/applications.rs", '        "add" => {', '        "share" => {}\n        "add" => {', "Portal action without a check: applications/share")
 
+    def test_delegated_administration_actions_are_discovered_or_refused(self):
+        original = plan.text
+        def source(path):
+            if path.endswith("/vault.rs"):
+                return '    match action {\n        "lock" => lock(),\n        _ => invalid(),\n    }'
+            return original(path).replace('        ("groups", action) =>', '        ("vault", action) => vault::write(c, action),\n        ("groups", action) =>')
+        with mock.patch.object(plan, "text", source):
+            self.assertIn("write vault/lock", plan.administration())
+        self.swap(plan.GATE + "member/console/groups.rs", '        "capability" =>', '        SOME_ACTION =>', "groups")
+
     def test_a_new_portal_route_is_noticed(self):
         self.swap(plan.GATE + "member/console.rs", '.route("/native-login/member/logout", post(logout))', '.route("/native-login/member/logout", post(logout)).route("/native-login/member/export", get(home))', "Portal route without a check")
 

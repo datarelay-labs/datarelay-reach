@@ -45,6 +45,8 @@ export function validCasePage(a,d){
    Object.hasOwn(w,"from_created_at")&&Object.hasOwn(w,"to_created_at")&&validCasePageInput(w)&&
    (a.from_created_at===undefined?d.offset===0&&w.defaulted===true&&w.to_created_at-w.from_created_at===86400000:
     w.defaulted===false&&w.from_created_at===a.from_created_at&&w.to_created_at===a.to_created_at)&&
+   Array.isArray(d.items)&&d.items.every((row,i)=>Number.isSafeInteger(row?.created_at)&&
+     row.created_at>=w.from_created_at&&row.created_at<=(i?d.items[i-1].created_at:w.to_created_at))&&
    d.offset===(a.offset??0)&&Number.isSafeInteger(d.total)&&d.total>=next&&(n>0||d.total===0)&&
    d.has_more===more&&(more?d.next_offset===next:!Object.hasOwn(d,"next_offset"))&&
    d.coverage==="tenant_filtered_window"&&d.completeness==="unverified"&&

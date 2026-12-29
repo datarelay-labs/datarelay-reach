@@ -937,6 +937,26 @@ async fn first_frame(h: &Harness, row: &Arc<Row>) {
 }
 
 #[tokio::test]
+async fn a_full_input_queue_reports_busy_without_sending() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let entry = h.manager.lock().sessions.values().next().unwrap().clone();
+    entry
+        .waiting
+        .store(super::MAX_PENDING_INPUTS, Ordering::Release);
+    let Delivery::Rejected(reason) = h
+        .manager
+        .input("rick", &row, Actor::Ai, 0, pointer(5, 5))
+        .await
+    else {
+        panic!()
+    };
+    assert_eq!(reason.name(), "SESSION_BUSY");
+    assert!(requests_of(&h.fake.probe(0), "input_pointer").is_empty());
+}
+
+#[tokio::test]
 async fn inputs_wait_for_the_first_frame_and_then_reach_the_worker_under_the_controllers_epoch() {
     let h = harness(4, 2);
     let row = active(&h, "Jump").await;

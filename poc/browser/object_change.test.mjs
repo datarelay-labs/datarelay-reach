@@ -249,6 +249,8 @@ test("a change of the object, or a run, after the plan stops the request",async 
  for(const [parameters,drift] of [
   [ath("enable"),w=>{w.rows[0]={...w.rows[0],name:"Drifted"};}],
   [ath("edit",{set:{minimum_hits:9}}),w=>{w.rows[0]={...w.rows[0],active:true};}],
+  [ath("enable"),w=>{w.queries[0].conditions={...conditions,modifier:"or"};}],
+  [ath("edit",{set:{minimum_hits:9}}),w=>{w.queries[0].conditions={...conditions,modifier:"or"};}],
   [ath("run"),w=>{w.queries[0].conditions={...conditions,modifier:"or"};}],
   [ath("run"),w=>{w.history={run_id:"someone",start_ts:5};}],
   [query("edit",{set:{name:"X"}}),w=>{w.queries[0]={...w.queries[0],conditions:{...conditions,modifier:"or"}};}],

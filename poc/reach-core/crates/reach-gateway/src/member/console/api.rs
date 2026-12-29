@@ -1215,7 +1215,7 @@ fn audit(c: &Console, actor: &portal::Actor, query: &HashMap<String, String>) ->
             .audit
             .iter()
             .enumerate()
-            .filter(|(_, e)| visible(Some(&e.team), e.time))
+            .filter(|(_, e)| e.journal_id.is_none() && visible(Some(&e.team), e.time))
             .map(|(index, e)| earlier(e, index)),
     );
     for (key, field) in [

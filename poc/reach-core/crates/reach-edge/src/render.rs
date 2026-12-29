@@ -276,6 +276,78 @@ mod tests {
     }
 
     #[test]
+    fn nginx_serves_a_challenge_on_the_port_80_listener() {
+        use std::{
+            fs,
+            io::{Read, Write},
+            net::{TcpListener, TcpStream},
+            process::Command,
+            time::{Duration, Instant},
+        };
+        let nginx = Path::new("/usr/sbin/nginx");
+        if !nginx.exists() {
+            return;
+        }
+        let mut s = settings();
+        s.http_port = 8080;
+        let rendered = text(&s, &[], std::slice::from_ref(&s.host));
+        // Exercise just the challenge server, without the TLS files or any upstream.
+        let server = rendered
+            .split("server {")
+            .find(|block| block.contains("listen 80;"))
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        fs::create_dir_all(dir.join(".well-known/acme-challenge")).unwrap();
+        fs::write(dir.join(".well-known/acme-challenge/proof"), "answer").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let block = server
+            .replace("listen 80;", &format!("listen {addr};"))
+            .replace("listen [::]:80;", "")
+            .replace("/var/www/acme", dir.to_str().unwrap());
+        fs::write(dir.join("nginx.conf"), format!("daemon off; master_process off; pid nginx.pid; error_log stderr; events {{}} http {{ access_log off; client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi; server {{{block} }}")).unwrap();
+        drop(listener);
+        struct Server(std::process::Child);
+        impl Drop for Server {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = Server(
+            Command::new(nginx)
+                .current_dir(dir)
+                .args(["-p", "./", "-c", "nginx.conf", "-e", "stderr"])
+                .spawn()
+                .unwrap(),
+        );
+        let until = Instant::now() + Duration::from_secs(3);
+        let mut socket = loop {
+            if let Ok(stream) = TcpStream::connect(addr) {
+                break stream;
+            }
+            assert!(child.0.try_wait().unwrap().is_none() && Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            socket,
+            "GET /.well-known/acme-challenge/proof HTTP/1.0\r\nHost: {}\r\n\r\n",
+            s.host
+        )
+        .unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 200 ") && response.ends_with("\r\n\r\nanswer"),
+            "{response}"
+        );
+    }
+
+    #[test]
     fn a_plain_listener_is_off_redirects_or_serves_the_named_proxy_only() {
         let mut s = settings();
         s.http = Http::Off;

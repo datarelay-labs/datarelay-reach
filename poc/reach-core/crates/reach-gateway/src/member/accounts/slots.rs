@@ -80,3 +80,30 @@ fn deadline_removes_a_turn() {
     drop(active);
     assert!(slots.take("c", 1, Duration::from_secs(1)).is_some());
 }
+
+#[test]
+fn a_full_public_line_leaves_room_for_another_source_and_a_password_change() {
+    let turns = Turns::default();
+    let active: Vec<_> = (0..3)
+        .map(|_| turns.take("flood", false).unwrap())
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| drop(turns.take("flood", false).unwrap()));
+        }
+        let until = Instant::now() + Duration::from_secs(1);
+        let queued = || turns.public.0.lock().unwrap().line.len();
+        while queued() < 4 {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert!(turns.take("flood", false).is_none());
+        let _reset = turns.take("member", true).unwrap();
+        scope.spawn(|| drop(turns.take("other", false).unwrap()));
+        while queued() < 5 {
+            assert!(Instant::now() < until);
+            std::thread::yield_now();
+        }
+        drop(active);
+    });
+}

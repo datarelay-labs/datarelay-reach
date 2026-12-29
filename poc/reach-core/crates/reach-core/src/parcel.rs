@@ -274,6 +274,22 @@ pub(crate) fn unpack(
 mod tests {
     use super::*;
     #[test]
+    fn a_backup_round_trips_more_than_twenty_thousand_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        fs::create_dir(&src).unwrap();
+        for i in 0..=20_000 {
+            fs::File::create(src.join(i.to_string())).unwrap();
+        }
+        let mut sealed = Vec::new();
+        pack(&src, 7, "actor", "fixture phrase", &[3; 32], &mut sealed).unwrap();
+        let fresh = tempfile::tempdir().unwrap();
+        let dst = fresh.path().join("out");
+        unpack(sealed.as_slice(), "fixture phrase", &dst).unwrap();
+        assert_eq!(fs::read_dir(dst).unwrap().count(), 20_001);
+    }
+
+    #[test]
     fn stream_round_trip_and_authenticated_end() {
         let root = tempfile::tempdir().unwrap();
         let src = root.path().join("src");

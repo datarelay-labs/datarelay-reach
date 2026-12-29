@@ -417,3 +417,24 @@ test("a metric that starts, stops or is replaced is a change of the Case, its ru
   assert.deepEqual(w.posts,[]);
  }
 });
+
+test("an identical concurrent comment cannot stand in for a missing receipt",async t=>{
+ const w=await world(t),p=await w.parameters(),plan=await w.read("internal.soc.case_comment.plan",p);
+ const result=await w.effect(p,plan.data);
+ assert.equal(result.data.assigned_id,"new1");
+ const mine=w.comments.pop();
+ w.comments.push({...mine,_id:"other"});
+ assert.equal((await w.readback(p,plan.data,null)).status,"NOT_OBSERVED");
+ w.comments.push(mine);
+ assert.equal((await w.readback(p,plan.data,"new1")).status,"CONFLICT");
+ assert.equal(w.posts.length,1);
+});
+
+test("each failed inventory releases its page handle",async t=>{
+ const w=await world(t,{broken:"alert1"});
+ for(let i=0;i<2;i++){
+  const result=await w.read("internal.soc.selected_case_inventory",{selected_tenant_id:tenant,id},"soc.case.inventory");
+  assert.notEqual(result.status,"OK");
+  assert.equal(w.handles,0);
+ }
+});

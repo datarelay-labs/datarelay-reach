@@ -356,6 +356,7 @@ fn delivered(outcome: Delivery, controller_now: Option<Controller>) -> Result<()
     match outcome {
         Delivery::Delivered => Ok(()),
         Delivery::Unknown | Delivery::Partial(_) => Err("OUTCOME_UNKNOWN"),
+        Delivery::Rejected(Rejection::Busy) => Err("SESSION_BUSY"),
         Delivery::Rejected(Rejection::NotReady) => Err("NOT_READY"),
         Delivery::Rejected(Rejection::NotController) => match controller_now {
             Some(controller) if controller.owner == Actor::Human => Err("HUMAN_CONTROL"),
@@ -725,12 +726,17 @@ impl Desktop {
         row: &Arc<Row>,
         request: CaptureRequest,
     ) -> Result<(Value, String), BindingReply> {
+        let before = self.manager.controller(member, row);
         match self.manager.capture(member, row, request).await {
             Captured::Stored {
                 frame,
                 stored,
                 delivery,
             } => {
+                // A picture from before control went away and came back shows nothing to act on.
+                if self.manager.controller(member, row) != before {
+                    return Err(status("NOT_READY"));
+                }
                 if stored.status != "OK" {
                     return Err(status(public(stored.status)));
                 }
@@ -990,22 +996,17 @@ impl Desktop {
         let mut held = false;
         let mut last_up = None;
         for (taken, input) in inputs.into_iter().enumerate() {
+            let lets_go = matches!(&input, Input::Pointer { action: "up", .. });
             if let Input::Pointer {
-                action,
+                action: "down",
                 x,
                 y,
                 button,
                 ..
             } = &input
             {
-                match *action {
-                    "down" => {
-                        held = true;
-                        last_up = button.map(|button| (button, *x, *y));
-                    }
-                    "up" => held = false,
-                    _ => (),
-                }
+                held = true;
+                last_up = button.map(|button| (button, *x, *y));
             }
             let outcome = self
                 .manager
@@ -1015,6 +1016,10 @@ impl Desktop {
                 return BindingReply::Status(json!({"status": "OUTCOME_UNKNOWN",
                     "data": {"effect": "dispatched", "reason": "text_cut_short",
                         "inputs_delivered": taken, "characters_typed": typed}}));
+            }
+            // The button is up when the desktop took it, and not when it was to be sent.
+            if lets_go && outcome == Delivery::Delivered {
+                held = false;
             }
             if let Err(code) = delivered(outcome, self.manager.controller(member, row)) {
                 if held {

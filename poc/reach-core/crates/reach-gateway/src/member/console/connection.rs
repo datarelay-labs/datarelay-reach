@@ -242,11 +242,14 @@ fn browser(phase: &'static str, viewer: Option<String>) -> State {
 /// Browser and Native API use one sign-in to the DP. What can differ is told apart: a sign-in that is missing or was refused,
 /// a DP version or a registration Native API does not serve, a function that is off, and one that nobody has used yet.
 /// What Native API may do on the DP besides reading, and what that does not say.
-fn writes(open: Option<usize>) -> String {
-    let here = match open {
-        None => "Native API reads. Whether it may also change something depends on the tenant and on the DP's build, which are known once your AI client has read there.".to_owned(),
-        Some(0) => "Native API only reads here: no change is open for this tenant and the DP's build. An administrator opens them.".to_owned(),
-        Some(open) => format!("Native API reads, and may make {open} {} an administrator has opened for this tenant and the DP's build. Each is planned first and made once.", if open == 1 { "kind of change" } else { "kinds of change" }),
+fn writes(mut counts: impl Iterator<Item = Option<usize>>) -> String {
+    let first = counts.next();
+    let here = match first {
+        Some(n) if counts.any(|other| n.is_none() || other != n) =>
+            "Whether Native API can make a change varies by Work. Check in the Work where you want the change.".to_owned(),
+        None | Some(None) => "Native API write access is unknown.".to_owned(),
+        Some(Some(0)) => "No Native API changes are configured for this tenant and DP build.".to_owned(),
+        Some(Some(n)) => format!("{n} {} configured for this tenant and DP build. Whether a change can be made is unknown until Reach checks the target, approval and write history.", if n == 1 { "kind of Native API change is" } else { "kinds of Native API change are" }),
     };
     format!("{here} In the browser your AI client may do on the DP's pages what your DP account may do and you ask for.")
 }
@@ -625,13 +628,12 @@ impl Console {
                 s,
                 natives,
             );
-            let open = data.and_then(|data| {
-                let browsers = data.works.iter().flat_map(|work| &work.browsers);
-                browsers
-                    .filter(|browser| browser.site == id)
-                    .filter_map(|browser| browser.native_writes)
-                    .max()
-            });
+            let open = data
+                .into_iter()
+                .flat_map(|data| &data.works)
+                .flat_map(|work| &work.browsers)
+                .filter(|browser| browser.site == id)
+                .map(|browser| browser.native_writes);
             api.impacts.insert("writes", writes(open));
             api
         });
@@ -643,6 +645,17 @@ impl Console {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn configured_changes_do_not_prove_write_access() {
+        // The summary counts policy and build matches even when the write history cannot be read.
+        let message = writes([Some(2)].into_iter());
+        assert!(
+            message.contains("unknown") && message.contains("write history"),
+            "{message}"
+        );
+        assert!(!message.contains("may make"));
+    }
+
     fn assert_parity(s: &State) {
         let html = s.html("example", None);
         let value = json!(s);

@@ -98,10 +98,7 @@ def administration():
     out = {"read " + n for n in arms(cut(api, "    let answer = match area.as_str() {", "        area => match platform(", "Administration reads"), 8)}
     if 'if area == "password" {' in api:
         out.add("read password")
-    # Areas that hand their changes on to a file of their own.
-    module = {"groups": "groups.rs", "applications": "applications.rs", "desktops": "desktops.rs", "desktop-networks": "networks.rs", "application-access": "access.rs"}
-    # Areas where every change can be looked at before, by the same name with `preview-` in front.
-    looked = {"desktop-networks": "let (typed, change, review) = match action {", "application-access": "    Ok(match action {"}
+    aliases = {alias: name for name, alias in re.findall(r"use super::(\w+) as (\w+);", api)}
     writes = cut(api, "    let answer = match (area, action) {", "        (area, action) => match platform(", "Administration changes")
     rows = re.findall(r'^        \("([a-z-]+)", ("[a-z-]*"|action[^)]*\)?)\)', writes, re.M)
     if len(rows) != len(re.findall(r'^        \("', writes, re.M)) or '(area, action) == ("password", "")' not in api:
@@ -113,17 +110,23 @@ def administration():
         elif "@" in action:
             out |= {f"write {area}/{n}" for n in re.findall(r'"([a-z-]+)"', action)}
         else:
-            if area not in module:
+            route = re.search(rf'\("{area}", action\) =>\s*\{{?\s*(\w+)::write\(', writes)
+            if not route:
                 raise PlanError(f"Administration changes: {area} is handed on to a file nobody reads")
-            body = text(GATE + "member/console/" + module[area])
-            start = looked.get(area, "    match action {")
-            names = arms(cut(body, start, "\n        _ =>", f"changes of {area}"), 8)
-            if not names:
-                raise PlanError(f"Administration changes: none found for {area}")
+            name = route[1]
+            try:
+                body = text(GATE + "member/console/" + aliases.get(name, name) + ".rs")
+            except (OSError, UnicodeError) as error:
+                raise PlanError(f"Administration changes: cannot read {area}") from error
+            starts = re.findall(r"^    [^ \n].*?match action \{|^    match action \{", body, re.M)
+            if len(starts) != 1:
+                raise PlanError(f"Administration changes: cannot identify actions of {area}")
+            cases = cut(body, starts[0], "\n        _ =>", f"changes of {area}")
+            names = arms(cases, 8)
+            if not names or any(not arms(line, 8) for line in cases.splitlines() if re.match(r"^        \S.*=>", line)):
+                raise PlanError(f"Administration changes: unreadable action in {area}")
             out |= {f"write {area}/{n}" for n in names}
-            if area in looked:
-                if 'action.strip_prefix("preview-")' not in body:
-                    raise PlanError(f"{area}: the preview is asked in another way")
+            if 'action.strip_prefix("preview-")' in body:
                 out |= {f"write {area}/preview-{n}" for n in names}
             if 'if action == "look" && !preview {' in body:
                 out.add(f"write {area}/look")
@@ -398,8 +401,8 @@ def build(review=True):
     routes = {"tools": spec.TOOL_ROUTE, "operations": spec.OPERATION_ROUTE, "object_changes": spec.CHANGE_ROUTE, "portal_pages": spec.PORTAL_PAGES, "portal_actions": spec.PORTAL_ACTIONS, "admin_requests": spec.ADMIN_API, "operator_commands": spec.OPERATOR_COMMANDS,
               "configuration_keys": {k: a for a, keys in spec.CONFIG_KEYS.items() for k in keys.split()}, "schema_values": {f"{f}={v}": a for f, r in spec.FACETS.items() for a, vs in r.items() for v in vs.split()}}
     return {"version": 2, "counts": counts, "source_hashes": {f: hashlib.sha256((ROOT / f).read_bytes()).hexdigest() for f in [*SOURCES, *ALSO_READ, CONTRACT, CORE + "native.rs", CORE + "runtime.rs", CORE + "config.rs", CORE + "main.rs",
-            GATE + "catalog.rs", GATE + "member/console.rs", GATE + "member/console/portal.rs", GATE + "member/console/model.rs", GATE + "member/console/admin.rs", GATE + "member/console/sign_ins.rs", GATE + "member/console/api.rs", GATE + "member/console/groups.rs",
-            GATE + "member/console/applications.rs", GATE + "member/console/desktops.rs", GATE + "member/console/networks.rs", *(CORE + name for name in SERVER_AREAS)]},
+            GATE + "catalog.rs", GATE + "member/console.rs", *(str(p.relative_to(ROOT)) for p in sorted((ROOT / GATE / "member/console").glob("*.rs"))),
+            *(CORE + name for name in SERVER_AREAS)]},
             "at_least": spec.AT_LEAST, "limits": spec.LIMITS, "no_limit": spec.NO_LIMIT, "authority": {"kinds": spec.AUTHORITY_KINDS, "cells": spec.AUTHORITY_CELLS}, "prerequisites": {k: dict(zip(("missing", "who", "state_20261225", "smallest_action"), v)) for k, v in spec.PREREQS.items()},
             "steps": {s: {**m, "goal": spec.GOALS[s]} for s, m in spec.STEPS.items()}, "assertions": known, "cells": listed, "gates": {g: {"references": rows, "assertions": where[g]} for g, rows in found.items()}, "open_gates": spec.OPEN_GATES, "clauses": {g: [{"text": t, "assertions": r.split()} for t, r in c] for g, c in spec.CLAUSES.items()},
             "surface": {k: v for k, v in offered.items() if k != "schemas"}, "routes": routes, "historical_table_ids": supplemental}

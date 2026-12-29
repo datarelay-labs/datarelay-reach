@@ -24,3 +24,20 @@ test("nothing is called accepted or dismissed that the browser did not do",async
  assert.equal(answer.data.dialog.state,"failed");
  assert.equal(control.status().pending,null);
 });
+
+test("failed expiry leaves both interrupted actions accounted for",async()=>{
+ const page=new EventEmitter(),control=createDialogControl(page,{timeoutMs:5});
+ let finish;
+ const first=control.guard(new Promise(resolve=>{finish=resolve;}));
+ page.emit("dialog",dialog("confirm",{dismiss:async()=>{throw Error("gone");}}));
+ const second=await control.guard(Promise.resolve("second"));
+ assert.deepEqual(second,await first);
+ await new Promise(resolve=>setTimeout(resolve,25));
+ assert.equal(control.status().recent[0].state,"failed");
+ assert.equal(control.settled(),false);
+ const waiting=control.quiesce().then(value=>{assert.equal(value,"second");});
+ await tick();
+ assert.equal(control.settled(),false);
+ finish("first");await waiting;
+ assert.equal(control.settled(),true);
+});

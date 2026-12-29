@@ -42,7 +42,9 @@ try {
     closeSync(fd);
   }
   if (result.error?.code === "ENOENT") {
-    console.log("SKIPPED Rust byte comparison (cargo unavailable on PATH).");
+    // Half of the comparison is no result.
+    console.error("NOT_RUN Rust byte comparison: cargo is not on the PATH.");
+    process.exitCode = 1;
   } else {
     if (result.error) throw result.error;
     assert.equal(result.status, 0, "Rust encoder failed");

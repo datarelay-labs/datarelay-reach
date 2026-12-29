@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {once} from "node:events";
 import {createServer} from "node:https";
 import {test} from "node:test";
+import {open as openAlerts,row} from "./alert_list.fixture.mjs";
 import {openBrowserBinding} from "./browser_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 
@@ -40,6 +41,19 @@ test("a browser has the zone it was opened with, says which, and shows its wall 
   // Chromium may know a zone by its older name. Both names are one clock.
   for(const at of [Date.UTC(2026,0,1),Date.UTC(2026,6,1)])assert.equal(clock(says,at),clock(zone,at),zone);
   assert.equal(binding.browserSettings.timezone_id,says);
+  if(zone==="America/New_York"){
+   const alerts=await openAlerts(t,"1d34e22e","https://aio.isoc.ooo");
+   for(const pair of [cases.slice(2,4),cases.slice(4,6)]){
+    const [start,end]=pair.map(([,at])=>at);
+    alerts.hits=[row("later",end),row("earlier",start)];alerts.total=2;
+    const answer=await alerts.list({start,end});
+    assert.equal(answer.status,"OK",JSON.stringify(answer));
+    assert.deepEqual(answer.data.items.map(item=>item.timestamp),[end,start]);
+    const shown=await page.evaluate(items=>items.map(({timestamp})=>
+     new Intl.DateTimeFormat("sv-SE",{dateStyle:"short",timeStyle:"medium"}).format(timestamp)),answer.data.items);
+    assert.deepEqual(shown,pair.map(([, ,wall])=>wall).reverse());
+   }
+  }
   for(const [,at,wall] of cases.filter(([name])=>name===zone)){
    assert.equal(clock(zone,at),wall,"the table is right");
    const shown=await page.evaluate(at=>{

@@ -182,6 +182,19 @@ mod tests {
     use super::*;
     use reach_gateway::member::console::api::Platform;
     #[tokio::test]
+    async fn the_configured_personal_limit_refuses_only_that_person() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("state")).unwrap();
+        let budget =
+            Budget::new(crate::scheduler_limits(Some(8)).unwrap(), LinuxUsageReader).unwrap();
+        initialize(&store, &budget, Some(2), None).unwrap();
+        let _first = budget.admit("alice").unwrap();
+        let _second = budget.admit("alice").unwrap();
+        assert_eq!(budget.admit("alice").unwrap_err().reason, "personal_limit");
+        assert!(budget.admit("bob").is_ok());
+    }
+
+    #[tokio::test]
     async fn capacity_preview_save_conflict_and_restart() {
         let root = tempfile::tempdir().unwrap();
         let actor = Asker {

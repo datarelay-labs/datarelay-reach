@@ -53,10 +53,37 @@ pub struct Audit {
     pub target: String,
     pub action: String,
     pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_id: Option<String>,
     pub before: u64,
     pub after: u64,
     pub time: u64,
 }
+impl Audit {
+    fn record(mut self, tx: &mut reach_state::Txn, history: &mut Vec<Audit>) -> io::Result<()> {
+        self.journal_id = Some(journal::append(
+            tx,
+            self.time,
+            journal::Entry {
+                actor: &self.actor,
+                action: &self.action,
+                kind: "team",
+                target: &self.target,
+                team: Some(&self.team),
+                success: matches!(self.outcome.as_str(), "applied" | "authorized"),
+                summary: format!(
+                    "{} · {} · {} · revision {} to {}",
+                    self.team, self.action, self.outcome, self.before, self.after
+                ),
+            },
+        )?);
+        history.push(self);
+        retain_history(history);
+        Ok(())
+    }
+}
+
+// Each new row also goes into the administration journal, which has its own limits.
 // Refusals have their own bound so that repeating them cannot push applied
 // actions out of the history.
 const APPLIED_HISTORY: usize = 5000;
@@ -483,7 +510,8 @@ impl Directory {
                 "unknown".into()
             }
         };
-        d.audit.push(Audit {
+        Audit {
+            journal_id: None,
             actor: if matches!(a, Action::Bootstrap(_)) {
                 "operator".into()
             } else {
@@ -500,8 +528,8 @@ impl Directory {
             before,
             after,
             time: now,
-        });
-        retain_history(&mut d.audit);
+        }
+        .record(&mut tx, &mut d.audit)?;
         if result.is_ok() && matches!(a, Action::Bootstrap(_)) {
             reach_lease::work::WorkRegistry::update_scope_in(
                 &mut tx,
@@ -708,8 +736,7 @@ impl MemberAuth {
         .into();
         event.before = d.teams[&event.team].revision;
         event.after = event.before;
-        d.audit.push(event);
-        retain_history(&mut d.audit);
+        event.record(&mut tx, &mut d.audit)?;
         tx.put("team", "directory.json", serde_json::to_vec(&d)?)?;
         tx.commit()
     }
@@ -764,5 +791,36 @@ impl MemberAuth {
         // The change itself is written. A sign-in it ended is not taken over by the next start either way.
         let _ = self.save_sign_ins();
         Ok(change)
+    }
+}
+
+#[test]
+fn group_changes_and_refusals_reach_the_journal() {
+    let root = tempfile::tempdir().unwrap();
+    let store = StateStore::open(root.path()).unwrap();
+    let files = HashSet::from(["alice".to_owned()]);
+    for (time, success) in [(1, true), (2, false)] {
+        assert_eq!(
+            Directory::apply(
+                &store,
+                &files,
+                "alice",
+                "lab",
+                "alice",
+                Action::Bootstrap(false),
+                false,
+                time
+            )
+            .unwrap()
+            .is_ok(),
+            success
+        );
+    }
+    let events = journal::events(&store).unwrap();
+    assert_eq!(events.len(), 2);
+    for e in events {
+        assert_eq!(e.success, e.time == 1);
+        assert_eq!(e.target, "alice");
+        assert_eq!(e.team.as_deref(), Some("lab"));
     }
 }

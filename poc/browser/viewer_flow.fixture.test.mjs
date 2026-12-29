@@ -214,3 +214,58 @@ test("a lost connection is said, keeps its place and comes back",{timeout:60000}
  await view.context().setOffline(false);
  await view.waitForFunction(()=>document.getElementById("control").textContent==="You have control",null,{timeout:15000});
 });
+
+for(const failure of ["409","lost reply"])
+test("a click with "+failure+" drops queued text and unfinished Korean input",{timeout:60000},async t=>{
+ let clicks=0,broken=false;
+ const {view,product}=await open(t,{width:1280,height:800,onInput:(req,res,next)=>{
+  if(!broken||req.body.kind!=="click")return next();
+  clicks++;
+  if(failure==="409")return setTimeout(()=>res.sendStatus(409),80);
+  // The page below loses the successful response after dispatch.
+  next();
+ }});
+ await picture(view);await waitForSettledViewer(view,product);
+ await view.mouse.click(...await at(view,product,"#user"));
+ await view.keyboard.type("kim");
+ await eventually(view,()=>product.evaluate(()=>user.value),"kim","name");
+ if(failure==="lost reply")await view.evaluate(()=>{
+  const send=window.fetch;
+  window.fetch=async(url,options)=>{
+   const response=await send(url,options);
+   if(url==="input"&&JSON.parse(options.body).kind==="click"&&response.ok){
+    window.fetch=send;
+    await new Promise(resolve=>setTimeout(resolve,300));
+    throw TypeError("reply lost");
+   }
+   return response;
+  };
+ });
+ broken=true;
+ await view.mouse.click(...await at(view,product,"#pass"));
+ await view.keyboard.type("private");
+ await view.evaluate(()=>{
+  capture.dispatchEvent(new CompositionEvent("compositionstart"));
+  capture.dispatchEvent(new CompositionEvent("compositionupdate",{data:"ㅎ"}));
+ });
+ await view.waitForFunction(()=>document.getElementById("status").textContent.includes("could not confirm"),null,{timeout:10000});
+ assert.equal(clicks,failure==="409"?6:1);
+ assert.equal(await product.evaluate(()=>document.activeElement.id),failure==="409"?"user":"pass");
+ await view.evaluate(()=>capture.dispatchEvent(new CompositionEvent("compositionend",{data:"한"})));
+ broken=false;
+ await view.mouse.click(...await at(view,product,"#pass"));
+ await view.keyboard.insertText("글");
+ await eventually(view,()=>product.evaluate(()=>[user.value,pass.value]),["kim","글"],"fresh input only");
+});
+
+test("a painted request that never answers does not block the next one",{timeout:60000},async t=>{
+ let asked=0;
+ const {view,product}=await open(t,{width:1280,height:800,onPainted:(req,res,next)=>{if(++asked>1)next();}});
+ await picture(view);
+ await view.waitForFunction(()=>!!acknowledgedStream,null,{timeout:10000});
+ assert.ok(asked>=2);
+ await waitForSettledViewer(view,product);
+ await view.mouse.click(...await at(view,product,"#user"));
+ await view.keyboard.type("ok");
+ await eventually(view,()=>product.evaluate(()=>user.value),"ok","input after timeout");
+});

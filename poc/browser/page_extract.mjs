@@ -455,7 +455,8 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
    if(plain(entry.cells[column[0]]??"")===wanted){
     matched++;
     if(slice.length<count){
-     slice.push({...shaped(entry,total),place:placeOf(entry.parts[0].row)});
+     slice.push({...shaped(entry,total),place:placeOf(entry.parts[0].row),
+       written:entry.parts[0].row.textContent.replace(/\s+/gu," ").toLowerCase().includes(wanted)});
      // The very element the cells were read from. Finding it again by its place could find another row after the table was sorted.
      if(hold)elements.push(entry.parts[0].row);
     }

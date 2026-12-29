@@ -350,6 +350,14 @@ impl LeaseManager {
         &self,
         change: impl FnOnce(&mut Snapshot) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        self.transition_with(change, || {})
+    }
+
+    fn transition_with<T>(
+        &self,
+        change: impl FnOnce(&mut Snapshot) -> Result<T, Error>,
+        before_publication: impl FnOnce(),
+    ) -> Result<T, Error> {
         // commit releases the store before activity publication. Keep transitions ordered across that gap.
         let _publication = self.publishing.lock().unwrap();
         let mut txn = self.store.begin()?;
@@ -381,6 +389,7 @@ impl LeaseManager {
                 }
                 txn.commit()
             });
+        before_publication();
         let mut active = self.active();
         if let Err(error) = written {
             // Nothing was removed: the sessions go on.
@@ -1551,6 +1560,42 @@ mod activity_tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn delayed_publication_cannot_restore_a_removed_session() {
+        use std::sync::mpsc::channel;
+        let lab = Lab::new();
+        let leases = LeaseManager::new(lab.store(), 5, 2, Some(60_000)).unwrap();
+        let id = leases.open_session("alice", "c").unwrap();
+        std::thread::scope(|scope| {
+            let (ready, committed) = channel();
+            let (resume, wait) = channel();
+            let manager = &leases;
+            scope.spawn(move || {
+                manager
+                    .transition_with(
+                        |_| Ok(()),
+                        || {
+                            ready.send(()).unwrap();
+                            wait.recv().unwrap();
+                        },
+                    )
+                    .unwrap()
+            });
+            committed.recv().unwrap();
+            let (done, removed) = channel();
+            let closing = &id;
+            scope.spawn(move || {
+                manager.close_session(closing).unwrap();
+                done.send(()).unwrap();
+            });
+            let ordered = leases.publishing.try_lock().is_err();
+            resume.send(()).unwrap();
+            removed.recv().unwrap();
+            assert!(ordered);
+        });
+        assert!(!leases.active().contains_key(&id));
     }
 
     #[test]

@@ -86,6 +86,52 @@ async fn refused(p: &MemberPortal, a: &Actor, s: &Scope, target: &str, reason: &
 }
 
 #[tokio::test]
+async fn restoring_api_access_does_not_restore_write_openings() {
+    use reach_gateway::member::team::{Action as Change, Directory};
+    use reach_lease::openings;
+    let root = tempfile::tempdir().unwrap();
+    let p = fixture(root.path());
+    let auth = &p.runtime.auth;
+    let settings = &p.workers.settings;
+    let store = &settings.store;
+    let members = crate::Config::load(&root.path().join("core.json"))
+        .unwrap()
+        .roster()
+        .unwrap()
+        .members;
+    Directory::bootstrap(store, &members, "red", "alice", false)
+        .unwrap()
+        .unwrap();
+    auth.attach(store.clone()).unwrap();
+    let work = settings.works.open("alice", "conn", "one").unwrap();
+    let now = crate::now();
+    openings::open_in(
+        store.begin().unwrap(),
+        &work.id,
+        "site",
+        "tenant",
+        "case.comment",
+        "case:1",
+        1,
+        3600000,
+        now,
+        String::new(),
+    )
+    .unwrap();
+    let active = || openings::of_work(store, "alice", &work.id, crate::now()).unwrap();
+    assert_eq!(active().len(), 1);
+    let set = |on| {
+        auth.apply_membership_change("alice", "red", "alice", Change::Engine(Engine::Api, on))
+            .unwrap()
+    };
+    set(false);
+    assert!(p.disable_engine("alice", Engine::Api).await);
+    set(true);
+    assert!(auth.allows("alice", Engine::Api));
+    assert!(active().is_empty());
+}
+
+#[tokio::test]
 async fn portal_member_boundaries() {
     let root = tempfile::tempdir().unwrap();
     let p = fixture(root.path());

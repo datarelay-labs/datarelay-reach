@@ -249,9 +249,12 @@ test("selected case evidence rejects substituted tenant and completeness claims"
   assert.equal((await carrier.execute(page,{operation:"internal.soc.selected_cases",parameters})).status,"INVALID_INPUT");
  }
  assert.equal(calls,0);
- const data={items:[{}],offset:0,total:1,has_more:false,coverage:"tenant_filtered_window",
+ const data={items:[{created_at:0}],offset:0,total:1,has_more:false,coverage:"tenant_filtered_window",
   completeness:"unverified",pagination:"unstable_snapshot",snapshot:"non_atomic",window:{from_created_at:0,to_created_at:86400000,defaulted:true}};
  assert.equal(validCasePage({offset:0},data),true);
+ for(const [times,ok] of [[[86400000,86400000,0],true],[[0,1],false],[[-1],false],[[86400001],false]]){
+  assert.equal(validCasePage({offset:0},{...data,total:times.length,items:times.map(created_at=>({created_at}))}),ok);
+ }
  assert.equal(validCasePage({offset:1},{...data,offset:1,total:2}),false);
  const run=(extra={})=>carrier.execute(page,{operation:"internal.soc.selected_cases",parameters:{selected_tenant_id:"tenant-a",
   from_created_at:0,to_created_at:2000,offset:1,...extra}});

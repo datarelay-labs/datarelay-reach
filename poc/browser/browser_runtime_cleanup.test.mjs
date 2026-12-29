@@ -68,3 +68,20 @@ test("a marked profile belongs to this process and is private",async()=>{
    assert.equal(await processStart("../../etc/passwd"),null);
  }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test("a profile stays when its owner cannot be inspected",async t=>{
+ const root=await mkdtemp(join(tmpdir(),"owner-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const dir=await mkdtemp(join(root,"isoc-files-"));
+ await writeFile(join(dir,ownerMarker),"123 456\n");
+ for(const code of ["EACCES","EIO","ENOENT","ESRCH"]){
+  const read=async()=>{throw Object.assign(Error(code),{code});};
+  const start=pid=>processStart(pid,read);
+  if(["ENOENT","ESRCH"].includes(code))assert.equal(await start(process.pid),null);
+  else{
+   await assert.rejects(start(process.pid),{code});
+   assert.deepEqual(await sweepStaleBrowserProfiles({root,start}),[]);
+   assert.ok(await exists(dir));
+  }
+ }
+});

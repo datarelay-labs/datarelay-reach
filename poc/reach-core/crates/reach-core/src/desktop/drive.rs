@@ -329,13 +329,14 @@ impl Manager {
         };
         // One input is with the desktop at a time. Only so many wait behind it; the others are told at once to come again.
         let Some(place) = Waiting::new(&entry) else {
-            return Delivery::Rejected(Rejection::NotReady);
+            return Delivery::Rejected(Rejection::Busy);
         };
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
+        let order = entry.order.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _place = place;
-            let _order = entry.order.lock().unwrap();
+            let _order = order;
             if entry.moving.load(Ordering::Acquire) > 0 {
                 return Delivery::Rejected(Rejection::NotReady);
             }
@@ -413,9 +414,10 @@ impl Manager {
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
         let moving = Moving::new(&entry);
+        let order = entry.order.clone().lock_owned().await;
         let result = tokio::task::spawn_blocking(move || {
             let _moving = moving;
-            let _order = entry.order.lock().unwrap();
+            let _order = order;
             let current = entry.session().gate.controller().ok_or("NOT_READY")?;
             if current.owner == to {
                 return Ok(current);
@@ -690,11 +692,17 @@ impl Manager {
         };
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
+        let asked = entry.session().gate.controller();
+        let order = entry.order.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             let _place = place;
-            let _order = entry.order.lock().unwrap();
+            let _order = order;
             if entry.moving.load(Ordering::Acquire) > 0 {
                 return Err("RETRY_LATER");
+            }
+            // Somebody else may have got the desktop while this waited. Its size is theirs now.
+            if entry.session().gate.controller() != asked {
+                return Err("NOT_CONTROLLER");
             }
             {
                 let mut session = entry.session();

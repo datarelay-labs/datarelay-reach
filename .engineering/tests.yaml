@@ -1004,6 +1004,7 @@ scenarios:
       set -euo pipefail
       (cd poc/browser && npm ci --ignore-scripts --no-audit --no-fund)
       cd poc/reach-core
+      node --test deploy/worker-bundle.test.mjs
       bash deploy/test-deploy.sh
       bash deploy/test-switch.sh
       bash release/test-install.sh

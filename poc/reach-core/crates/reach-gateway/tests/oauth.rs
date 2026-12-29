@@ -643,9 +643,11 @@ async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_s
     });
     runtime.approve.store(true, Ordering::Relaxed);
     let provider = Enrollment::new(config, runtime, Some(store.clone())).unwrap();
+    let shutdown = CancellationToken::new();
     let upkeep = tokio::spawn({
+        let stop = shutdown.clone();
         let provider = provider.clone();
-        async move { provider.run_expiry(CancellationToken::new()).await }
+        async move { provider.run_expiry(stop).await }
     });
     let app = provider.router();
     let registration = Request::post("/register")
@@ -761,7 +763,11 @@ async fn one_member_cannot_take_every_place_and_a_store_that_cannot_be_written_s
     }
     assert!(provider.authorize_token(&tokens[1]).is_some());
     assert_eq!(rotate().await.unwrap().status(), 200);
-    upkeep.abort();
+    shutdown.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(2), upkeep)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

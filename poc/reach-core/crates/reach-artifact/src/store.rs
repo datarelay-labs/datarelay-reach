@@ -2469,7 +2469,8 @@ impl<E: Env> ArtifactStore<E> {
     /// is written; a refusal leaves nothing behind in this spool and the session's copy where it was.
     fn seal_in(&mut self, entry: &mut Entry, size: u64, site: &str) -> Result<(), &'static str> {
         let (Some(spool), Some(sealer)) = (self.spool.as_ref(), self.sealer.clone()) else {
-            return Err("ARTIFACT_LIMIT");
+            // What is kept has no place on the disk: that is a failure of the disk, not a limit somebody reached.
+            return Err("DOWNLOAD_FAILED");
         };
         let expected = entry
             .metadata

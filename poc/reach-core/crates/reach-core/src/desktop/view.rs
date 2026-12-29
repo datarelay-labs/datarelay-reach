@@ -32,6 +32,7 @@ fn word(delivery: Delivery) -> &'static str {
     match delivery {
         Delivery::Delivered => "OK",
         Delivery::Unknown | Delivery::Partial(_) => "UNKNOWN",
+        Delivery::Rejected(Rejection::Busy) => "SESSION_BUSY",
         Delivery::Rejected(Rejection::NotReady) => "NOT_READY",
         Delivery::Rejected(Rejection::NotController) => "NOT_CONTROLLER",
         Delivery::Rejected(Rejection::OutOfBounds) => "OUT_OF_BOUNDS",

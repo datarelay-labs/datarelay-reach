@@ -1425,6 +1425,7 @@ pub(crate) mod tests {
         pub(crate) worker_files: Mutex<HashMap<String, (Value, Vec<u8>)>>,
         /// What the store was last asked to do: operation names, in order.
         pub(crate) store_calls: Mutex<Vec<String>>,
+        pub(crate) pause_read: tokio::sync::OnceCell<tokio::sync::Notify>,
         /// The store's clock, in milliseconds.
         pub(crate) clock: std::sync::Arc<AtomicI64>,
         /// The browser refuses to take lent files (its status).
@@ -1493,6 +1494,7 @@ pub(crate) mod tests {
                 store: Mutex::new(None),
                 worker_files: Mutex::new(HashMap::new()),
                 store_calls: Mutex::new(Vec::new()),
+                pause_read: Default::default(),
                 clock: std::sync::Arc::new(AtomicI64::new(1_700_000_000_000)),
                 lend_refused: Mutex::new(None),
                 lent_serial: AtomicU64::new(0),
@@ -1917,6 +1919,9 @@ pub(crate) mod tests {
             operation: ArtifactOp,
         ) -> BoxFuture<'a, Option<ArtifactAnswer>> {
             Box::pin(async move {
+                if let Some(wait) = self.pause_read.get() {
+                    wait.notified().await;
+                }
                 // A site that is not open has no session store (what a member kept of it is the vault's).
                 let open = {
                     let world = self.world.lock().unwrap();
@@ -2700,6 +2705,14 @@ pub(crate) mod tests {
         let status = call(&closed, "auth_status", json!({"site_id": "Docs"})).await;
         assert_eq!(status["page_ids"], json!([]), "{status}");
         assert!(status.get("page_ids_known").is_none(), "{status}");
+    }
+
+    #[tokio::test]
+    async fn invalid_logout_keeps_the_only_public_browser() {
+        let plane = Fake::new(vec![]).with_public(&["w1"]);
+        let answer = call(&plane, "logout", json!({"x": 1})).await;
+        assert_eq!(plane.world.lock().unwrap().public_closed, 0);
+        assert_eq!(answer, invalid());
     }
 
     #[tokio::test]
