@@ -262,9 +262,29 @@ No row touches another member.
 - **One kind of desktop.** A desktop registered in the portal is the same `Row` as one of the members file: the same address policy,
   pin, choice of people in the accounts, sign-in, sessions and limits. Only the place it is written in differs, because the file is
   the operator's and the service does not write it.
-- **Who.** Registering opens a way into the network of the server, so it takes a Platform Administrator, inside the networks the
-  operator allows. Everybody else chooses among what they were given and is never shown an address.
+- **Who.** Registering opens a way into the network of the server, so it takes a Platform Administrator, inside the networks that are
+  allowed. Everybody else chooses among what they were given and is never shown an address.
 - **The certificate is looked at by the worker** that makes the connection later (`--certificate`), so what is accepted is exactly
   what is held against the desktop at every sign-in. Nothing is trusted silently: a new certificate is accepted by an administrator.
 - **An id of its own.** A desktop of the file has the digest of its name for an id. One of the portal has a random one, so that it can
   be renamed, and a new desktop under the name of a deleted one is not anybody's by accident.
+
+## The networks of Remote Desktop change while the server runs (2026-12-29)
+
+- **Why a restart was needed.** The networks were a list made once at the start and held by everything that opens a desktop. A reload
+  of the file could not put another list in its place, so it refused every file with another desktop section. The way to allow one
+  more address was to restart the Core, which ends the desktops of everybody and interrupts all other work.
+- **What it is now.** The list is one value that is replaced as a whole. Every connection asks the one of that moment, and a session
+  remembers the address it was connected to. So a new network ends nothing, and one that is taken away ends what is open there: a
+  connection that is just being made either sees the new list or is found by its address.
+- **The file is where it begins, not a second truth.** Taking the file over once and ignoring it afterwards would make an edit of the
+  operator do nothing, silently. Keeping both would make a network that was removed in the portal come back. So the state keeps what
+  the file said, and only a difference to that is taken over.
+- **SIGHUP takes the desktops of the file as well**, by the same means. What did not change stays the very row a session holds on to.
+- **Who.** Only a Platform Administrator, with the password again, because it decides what this server connects to. That is the rule of
+  the other pages that administer the server, and no new one.
+- **Not done for web applications and DPs.** Their addresses and certificates (`dp.allowCidrs`, `dp.allowHosts`, `dp.approvedPins`) are
+  still read at the start, once for each of the three places that ask them: the registration, the decision about an address a browser
+  wants to open, and the proxy of the browsers. One value that is replaced as a whole would serve all three. What differs is what a
+  change means: an approved certificate is trust for the sign-ins of people, and taking a network away has to end the connections
+  browsers have open there. That needs a decision of its own.

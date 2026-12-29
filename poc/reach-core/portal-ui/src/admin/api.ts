@@ -5,7 +5,7 @@ const PORTAL = "/native-login/member/portal/";
 
 /** The server answered, and it did not do what was asked. */
 class Failure extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly hint = "") {
     super(message);
   }
 }
@@ -44,22 +44,26 @@ async function send(path: string, body?: unknown): Promise<unknown> {
     // The page is left, so nothing more is said here.
     return new Promise(() => undefined);
   }
-  throw new Failure(code, typeof value?.message === "string" ? value.message : `Reach answered with status ${reply.status}.`);
+  throw new Failure(code, typeof value?.message === "string" ? value.message : `Reach answered with status ${reply.status}.`,
+    typeof value?.hint === "string" ? value.hint : "");
 }
 
 /** Codes that say that nothing was changed. */
-const REFUSED = new Set(["INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED"]);
+const REFUSED = new Set(["INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED", "OUTSIDE"]);
 /** A refusal the shared pages know as one, with the code for Reach's own pages. */
 class Refused extends OperationRefused {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly hint = "") {
     super(message);
   }
 }
 const told = (cause: unknown) =>
-  cause instanceof Failure && REFUSED.has(cause.code) ? new Refused(cause.code, cause.message) : cause;
+  cause instanceof Failure && REFUSED.has(cause.code) ? new Refused(cause.code, cause.message, cause.hint) : cause;
 
 /** The page showed an older state than the one the server has now. */
 export const isStale = (cause: unknown) => cause instanceof Refused && cause.code === "STALE";
+
+/** The address of a desktop that lies in no allowed network, or null when it was refused for something else. */
+export const outside = (cause: unknown) => (cause instanceof Refused && cause.code === "OUTSIDE" ? cause.hint : null);
 
 export async function read<T>(path: string): Promise<T> {
   return (await send(path)) as T;

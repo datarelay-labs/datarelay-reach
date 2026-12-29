@@ -3,10 +3,10 @@
 //! They are the same thing: one `Row` with an address, a port and a pinned certificate, given to people by the same choice in
 //! their accounts, and opened by the same sign-in and sessions. Only where they are written differs. The file is the
 //! operator's and is read once at start; these are kept in the state, are part of its backups, and hold at once.
-//! The file's `allowCidrs` bounds both: an administrator registers inside what the operator lets this server reach.
+//! The networks Remote Desktop is allowed in bound both (`networks`), and are kept beside them once somebody changed them.
 use super::*;
 use reach_gateway::member::{
-    console::portal::{DesktopCertificate, DesktopRefusal, DesktopSetting},
+    console::portal::{DesktopCertificate, DesktopRefusal, DesktopSetting, NetworkRefusal},
     journal::{self, Entry},
 };
 use reach_netproxy::Resolver;
@@ -30,8 +30,11 @@ struct Kept {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct Book {
+pub(super) struct Book {
     desktops: Vec<Kept>,
+    /// The networks, once somebody changed them in the portal. Until then they are those of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) networks: Option<networks::Followed>,
     /// What a later version wrote and this one does not know; kept as it is.
     #[serde(flatten)]
     later: BTreeMap<String, Value>,
@@ -44,6 +47,19 @@ impl Book {
             Some(bytes) => serde_json::from_slice(bytes)
                 .map_err(|_| io::Error::other("invalid registered desktops")),
         }
+    }
+}
+
+/// The state could not be read or written, so nothing was changed.
+pub(super) struct NotKept;
+impl From<NotKept> for DesktopRefusal {
+    fn from(_: NotKept) -> Self {
+        Self::Storage
+    }
+}
+impl From<NotKept> for NetworkRefusal {
+    fn from(_: NotKept) -> Self {
+        Self::Unavailable
     }
 }
 
@@ -123,8 +139,90 @@ impl Targets {
             );
         }
         *self.kept.write().unwrap() = rows;
+        let mine = book.networks.is_some();
+        if let Some(networks) = &book.networks {
+            *self.allowed.write().unwrap() = Arc::new(networks.networks());
+        }
         let _ = self.shelf.set(Shelf { store, resolver });
+        if mine {
+            self.follow_file();
+        }
         Ok(())
+    }
+
+    /// Takes over what the operator changed in the file, where the networks are kept in the state.
+    fn follow_file(&self) {
+        let file = self.file();
+        let done = self.write(|book, _| -> Result<(), DesktopRefusal> {
+            let networks = book.networks.as_mut();
+            if networks.is_some_and(|networks| networks.follow(&file.networks)) {
+                Ok(())
+            } else {
+                Err(DesktopRefusal::Same)
+            }
+        });
+        match done {
+            Ok(()) => observe::event("desktop_networks_followed_file", &[]),
+            Err(DesktopRefusal::Same) => (),
+            Err(_) => observe::event("desktop_networks_not_written", &[]),
+        }
+    }
+
+    /// Reads the desktop section of a roster file again. Nothing is changed by it.
+    pub(crate) fn read_file(
+        &self,
+        roster: &DesktopRoster,
+        members: &[MemberRecord],
+    ) -> io::Result<OfFile> {
+        OfFile::read(roster, members, Some(&self.file()))
+    }
+
+    /// Puts a file that was read again in force. Returns the desktops that are other ones than before, or none.
+    pub(crate) fn adopt(&self, file: OfFile) -> Vec<String> {
+        let file = Arc::new(file);
+        let before = std::mem::replace(&mut *self.file.write().unwrap(), file.clone());
+        let in_state = self
+            .shelf
+            .get()
+            .and_then(|shelf| {
+                shelf
+                    .store
+                    .begin_read()
+                    .ok()
+                    .and_then(|txn| Book::read(&txn).ok())
+            })
+            .is_some_and(|book| book.networks.is_some());
+        if in_state {
+            self.follow_file();
+        } else {
+            *self.allowed.write().unwrap() = Arc::new(file.networks.clone());
+        }
+        before
+            .rows
+            .iter()
+            .filter(|old| !file.rows.iter().any(|row| Arc::ptr_eq(old, row)))
+            .map(|old| old.id.clone())
+            .collect()
+    }
+
+    /// One more line in the journal, of what came of a change.
+    pub(super) fn tell(&self, actor: &str, now: u64, target: &str, summary: String) {
+        let entry = Entry {
+            actor,
+            action: "desktop_sessions_ended",
+            kind: "desktop",
+            target,
+            team: None,
+            success: true,
+            summary,
+        };
+        let written = self
+            .shelf
+            .get()
+            .is_some_and(|shelf| journal::record(&shelf.store, now, entry).is_ok());
+        if !written {
+            observe::event("desktop_journal_not_written", &[]);
+        }
     }
 
     /// Every desktop as whoever administers the server sees it.
@@ -138,7 +236,8 @@ impl Targets {
             certificate: row.certificate_sha256.clone(),
             managed,
         };
-        self.rows
+        self.file()
+            .rows
             .iter()
             .map(|row| setting(row, false))
             .chain(kept.iter().map(|row| setting(row, true)))
@@ -148,39 +247,46 @@ impl Targets {
     /// The address to connect to: the one that is written, or what the name means now. Every address a name has must be one
     /// this server may reach, so that a name cannot lead somewhere else than what was allowed. Blocks on the name service.
     pub(crate) fn dial(&self, host: &str) -> Result<String, DesktopRefusal> {
-        if Ip::parse(host).is_some() {
-            return if self.address_allowed(host) {
-                Ok(host.to_owned())
-            } else {
-                Err(DesktopRefusal::Outside)
-            };
-        }
-        let shelf = self.shelf.get().ok_or(DesktopRefusal::Unresolved)?;
-        let found = shelf
-            .resolver
-            .resolve(host)
-            .map_err(|_| DesktopRefusal::Unresolved)?;
+        let found = self.addresses(host)?;
         let first = found.first().ok_or(DesktopRefusal::Unresolved)?.clone();
-        if found.iter().all(|address| self.address_allowed(address)) {
+        let allowed = self.allowed();
+        if found.iter().any(|address| networks::never(address)) {
+            Err(DesktopRefusal::Never)
+        } else if found.iter().all(|address| allowed.allows(address)) {
             Ok(first)
         } else {
             Err(DesktopRefusal::Outside)
         }
     }
 
-    fn write<T>(
+    /// The addresses of a desktop: the one that is written, or those its name has now. Blocks on the name service.
+    pub(super) fn addresses(&self, host: &str) -> Result<Vec<String>, DesktopRefusal> {
+        if Ip::parse(host).is_some() {
+            return Ok(vec![host.to_owned()]);
+        }
+        let shelf = self.shelf.get().ok_or(DesktopRefusal::Unresolved)?;
+        shelf
+            .resolver
+            .resolve(host)
+            .map_err(|_| DesktopRefusal::Unresolved)
+    }
+
+    pub(super) fn write<T, E: From<NotKept>>(
         &self,
-        change: impl FnOnce(&mut Book, &mut Txn) -> Result<T, DesktopRefusal>,
-    ) -> Result<T, DesktopRefusal> {
-        let shelf = self.shelf.get().ok_or(DesktopRefusal::Storage)?;
-        let storage = |_| DesktopRefusal::Storage;
+        change: impl FnOnce(&mut Book, &mut Txn) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let shelf = self.shelf.get().ok_or(NotKept)?;
+        let storage = |_| NotKept;
         let _one_at_a_time = self.changing.lock().unwrap();
         let mut txn = shelf.store.begin().map_err(storage)?;
         let mut book = Book::read(&txn).map_err(storage)?;
         let done = change(&mut book, &mut txn)?;
-        let bytes = serde_json::to_vec(&book).map_err(|_| DesktopRefusal::Storage)?;
+        let bytes = serde_json::to_vec(&book).map_err(|_| NotKept)?;
         txn.put(NAMESPACE, KEY, bytes).map_err(storage)?;
         txn.commit().map_err(storage)?;
+        if let Some(networks) = &book.networks {
+            *self.allowed.write().unwrap() = Arc::new(networks.networks());
+        }
         // A session and a sign-in link hold on to the very row they were made for: one that did not change stays that row.
         let mut kept = self.kept.write().unwrap();
         *kept = book
@@ -188,22 +294,10 @@ impl Targets {
             .iter()
             .filter_map(row_of)
             .map(|row| {
-                let same = |old: &&Arc<Row>| {
-                    (
-                        &old.id,
-                        &old.alias,
-                        &old.host,
-                        old.port,
-                        &old.certificate_sha256,
-                    ) == (
-                        &row.id,
-                        &row.alias,
-                        &row.host,
-                        row.port,
-                        &row.certificate_sha256,
-                    )
-                };
-                kept.iter().find(same).cloned().unwrap_or(row)
+                kept.iter()
+                    .find(|old| old.same(&row))
+                    .cloned()
+                    .unwrap_or(row)
             })
             .collect();
         Ok(done)
@@ -224,13 +318,14 @@ impl Targets {
         if !is_sha256(&wanted.certificate) {
             return Err(DesktopRefusal::Certificate);
         }
-        if self.rows.iter().any(|row| row.id == wanted.id) {
+        let file = self.file();
+        if file.rows.iter().any(|row| row.id == wanted.id) {
             return Err(DesktopRefusal::Fixed);
         }
         self.dial(&host)?;
         let lowered = alias.to_lowercase();
         // An AI client may name a desktop by its alias, so no two have the same.
-        if self
+        if file
             .rows
             .iter()
             .any(|row| row.alias.to_lowercase() == lowered)
@@ -300,7 +395,7 @@ impl Targets {
     }
 
     pub(crate) fn forget(&self, actor: &str, now: u64, id: &str) -> Result<(), DesktopRefusal> {
-        if self.rows.iter().any(|row| row.id == id) {
+        if self.file().rows.iter().any(|row| row.id == id) {
             return Err(DesktopRefusal::Fixed);
         }
         self.write(|book, txn| {
@@ -438,6 +533,13 @@ impl Manager {
             .filter(|((_, key), _)| key.rsplit(':').next() == Some(id))
             .map(|(key, entry)| (key.clone(), entry.clone()))
             .collect();
+        self.end_entries(entries).await
+    }
+
+    pub(super) async fn end_entries(
+        self: &Arc<Self>,
+        entries: Vec<((String, String), Arc<super::Entry>)>,
+    ) -> bool {
         let mut clean = true;
         for (key, entry) in entries {
             let done = self.end_entry(&entry).await;
@@ -466,13 +568,13 @@ pub(super) mod tests {
         }
     }
 
-    fn shelf() -> (tempfile::TempDir, StateStore) {
+    pub(crate) fn shelf() -> (tempfile::TempDir, StateStore) {
         let root = tempfile::tempdir().unwrap();
         let store = StateStore::open(root.path().join("state")).unwrap();
         (root, store)
     }
 
-    fn opened(store: &StateStore) -> Targets {
+    pub(crate) fn opened(store: &StateStore) -> Targets {
         let targets = Targets::new(
             &roster(
                 &["10.0.0.0/8"],
@@ -494,7 +596,7 @@ pub(super) mod tests {
         targets
     }
 
-    fn wanted(alias: &str, host: &str) -> DesktopSetting {
+    pub(crate) fn wanted(alias: &str, host: &str) -> DesktopSetting {
         DesktopSetting {
             id: String::new(),
             alias: alias.into(),
@@ -546,19 +648,18 @@ pub(super) mod tests {
         let (_root, store) = shelf();
         let targets = opened(&store);
         let refused = |d: DesktopSetting| targets.keep("boss", 7, &d).unwrap_err();
-        for host in [
-            "192.0.2.4",
-            "127.0.0.1",
-            "home.lab",
-            "split.lab",
-            "169.254.169.254",
+        for (host, why) in [
+            ("192.0.2.4", DesktopRefusal::Outside),
+            ("split.lab", DesktopRefusal::Outside),
+            ("127.0.0.1", DesktopRefusal::Never),
+            ("home.lab", DesktopRefusal::Never),
+            ("169.254.169.254", DesktopRefusal::Never),
         ] {
-            assert_eq!(
-                refused(wanted("a", host)),
-                DesktopRefusal::Outside,
-                "{host}"
-            );
+            assert_eq!(refused(wanted("a", host)), why, "{host}");
         }
+        // Only what could be allowed is offered to be.
+        assert_eq!(targets.outside("split.lab"), ["192.0.2.9"]);
+        assert!(targets.outside("home.lab").is_empty());
         assert_eq!(refused(wanted("a", "gone.lab")), DesktopRefusal::Unresolved);
         for host in [
             "",

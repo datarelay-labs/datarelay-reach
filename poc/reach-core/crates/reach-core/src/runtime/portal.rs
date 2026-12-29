@@ -3,8 +3,9 @@ use super::*;
 use crate::{evidence::EvidenceVault, workers::Workers};
 use reach_artifact::{ArtifactStore, Env, ReadOptions, ReadOutcome, FILE_CHUNK};
 use reach_gateway::member::console::portal::{
-    Action, Actor, Chunk, Desktop, DesktopCertificate, DesktopRefusal, DesktopSetting,
-    DesktopTarget, File, Portal, ResultOf, Scope, Summary, Work,
+    Action, Actor, Chunk, Desktop, DesktopCertificate, DesktopNetworks, DesktopRefusal,
+    DesktopSetting, DesktopTarget, File, NetworkChange, NetworkDone, NetworkImpact, NetworkRefusal,
+    Portal, ResultOf, Scope, Summary, Work,
 };
 use reach_lease::work::{Record, Scope as WorkScope};
 
@@ -423,6 +424,48 @@ impl Portal for MemberPortal {
             .desktop
             .as_ref()
             .map_or_else(Vec::new, |d| d.targets.networks())
+    }
+    fn desktop_inside(&self, host: &str) -> Option<bool> {
+        self.runtime.desktop.as_ref()?.targets.inside(host)
+    }
+    fn desktop_outside<'a>(&'a self, host: &'a str) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let Some(desktop) = &self.runtime.desktop else {
+                return vec![];
+            };
+            let (targets, host) = (desktop.targets.clone(), host.to_owned());
+            tokio::task::spawn_blocking(move || targets.outside(&host))
+                .await
+                .unwrap_or_default()
+        })
+    }
+    fn desktop_network_state(&self) -> BoxFuture<'_, Option<DesktopNetworks>> {
+        Box::pin(async {
+            let desktop = self.runtime.desktop.as_ref()?;
+            Some(desktop.targets.network_state().await)
+        })
+    }
+    fn desktop_network_impact(
+        &self,
+        change: NetworkChange,
+    ) -> BoxFuture<'_, Result<NetworkImpact, NetworkRefusal>> {
+        Box::pin(async move {
+            let desktop = self.runtime.desktop.as_ref();
+            let desktop = desktop.ok_or(NetworkRefusal::Unavailable)?;
+            desktop.manager.network_impact(&change).await
+        })
+    }
+    fn change_desktop_networks<'a>(
+        &'a self,
+        actor: &'a str,
+        now: u64,
+        change: NetworkChange,
+    ) -> BoxFuture<'a, Result<NetworkDone, NetworkRefusal>> {
+        Box::pin(async move {
+            let desktop = self.runtime.desktop.as_ref();
+            let desktop = desktop.ok_or(NetworkRefusal::Unavailable)?;
+            desktop.manager.change_networks(actor, now, change).await
+        })
     }
     fn desktop_certificate<'a>(
         &'a self,

@@ -177,7 +177,7 @@ struct Application {
     owner: Option<OwnerChannel>,
     auth: MemberAuth,
     members_file: std::path::PathBuf,
-    desktop_roster: Option<config::DesktopRoster>,
+    desktop_service: Option<desktop::Desktop>,
     desktop_manager: Option<Arc<desktop::Manager>>,
     desktop: DesktopLogin,
     viewer: Viewer,
@@ -354,16 +354,7 @@ fn assemble_with(
     // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
     let desktop_service = match (&roster.desktop, &config.rdp) {
         (Some(raw), Some(runtime)) => {
-            // A desktop may be given to somebody the file lists and to somebody who has an account.
-            let mut people = roster.members.clone();
-            for account in auth.all_accounts() {
-                if !people.iter().any(|record| record.id == account.id) {
-                    people.push(member::MemberRecord {
-                        id: account.id,
-                        code_hash: String::new(),
-                    });
-                }
-            }
+            let people = desktop_people(&roster.members, &auth);
             let targets = Arc::new(desktop::Targets::new(raw, &people)?);
             targets.attach(store.clone(), Arc::new(resolver()))?;
             targets.bind_people(auth.clone());
@@ -530,6 +521,7 @@ fn assemble_with(
         || DesktopLogin::new(auth.clone(), Arc::new(Unavailable)),
         |service| service.login.clone(),
     );
+    let desktop_handle = desktop_service.clone();
     let desktop_view = desktop_service.as_ref().map(|service| service.view.clone());
     let desktop_manager = desktop_service
         .as_ref()
@@ -666,7 +658,7 @@ fn assemble_with(
         owner,
         auth,
         members_file,
-        desktop_roster: roster.desktop,
+        desktop_service: desktop_handle,
         desktop_manager,
         desktop,
         viewer,
@@ -685,8 +677,27 @@ pub(crate) struct Reloaded {
     pub added: usize,
     pub removed: usize,
     pub rotated: usize,
+    /// Desktops of the file that are other ones now, or not there any more. What is open on them ends.
+    pub desktops: Vec<String>,
     /// Members that were removed or re-keyed. Their workers and saved sign-ins are revoked in the background.
     pub ended: Vec<String>,
+}
+
+/// Whom a desktop of the file may be given to: whoever the file lists and whoever has an account.
+fn desktop_people(
+    members: &[member::MemberRecord],
+    auth: &MemberAuth,
+) -> Vec<member::MemberRecord> {
+    let mut people = members.to_vec();
+    for account in auth.all_accounts() {
+        if !people.iter().any(|record| record.id == account.id) {
+            people.push(member::MemberRecord {
+                id: account.id,
+                code_hash: String::new(),
+            });
+        }
+    }
+    people
 }
 
 /// Re-reads the roster file and applies it without a restart (SIGHUP). A bad file is refused and the roster in
@@ -695,19 +706,35 @@ pub(crate) struct Reloaded {
 pub(crate) fn reload_roster(
     path: &std::path::Path,
     auth: &MemberAuth,
-    desktop: &Option<config::DesktopRoster>,
+    desktop: Option<&desktop::Desktop>,
 ) -> io::Result<Reloaded> {
     let roster = Config::read_roster(path)?;
-    // Desktop targets are fixed for the life of the process: their pins and addresses are validated once at start.
-    if roster.desktop != *desktop {
-        return Err(invalid("desktop targets change only with a restart"));
-    }
+    // The desktops and their networks are read and checked as a whole before anything is replaced. Only whether there are
+    // any at all is fixed: without the section the service that opens them was not built.
+    let file = match (&roster.desktop, desktop) {
+        (Some(raw), Some(service)) => {
+            let people = desktop_people(&roster.members, auth);
+            let file = service.targets.read_file(raw, &people)?;
+            if !service.manager.limits_fit(&file.aliases()) {
+                return Err(invalid("rdp auth_policy names a desktop that is gone"));
+            }
+            Some((file, service))
+        }
+        (None, None) => None,
+        _ => {
+            return Err(invalid(
+                "Remote Desktop is turned on or off only with a restart",
+            ))
+        }
+    };
     let change = auth.reload(&roster.members).map_err(invalid)?;
+    let desktops = file.map_or_else(Vec::new, |(file, service)| service.targets.adopt(file));
     Ok(Reloaded {
         members: roster.members.len(),
         added: change.added,
         removed: change.removed,
         rotated: change.rotated,
+        desktops,
         ended: change.ended,
     })
 }
@@ -741,7 +768,7 @@ pub async fn run(
         owner,
         auth,
         members_file,
-        desktop_roster,
+        desktop_service,
         desktop_manager,
         desktop,
         viewer,
@@ -856,7 +883,7 @@ pub async fn run(
                     ),
                     Err(_) => observe::event("native_writes_reload_failed", &[]),
                 }
-                match reload_roster(&members_file, &auth, &desktop_roster) {
+                match reload_roster(&members_file, &auth, desktop_service.as_ref()) {
                     Ok(done) => {
                         if !done.ended.is_empty() {
                             let enrollment = enrollment.clone();
@@ -872,6 +899,17 @@ pub async fn run(
                                 use reach_gateway::member::console::Workspace;
                                 workers.revoke(&member).await;
                                 logins.revoke_member(&member).await;
+                            });
+                        }
+                        if let Some(service) = &desktop_service {
+                            let (manager, others) =
+                                (service.manager.clone(), done.desktops.clone());
+                            tokio::spawn(async move {
+                                let ended = manager.end_what_changed(&others).await;
+                                observe::event(
+                                    "desktops_reloaded",
+                                    &[("changed", &others.len()), ("ended", &ended)],
+                                );
                             });
                         }
                         println!(
@@ -2530,7 +2568,7 @@ mod tests {
             ))
             .unwrap();
             assert!(with.owner.is_none());
-            assert!(with.desktop_roster.is_some() && with.desktop_manager.is_some());
+            assert!(with.desktop_service.is_some() && with.desktop_manager.is_some());
             let request = Request::builder()
                 .uri("/health")
                 .header("host", "127.0.0.1:4000")
@@ -2556,7 +2594,7 @@ mod tests {
             let other = tempfile::tempdir().unwrap();
             let without =
                 build(config(other.path(), &roster(&[("rick", "a")], None), false)).unwrap();
-            assert!(without.desktop_roster.is_none() && without.desktop_manager.is_none());
+            assert!(without.desktop_service.is_none() && without.desktop_manager.is_none());
         }
 
         /// UAT 2026-12-29: a desktop could only be written into a file on the server. An administrator registers one in the
@@ -2695,10 +2733,83 @@ mod tests {
             )
             .await;
             assert_eq!(status, StatusCode::CONFLICT);
-            assert!(
-                said["message"].as_str().unwrap().contains("outside"),
+            assert_eq!(
+                (said["error"].as_str(), said["hint"].as_str()),
+                (Some("OUTSIDE"), Some("192.0.2.1")),
                 "{said}"
             );
+            let (_, never) = api(
+                "POST",
+                "boss",
+                "desktops/check",
+                json!({"host": "127.0.0.1", "port": 3389}),
+            )
+            .await;
+            assert_eq!((never["error"].as_str(), never.get("hint")), (Some("REFUSED"), None));
+
+            // The networks are the Platform Administrator's, whoever asks and however.
+            let one = |network: &str| json!({"network": network});
+            for who in ["lead", "uma"] {
+                assert_eq!(
+                    api("GET", who, "desktop-networks", json!(null)).await.0,
+                    StatusCode::FORBIDDEN
+                );
+                for action in ["add", "remove", "preview-remove"] {
+                    let path = format!("desktop-networks/{action}");
+                    let (status, _) = api("POST", who, &path, one("10.0.0.0/8")).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{who} {action}");
+                }
+            }
+            let networks = || async {
+                let (_, seen) = api("GET", "boss", "desktop-networks", json!(null)).await;
+                seen
+            };
+            let before = json!({"networks": [{"network": "10.0.0.0/8", "desktops": ["Jump"]}], "outside": []});
+            assert_eq!(networks().await, before);
+            for (network, code) in [
+                ("desk.lab", "INVALID"),
+                ("192.0.2.1/24", "INVALID"),
+                ("0.0.0.0/0", "INVALID"),
+                ("127.0.0.1", "INVALID"),
+                ("10.0.0.0/8", "REFUSED"),
+            ] {
+                let (_, said) = api("POST", "boss", "desktop-networks/add", one(network)).await;
+                assert_eq!(said["error"], code, "{network} {said}");
+            }
+            assert_eq!(networks().await, before);
+            // Allowed, the same address is looked at: nothing answers there.
+            let (status, said) =
+                api("POST", "boss", "desktop-networks/add", one("192.0.2.1")).await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            assert_eq!(said["network"], "192.0.2.1/32");
+            let (_, said) = api(
+                "POST",
+                "boss",
+                "desktops/check",
+                json!({"host": "192.0.2.1", "port": 3389}),
+            )
+            .await;
+            assert!(said["message"].as_str().unwrap().contains("does not answer"), "{said}");
+            // Taking away the one of the file says what goes with it, and is done only when it is asked for.
+            let wide = one("10.0.0.0/8");
+            let (_, impact) =
+                api("POST", "boss", "desktop-networks/preview-remove", wide.clone()).await;
+            assert_eq!(impact, json!({"desktops": ["Jump"], "sessions": 0}));
+            assert_eq!(networks().await["networks"].as_array().unwrap().len(), 2);
+            let (status, _) = api("POST", "boss", "desktop-networks/remove", wide.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+            let seen = networks().await;
+            assert_eq!(seen["outside"], json!(["Jump"]), "{seen}");
+            assert_eq!(desktops("boss").await["registered"][0]["outside"], true);
+            let (status, _) = api("POST", "boss", "desktop-networks/remove", wide.clone()).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let (status, _) = api("POST", "boss", "desktop-networks/add", wide).await;
+            assert_eq!(status, StatusCode::OK);
+            let (_, book) = api("GET", "boss", "audit", json!(null)).await;
+            let book = book.to_string();
+            for told in ["desktop_network_added", "desktop_network_removed", "out of reach now: Jump"] {
+                assert!(book.contains(told), "{told} {book}");
+            }
             let (_, found) = api(
                 "POST",
                 "boss",
@@ -2802,6 +2913,7 @@ mod tests {
                 ]
             );
             let of_file = json!({"id": all[0]["id"]});
+            assert_eq!(seen["networks"], json!(["192.0.2.1/32", "10.0.0.0/8"]));
             let (_, seen) = ask("GET", "desktops", json!(null), "uma").await;
             assert_eq!(seen["mine"], mine);
             let (status, said) = ask("POST", "desktops/delete", of_file, "boss").await;
@@ -2867,7 +2979,7 @@ mod tests {
             );
             let auth = auth_for(&path);
             // Unchanged.
-            let same = reload_roster(&path, &auth, &None).unwrap();
+            let same = reload_roster(&path, &auth, None).unwrap();
             assert_eq!(
                 same,
                 Reloaded {
@@ -2875,6 +2987,7 @@ mod tests {
                     added: 0,
                     removed: 0,
                     rotated: 0,
+                    desktops: vec![],
                     ended: vec![]
                 }
             );
@@ -2885,7 +2998,7 @@ mod tests {
                     .to_string()
                     .as_bytes(),
             );
-            let mut changed = reload_roster(&path, &auth, &None).unwrap();
+            let mut changed = reload_roster(&path, &auth, None).unwrap();
             changed.ended.sort();
             assert_eq!(
                 changed,
@@ -2894,69 +3007,59 @@ mod tests {
                     added: 1,
                     removed: 1,
                     rotated: 1,
+                    desktops: vec![],
                     ended: vec!["lee".to_owned(), "rick".to_owned()]
                 }
             );
         }
 
-        #[test]
-        fn a_bad_or_desktop_changing_reload_is_refused_and_the_roster_in_force_stays() {
+        #[tokio::test]
+        async fn a_reload_takes_other_desktops_and_networks_and_a_bad_file_changes_nothing() {
             let root = tempfile::tempdir().unwrap();
+            let first = roster(&[("rick", "a")], Some(desktop_block()));
+            let application = build(config(root.path(), &first, true)).unwrap();
             let path = root.path().join("members.json");
-            private(
-                &path,
-                roster(&[("rick", "a")], Some(desktop_block()))
-                    .to_string()
-                    .as_bytes(),
-            );
-            let current = Config::read_roster(&path).unwrap().desktop;
-            let auth = auth_for(&path);
-            // The same desktop section reloads.
-            assert!(reload_roster(&path, &auth, &current).is_ok());
-            // A changed or removed desktop section needs a restart.
-            let mut moved = desktop_block();
-            moved["targets"][0]["host"] = json!("10.0.0.6");
-            private(
-                &path,
-                roster(&[("rick", "a"), ("kim", "c")], Some(moved))
-                    .to_string()
-                    .as_bytes(),
-            );
-            assert!(reload_roster(&path, &auth, &current).is_err());
-            private(
-                &path,
-                roster(&[("rick", "a"), ("kim", "c")], None)
-                    .to_string()
-                    .as_bytes(),
-            );
-            assert!(reload_roster(&path, &auth, &current).is_err());
-            // The refused reloads changed nothing: the same roster as before applies as unchanged.
-            private(
-                &path,
-                roster(&[("rick", "a")], Some(desktop_block()))
-                    .to_string()
-                    .as_bytes(),
-            );
-            let again = reload_roster(&path, &auth, &current).unwrap();
-            assert_eq!((again.added, again.removed, again.rotated), (0, 0, 0));
-            // Garbage and an empty roster are refused too.
-            private(&path, b"not json");
-            assert!(reload_roster(&path, &auth, &current).is_err());
-            private(
-                &path,
-                roster(&[], Some(desktop_block())).to_string().as_bytes(),
-            );
-            assert!(reload_roster(&path, &auth, &current).is_err());
-            let again = {
-                private(
-                    &path,
-                    roster(&[("rick", "a")], Some(desktop_block()))
-                        .to_string()
-                        .as_bytes(),
-                );
-                reload_roster(&path, &auth, &current).unwrap()
+            let (auth, service) = (&application.auth, application.desktop_service.as_ref());
+            let targets = &service.unwrap().targets;
+            let write = |value: &serde_json::Value| {
+                private(&path, value.to_string().as_bytes());
             };
-            assert_eq!(again.members, 1);
+            let reload = || reload_roster(&path, auth, service);
+            // The same file changes nothing, and no desktop is another one for it.
+            assert_eq!(reload().unwrap().desktops, Vec::<String>::new());
+            // Another address, another network and another person hold at once.
+            let mut moved = desktop_block();
+            moved["allowCidrs"] = json!(["10.0.0.0/8", "192.0.2.0/24"]);
+            moved["targets"][0]["host"] = json!("192.0.2.6");
+            moved["targets"][0]["members"] = json!(["rick", "kim"]);
+            let next = roster(&[("rick", "a"), ("kim", "c")], Some(moved.clone()));
+            write(&next);
+            let done = reload().unwrap();
+            assert_eq!((done.added, done.desktops.len()), (1, 1));
+            assert_eq!(targets.networks(), ["10.0.0.0/8", "192.0.2.0/24"]);
+            assert_eq!(targets.settings()[0].host, "192.0.2.6");
+            assert_eq!(targets.for_member("kim").len(), 1);
+            // Whatever is wrong with a file, all of what is in force stays.
+            let mut outside = moved.clone();
+            outside["targets"][0]["host"] = json!("198.51.100.1");
+            let mut stranger = moved.clone();
+            stranger["targets"][0]["members"] = json!(["nobody"]);
+            let mut unreadable = moved.clone();
+            unreadable["allowCidrs"] = json!(["10.0.0.0/8", "nonsense"]);
+            for desktop in [Some(outside), Some(stranger), Some(unreadable), None] {
+                write(&roster(&[("rick", "a")], desktop));
+                assert!(reload().is_err());
+            }
+            write(&roster(&[], Some(moved)));
+            assert!(reload().is_err());
+            private(&path, b"not json");
+            assert!(reload().is_err());
+            assert_eq!(targets.networks(), ["10.0.0.0/8", "192.0.2.0/24"]);
+            assert_eq!(targets.for_member("kim").len(), 1);
+            write(&next);
+            let again = reload().unwrap();
+            assert_eq!((again.added, again.removed, again.members), (0, 0, 2));
+            assert!(again.desktops.is_empty());
         }
     }
 }

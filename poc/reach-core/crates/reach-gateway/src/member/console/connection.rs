@@ -323,8 +323,9 @@ fn desktop(d: &Desktop) -> State {
                 ),
                 Some(code) if code.starts_with("CONNECT_") => state(
                     REQUIRED,
-                    "Desktop could not be reached",
-                    "Ask your administrator to check desktop connectivity",
+                    // It may have been off, or its network not allowed yet, so the way in stays open.
+                    "The last try did not reach the desktop. If it happens again, test the desktop below or ask your administrator",
+                    "Sign in",
                 ),
                 _ => state(REQUIRED, "Windows sign-in required", "Sign in"),
             };
@@ -731,8 +732,8 @@ mod tests {
             ("ACCOUNT_RESTRICTED", "Windows administrator"),
             ("CERTIFICATE_MISMATCH", "pin"),
             ("PROTOCOL_REJECTED", "protocol"),
-            ("CONNECT_TIMEOUT", "could not be reached"),
-            ("CONNECT_FAILED", "could not be reached"),
+            ("CONNECT_TIMEOUT", "did not reach the desktop"),
+            ("CONNECT_FAILED", "did not reach the desktop"),
             ("private-remote-text", "Windows sign-in required"),
         ] {
             d.result = Some(code);

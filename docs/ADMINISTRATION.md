@@ -29,6 +29,7 @@ Four things are kept apart, on the pages as well as in the server:
 | `applications/add`, `change`, `test` | own | own | own |
 | `desktops` (read), `desktops/test` | the desktops one was given | the desktops one was given | all |
 | `desktops/check`, `add`, `change`, `delete` | refused | refused | yes |
+| `desktop-networks` (read, add, change, remove, and the look before) | refused | refused | yes, a change with the password again |
 | `password`, `timezone` (personal), `mfa`, `sessions` | own | own; `sessions` and `mfa/reset` of the group's users | own; of every user |
 | `users`, `users/preview`, `users/apply` | refused | the group's users, not a Platform Administrator | all |
 | `groups?group=`, `groups/capability`, `groups/end-work`, `groups/disconnect` | refused | the own group | all |
@@ -110,15 +111,34 @@ person's own registration. A desktop is an address inside the network of this se
   connects only while the desktop shows that one. It is given to whoever registered it, and holds at once, without a restart.
 - **Everybody else chooses** among the desktops they were given; nobody else can enter an address, and nobody else is shown one.
   Who may use a desktop is chosen for each user under *Users*, as before, and needs the function RDP.
-- **Where it may lie** is the operator's: `rdp.allowCidrs` in the members file. A name must lead into these networks with every
-  address it has, and is looked up again at each connection. This server itself, link-local and multicast addresses are never
-  allowed. A server without an `rdp` section says that Remote Desktop is not set up.
+- **Where it may lie** is set under *Administration, Remote Desktop networks*, see below. A name must lead into these networks with
+  every address it has, and is looked up again at each connection. This server itself, link-local and multicast addresses are
+  never allowed. A server without an `rdp` section says that Remote Desktop is not set up.
 - **Under the same entry of Applications** a person signs in to Windows, sees whether it is connected and who is in control, and
   tests whether it answers with the accepted certificate. An administrator changes it, accepts a new certificate (Windows makes a
   new one every six months) or deletes it there. A change or a deletion ends what is open on it. Sessions lists the open Work.
 - Desktops named in the members file stay as they are: the same people have them, and they are changed in that file. Those
   registered in the portal are kept in the state (`desktops/registered.json`) and are part of its backups. An earlier version of
   Reach ignores them.
+
+### Remote Desktop networks
+
+A Platform Administrator sees, adds, changes and removes the networks Reach may open desktops in, one address (`10.20.30.5`) or a
+network (`10.20.30.0/24`) at a time. A change needs the password again like everything that administers the server, holds at once,
+and restarts nothing.
+
+- **They begin as what the members file allows** (`rdp.allowCidrs`). The first change takes these over into the state, where they
+  survive a restart, an upgrade and a restore. What the operator adds to the file or takes out of it later is added or taken out
+  here too, at the next start or with SIGHUP; what was removed here does not come back because it is still in the file.
+- **Adding ends nothing.** Desktops, browsers, Native API and the connections of AI clients go on.
+- **Changing or removing says first** which desktops go out of reach and how many sessions are open there. Then it ends these
+  sessions, judged by the address each was really connected to, and no other. The desktops stay registered and given to their
+  people, and Reach does not connect to them until their address is allowed again.
+- **What cannot be allowed:** something that is no address or network, a network written from an address inside it (the page says
+  which network that is), every address at once, and this server itself. Nothing is changed by a refused entry.
+- **On the way:** a desktop whose address is not allowed yet is refused with a button that leads here with the address, and back
+  to the registration with what was entered.
+- The audit log has every change with who made it and what went out of reach, how many sessions ended, and attempts of others.
 
 ## Address, ports and certificate
 

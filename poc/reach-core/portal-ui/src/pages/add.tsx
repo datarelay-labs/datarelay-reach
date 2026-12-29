@@ -17,9 +17,9 @@ const register = (entry: Entry) => write<{ id: string; name: string }>("applicat
 const show = (id: string) => location.assign(`/native-login/member/?app=${encodeURIComponent(id)}`);
 
 /** The one place where an application is added: its type first, then only what that type needs. */
-export function AddApplication({ kinds, cancel }: { kinds: string[]; cancel: () => void }) {
+export function AddApplication({ kinds, first, cancel }: { kinds: string[]; first?: Kind; cancel: () => void }) {
   const types = TYPES.filter((type) => kinds.includes(type.section));
-  const [kind, setKind] = useState<Kind>(types[0]?.kind ?? "web");
+  const [kind, setKind] = useState<Kind>(types.find((type) => type.kind === first)?.kind ?? types[0]?.kind ?? "web");
   const [several, setSeveral] = useState(false);
   const [address, setAddress] = useState("");
   const [account, setAccount] = useState("");

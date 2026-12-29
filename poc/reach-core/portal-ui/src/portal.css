@@ -145,6 +145,10 @@ body {
 .reach-grow {
   flex: 1 1 5rem;
 }
+/* An address is read as a whole: what stands beside it goes below before it is broken. */
+.reach-grow:has(.reach-address) {
+  flex-basis: 13rem;
+}
 .reach-list,
 .reach-values,
 .reach-values dd {

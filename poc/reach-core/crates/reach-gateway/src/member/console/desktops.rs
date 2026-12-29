@@ -1,7 +1,8 @@
 //! Remote desktops in the portal: a Platform Administrator registers one, everybody chooses among those they were given.
 //!
 //! A desktop is an address inside the network of this server, so registering one is not for everybody, and where it may lie is
-//! bounded by the operator (`rdp.allowCidrs`). Who may use it is the choice in the accounts that was there before.
+//! bounded by the networks Remote Desktop is allowed in (`networks`). Who may use it is the choice in the accounts that was
+//! there before.
 use super::api::{changed, desktops, parsed, Answer, Refused};
 use super::portal::{Actor, DesktopRefusal, DesktopSetting, Portal};
 use super::{Console, StatusCode};
@@ -42,7 +43,8 @@ fn refused(why: DesktopRefusal, place: &str) -> Refused {
     let text = match why {
         DesktopRefusal::Address => format!("“{place}” is not a host name or an IP address. Enter it alone, without https:// and without the port."),
         DesktopRefusal::Name => "Enter a name of at most 64 characters.".into(),
-        DesktopRefusal::Outside => format!("{place} is outside the networks this Reach may open desktops in. The operator of the server sets them (rdp.allowCidrs)."),
+        DesktopRefusal::Outside => format!("{place} is outside the networks Remote Desktop is allowed in, so Reach does not connect to it. Tell your Platform Administrator."),
+        DesktopRefusal::Never => format!("{place} leads to this server itself, or to an address no desktop has. Reach never opens it."),
         DesktopRefusal::Unresolved => format!("No computer was found under {place}. Check the spelling, and whether the name is known where Reach runs."),
         DesktopRefusal::Unreachable => format!("{place} does not answer. Check the address and the port, whether the computer is on, and whether a firewall is between it and Reach."),
         DesktopRefusal::NoDesktop => format!("Something answers at {place}, but not a Remote Desktop that can be opened safely. Check the port, and that Remote Desktop is on with TLS or Network Level Authentication."),
@@ -55,6 +57,27 @@ fn refused(why: DesktopRefusal, place: &str) -> Refused {
         DesktopRefusal::Unavailable | DesktopRefusal::Storage => return Refused::unavailable("This cannot be done right now. Try again in a moment."),
     };
     Refused::conflict(text)
+}
+
+/// The same for whoever administers the server, who can do something about a network that is not allowed: which address it
+/// is, and where it is allowed.
+async fn refused_there(api: &dyn Portal, why: DesktopRefusal, host: &str) -> Refused {
+    if why != DesktopRefusal::Outside {
+        return refused(why, host);
+    }
+    let outside = api.desktop_outside(host).await;
+    let address = outside.first().cloned().unwrap_or_default();
+    let place = if address.is_empty() || address == host {
+        host.to_owned()
+    } else {
+        format!("{host} leads to {address}, which")
+    };
+    Refused::new(
+        StatusCode::CONFLICT,
+        "OUTSIDE",
+        format!("{place} is outside the networks Remote Desktop is allowed in, so Reach does not connect to it. Allow it under Administration, Remote Desktop networks. That holds at once, and nothing is restarted."),
+    )
+    .hint(address)
 }
 
 fn offered(c: &Console) -> Result<&dyn Portal, Refused> {
@@ -99,7 +122,15 @@ pub(super) fn read(c: &Console, actor: &Actor) -> Answer {
         "mine": mine, "mayRegister": false});
     if let (Some(all), true) = (settings, c.auth.server_admin(&actor.member)) {
         answer["mayRegister"] = json!(true);
-        answer["registered"] = all.iter().map(shown).collect();
+        let inside = |host: &str| c.portal.as_ref().and_then(|api| api.desktop_inside(host));
+        answer["registered"] = all
+            .iter()
+            .map(|d| {
+                let mut row = shown(d);
+                row["outside"] = json!(inside(&d.host) == Some(false));
+                row
+            })
+            .collect();
         answer["networks"] = json!(c
             .portal
             .as_ref()
@@ -162,10 +193,11 @@ pub(super) async fn write(c: &Console, actor: &Actor, action: &str, input: Value
         "check" => {
             may_register(c, actor)?;
             let place: Place = parsed(input)?;
-            let found = api
-                .desktop_certificate(place.host.trim(), place.port)
-                .await
-                .map_err(|why| refused(why, place.host.trim()))?;
+            let host = place.host.trim();
+            let found = match api.desktop_certificate(host, place.port).await {
+                Ok(found) => found,
+                Err(why) => return Err(refused_there(api, why, host).await),
+            };
             Ok(
                 json!({"certificate": found.sha256, "subject": found.subject,
                 "notAfter": (found.not_after > 0).then(|| super::api::iso(found.not_after))}),
@@ -189,11 +221,10 @@ pub(super) async fn write(c: &Console, actor: &Actor, action: &str, input: Value
                 managed: true,
             };
             let place = setting.host.clone();
-            let id = api
-                .keep_desktop(&own, now, setting)
-                .await
-                .map_err(|why| refused(why, &place))?
-                .0;
+            let id = match api.keep_desktop(&own, now, setting).await {
+                Ok((id, _)) => id,
+                Err(why) => return Err(refused_there(api, why, &place).await),
+            };
             let mut answer = json!({"id": id, "name": name});
             if let Err(why) = give(c, actor, &id).await {
                 answer["warning"] = json!(format!("The desktop is registered, but it was not given to you: {} Choose it for yourself under Users.", why.message));
@@ -216,10 +247,10 @@ pub(super) async fn write(c: &Console, actor: &Actor, action: &str, input: Value
                 managed: true,
             };
             let place = setting.host.clone();
-            let (id, clean) = api
-                .keep_desktop(&own, now, setting)
-                .await
-                .map_err(|why| refused(why, &place))?;
+            let (id, clean) = match api.keep_desktop(&own, now, setting).await {
+                Ok(done) => done,
+                Err(why) => return Err(refused_there(api, why, &place).await),
+            };
             tell(owners);
             Ok(json!({"id": id, "warning": (!clean).then_some(left)}))
         }
@@ -257,10 +288,11 @@ pub(super) async fn write(c: &Console, actor: &Actor, action: &str, input: Value
             } else {
                 known.alias.clone()
             };
-            let found = api
-                .desktop_certificate(&known.host, known.port)
-                .await
-                .map_err(|why| refused(why, &place))?;
+            let found = match api.desktop_certificate(&known.host, known.port).await {
+                Ok(found) => found,
+                Err(why) if admin => return Err(refused_there(api, why, &known.host).await),
+                Err(why) => return Err(refused(why, &place)),
+            };
             if found.sha256 != known.certificate {
                 return Err(Refused::conflict(if admin {
                     format!("{place} answers with another certificate than the one that was accepted, so Reach does not connect. If the computer got a new certificate, change the registration, check it again and accept it.")

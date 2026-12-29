@@ -29,6 +29,8 @@ pub struct Refused {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    /// What the page can offer to do about it, as a value of its own.
+    pub hint: Option<String>,
 }
 
 impl Refused {
@@ -37,7 +39,12 @@ impl Refused {
             status,
             code,
             message: message.into(),
+            hint: None,
         }
+    }
+    pub(super) fn hint(mut self, hint: String) -> Self {
+        self.hint = Some(hint).filter(|hint| !hint.is_empty());
+        self
     }
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "INVALID", message)
@@ -111,10 +118,13 @@ pub(super) fn routes() -> Router<Console> {
 fn reply(answer: Answer) -> Response {
     let (code, body) = match answer {
         Ok(value) => (StatusCode::OK, value),
-        Err(why) => (
-            why.status,
-            json!({"error": why.code, "message": why.message}),
-        ),
+        Err(why) => {
+            let mut told = json!({"error": why.code, "message": why.message});
+            if let Some(hint) = why.hint {
+                told["hint"] = json!(hint);
+            }
+            (why.status, told)
+        }
     };
     secured(
         response(code, "application/json; charset=utf-8", body.to_string()),
@@ -166,6 +176,7 @@ async fn read(
         "timezone" => Ok(timezone(&c, &actor)),
         "mfa" => Ok(factor(&c, &actor)),
         "desktops" => desktops_page::read(&c, &actor),
+        "desktop-networks" => networks::read(&c, &actor).await,
         area => match platform(&c, &actor, area) {
             Ok(platform) => platform.read(area).await,
             Err(why) => Err(why),
@@ -239,6 +250,7 @@ async fn write(
             applications::write(&c, &headers, &actor.member, action, input).await
         }
         ("desktops", action) => desktops_page::write(&c, &actor, action, input).await,
+        ("desktop-networks", action) => networks::write(&c, &headers, &actor, action, input).await,
         ("groups", action) => groups::write(&c, &actor, action, input).await,
         ("sessions", "revoke") => revoke(&c, &headers, &actor, input).await,
         ("timezone", "") => set_timezone(&c, &actor, input).await,
@@ -268,7 +280,7 @@ async fn write(
     }
 }
 
-fn ask_password() -> Refused {
+pub(super) fn ask_password() -> Refused {
     Refused::new(
         StatusCode::PRECONDITION_REQUIRED,
         "CONFIRM_PASSWORD",
@@ -1188,12 +1200,17 @@ async fn set_timezone(c: &Console, actor: &portal::Actor, input: Value) -> Answe
 pub(super) fn facts(c: &Console, actor: &portal::Actor, task: &str) -> Value {
     let authority = c.auth.authority(&actor.member);
     let server = authority == Some(Authority::Server);
-    let offers = c
+    let mut offers = c
         .platform
         .as_ref()
         .filter(|_| server)
         .map(|platform| platform.offers())
         .unwrap_or_default();
+    // The desktops are not of the platform service, and their networks are administered like it.
+    let desktops = c.portal.as_ref().and_then(|api| api.desktop_settings());
+    if server && desktops.is_some() {
+        offers.push("desktops");
+    }
     let team = c.auth.team_of(&actor.member);
     let mut facts = json!({"task": task,
         "authority": match &authority { Some(Authority::Server) => "server", Some(Authority::Team(_)) => "team", None => "none" },

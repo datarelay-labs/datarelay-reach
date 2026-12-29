@@ -21,6 +21,7 @@ mod connection;
 mod desktops;
 mod groups;
 mod model;
+mod networks;
 use model::{Block, Model, Post};
 pub mod portal;
 mod sign_ins;

@@ -44,6 +44,7 @@ const purposes: Record<Admin["task"], string> = {
   sessions: "Browsers that are signed in to Reach.",
   timezone: "In which timezone times are shown.",
   network: "Where people and AI clients reach this Reach.",
+  "desktop-networks": "Where the desktops are that Reach may connect to.",
   retention: "How long records are kept.",
   backup: "Copies of this Reach to go back to.",
   audit: "Who did what, and what was refused.",

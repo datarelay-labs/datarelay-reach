@@ -1443,6 +1443,7 @@
                 "sessions",
                 "timezone",
                 "network",
+                "desktop-networks",
                 "retention",
                 "backup",
                 "audit",
@@ -1476,7 +1477,8 @@
                   "backup",
                   "health",
                   "support",
-                  "alerts"
+                  "alerts",
+                  "desktops"
                 ]
               }
             }

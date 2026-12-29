@@ -216,7 +216,8 @@ export function Applications({ cards, viewers, pending, empty }: {
   empty: string;
 }) {
   const [key, setKey] = useState(selection);
-  const [adding, setAdding] = useState(false);
+  // The page that allows a network leads back to the desktop that is being registered.
+  const [adding, setAdding] = useState<boolean | "desktop">(() => new URLSearchParams(location.search).get("add") === "desktop" && "desktop");
   useEffect(() => {
     const sync = () => { setKey(selection()); setAdding(false); };
     window.addEventListener("popstate", sync);
@@ -249,11 +250,11 @@ export function Applications({ cards, viewers, pending, empty }: {
   }
   const add = <Button onClick={() => { setAdding(true); focus(".reach-detail"); }}>Add application</Button>;
   let detail: ReactNode = null;
-  if (adding) detail = <AddApplication kinds={kinds} cancel={() => { setAdding(false); focus(".reach-master"); }} />;
+  if (adding) detail = <AddApplication kinds={kinds} first={adding === "desktop" ? "rdp" : undefined} cancel={() => { setAdding(false); focus(".reach-master"); }} />;
   else if (active) detail = <Detail key={active.id} app={active} viewers={viewers} />;
   return (
     <>
-      <div className="reach-split" data-selected={!!selected || adding}>
+      <div className="reach-split" data-selected={!!selected || !!adding}>
         <div className="reach-master" tabIndex={-1}>
           <Card>
             <div className="reach-stack">

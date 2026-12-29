@@ -548,7 +548,7 @@ test("sign-in and Administration", async (t) => {
   });
 
   const PIN = "ab12".repeat(16), OTHER = "cd34".repeat(16);
-  const desk = { id: "d1", name: "Lab desk", host: "10.0.0.5", port: 3389, certificate: PIN, managed: true };
+  const desk = { id: "d1", name: "Lab desk", host: "10.0.0.5", port: 3389, certificate: PIN, managed: true, outside: false };
   const desktops = (more = {}) => ({ offered: true, allowed: true, mine: [], mayRegister: false, ...more });
   const administrator = { mayRegister: true, registered: [desk, { ...desk, id: "d2", name: "File desk", managed: false }], networks: ["10.0.0.0/8"] };
 
@@ -591,6 +591,109 @@ test("sign-in and Administration", async (t) => {
       assert.deepEqual(sent("desktops/add"), [{ name: "Desk", host: "desk.lab", port: 3390, certificate: OTHER }]);
       await close(p);
     }
+  });
+
+  await t.test("a network that is not allowed is allowed on the way, and the desktop goes on with what was entered", async () => {
+    const outside = "192.0.2.7 is outside the networks Remote Desktop is allowed in.";
+    for (const [width, scheme] of [[390, "light"], [390, "dark"], [1280, "light"], [1280, "dark"]]) {
+      let allowed = false;
+      const applications = json("fixtures/applications-empty.json"), networks = model("desktop-networks", { offers: ["network", "desktops"] });
+      const rows = () => [{ network: "10.0.0.0/8", desktops: ["File desk"] }, ...(allowed ? [{ network: "192.0.2.7/32", desktops: [] }] : [])];
+      start(applications, {
+        "GET network": () => [200, edge()],
+        "GET desktops": () => [200, desktops(administrator)],
+        "GET desktop-networks": () => [200, { networks: rows(), outside: [] }],
+        "POST desktops/check": () => allowed ? [200, { certificate: PIN, subject: "CN=desk", notAfter: null }] : [409, { error: "OUTSIDE", message: outside, hint: "192.0.2.7" }],
+        "POST desktop-networks/add": ({ network }) => { if (network === "192.0.2.7/33") return [400, { error: "INVALID", message: "This is neither an IP address nor a network." }]; allowed = true; return [200, { network: "192.0.2.7/32", desktops: [], sessions: 0, warning: null }]; },
+      });
+      const p = await open("/native-login/member/", { width, scheme });
+      await p.getByRole("button", { name: "Add application" }).click();
+      await p.getByRole("radio", { name: /Remote Desktop/ }).check();
+      const form = p.getByRole("form", { name: "Register a desktop" });
+      await form.getByLabel("Name", { exact: true }).fill("Desk");
+      await form.getByLabel("Host name or IP address").fill("192.0.2.7");
+      await form.getByLabel("Port").fill("3390");
+      await form.getByRole("button", { name: "Check the desktop" }).click();
+      await form.getByText(outside).waitFor();
+      await shot(p, "desktop-outside-" + scheme);
+      assert.ok(await fits(p));
+      page = networks;
+      await form.getByRole("button", { name: "Allow this network" }).click();
+      await p.waitForURL(/administration\/desktop-networks$/);
+      const allow = p.getByRole("form", { name: "Allow a network" }), field = allow.getByLabel("Address or network");
+      assert.equal(await field.inputValue(), "192.0.2.7", "the address is there already");
+      await p.getByText("File desk").waitFor();
+      await field.fill("192.0.2.7/33");
+      await allow.getByRole("button", { name: "Allow" }).click();
+      await p.getByText(/neither an IP address/).waitFor();
+      assert.equal(await field.inputValue(), "192.0.2.7/33", "nothing typed is lost");
+      await field.fill("192.0.2.7");
+      await allow.getByRole("button", { name: "Allow" }).click();
+      await p.getByText("192.0.2.7/32 is allowed. It holds now; nothing was restarted.").waitFor();
+      assert.ok(await fits(p));
+      await shot(p, "desktop-networks-added-" + scheme);
+      page = applications;
+      await p.getByRole("button", { name: "Go on with the desktop" }).click();
+      await form.waitFor();
+      assert.deepEqual([await form.getByLabel("Name", { exact: true }).inputValue(), await form.getByLabel("Host name or IP address").inputValue(), await form.getByLabel("Port").inputValue()], ["Desk", "192.0.2.7", "3390"]);
+      await form.getByRole("button", { name: "Check the desktop" }).click();
+      await form.getByRole("button", { name: "Accept and register" }).waitFor();
+      // It is taken up once. A page that is opened later begins empty.
+      await p.goto(base + "/native-login/member/?add=desktop");
+      await form.waitFor();
+      assert.equal(await form.getByLabel("Name", { exact: true }).inputValue(), "");
+      await close(p);
+    }
+  });
+
+  await t.test("a network is changed and removed after what goes with it was shown", async () => {
+    const wide = { network: "10.0.0.0/8", desktops: ["Lab desk", "File desk"] }, one = { network: "192.0.2.7/32", desktops: [] };
+    for (const [width, scheme] of [[390, "light"], [1280, "dark"]]) {
+      let rows = [wide, one], lost = [];
+      start(model("desktop-networks", { offers: ["network", "desktops"] }), {
+        "GET network": () => [200, edge()],
+        "GET desktop-networks": () => [200, { networks: rows, outside: lost }],
+        "POST desktop-networks/preview-remove": ({ network }) => [200, network === wide.network ? { desktops: wide.desktops, sessions: 2 } : { desktops: [], sessions: 0 }],
+        "POST desktop-networks/remove": () => { rows = [one]; lost = wide.desktops; return [200, { network: wide.network, desktops: wide.desktops, sessions: 2, warning: null }]; },
+        "POST desktop-networks/preview-change": ({ network }) => network === "nonsense" ? [400, { error: "INVALID", message: "This is neither an IP address nor a network." }] : [200, { desktops: [], sessions: 0 }],
+        "POST desktop-networks/change": ({ network }) => { rows = [wide, { network, desktops: [] }]; return [200, { network, desktops: [], sessions: 0, warning: null }]; },
+      });
+      const p = await open("/native-login/member/portal/administration/desktop-networks", { width, scheme });
+      await p.getByRole("button", { name: "Change 192.0.2.7/32" }).click();
+      const change = p.getByRole("form", { name: "Change 192.0.2.7/32" });
+      const field = change.getByLabel(/New network instead/);
+      await field.fill("nonsense"); await change.getByRole("button", { name: "See what changes" }).click();
+      await p.getByText(/neither an IP address/).waitFor();
+      await field.fill("192.0.2.0/24"); await change.getByRole("button", { name: "See what changes" }).click();
+      await change.getByText("No registered desktop is affected.").waitFor();
+      assert.equal(sent("desktop-networks/change").length, 0, "looking changes nothing");
+      await change.getByRole("button", { name: "Change network" }).click();
+      await p.getByText(/192\.0\.2\.0\/24 is allowed instead of 192\.0\.2\.7\/32/).waitFor();
+      assert.deepEqual(sent("desktop-networks/change"), [{ from: "192.0.2.7/32", network: "192.0.2.0/24" }]);
+      await p.getByRole("button", { name: "Remove 10.0.0.0/8" }).click();
+      const remove = p.getByRole("form", { name: "Remove 10.0.0.0/8" });
+      await remove.getByText(/If 10\.0\.0\.0\/8 is removed: Lab desk, File desk go out of reach for everybody\. They stay registered\. 2 open desktop sessions end\./).waitFor();
+      assert.ok(await fits(p));
+      await shot(p, "desktop-networks-remove-" + scheme);
+      assert.equal(sent("desktop-networks/remove").length, 0);
+      await remove.getByRole("button", { name: "Remove network" }).click();
+      await p.getByText(/10\.0\.0\.0\/8 is not allowed any more, and 2 open desktop sessions ended/).waitFor();
+      await p.getByText(/out of reach because no network here has their addresses/).waitFor();
+      await close(p);
+    }
+    // Who does not administer the server has no such task, and where no desktops are opened there is none either.
+    for (const admin of [{ authority: "team", team: "lab", offers: [] }, { offers: ["network"] }]) {
+      start(model("hub", admin), { "GET network": () => [200, edge()] });
+      const p = await open("/native-login/member/portal/administration");
+      await p.getByText("Workspace status").first().waitFor();
+      assert.equal(await p.getByText("Remote Desktop networks").count(), 0);
+      await close(p);
+    }
+    start(model("hub", { offers: ["network", "desktops"] }), { "GET network": () => [200, edge()] });
+    const p = await open("/native-login/member/portal/administration");
+    await p.getByRole("button", { name: /Remote Desktop networks/ }).click();
+    await p.waitForURL(/administration\/desktop-networks$/);
+    await close(p);
   });
 
   await t.test("everybody else chooses among the desktops they were given and is offered no address to type", async () => {

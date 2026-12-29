@@ -1984,6 +1984,87 @@ async fn shutdown_ends_every_worker_and_refuses_new_sessions() {
 }
 
 #[tokio::test]
+async fn a_network_that_is_taken_away_ends_only_what_is_open_there_and_one_that_is_added_ends_nothing(
+) {
+    use reach_gateway::member::console::portal::{NetworkChange, NetworkImpact};
+    let h = harness(4, 2);
+    let root = tempfile::tempdir().unwrap();
+    let store = reach_state::StateStore::open(root.path().join("state")).unwrap();
+    h.targets
+        .attach(store.clone(), Arc::new(registry::tests::Names(vec![])))
+        .unwrap();
+    active(&h, "Jump").await;
+    active(&h, "Lab").await;
+    h.login("tester2", "Lab").await;
+    let change = |change| h.manager.change_networks("boss", 7, change);
+    let add = |text: &str| NetworkChange::Add(text.into());
+    for network in ["10.0.0.5", "192.0.2.0/24"] {
+        let done = change(add(network)).await.unwrap();
+        assert_eq!(done.impact, NetworkImpact::default());
+    }
+    assert_eq!(h.manager.live_count(), 3);
+    // The narrow network goes on holding Jump. The two sessions on Lab are out of reach.
+    let wide = NetworkChange::Remove("10.0.0.0/8".into());
+    let impact = NetworkImpact {
+        desktops: ["Lab", "Third", "Fourth"].map(String::from).to_vec(),
+        sessions: 2,
+    };
+    assert_eq!(h.manager.network_impact(&wide).await.unwrap(), impact);
+    assert_eq!(h.manager.live_count(), 3, "looking ends nothing");
+    let done = change(wide).await.unwrap();
+    assert_eq!((done.impact, done.clean), (impact, true));
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    assert_eq!(h.manager.live_count(), 1);
+    // Whoever still has it is refused by the network, and gets in again once it is allowed again.
+    assert_eq!(h.login("rick", "Lab").await.status, "CONNECT_FAILED");
+    change(add("10.0.0.6")).await.unwrap();
+    assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    let told = reach_gateway::member::journal::events(&store).unwrap();
+    assert!(told.iter().any(|e| e.action == "desktop_sessions_ended"
+        && e.target == "10.0.0.0/8"
+        && e.summary.starts_with("2 open desktop sessions ended")));
+}
+
+#[tokio::test]
+async fn a_file_read_again_ends_what_it_changed_and_nothing_else() {
+    let h = harness(4, 3);
+    active(&h, "Jump").await;
+    active(&h, "Lab").await;
+    active(&h, "Third").await;
+    h.login("tester2", "Lab").await;
+    let members = records(&["rick", "tester2"]);
+    // Jump moved, Lab is not tester2's any more, Third stays as it is, Fourth is gone and a fifth is new.
+    let next = roster(
+        &["10.0.0.0/8", "192.0.2.0/24"],
+        vec![
+            target("Jump", "192.0.2.5", &["rick"]),
+            target("Lab", "10.0.0.6", &["rick"]),
+            target("Third", "10.0.0.7", &["rick"]),
+            target("Fifth", "10.0.0.9", &["rick"]),
+        ],
+    );
+    let others = h
+        .targets
+        .adopt(h.targets.read_file(&next, &members).unwrap());
+    assert_eq!(others.len(), 2);
+    assert_eq!(h.manager.end_what_changed(&others).await, 2);
+    assert_eq!(h.manager.live_count(), 2);
+    for alias in ["Lab", "Third"] {
+        assert_eq!(h.state("rick", alias).0, "active", "{alias}");
+    }
+    assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+    assert!(h.targets.resolve("tester2", "Lab").is_none());
+    assert!(h.targets.resolve("rick", "Fifth").is_some());
+    // What cannot be used is refused as a whole.
+    let wrong = roster(
+        &["10.0.0.0/8"],
+        vec![target("Jump", "192.0.2.5", &["rick"])],
+    );
+    assert!(h.targets.read_file(&wrong, &members).is_err());
+}
+
+#[tokio::test]
 async fn closing_a_member_closes_only_that_members_desktops() {
     let h = harness(4, 2);
     h.login("rick", "Lab").await;

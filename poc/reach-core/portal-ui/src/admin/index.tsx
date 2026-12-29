@@ -4,6 +4,7 @@ import {
 } from "@datarelay-labs/foundation";
 import type { Admin } from "../model";
 import { Audit, HealthPage, Password, Sessions } from "./accounts";
+import { DesktopNetworks } from "./desktopNetworks";
 import { Groups } from "./groups";
 import { Timezone } from "./timezone";
 import { Users } from "./users";
@@ -59,18 +60,22 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
     id: "reach.groups", label: "Groups", description: "The users of a group, what they may use, and what each has registered and open.",
     availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/groups" },
   };
+  const networks = {
+    id: "reach.desktop-networks", label: "Remote Desktop networks", description: "The addresses Reach may open desktops at. A change holds at once, without a restart.",
+    availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/desktop-networks" },
+  };
   const status = {
     id: "reach.status", label: "Workspace status", description: "Which parts of Reach work for you right now.",
     availability: "read_only" as const, access: "view" as const, target: { kind: "path" as const, path: PORTAL + "workspace-status" },
   };
   return [{
     id: "reach.own", title: "Reach", description: "What only this product has.",
-    tasks: admin.authority === "none" ? [status] : [groups, status],
+    tasks: admin.authority === "none" ? [status] : admin.authority === "server" && admin.offers.includes("desktops") ? [groups, networks, status] : [groups, status],
   }];
 }
 
 const PAGES: Record<Exclude<Admin["task"], "hub">, (props: { admin: Admin }) => ReactNode> = {
-  https: Https, network: Network, users: Users, groups: Groups, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
+  https: Https, network: Network, "desktop-networks": DesktopNetworks, users: Users, groups: Groups, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
   retention: Retention, backup: Backup, audit: Audit, health: HealthPage,
 };
 

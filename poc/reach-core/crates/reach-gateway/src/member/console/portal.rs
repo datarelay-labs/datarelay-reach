@@ -58,8 +58,10 @@ pub struct DesktopCertificate {
 pub enum DesktopRefusal {
     Address,
     Name,
-    /// Not in a network the operator allows.
+    /// Not in a network Remote Desktop is allowed in.
     Outside,
+    /// This server itself, or an address no desktop has. No setting allows it.
+    Never,
     Unresolved,
     Unreachable,
     /// What answers is no Remote Desktop with TLS.
@@ -73,6 +75,61 @@ pub enum DesktopRefusal {
     Fixed,
     Unavailable,
     Storage,
+}
+
+/// A network Remote Desktop is allowed in, with the names of the desktops that lie in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopNetwork {
+    pub network: String,
+    pub desktops: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopNetworks {
+    pub networks: Vec<DesktopNetwork>,
+    /// Desktops that are registered and lie in none of them: Reach does not connect to these.
+    pub outside: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetworkChange {
+    Add(String),
+    Change { from: String, to: String },
+    Remove(String),
+}
+
+/// What a change takes away: the desktops that are out of reach after it, and how many sessions are open on them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkImpact {
+    pub desktops: Vec<String>,
+    pub sessions: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkDone {
+    /// The network as it is written now.
+    pub network: String,
+    pub impact: NetworkImpact,
+    /// Whether every session that had to end is closed.
+    pub clean: bool,
+}
+
+/// Why the networks stay as they were.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetworkRefusal {
+    /// Neither an address nor a network.
+    Text,
+    /// An address inside a network where a network was meant, or the other way round: this is the network.
+    Loose(String),
+    /// Every address there is.
+    Everything,
+    /// This server itself, or addresses no desktop has.
+    Never,
+    Taken,
+    Same,
+    Gone,
+    Full,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -219,9 +276,37 @@ pub trait Portal: Send + Sync {
     fn desktop_settings(&self) -> Option<Vec<DesktopSetting>> {
         None
     }
-    /// The networks a desktop may lie in, as the operator wrote them.
+    /// The networks a desktop may lie in.
     fn desktop_networks(&self) -> Vec<String> {
         vec![]
+    }
+    /// Whether an address lies in one of them. `None` for a name, which leads somewhere only when it is looked up.
+    fn desktop_inside(&self, _host: &str) -> Option<bool> {
+        None
+    }
+    /// The addresses of `host` that lie in none of them.
+    fn desktop_outside<'a>(&'a self, _host: &'a str) -> BoxFuture<'a, Vec<String>> {
+        Box::pin(async { vec![] })
+    }
+    /// The networks with the desktops in them. `None` where this server opens no desktops.
+    fn desktop_network_state(&self) -> BoxFuture<'_, Option<DesktopNetworks>> {
+        Box::pin(async { None })
+    }
+    /// What a change would take away. Nothing is changed.
+    fn desktop_network_impact(
+        &self,
+        _change: NetworkChange,
+    ) -> BoxFuture<'_, Result<NetworkImpact, NetworkRefusal>> {
+        Box::pin(async { Err(NetworkRefusal::Unavailable) })
+    }
+    /// Changes the networks at once, for everybody, and ends what is open on a desktop that is out of reach now.
+    fn change_desktop_networks<'a>(
+        &'a self,
+        _actor: &'a str,
+        _now: u64,
+        _change: NetworkChange,
+    ) -> BoxFuture<'a, Result<NetworkDone, NetworkRefusal>> {
+        Box::pin(async { Err(NetworkRefusal::Unavailable) })
     }
     fn desktop_certificate<'a>(
         &'a self,
@@ -792,7 +877,7 @@ pub(super) fn session_attention(names: &HashMap<String, String>, data: &Summary)
 }
 
 /// The pages under Administration. Who may do what is asked again by every call they make.
-const TASKS: [(&str, &str, &str); 12] = [
+const TASKS: [(&str, &str, &str); 13] = [
     ("https", "HTTPS", "server"),
     ("users", "User Management", "admin"),
     ("groups", "Groups", "admin"),
@@ -801,6 +886,7 @@ const TASKS: [(&str, &str, &str); 12] = [
     ("sessions", "Sessions", "all"),
     ("timezone", "Display timezone", "all"),
     ("network", "Network", "server"),
+    ("desktop-networks", "Remote Desktop networks", "server"),
     ("retention", "Retention", "server"),
     ("backup", "Backup & Restore", "server"),
     ("audit", "Audit", "admin"),
