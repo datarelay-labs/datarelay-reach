@@ -97,6 +97,7 @@ test("a person can sign in and enter a verification code through the shipped vie
   };
 
   // 1. Mouse focuses the account field; direct typing reaches it, one key at a time.
+  await view.locator("#take").click();
   const accountPoint=await remotePoint("#user");
   await view.mouse.move(accountPoint.x,accountPoint.y);
   await view.waitForFunction(()=>document.querySelector("#screen")?.dataset.cursor==="text");

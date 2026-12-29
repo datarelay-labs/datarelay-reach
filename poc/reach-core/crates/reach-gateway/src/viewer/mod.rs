@@ -397,6 +397,16 @@ async fn route(State(viewer): State<Viewer>, mut request: Request<Body>) -> Resp
     response
 }
 
+/// The policy of a page that needs nothing but its own icon and the one style written in it, named by its digest.
+fn page_with_own_style(page: &str) -> Option<HeaderValue> {
+    let style = page.split_once("<style>")?.1.split_once("</style>")?.0;
+    let digest = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(style));
+    HeaderValue::from_str(&format!(
+        "{BASE_CSP}; img-src 'self'; style-src 'sha256-{digest}'"
+    ))
+    .ok()
+}
+
 async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
@@ -465,11 +475,15 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
             }
         }
         if !post && action.is_empty() {
-            return reply(
-                404,
-                "text/html; charset=utf-8",
-                with_host(&asset(&viewer, "expiredHtml"), &viewer.origin),
-            );
+            let page = with_host(&asset(&viewer, "expiredHtml"), &viewer.origin);
+            let policy = page_with_own_style(&page);
+            let mut response = reply(404, "text/html; charset=utf-8", page);
+            if let Some(policy) = policy {
+                response
+                    .headers_mut()
+                    .insert("content-security-policy", policy);
+            }
+            return response;
         }
         return status(404);
     };
@@ -864,7 +878,15 @@ mod tests {
         assert!(PAGE_CSP.contains("img-src 'self' blob:;"));
         for name in ["html", "genericHtml", "expiredHtml"] {
             let html = ASSETS[name].as_str().unwrap();
-            assert!(html.contains(r#"<link rel="icon" type="image/svg+xml" href="favicon.svg">"#));
+            // A link that is over has no files of its own any more; its icon is the portal's.
+            let icon = if name == "expiredHtml" {
+                "/native-login/member/assets/reach-favicon.svg"
+            } else {
+                "favicon.svg"
+            };
+            assert!(html.contains(&format!(
+                r#"<link rel="icon" type="image/svg+xml" href="{icon}">"#
+            )));
             for path in include_str!("../../../../portal-ui/assets/brand/reach-symbol.svg")
                 .split("<path ")
                 .skip(1)
@@ -872,7 +894,11 @@ mod tests {
                 assert!(html.contains(path.split("/>").next().unwrap()));
             }
         }
-        assert!(!ASSETS["expiredHtml"].as_str().unwrap().contains("<script"));
+        let expired = ASSETS["expiredHtml"].as_str().unwrap();
+        assert!(!expired.contains("<script"));
+        let policy = page_with_own_style(expired).unwrap();
+        let policy = policy.to_str().unwrap();
+        assert!(policy.starts_with(BASE_CSP) && policy.contains("style-src 'sha256-"));
     }
 
     #[test]

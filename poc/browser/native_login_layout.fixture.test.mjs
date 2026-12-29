@@ -136,7 +136,8 @@ for(const width of [320,360,390,430,1280]){
    if(generic)await view.locator("#tab-choices select").waitFor();
    const chip=view.locator(generic?"#tab-origin":"#target"),toggle=view.locator("#address-toggle");
    const fits=async()=>assert.ok(await view.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth));
-   const clipped=()=>chip.evaluate(e=>e.scrollHeight>e.clientHeight||e.scrollWidth>e.clientWidth);
+   // A long address gives way in its middle; opened, all of it is there.
+   const clipped=()=>chip.evaluate(e=>{const start=e.firstElementChild;return getComputedStyle(e).position!=="absolute"&&(e.scrollWidth>e.clientWidth||start.scrollWidth>start.clientWidth);});
    await fits();
    assert.equal(await chip.textContent(),siteOrigin);
    assert.equal(await chip.getAttribute("title"),siteOrigin);
@@ -147,6 +148,7 @@ for(const width of [320,360,390,430,1280]){
     await toggle.click();
     assert.equal(await toggle.getAttribute("aria-expanded"),"true");
     assert.equal(await clipped(),false);
+    assert.equal(await chip.evaluate(e=>{const r=e.getBoundingClientRect();return e.scrollWidth<=e.clientWidth&&e.scrollHeight<=e.clientHeight&&r.left>=0&&r.right<=innerWidth;}),true,"all of it is shown inside the window");
     assert.equal(await chip.textContent(),siteOrigin);
     await fits();
     await toggle.click();
@@ -164,15 +166,16 @@ for(const width of [320,360,390,430,1280]){
 }
 
 test("the disclosure follows actual clipping across the mobile breakpoint",async t=>{
- const siteOrigin="https://regional-department.example-organization.example";
- const {view}=await viewerFixture(t,{width:1280,height:850,siteOrigin});
+ // Whole on a laptop, too long for a phone.
+ const siteOrigin="https://regional-dept.example-org.example";
+ const {view}=await viewerFixture(t,{width:390,height:850,siteOrigin});
  const toggle=view.locator("#address-toggle");
  await toggle.click();
- await view.setViewportSize({width:390,height:850});
+ await view.setViewportSize({width:1280,height:850});
  await toggle.waitFor({state:"hidden"});
  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
- assert.equal(await view.locator("#target").innerText(),siteOrigin);
- await view.setViewportSize({width:1280,height:850});
+ assert.equal(await view.locator("#target").textContent(),siteOrigin);
+ await view.setViewportSize({width:390,height:850});
  await toggle.waitFor();
  assert.equal(await toggle.getAttribute("aria-expanded"),"false");
 });
@@ -183,6 +186,7 @@ for(const width of [360,1280]){
   await view.locator("#tabs").waitFor();
   assert.ok(await view.locator("#brand svg").isVisible());
   assert.ok(await view.locator("#bar").evaluate(bar=>bar.scrollWidth<=bar.clientWidth&&bar.getBoundingClientRect().right<=innerWidth));
+  if(width===1280)await view.locator("#more").click();
   await view.locator("#cancel").click();
   await view.locator("#notice").waitFor();
   assert.ok(await view.locator("#notice svg").isVisible());

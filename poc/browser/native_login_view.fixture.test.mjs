@@ -47,6 +47,7 @@ test("real Chromium can type into and hand back from the owner-scoped login view
      ["first_frame","first_painted"]);
    assert.equal(await view.locator("#text").getAttribute("type"),"password");
 
+   await view.locator("#more").click();
    await view.locator("#text").fill("synthetic-entry");
    await view.getByRole("button",{name:"Send text"}).click();
    await view.waitForFunction(()=>document.getElementById("text").value==="","",{timeout:10000});
@@ -127,6 +128,7 @@ test("after Return control the viewer shows a clear completion state instead of 
  const v=await viewer({returnControl:async()=>true});
  try{
   // The viewer tells the person what they are looking at, and must not claim the page is blocked or read-only.
+  await v.view.locator("#more").click();
   const intro=await v.view.locator("main").innerText();
   assert.match(intro,/sign-in page/i);
   assert.match(intro,/only you can see and control it/i);

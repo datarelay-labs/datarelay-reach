@@ -292,7 +292,7 @@ test("a site is one registration only for its exact canonical origin, and site_l
 });
 
 test("the viewer keeps its controls in one slim top bar and the generic viewer still offers the sign-in tab choice there",()=>{
- const bar=html=>html.match(/<header id="bar">[\s\S]*?<\/header>/u)?.[0]||"";
+ const bar=html=>html.match(/<header id="bar"[^>]*>[\s\S]*?<\/header>/u)?.[0]||"";
  for(const html of [loginHtml,genericLoginHtml]){
   assert.match(bar(html),/id="return"/u,"Return control sits in the bar");
   assert.match(bar(html),/id="readiness"/u,"connection state sits in the bar");
@@ -303,7 +303,7 @@ test("the viewer keeps its controls in one slim top bar and the generic viewer s
 });
 
 test("both sign-in viewers identify themselves as DataRelay Reach with an inline logo, without external assets",()=>{
- const bar=html=>html.match(/<header id="bar">[\s\S]*?<\/header>/u)?.[0]||"";
+ const bar=html=>html.match(/<header id="bar"[^>]*>[\s\S]*?<\/header>/u)?.[0]||"";
  for(const html of [loginHtml,genericLoginHtml]){
   assert.match(html.match(/<title>([^<]*)<\/title>/u)?.[1]??"",/DataRelay Reach/u,"the tab title names DataRelay Reach");
   const brand=bar(html).match(/<span id="brand"[^>]*>[\s\S]*?<\/span>\s*<\/span>|<span id="brand"[^>]*>[\s\S]*?<\/svg>[\s\S]*?<\/span>/u)?.[0]||"";
@@ -576,9 +576,8 @@ test("C30 a saved sign-in whose site did not answer shows the plain sentence and
 
 test("both viewers keep the address disclosure outside the origin and wrap narrow bars",()=>{
  for(const [html,id] of [[loginHtml,"target"],[genericLoginHtml,"tab-origin"]]){
-  assert.match(html,new RegExp(`<span id="${id}" hidden></span>\\s*<button id="address-toggle" type="button" aria-controls="${id}" aria-expanded="false" hidden>Show full address</button>`,"u"));
+  assert.match(html,new RegExp(`<span id="${id}" hidden></span>\\s*<button id="address-toggle" type="button" aria-controls="${id}" aria-expanded="false" aria-label="Show full address" title="Show full address" hidden></button>`,"u"));
  }
- assert.match(loginCss,/@media \(max-width: 560px\)\s*\{\s*#bar \{ flex-wrap: wrap/u);
- assert.match(loginCss,/#return \{[^}]*flex: none;[^}]*min-height: 44px/u);
- assert.match(loginCss,/overflow-wrap: anywhere;\s*display: -webkit-box;[^}]*-webkit-line-clamp: 2/u);
+ // What the style does with them is measured in a browser: native_login_layout and viewer_flow.
+ assert.doesNotMatch(loginCss,/https?:|@import/u);
 });
