@@ -11,8 +11,6 @@ const ask = (path,init) => fetch(path,init);
 const noted = null;
 let switching = false, acknowledgedStream = null, tabOptions = "";
 let pointerTimer, recentPoint, pointerEpoch = 0;
-// Input the page refused (a lost keystroke), and how long a hand-back waits for queued input to be acknowledged.
-let failedInputs = 0, acknowledgedFailures = 0;
 // Set when a click was dropped as out of date: keys and text wait until the person clicks again, so they cannot land in whichever field was focused before.
 // A new click clears it when queued; if that click is dropped too, it is set again and everything queued behind it is dropped with it.
 // The same holds for a click, Tab, Enter or another key that moves the focus when nobody can say what became of it.
@@ -20,7 +18,6 @@ let needsClick = false;
 const movesFocus = action => action.kind === "click" || (action.kind === "key" && ["Tab","Shift+Tab","Enter","Escape"].includes(action.key));
 // A preview is showing at the product (sent, not yet committed or cleared). A commit that never arrives must not leave it there.
 let previewing = false, previewSeq = 0;
-const flushLimitMs = 30000;
 let viewportTimer, lastViewport = "", viewportBlockedUntil = 0;
 const queue = [];
 const keys = new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete",
@@ -200,7 +197,7 @@ async function deliver(action) {
       const headers = {"Content-Type":"application/json"};
       if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
       const response = await fetch("input",{method:"POST",headers,body:JSON.stringify(inputAction)});
-      if (response.status === 404 && LIVE) { await look().catch(() => {}); return false; }
+      if (response.status === 404 && LIVE) { failedInputs++; await look().catch(() => {}); return false; }
       if (response.status === 404) { stop(""); notice("This sign-in session has ended",GENERIC ? "AI 채팅에서 새 로그인 링크를 요청하세요" : "Go back to your assistant and connect again to start a new sign-in."); return false; }
       if (response.ok) {
         if (action.kind === "compose") return true;
@@ -318,8 +315,6 @@ function entered(next,before) {
     queue.length = 0;
     acknowledgedStream = null;
     needsClick = previewing = composing = false;
-    failedInputs = acknowledgedFailures = 0;
-    submit.textContent = "Return control";
     submit.disabled = true;
     capture.value = input.value = "";
     clearPointer();
@@ -491,29 +486,7 @@ async function giveBack() {
   returning = true;
   show("returning");
   submit.disabled = cancel.disabled = true;
-  // What was typed just before the hand-back must reach the product first.
-  // The wait ends when the queue is flushed and acknowledged, bounded by this viewer's own limit. If input is
-  // still unacknowledged then, or one was refused meanwhile, control stays here and says why.
-  let flushed = true;
-  for (let waited = 0; pumping || queue.length; waited += 25) {
-    if (waited >= flushLimitMs) { flushed = false; break; }
-    await pause(25);
-  }
-  if (stopped) return false;
-  if (!flushed || failedInputs !== acknowledgedFailures) {
-    returning = false;
-    show("held");
-    cancel.disabled = false;
-    submit.disabled = false;
-    if (!flushed) {
-      status.textContent = "Input is still being sent. Wait a moment, then choose Return control again.";
-    } else {
-      acknowledgedFailures = failedInputs;
-      submit.textContent = "Return control without that input";
-      status.textContent = "Some input has not reached the page. Re-enter it if needed before returning control.";
-    }
-    return false;
-  }
+  if (!await drained(() => pumping || queue.length)) return false;
   status.textContent = GENERIC ? "Returning browser control…" : "Verifying sign-in…";
   let returned = false;
   try {

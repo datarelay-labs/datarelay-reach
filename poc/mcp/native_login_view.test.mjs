@@ -2,15 +2,15 @@ import {readFileSync} from "node:fs";
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {runInNewContext} from "node:vm";
-import {loginHtml,genericLoginHtml,loginScript,loginScriptFor} from "./native_login_view.mjs";
+import {liveScript,loginHtml,genericLoginHtml,loginScript,loginScriptFor} from "./native_login_view.mjs";
 
 function viewer(inputStatus=503,script=loginScript){
  const nodes=new Map(),requests=[];
  const element=id=>{
-   if(!nodes.has(id))nodes.set(id,{dataset:{},events:{},value:"",removeAttribute(){},addEventListener(name,fn){this.events[name]=fn;}});
+   if(!nodes.has(id))nodes.set(id,{dataset:{},getAttribute(){},events:{},value:"",removeAttribute(){},addEventListener(name,fn){this.events[name]=fn;}});
    return nodes.get(id);
  };
- const context={location:{host:"reach.example:8443"},document:{getElementById:element,addEventListener(){}},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,
+ const context={crypto:{randomUUID:()=>"fixture"},location:{host:"reach.example:8443"},document:{getElementById:element,addEventListener(){}},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,
    fetch:async(path,options)=>{requests.push([path,options?.body]);return {ok:path!=="input",status:path==="input"?inputStatus:204};}};
  runInNewContext(script.replace(/void connect\(\);\nvoid checkReadiness\(\);/u,""),context);
  return {element,requests,returnControl:element("return").events.click};
@@ -208,4 +208,16 @@ test("generic hand-back only confirms return and cancellation identifies the Rea
  await cancelled("cancel").events.click();
  assert.equal(cancelled("address-warning").hidden,false);
  assert.equal(cancelled("address-warning").textContent,"이 화면의 주소가 DataRelay Reach 주소(reach.example:8443)인지 브라우저 주소창에서 직접 확인하세요. 로고만으로는 이 화면이 진짜인지 알 수 없습니다.");
+});
+
+test("live hand-back drains queued text in order and remembers refusals",async()=>{
+ const script=liveScript.slice(0,liveScript.lastIndexOf("void connect();"))+'show("held"); acknowledgedStream="fixture";';
+ const {element,requests,returnControl}=viewer(503,script);
+ const type=text=>{element("capture").value=text;element("capture").events.input({});};
+ type("first"); type("second");
+ const returning=returnControl();
+ type("late");
+ await returning;
+ assert.deepEqual(requests.map(([path,body])=>[path,JSON.parse(body).text]),[["input","first"],["input","second"]]);
+ assert.equal(element("return").textContent,"Return control without that input");
 });

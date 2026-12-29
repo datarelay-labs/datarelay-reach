@@ -30,6 +30,34 @@ let activity = null, keeps = null, asking = false, resting = false, showing = 0;
 const controlText = {offered:"AI is paused",held:"Your control",returning:"Returning control",watching:"AI control",
   taking:"Taking control",away:"Your control, other window"};
 const mine = () => control === "offered" || control === "held";
+const flushLimitMs = 30000;
+let failedInputs = 0, acknowledgedFailures = 0;
+async function drained(pending) {
+  // What was typed just before the hand-back must reach the product first.
+  // The wait ends when the queue is flushed and acknowledged, bounded by this viewer's own limit. If input is
+  // still unacknowledged then, or one was refused meanwhile, control stays here and says why.
+  let flushed = true;
+  for (let waited = 0; pending(); waited += 25) {
+    if (waited >= flushLimitMs) { flushed = false; break; }
+    await pause(25);
+  }
+  if (stopped) return false;
+  if (!flushed || failedInputs !== acknowledgedFailures) {
+    returning = false;
+    show("held");
+    if (cancel) cancel.disabled = false;
+    submit.disabled = false;
+    if (!flushed) {
+      status.textContent = "Input is still being sent. Wait a moment, then choose Return control again.";
+    } else {
+      acknowledgedFailures = failedInputs;
+      submit.textContent = "Return control without that input";
+      status.textContent = "Some input has not reached the " + (DESKTOP ? "desktop" : "page") + ". Re-enter it if needed before returning control.";
+    }
+    return false;
+  }
+  return true;
+}
 function show(next = control, link = bar.dataset.link) {
   const before = control;
   control = next;
@@ -41,7 +69,14 @@ function show(next = control, link = bar.dataset.link) {
     capture.disabled = input.disabled = !mine();
     if (!mine() && more.getAttribute("aria-expanded") === "true") openMore(false);
   }
-  if (before !== next) entered(next,before);
+  // While the last input is on its way we still own the queue and any warning about it.
+  if (before !== next && next !== "returning") {
+    if (LIVE && !mine()) {
+      failedInputs = acknowledgedFailures = 0;
+      submit.textContent = "Return control";
+    }
+    entered(next,before);
+  }
 }
 function takeControl() {
   if (stopped || returning || control !== "offered") return;
@@ -280,14 +315,32 @@ function shut(title,text) {
   // Only a window that was opened by another page can close itself.
   window.close();
 }
-function closeViewer() {
+async function closeViewer() {
   if (stopped) return;
+  if (control === "taking") {
+    try {
+      let response = await tellLeft(true);
+      // The driver may have changed while the withdrawal was in flight.
+      if (response.status === 409) response = await ask("state",{cache:"no-store"});
+      if (!response.ok) throw Error();
+      const state = await response.json();
+      if (stopped) return;
+      if (state.ended) { finish(state.ended); return; }
+      if (state.control === "person") show(state.mine ? "held" : "away");
+      else if (state.control === "ai") show("watching");
+      else throw Error();
+    } catch {
+      status.textContent = "Reach could not confirm who has control. Check the toolbar before closing.";
+      return;
+    }
+  }
   if (mine() || returning) {
     document.getElementById("leave-text").textContent = "The AI is paused while you have control. Closing this window does not give it back." +
       (keeps ? " If you keep the AI paused, the session ends by itself in about " + Math.max(1,Math.round(keeps / 60)) + " minutes." : "");
     leave.showModal();
     return;
   }
+  if (control === "away") { shut("Viewer closed","You have control in another window."); return; }
   shut("Viewer closed","The AI goes on with its work. The session, its pages and your sign-in stay as they are.");
 }
 document.getElementById("close").addEventListener("click",closeViewer);
@@ -302,11 +355,11 @@ document.getElementById("leave-pause").addEventListener("click",async()=>{
   await tellLeft().catch(() => {});
   shut("Viewer closed, the AI is paused","You still have control. Open the viewer again to go on, or to return control to the AI.");
 });
-const tellLeft = () => ask("leave",{method:"POST",keepalive:true,headers:{"Content-Type":"application/json"},body:"{}"});
+const tellLeft = (withdraw = false) => ask("leave",{method:"POST",keepalive:true,headers:{"Content-Type":"application/json",...(withdraw ? {"x-viewer-withdraw":"1"} : {})},body:"{}"});
 submit.addEventListener("click",()=>giveBack());
 window.addEventListener("beforeunload",event=>{ if (LIVE && !stopped && control === "held") event.preventDefault(); });
 window.addEventListener("pagehide",()=>{
-  if (LIVE && !stopped && control === "held") void tellLeft().catch(() => {});
+  if (LIVE && !stopped && (control === "held" || control === "taking")) void tellLeft(control === "taking").catch(() => {});
   stop("");
 });
 // A window the browser brings back from its memory starts anew.

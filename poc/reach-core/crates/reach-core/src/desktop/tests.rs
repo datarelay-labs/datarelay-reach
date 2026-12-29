@@ -2355,6 +2355,7 @@ async fn the_gateway_backend_acts_only_on_the_members_own_desktops() {
     let shown = desktop_login::Target {
         id: jump.id.clone(),
         alias: jump.alias.clone(),
+        session: None,
         fingerprint_prefix: jump.fingerprint_prefix().to_owned(),
         authority: jump.authority(),
     };
@@ -5194,6 +5195,7 @@ fn target_of(h: &Harness, alias: &str) -> desktop_login::Target {
     desktop_login::Target {
         id: row.id.clone(),
         alias: row.alias.clone(),
+        session: None,
         fingerprint_prefix: row.fingerprint_prefix().to_owned(),
         authority: row.authority(),
     }
@@ -5572,6 +5574,7 @@ async fn a_link_whose_work_has_ended_says_so() {
                 desktop_login::Target {
                     id: row.key(),
                     alias: "Lab".into(),
+                    session: None,
                     fingerprint_prefix: "0123456789ab".into(),
                     authority: row.authority(),
                 },
@@ -5653,4 +5656,132 @@ async fn team_removal_closes_active_desktop_and_pending_ticket() {
     );
     assert_eq!(h.fake.spawned.load(Ordering::SeqCst), 2);
     assert!(h.auth.access("rick", Some("blue")).is_some());
+}
+
+#[tokio::test]
+async fn live_desktop_target_ends_with_its_session() {
+    use reach_gateway::desktop_viewer::{Backend, Standing};
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    active(&h, "Jump").await;
+    assert!(matches!(
+        backend.standing("rick", &target),
+        Standing::Ended("closed")
+    ));
+    assert!(matches!(
+        backend.frame("rick", &target, None, false).await,
+        reach_gateway::desktop_viewer::Frame::Failed("NOT_READY")
+    ));
+    assert!(backend.give_back("rick", &target).await.is_err());
+    assert_eq!(
+        backend
+            .input(
+                "rick",
+                &target,
+                0,
+                &json!({"type":"input_text","text":"old"})
+            )
+            .await,
+        "NOT_READY"
+    );
+    assert!(backend
+        .take(tokio_util::sync::CancellationToken::new(), "rick", &target)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn live_desktop_new_window_invalidates_the_previous_epoch() {
+    use reach_gateway::desktop_viewer::Backend;
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    let first = backend
+        .take(tokio_util::sync::CancellationToken::new(), "rick", &target)
+        .await
+        .unwrap();
+    let next = backend
+        .take(tokio_util::sync::CancellationToken::new(), "rick", &target)
+        .await
+        .unwrap();
+    assert!(next.epoch > first.epoch);
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Human, first.epoch, pointer(1, 1))
+            .await,
+        Delivery::Rejected(control::Rejection::NotController)
+    );
+}
+
+#[tokio::test]
+async fn live_desktop_take_waits_for_the_whole_request() {
+    use reach_gateway::desktop_viewer::Backend;
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    let running = h.manager.asked("rick", &row).unwrap();
+    let take = backend.take(tokio_util::sync::CancellationToken::new(), "rick", &target);
+    tokio::pin!(take);
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut take)
+        .await
+        .is_err());
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Delivered
+    );
+    assert_eq!(
+        backend.standing("rick", &target),
+        reach_gateway::desktop_viewer::Standing::Taking
+    );
+    assert_eq!(
+        h.desktop
+            .tool("rick", "desktop_close", &json!({"target":"Jump"}))
+            .await["status"],
+        "HUMAN_CONTROL"
+    );
+    for name in ["browser_observe", "site_request_control"] {
+        assert_eq!(
+            drive(&h, name, json!({"site_id":"Jump"})).await["status"],
+            "HUMAN_CONTROL"
+        );
+    }
+    drop(running);
+    assert!(take.await.is_ok());
+}
+
+#[tokio::test]
+async fn live_desktop_withdrawal_does_not_interrupt_the_ai_or_move_control() {
+    use reach_gateway::desktop_viewer::Backend;
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    let running = h.manager.asked("rick", &row).unwrap().unwrap();
+    let withdraw = tokio_util::sync::CancellationToken::new();
+    let take = backend.take(withdraw.clone(), "rick", &target);
+    tokio::pin!(take);
+    assert!(tokio::time::timeout(Duration::from_millis(50), &mut take)
+        .await
+        .is_err());
+    withdraw.cancel();
+    assert_eq!(take.await, Err("WITHDRAWN"));
+    assert_eq!(
+        h.manager
+            .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+            .await,
+        Delivery::Delivered
+    );
+    drop(running);
+    let link = drive(&h, "site_request_control", json!({"site_id":"Jump"})).await;
+    assert_eq!(link["status"], "OK");
 }

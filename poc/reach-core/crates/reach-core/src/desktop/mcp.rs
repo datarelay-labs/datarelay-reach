@@ -525,8 +525,13 @@ impl Desktop {
                 return Some(status("AMBIGUOUS_SITE"));
             }
         }
+        let asked = match self.manager.asked(member, &row) {
+            Ok(asked) => asked,
+            Err(code) => return Some(status(code)),
+        };
+        // A link also needs admission, but the transfer must not wait for its own request.
+        let _asked = asked.filter(|_| name != "site_request_control");
         self.reclaim(member, &row).await;
-        let _asked = self.manager.asked(member, &row);
         let rest: Map<String, Value> = map
             .iter()
             .filter(|(key, _)| key.as_str() != "site_id")
@@ -638,7 +643,10 @@ impl Desktop {
         if let Err(refused) = self.active(member, row) {
             return refused;
         }
-        match self.view.issue(member, row.target()).await {
+        let Some((entry, _)) = self.manager.active(member, row) else {
+            return status("NOT_READY");
+        };
+        match self.view.issue(member, row.target(entry.id)).await {
             Ok(issued) => BindingReply::Status(json!({
                 "status": "OK", "site_id": row.id, "kind": "desktop", "control": "human",
                 "control_url": issued.url,
@@ -697,9 +705,7 @@ impl Desktop {
             self.login.clear(member, Some(&row.key()));
             self.manager.close(member, row).await;
         }
-        let answer = self
-            .tool(member, "desktop_login", &json!({"target": row.id}))
-            .await;
+        let answer = self.login_target(member, row).await;
         if answer["status"] == "ACTIVE" {
             return BindingReply::Status(json!({
                 "status": "OK", "site_id": row.id, "kind": "desktop", "auth_state": "ready",

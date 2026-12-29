@@ -153,10 +153,11 @@ impl Row {
         }
     }
     /// The desktop as the pages for the person name it.
-    pub(crate) fn target(&self) -> desktop_login::Target {
+    pub(crate) fn target(&self, session: uuid::Uuid) -> desktop_login::Target {
         desktop_login::Target {
             id: self.key(),
             alias: self.alias.clone(),
+            session: Some(session),
             fingerprint_prefix: self.fingerprint_prefix().to_owned(),
             authority: self.authority(),
         }
@@ -939,6 +940,8 @@ impl Env for SessionEnv {
 }
 
 struct Entry {
+    id: uuid::Uuid,
+    taking: AtomicBool,
     notify: Notify,
     state: Mutex<Session>,
     /// Held while an input or a hand-over is in flight, so what reaches the worker keeps its order.
@@ -975,6 +978,8 @@ impl Entry {
         sink: observe::Sink,
     ) -> Arc<Self> {
         Arc::new(Self {
+            id: uuid::Uuid::new_v4(),
+            taking: AtomicBool::new(false),
             notify: Notify::new(),
             order: Default::default(),
             waiting: Default::default(),
@@ -1360,19 +1365,32 @@ impl Manager {
     }
 
     /// Counts a request of the AI for the desktop for as long as it is held.
-    pub(crate) fn asked(&self, member: &str, row: &Arc<Row>) -> Option<Asked> {
-        let entry = self
+    pub(crate) fn asked(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+    ) -> Result<Option<Asked>, &'static str> {
+        let Some(entry) = self
             .lock()
             .sessions
             .get(&(member.to_owned(), row.key()))
-            .cloned()?;
-        entry.asked.fetch_add(1, Ordering::AcqRel);
-        Some(Asked(entry))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        // Count before checking admission. A takeover closes admission before counting.
+        entry.asked.fetch_add(1, Ordering::SeqCst);
+        let asked = Asked(entry);
+        if asked.0.taking.load(Ordering::SeqCst) {
+            return Err("HUMAN_CONTROL");
+        }
+        Ok(Some(asked))
     }
 
     /// How the desktop stands for whoever looks at it.
     pub(crate) fn standing(
         &self,
+        expected: Option<uuid::Uuid>,
         member: &str,
         row: &Arc<Row>,
     ) -> reach_gateway::desktop_viewer::Standing {
@@ -1385,6 +1403,12 @@ impl Manager {
         let Some(entry) = entry else {
             return Standing::Ended("closed");
         };
+        if Some(entry.id) != expected {
+            return Standing::Ended("closed");
+        }
+        if entry.taking.load(Ordering::SeqCst) {
+            return Standing::Taking;
+        }
         let working = entry.asked.load(Ordering::Acquire) > 0;
         let (idle, lifetime) = *self.limits.lock().unwrap();
         let now = (self.clock)();
@@ -2512,10 +2536,6 @@ impl Desktop {
     }
 
     pub(crate) async fn tool(&self, member: &str, name: &str, arguments: &Value) -> Value {
-        #[cfg(test)]
-        if name == "desktop_login" {
-            self.login_calls.lock().unwrap().push(self.scope.clone());
-        }
         let invalid_input = || json!({"status": "INVALID_INPUT"});
         let empty = arguments.is_null() || arguments.as_object().is_some_and(|map| map.is_empty());
         if !self
@@ -2531,7 +2551,11 @@ impl Desktop {
             let mut rows: Vec<Value> = Vec::new();
             for target in self.targets.for_member(member) {
                 let row = &target.bind(self.scope.as_ref());
-                self.reclaim(member, row).await;
+                // Control that is on its way to the person is not taken back, and the desktops are told as they stand.
+                let asked = self.manager.asked(member, row);
+                if asked.is_ok() {
+                    self.reclaim(member, row).await;
+                }
                 let (state, last_result) = self.manager.state(member, row);
                 let control = self
                     .manager
@@ -2561,35 +2585,46 @@ impl Desktop {
             return json!({"status": "TARGET_UNAVAILABLE"});
         };
         let row = row.bind(self.scope.as_ref());
-        let target = desktop_login::Target {
-            id: row.key(),
-            alias: row.alias.clone(),
-            fingerprint_prefix: row.fingerprint_prefix().to_owned(),
-            authority: row.authority(),
+        let Ok(_asked) = self.manager.asked(member, &row) else {
+            return json!({"status":"HUMAN_CONTROL"});
         };
         if name == "desktop_login" {
-            return match self.login.issue(member, target).await {
-                Issue::Login { url, expires_in_s } => {
-                    #[cfg(test)]
-                    {
-                        *self.issued_digest.lock().unwrap() = Some(Sha256::digest(&url).into());
-                    }
-                    let mut answer = json!({"status": "AUTH_REQUIRED", "login_url": url, "expires_in_s": expires_in_s});
-                    if self.manager.open_elsewhere(member, &row) {
-                        answer["data"] = json!({"open_in_another_work_session": true,
-                            "note": "This desktop is open in another work session. Unless Windows allows several sessions per account, signing in with the same account ends that one: use another account, or close it there first."});
-                    }
-                    answer
-                }
-                Issue::Status(result) => match result.retry_in_s {
-                    Some(seconds) => json!({"status": result.status, "retry_in_s": seconds}),
-                    None => json!({"status": result.status}),
-                },
-            };
+            return self.login_target(member, &row).await;
         }
         self.login.clear(member, Some(&row.key()));
         self.view.clear(member, Some(&row.key()));
         json!({"status": self.manager.close(member, &row).await})
+    }
+
+    // The caller has already admitted the whole request, including any forced sign-in.
+    async fn login_target(&self, member: &str, row: &Arc<Row>) -> Value {
+        #[cfg(test)]
+        self.login_calls.lock().unwrap().push(self.scope.clone());
+        let target = desktop_login::Target {
+            id: row.key(),
+            alias: row.alias.clone(),
+            session: None,
+            fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+            authority: row.authority(),
+        };
+        match self.login.issue(member, target).await {
+            Issue::Login { url, expires_in_s } => {
+                #[cfg(test)]
+                {
+                    *self.issued_digest.lock().unwrap() = Some(Sha256::digest(&url).into());
+                }
+                let mut answer = json!({"status": "AUTH_REQUIRED", "login_url": url, "expires_in_s": expires_in_s});
+                if self.manager.open_elsewhere(member, row) {
+                    answer["data"] = json!({"open_in_another_work_session": true,
+                            "note": "This desktop is open in another work session. Unless Windows allows several sessions per account, signing in with the same account ends that one: use another account, or close it there first."});
+                }
+                answer
+            }
+            Issue::Status(result) => match result.retry_in_s {
+                Some(seconds) => json!({"status": result.status, "retry_in_s": seconds}),
+                None => json!({"status": result.status}),
+            },
+        }
     }
 }
 

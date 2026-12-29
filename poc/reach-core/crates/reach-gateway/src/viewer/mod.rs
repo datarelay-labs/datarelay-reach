@@ -569,10 +569,21 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
     };
     let driver = &entry.driver;
     if post {
+        // The driver at admission owns the request, even if the body takes a long time.
+        let admitted = entry.live.as_ref().and_then(|live| live.person());
         let Ok(body) = parse_body(&parts.headers, body).await else {
             return status(400);
         };
-        if let Some(live) = &entry.live {
+        let driver = if let Some(live) = &entry.live {
+            let current = live.person();
+            let same_driver = match (&admitted, &current) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if !same_driver || live.ended().is_some() || !live.admits() {
+                return status(409);
+            }
             match action.as_str() {
                 "take" => {
                     return match live.take() {
@@ -585,12 +596,29 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
                     };
                 }
                 "leave" => {
+                    if let Some(state) = live
+                        .withdraw(
+                            parts
+                                .headers
+                                .get("x-viewer-withdraw")
+                                .is_some_and(|v| v == "1"),
+                        )
+                        .await
+                    {
+                        return json_response(state);
+                    }
                     live.left();
                     return status(204);
                 }
                 _ => {}
             }
-        }
+            let Some(person) = admitted.as_ref().filter(|_| !live.watching()) else {
+                return status(409);
+            };
+            person
+        } else {
+            driver
+        };
         let call = match action.as_str() {
             "painted" => DriverCall::Paint(body),
             "switch" => DriverCall::SwitchTab(body),

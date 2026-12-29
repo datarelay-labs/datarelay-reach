@@ -471,7 +471,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
     }
 
     fn next_controller(&self, owner: Owner, epoch: u64) -> bool {
-        owner != self.controller.owner && self.controller.epoch.checked_add(1) == Some(epoch)
+        // A different viewer of the same person also has to release the old window's keys.
+        (owner != self.controller.owner || owner == Owner::Human)
+            && self.controller.epoch.checked_add(1) == Some(epoch)
     }
 
     /// Whether nothing more of the input in hand may go to the desktop: the session ends, the Core called the input off, or its
@@ -1305,11 +1307,15 @@ pub(crate) mod tests {
                         "args":{"action":"move","x":1,"y":0,"controller":stamp}})).await;
                     assert_eq!(client.frame().await.1, json!({"status":"REJECTED","result":{"reason":expected}}));
                 }
-                send(&mut client, CONTROL, br#"{"type":"set_controller","owner":"ai","epoch":2}"#).await;
+                send(&mut client, CONTROL, br#"{"type":"set_controller","owner":"human","epoch":2}"#).await;
                 assert_eq!(client.frame().await.1, json!({"status":"OK"}));
-                send(&mut client, CONTROL, br#"{"type":"input_key","action":"press","key":"KeyA","modifiers":[],"controller":{"owner":"ai","epoch":2}}"#).await;
+                send(&mut client, CONTROL, br#"{"type":"input_text","text":"late","controller":{"owner":"human","epoch":1}}"#).await;
+                assert_eq!(client.frame().await.1, json!({"status":"REJECTED","result":{"reason":"NOT_CONTROLLER"}}));
+                send(&mut client, CONTROL, br#"{"type":"set_controller","owner":"ai","epoch":3}"#).await;
+                assert_eq!(client.frame().await.1, json!({"status":"OK"}));
+                send(&mut client, CONTROL, br#"{"type":"input_key","action":"press","key":"KeyA","modifiers":[],"controller":{"owner":"ai","epoch":3}}"#).await;
                 assert_eq!(client.frame().await.1, json!({"status":"DELIVERED"}));
-                send(&mut client, CONTROL, br#"{"type":"input_text","text":"queued","controller":{"owner":"ai","epoch":2}}"#).await;
+                send(&mut client, CONTROL, br#"{"type":"input_text","text":"queued","controller":{"owner":"ai","epoch":3}}"#).await;
                 client.wire(Kind::Goodbye, 0, 0, json!({})).await;
                 assert_eq!(client.frame().await.1, json!({"status":"REJECTED","result":{"reason":"NOT_READY"}}));
                 assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);

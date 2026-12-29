@@ -17,7 +17,7 @@ const FIRST = { 'x-frame-revision': 7, 'x-controller-owner': 'human', 'x-control
 const MINE = { control: 'person', mine: true, working: false, idle_s: 0, keeps_s: 290, epoch: 1 };
 const WATCHED = { control: 'ai', mine: false, working: false, idle_s: 0, keeps_s: 290, epoch: 2 };
 
-async function page({ answer = () => ({ status: "OK" }), nextFrame = () => new Promise(() => {}), first = reply(200, FIRST), giveBack = { status: 'OK' }, state = MINE, take = reply(200, {}, { status: 'OK' }) } = {}) {
+async function page({ left = WATCHED, answer = () => ({ status: "OK" }), nextFrame = () => new Promise(() => {}), first = reply(200, FIRST), giveBack = { status: 'OK' }, state = MINE, take = reply(200, {}, { status: 'OK' }) } = {}) {
   const listeners = {};
   const element = (id) => {
     const attributes = {};
@@ -53,7 +53,7 @@ async function page({ answer = () => ({ status: "OK" }), nextFrame = () => new P
         posts.push({ url, headers: init.headers, body: JSON.parse(init.body) });
         if (url.endsWith('/take')) { if (take.ok) session.state = { ...MINE, epoch: 3 }; return take; }
         if (url.endsWith('/return')) { if (giveBack.status === 'OK') session.state = WATCHED; return reply(200, {}, giveBack); }
-        return reply(200, {}, url.endsWith('/leave') ? { status: 'OK' } : answer());
+        return reply(200, {}, url.endsWith('/leave') ? left : answer());
       }
       if (url.endsWith('/state')) return reply(200, {}, session.state);
       frames += 1;
@@ -76,6 +76,7 @@ async function page({ answer = () => ({ status: "OK" }), nextFrame = () => new P
   const click = async (id) => { await fire(id, 'click'); await tick(); };
   return { canvas, state: elements.status, who: elements.control, bar: elements.bar, back: elements.return, take: elements.take, leave: elements.leave, text, capture, others: elements, posts, session, frames: () => frames, closed: () => closed,
     key: (type, event) => fire('capture', type, event), write: (value, isComposing = false) => { capture.value = value; fire('capture', 'input', { isComposing }); },
+    unload: () => fire('window', 'pagehide'),
     hide: (hidden) => { context.document.hidden = hidden; fire('document', 'visibilitychange'); },
     press: (id) => fire(id, 'click'), type: (value) => { text.value = value; fire('input', 'submit'); }, fire: (type, event) => fire('screen', type, event), document: (type, event) => fire('document', type, event), click: () => click('return'), choose: click };
 }
@@ -482,4 +483,31 @@ test('uncertain typing waits for a newer picture requested after the lost answer
   view.write('글');
   await tick();
   assert.deepEqual(inputs(view).map(post => post.input.text), ['ㅎ', '글']);
+});
+
+test('uncertain desktop input keeps control until an explicit decision', async () => {
+  const view = await page({ answer: () => ({ status: 'UNKNOWN' }) });
+  view.write('one');
+  await view.click();
+  assert.equal(view.posts.some(post => post.url.endsWith('/return')), false);
+  assert.equal(view.back.textContent, 'Return control without that input');
+});
+
+test('closing during a takeover withdraws it before the window closes', async () => {
+  const view = await page({ state: { ...WATCHED, control: 'taking' } });
+  await view.choose('close');
+  assert.ok(view.posts.some(post => post.url.endsWith('/leave')));
+  assert.equal(view.closed(), 1);
+});
+
+test('a completed takeover still asks, and closing the tab while waiting sends withdrawal', async () => {
+  const state = { ...WATCHED, control: 'taking' };
+  const moved = await page({ state, left: MINE });
+  await moved.choose('close');
+  assert.equal(moved.closed(), 0);
+  assert.equal(moved.leave.open, true);
+  const pending = await page({ state });
+  pending.unload();
+  assert.equal(pending.posts.at(-1).headers['x-viewer-withdraw'], '1');
+  assert.ok(pending.posts.at(-1).url.endsWith('/leave'));
 });

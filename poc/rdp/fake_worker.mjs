@@ -78,7 +78,7 @@ export function serveFakeWorker(socket, mode, path) {
       } else if (code === "hold") held = id;
       else reply({status: code});
     } else if (operation === "set_controller") {
-      assert.notEqual(args.owner, controller.owner);
+      if (args.owner === controller.owner) assert.equal(args.owner, "human");
       assert.equal(args.epoch, controller.epoch + 1);
       controller = args;
       reply({status: "OK"});

@@ -37,6 +37,7 @@ export function createWatchDriver({pages,shown,subscribe,hold=null,onEnded=null}
   const first=current();
   if(!first)return {status:409};
   const release=hold?.();
+  let retry,delay=everyMs;
   let closed=false,cast=null,turn=Promise.resolve();
   // One picture is asked for at a time. The browser's own stream would copy every one of the sixty frames a second of a page that
   // moves, seen or not (0.9 of a processor more, against 0.2 this way), so it is opened for one picture and closed again. The next
@@ -73,26 +74,35 @@ export function createWatchDriver({pages,shown,subscribe,hold=null,onEnded=null}
   };
   const follow=()=>turn=turn.then(async()=>{
    if(closed)return;
+   clearTimeout(retry);
    const wanted=current();
    if(!wanted){void stop();return;}
    if(cast?.page===wanted.page)return;
    await drop();
+   let opening;
    try{
-    const session=await within(wanted.page.context().newCDPSession(wanted.page),openMs);
+    opening=wanted.page.context().newCDPSession(wanted.page);
+    const session=await within(opening,openMs);
+    opening=null;
+    delay=everyMs;
     if(closed){await session.detach().catch(()=>{});return;}
     const mine=cast={page:wanted.page,session,asked:false,due:false,late:null,answer:null};
     session.on("Page.screencastFrame",frame=>mine.answer?.(frame));
     last=null;gap=everyMs;
     plan(0);
    }catch{
-    // A page that was closed while it was looked at, or one that does not answer: the next one that moves is tried.
+    // Timing out does not cancel creation. Nobody else will own a late session.
+    if(opening)void opening.then(session=>session.detach()).catch(()=>{});
     await drop();
-    if(!closed&&!pages().length)void stop();
+    if(closed)return;
+    if(!pages().length){void stop();return;}
+    retry=setTimeout(follow,delay);
+    delay=Math.min(delay*2,openMs);
    }
   });
   const stop=async()=>{
    if(closed)return;
-   closed=true;stream=null;
+   closed=true;stream=null;clearTimeout(retry);
    clearTimeout(timer);
    release?.();
    try{onStopped?.();}catch{}

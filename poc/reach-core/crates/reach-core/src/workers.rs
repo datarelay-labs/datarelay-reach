@@ -584,6 +584,7 @@ struct Control {
     engaged: AtomicBool,
     /// The person asked for control and the AI's running request is waited for: nothing new of the AI begins.
     taking: AtomicBool,
+    withdrawn: Mutex<bool>,
     /// Why the last taking of control came to nothing.
     take_refused: Mutex<Option<&'static str>>,
     /// The person closed the viewer and kept control: the AI stays paused until they come back.
@@ -654,6 +655,7 @@ impl Control {
             handoff: AtomicBool::new(false),
             engaged: AtomicBool::new(false),
             taking: AtomicBool::new(false),
+            withdrawn: Mutex::new(false),
             take_refused: Mutex::new(None),
             paused: AtomicBool::new(false),
             person_until: Mutex::new(Instant::now() + LOGIN_TTL),
@@ -1666,6 +1668,22 @@ impl Workers {
         grant: crate::admission::Reserved,
     ) -> Result<Live, SiteActivation> {
         let settings = &self.settings;
+        let scope = if reach_lease::work::valid_id(work) {
+            Some(
+                settings
+                    .works
+                    .open_of(&lease.member)
+                    .ok()
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|row| row.id == work)
+                            .map(reach_lease::work::Scope::from)
+                    })
+                    .ok_or(SiteActivation::ViewerUnavailable)?,
+            )
+        } else {
+            None
+        };
         let supervisor = Arc::clone(&settings.supervisor);
         let member = lease.member.clone();
         let opened_at = Instant::now();
@@ -1862,11 +1880,12 @@ impl Workers {
                     site_origin: Some(site.origin.clone()),
                 },
                 Arc::new(live_view::Source {
+                    scope,
                     workers: self.me.clone(),
                     member: lease.member.clone(),
                     work: work.to_owned(),
                     site: site.clone(),
-                    worker: worker.clone(),
+                    worker: Arc::downgrade(&worker),
                     control: control.clone(),
                 }),
             )
@@ -2440,6 +2459,16 @@ impl Workers {
     /// shows a viewer for one new lease, the AI has no page until the person returns control (the same hand-back as a
     /// first sign-in), with a fresh link bound to this handoff.
     pub(crate) async fn take_control(&self, member: &str, work: &str, site: &str) -> Takeover {
+        self.claim_control(member, work, site, None).await
+    }
+
+    async fn claim_control(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+        expected: Option<&Control>,
+    ) -> Takeover {
         let due;
         let (worker, control, view, alias) = {
             let mut live = self.live.lock().await;
@@ -2459,6 +2488,19 @@ impl Workers {
             // What the site asks a sign-in for starts at the site's own page; any other hand-over leaves the pages as they are.
             due = entry.control.sign_in_due();
             // One hand-over at a time; a browser the person already has needs none.
+            // Withdrawal and the last decision to hand over are ordered together.
+            let _decision = if let Some(expected) = expected {
+                let withdrawn = expected.withdrawn.lock().unwrap();
+                if *withdrawn
+                    || !std::ptr::eq(expected, entry.control.as_ref())
+                    || (reach_lease::work::valid_id(work) && !self.work_open(member, work))
+                {
+                    return Takeover::Unavailable;
+                }
+                Some(withdrawn)
+            } else {
+                None
+            };
             if !entry.control.claim_for_person() {
                 return Takeover::Taken;
             }
@@ -5397,6 +5439,35 @@ mod tests {
             json!({"savedAt":now,"state":{"origins":[{"origin":"https://site.example"}]}});
         let restored = judge(&origin_only, now, 24 * HOUR).unwrap();
         assert_eq!(restored["cookies"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn live_browser_rights_end_before_work_cleanup() {
+        use reach_gateway::viewer::LiveSource;
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::tests::central::portal_fixture(root.path());
+        let workers = &app.workers;
+        let works = &workers.settings.works;
+        let work = works.open("alice", "conn", "viewer").unwrap();
+        let source = live_view::Source {
+            workers: workers.me.clone(),
+            member: "alice".into(),
+            work: work.id.clone(),
+            scope: Some((&work).into()),
+            site: fixture_site(),
+            worker: std::sync::Weak::new(),
+            control: Arc::new(Control::new(true)),
+        };
+        assert!(source.watchable() && source.holdable());
+        let running = Operation::begin(&source.control);
+        source.take().unwrap();
+        assert!(!Operation::begin(&source.control).admitted());
+        source.withdraw().await;
+        assert_eq!(source.facts().holder, reach_gateway::viewer::Holder::Ai);
+        assert!(Operation::begin(&source.control).admitted());
+        drop(running);
+        works.close("alice", "conn", &work.id).unwrap();
+        assert_eq!((source.watchable(), source.holdable()), (false, false));
     }
 
     fn fixture_site() -> Site {

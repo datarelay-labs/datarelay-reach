@@ -476,6 +476,14 @@ impl LiveSource for Session {
         self.facts.lock().unwrap().holder = Holder::Taking;
         Ok(())
     }
+    fn withdraw(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {
+            let mut facts = self.facts.lock().unwrap();
+            if facts.holder == Holder::Taking {
+                facts.holder = Holder::Ai;
+            }
+        })
+    }
     fn left(&self) {
         self.left.fetch_add(1, Ordering::Relaxed);
     }
@@ -630,10 +638,42 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
         ask("GET", "stream", Some(second), "owner-a").await.status(),
         409
     );
+    let withdrawn = ask("POST", "leave", None, "owner-a").await;
+    assert_eq!(withdrawn.status(), 200);
+    let body = to_bytes(withdrawn.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap()["control"],
+        "ai"
+    );
+    assert_eq!(session.facts().holder, Holder::Ai);
+    assert_eq!(ask("POST", "take", None, "owner-a").await.status(), 202);
     let person = Arc::new(Fake::default());
     *person.fixture.lock().unwrap() = (true, Value::Null, true);
     lease.hold(person.clone());
     session.facts.lock().unwrap().holder = Holder::Person;
+    let (send, recv) = tokio::sync::oneshot::channel::<String>();
+    let body = Body::from_stream(futures_util::stream::once(async {
+        recv.await.map_err(std::io::Error::other)
+    }));
+    let delayed = app.clone().oneshot(
+        Request::post(format!("/{}/return", lease.id))
+            .header("x-fixture-owner", "owner-a")
+            .header("origin", "https://fixture.invalid")
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap(),
+    );
+    tokio::pin!(delayed);
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(delayed.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    let replacement = Arc::new(Fake::default());
+    *replacement.fixture.lock().unwrap() = (true, Value::Null, true);
+    lease.hold(replacement);
+    send.send("{}".into()).unwrap();
+    assert_eq!(delayed.await.unwrap().status(), 409);
     let held = ask("GET", "stream", Some(second), "owner-a").await;
     assert_eq!(held.headers()["x-reach-view"], "control");
     assert_eq!(state("owner-a").await.1["mine"], true);
@@ -666,4 +706,74 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
     );
     owner.0.store(false, Ordering::Relaxed);
     assert_eq!(state("owner-a").await.0, 404);
+}
+
+#[tokio::test]
+async fn watching_a_browser_does_not_move_the_sign_in_clock() {
+    use reach_gateway::member::{hash_invitation, Config, MemberAuth, MemberRecord, SignIn};
+    static NOW: AtomicU64 = AtomicU64::new(1000);
+    let origin = "https://fixture.invalid";
+    let mut config = Config::new(origin.into());
+    config.clock = || NOW.load(Ordering::Relaxed);
+    config.idle_ms = 60_000;
+    let code = "synthetic-member-invitation".repeat(2);
+    let auth = MemberAuth::new(
+        config,
+        &[MemberRecord {
+            id: "alice".into(),
+            code_hash: hash_invitation(&code).unwrap(),
+        }],
+    )
+    .unwrap();
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("origin", origin.parse().unwrap());
+    let SignIn::Accepted(cookie) = auth.sign_in(&headers, "alice", &code) else {
+        panic!()
+    };
+    headers.insert(
+        "cookie",
+        cookie
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
+    let viewer = Viewer::new(origin.into(), Arc::new(auth.clone()), None, None).unwrap();
+    let lease = viewer
+        .attach_live(
+            LeaseOptions {
+                owner: "alice".into(),
+                generic: true,
+                secondary: false,
+                site_origin: None,
+            },
+            Arc::new(Session {
+                facts: Mutex::new(Facts {
+                    holder: Holder::Ai,
+                    working: false,
+                    idle_s: 0,
+                    keeps_s: None,
+                    refused: None,
+                }),
+                may_watch: AtomicBool::new(true),
+                driver: Mutex::default(),
+                left: AtomicU64::new(0),
+            }),
+        )
+        .unwrap();
+    NOW.store(40_000, Ordering::Relaxed);
+    for action in ["state", "tabs"] {
+        let req = Request::get(format!("/{}/{action}", lease.id))
+            .header("cookie", &headers["cookie"])
+            .body(Body::empty())
+            .unwrap();
+        let response = viewer.router().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(!response.headers().contains_key("set-cookie"));
+    }
+    NOW.store(61_001, Ordering::Relaxed);
+    assert!(auth.identify(&headers).is_none());
 }

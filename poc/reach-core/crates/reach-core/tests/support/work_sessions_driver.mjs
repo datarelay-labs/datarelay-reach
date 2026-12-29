@@ -1421,6 +1421,17 @@ async function live_viewer() {
   const plain = await request("GET", new URL("state", address).pathname, { headers: { cookie: me.cookie } });
   check("looking on does not renew the person's session", quiet === 200 && !plain.headers["set-cookie"], words(plain.headers));
 
+  // Leaving during a pending takeover withdraws it without interrupting the running request.
+  const inFlight = navigate(ai, undefined, "/slow");
+  await until(page, view => view.control === "AI working", 3000);
+  await page.click("#take");
+  check("a pending takeover can be withdrawn", await until(page, view => view.state === "taking", 2000));
+  await page.click("#close");
+  check("closing confirms the AI kept control", (await until(page, view => view.over))?.over === "Viewer closed");
+  check("withdrawal leaves both the running and next AI request intact", succeeded(await inFlight) && succeeded(await observe(ai, undefined, undefined, "compact")));
+  await page.goto(address);
+  await until(page, view => view.state === "watching" && view.link === "live");
+
   // ② Control is taken while a request of the AI runs.
   const old = await observe(ai, undefined, notes, "semantic");
   const slow = navigate(ai, undefined, "/slow");

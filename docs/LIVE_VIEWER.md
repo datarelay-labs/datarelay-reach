@@ -1,7 +1,8 @@
 # The live viewer
 
 One page for a browser and for a desktop: the person signs in there, watches the AI work, takes control and returns it. It opens
-once and stays for as long as the session lives.
+once and stays for as long as the session lives. Closing a Work ends access immediately, even while cleanup runs.
+Signing in to the same desktop again starts a different session. An old viewer says its session ended and cannot show the new one.
 
 ## What is common and what is not
 
@@ -39,7 +40,8 @@ To watch and to act are asked for apart, on the server, at every request, and ag
 - To watch: the person's own Reach session, the session of their own Work, and the Browser (or RDP) engine. Who has only Native API
   signs in to the application and sees nothing after that.
 - To act: the same, and control. While the AI has a browser there is no driver that could take a click. A desktop takes input only from
-  the one viewer that holds control, under the present epoch.
+  the one viewer that holds control, under the present epoch. Each takeover starts a new epoch, even between two windows of the
+  same person. Delayed input and hand-backs for a previous controller are refused.
 - A watcher changes no size, sends no clipboard, renews no Reach session and keeps no browser or desktop open.
 - The link holds no credential. It is good only with the session of the person it was made for.
 
@@ -48,7 +50,11 @@ To watch and to act are asked for apart, on the server, at every request, and ag
 - **Take control** first stops new requests of the AI (`HUMAN_CONTROL`), then waits up to 60 seconds for the one that runs. It is neither
   cancelled nor sent again, and it gets its own answer. If it does not end, control stays with the AI and the page says so.
 - Then control moves. What the AI had observed is no longer good, and the pages stay as they are.
-- **Return control** waits for the last input's answer. The page goes on watching. The AI observes afresh.
+- **Return control** stops accepting new input and waits for queued input in order. If an answer is missing or input was refused,
+  control stays with the person. Check the picture before deciding whether to re-enter anything or return without that input.
+  Reach never replays an uncertain write. After hand-back the page watches and the AI observes afresh.
+- **Close viewer** or closing the window during takeover withdraws the request. If control has already moved, Close viewer
+  asks what to do with it. When the window itself is gone, control stays with the person.
 - The AI never takes control back by itself, and a window that is closed gives nothing back.
 - **Close viewer** while watching ends that window's picture and nothing else. With control it asks: return control and close, close and keep
   the AI paused, or stay.
@@ -63,7 +69,7 @@ A paused session waits as long as it always did: a browser 15 minutes from the t
 A browser at rest draws nothing. It draws while somebody watches: up to five pictures a second while the page changes, one a second while
 it stands still, 1600 by 1200 at most. The browser is asked for one picture at a time, and for the next only when the last one is written
 to the person: a slow line gets fewer pictures, never a queue. The same picture is not sent twice. A window that watches and is hidden asks
-for none.
+for none. If attaching to a tab times out, Reach detaches any late session and retries while watched, waiting up to three seconds between attempts.
 
 To see what this costs the AI: `cargo test -p reach-core --test work_sessions what_a_watcher_costs_the_ai -- --ignored --nocapture`.
 

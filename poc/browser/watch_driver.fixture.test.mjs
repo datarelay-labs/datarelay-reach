@@ -108,3 +108,13 @@ test("there is nothing to act with",async()=>{
  assert.equal(view.open().status,404);
  await page.close();
 });
+
+test("late attachment is detached and the same tab is tried again",async()=>{
+ let attempts=0,detached=0;
+ const session={on(){},async send(){},async detach(){detached++;}};
+ const view=watched({context:()=>({async newCDPSession(){if(++attempts===1)await pause(3100);return session;}})});
+ view.open();
+ try {assert.ok(await until(()=>detached===1&&attempts===2));}
+ finally {await view.driver.end();}
+ assert.equal(detached,2);
+});

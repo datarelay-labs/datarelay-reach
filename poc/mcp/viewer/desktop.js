@@ -43,6 +43,7 @@ const lost = () => {
 };
 const finishInput = (result,own) => {
   if (result.status === "OK") return;
+  failedInputs++;
   if (own !== undefined && result.status !== "NOT_CONTROLLER") { if (own === line) lost(); return; }
   if (result.status === "UNKNOWN") { lost(); return; }
   if (result.status === "NOT_CONTROLLER") say("Control moved. The toolbar says who has it.");
@@ -283,13 +284,16 @@ function wake() {}
 // Hands control back. True once the AI has it.
 async function giveBack() {
   if (stopped || returning || !mine()) return false;
+  if (composing) { complain("Finish entering text before returning control."); return false; }
   release();
   returning = true;
   submit.disabled = true;
   show("returning");
   status.textContent = "Sending your last input, then returning control…";
   // The last input has its answer before control goes.
-  await chain.catch(() => {});
+  let pending = true;
+  chain.then(() => { pending = false; },() => { failedInputs++; pending = false; });
+  if (!await drained(() => pending)) return false;
   let result;
   try { result = await post("return"); } catch { result = {status:"UNKNOWN"}; }
   returning = false;

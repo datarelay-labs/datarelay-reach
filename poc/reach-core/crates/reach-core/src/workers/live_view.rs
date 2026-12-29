@@ -17,8 +17,9 @@ pub(super) struct Source {
     pub(super) workers: Weak<Workers>,
     pub(super) member: String,
     pub(super) work: String,
+    pub(super) scope: Option<reach_lease::work::Scope>,
     pub(super) site: Site,
-    pub(super) worker: Arc<WorkerHandle>,
+    pub(super) worker: Weak<WorkerHandle>,
     pub(super) control: Arc<Control>,
 }
 
@@ -38,15 +39,30 @@ pub(crate) fn told(moved: &Moved<'_>, auth: &MemberAuth) {
     );
 }
 
+impl Source {
+    fn open(&self, workers: &Workers) -> bool {
+        // The console has no registry entry. A registered Work must still be the one we opened.
+        !reach_lease::work::valid_id(&self.work)
+            || self.scope.as_ref().is_some_and(|scope| {
+                scope.member == self.member
+                    && scope.work == self.work
+                    && workers.settings.works.current(scope)
+            })
+    }
+}
+
 impl LiveSource for Source {
     fn watchable(&self) -> bool {
         self.workers
             .upgrade()
-            .is_some_and(|workers| workers.browses(&self.member))
+            .is_some_and(|workers| self.open(&workers) && workers.browses(&self.member))
     }
 
     fn holdable(&self) -> bool {
         self.workers.upgrade().is_some_and(|workers| {
+            if !self.open(&workers) {
+                return false;
+            }
             // Who has no browser signs in here and does nothing else.
             let auth = &workers.settings.auth;
             auth.allows(&self.member, Engine::Browser)
@@ -55,6 +71,12 @@ impl LiveSource for Source {
                         || self.control.wanted.load(Ordering::Acquire)
                         || self.control.anonymous.load(Ordering::Acquire)))
         })
+    }
+
+    fn work_ended(&self) -> bool {
+        self.workers
+            .upgrade()
+            .is_some_and(|workers| !self.open(&workers))
     }
 
     fn facts(&self) -> Facts {
@@ -83,7 +105,7 @@ impl LiveSource for Source {
             if !self.watchable() || !self.control.ready.load(Ordering::Acquire) {
                 return None;
             }
-            let worker = self.worker.clone();
+            let worker = self.worker.upgrade()?;
             let reply =
                 tokio::task::spawn_blocking(move || request(&worker, "watch", json!({}), 10_000))
                     .await
@@ -101,7 +123,7 @@ impl LiveSource for Source {
                                 && number.bytes().all(|b| b.is_ascii_digit())
                         })
                 })?;
-            let path = self.worker.verified_profile()?.join(name);
+            let path = self.worker.upgrade()?.verified_profile()?.join(name);
             let socket = SocketDriver::connect(path).await.ok()?;
             Some(Arc::new(socket) as Arc<dyn ViewerDriver>)
         })
@@ -112,9 +134,11 @@ impl LiveSource for Source {
             return Err("access");
         }
         let workers = self.workers.upgrade().ok_or("ended")?;
+        let mut withdrawn = self.control.withdrawn.lock().unwrap();
         if self.control.taking.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
+        *withdrawn = false;
         *self.control.take_refused.lock().unwrap() = None;
         let (member, work) = (self.member.clone(), self.work.clone());
         let (site, control) = (self.site.clone(), self.control.clone());
@@ -124,6 +148,15 @@ impl LiveSource for Source {
             *control.take_refused.lock().unwrap() = refused;
         });
         Ok(())
+    }
+
+    fn withdraw(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            *self.control.withdrawn.lock().unwrap() = true;
+            while self.control.taking.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
     }
 
     fn left(&self) {
@@ -170,6 +203,9 @@ impl Workers {
         // An answer is still being written for a moment after its browser is done with it.
         let mut quiet = Instant::now();
         while !control.closed.load(Ordering::Acquire) && quiet.elapsed() < SETTLED {
+            if *control.withdrawn.lock().unwrap() {
+                return None;
+            }
             if control.running() {
                 quiet = Instant::now();
                 if quiet >= until {
@@ -179,7 +215,7 @@ impl Workers {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let refused = match self
-            .take_control(member, work, &site.site_id.to_string())
+            .claim_control(member, work, &site.site_id.to_string(), Some(control))
             .await
         {
             Takeover::Taken => return None,

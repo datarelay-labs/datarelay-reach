@@ -286,7 +286,7 @@ fn refused_before_dispatch(reply: &reach_supervisor::Reply) -> bool {
 
 impl Manager {
     /// The member's active session for the target, with its worker.
-    fn active(&self, member: &str, row: &Arc<Row>) -> Option<(Arc<Entry>, Arc<Live>)> {
+    pub(super) fn active(&self, member: &str, row: &Arc<Row>) -> Option<(Arc<Entry>, Arc<Live>)> {
         if !self.targets.allows(member, row) {
             return None;
         }
@@ -330,6 +330,16 @@ impl Manager {
         let Some((entry, live)) = self.active(member, row) else {
             return Delivery::Rejected(Rejection::NotReady);
         };
+        self.input_on((entry, live), actor, epoch, input).await
+    }
+
+    pub(super) async fn input_on(
+        self: &Arc<Self>,
+        (entry, live): (Arc<Entry>, Arc<Live>),
+        actor: Actor,
+        epoch: u64,
+        input: Input,
+    ) -> Delivery {
         // One input is with the desktop at a time. Only so many wait behind it; the others are told at once to come again.
         let Some(place) = Waiting::new(&entry) else {
             return Delivery::Rejected(Rejection::Busy);
@@ -414,6 +424,17 @@ impl Manager {
         let Some((entry, live)) = self.active(member, row) else {
             return Err("NOT_READY");
         };
+        self.transfer_on(member, row, (entry, live), to, None).await
+    }
+
+    pub(super) async fn transfer_on(
+        self: &Arc<Self>,
+        member: &str,
+        row: &Arc<Row>,
+        (entry, live): (Arc<Entry>, Arc<Live>),
+        to: Actor,
+        withdraw: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<Controller, &'static str> {
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
         let moving = Moving::new(&entry);
@@ -422,7 +443,11 @@ impl Manager {
             let _moving = moving;
             let _order = order;
             let current = entry.session().gate.controller().ok_or("NOT_READY")?;
-            if current.owner == to {
+            let new_window = withdraw.is_some();
+            if withdraw.is_some_and(|token| token.is_cancelled()) {
+                return Err("WITHDRAWN");
+            }
+            if current.owner == to && !new_window {
                 return Ok(current);
             }
             let next = Controller {
@@ -443,7 +468,11 @@ impl Manager {
                     if session.gate.controller() != Some(current) {
                         return Err("NOT_READY");
                     }
-                    session.gate.transfer(to);
+                    if new_window {
+                        session.gate.advance(to);
+                    } else {
+                        session.gate.transfer(to);
+                    }
                     session.touched = now;
                     Ok(next)
                 }
@@ -630,19 +659,15 @@ impl Manager {
 
     /// The whole picture of the desktop for the person's viewer; `since` is the revision the viewer already shows.
     /// The picture is checked like any frame and is not kept as an artifact: it is for the person's eyes only.
-    pub(crate) async fn view(
+    pub(super) async fn view(
         self: &Arc<Self>,
-        member: &str,
-        row: &Arc<Row>,
+        (entry, live): (Arc<Entry>, Arc<Live>),
         since: Option<u64>,
         used: bool,
     ) -> View {
         if since.is_some_and(|since| since > MAX_REVISION) {
             return View::Failed("BAD_CONTROL");
         }
-        let Some((entry, live)) = self.active(member, row) else {
-            return View::Failed("NOT_READY");
-        };
         let (manager, now) = (self.clone(), (self.clock)());
         tokio::task::spawn_blocking(move || {
             let request = CaptureRequest {

@@ -8105,11 +8105,12 @@ async fn fixture_body(mode: Fault) {
                 let live = workers.live.lock().await;
                 let entry = live.values().next().unwrap();
                 live_view::Source {
+                    scope: Some(scope.clone()),
                     workers: workers.me.clone(),
                     member: member.to_owned(),
                     work: scope.work.clone(),
                     site: entry.site.clone(),
-                    worker: entry.worker.clone(),
+                    worker: Arc::downgrade(&entry.worker),
                     control: entry.control.clone(),
                 }
             };

@@ -403,9 +403,12 @@ async fn viewer_node_http_status_and_owner_session() {
 }
 
 fn member_auth() -> MemberAuth {
+    member_clock(|| 1000)
+}
+fn member_clock(clock: fn() -> u64) -> MemberAuth {
     let mut config = Config::new(ORIGIN.into());
     config.idle_ms = 60_000;
-    config.clock = || 1000;
+    config.clock = clock;
     MemberAuth::new(
         config,
         &["alice", "bobby"].map(|id| MemberRecord {
@@ -481,6 +484,7 @@ async fn desktop_node_exchanges_and_one_use_console_bound_credentials() {
             desktop::Target {
                 id: "office".into(),
                 alias: "Office <desk>".into(),
+                session: None,
                 fingerprint_prefix: "0123456789ab".into(),
                 authority: "place".into(),
             },
@@ -635,6 +639,7 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
             desktop::Target {
                 id: "office".into(),
                 alias: "Office".into(),
+                session: None,
                 fingerprint_prefix: "0123456789ab".into(),
                 authority: "place".into(),
             },
@@ -779,6 +784,7 @@ async fn a_sign_in_the_browser_let_go_of_is_finished_and_its_answer_waits_for_th
                 desktop::Target {
                     id: "office".into(),
                     alias: "Office".into(),
+                    session: None,
                     fingerprint_prefix: "0123456789ab".into(),
                     authority: "place".into(),
                 },
@@ -1144,6 +1150,7 @@ impl ViewBackend for NoView {
     }
     fn take<'a>(
         &'a self,
+        _: CancellationToken,
         _: &'a str,
         _: &'a desktop::Target,
     ) -> BoxFuture<'a, Result<ViewController, &'static str>> {
@@ -1188,6 +1195,7 @@ impl ViewBackend for Slow {
         (id == "d1").then(|| desktop::Target {
             id: "d1".into(),
             alias: "Lab".into(),
+            session: None,
             fingerprint_prefix: "0123456789ab".into(),
             authority: "place".into(),
         })
@@ -1206,11 +1214,15 @@ impl ViewBackend for Slow {
     }
     fn take<'a>(
         &'a self,
+        withdraw: CancellationToken,
         _: &'a str,
         _: &'a desktop::Target,
     ) -> BoxFuture<'a, Result<view::Controller, &'static str>> {
-        Box::pin(async {
-            self.gate.acquire().await.unwrap().forget();
+        Box::pin(async move {
+            tokio::select! {
+                _=withdraw.cancelled()=>return Err("WITHDRAWN"),
+                permit=self.gate.acquire()=>permit.unwrap().forget(),
+            }
             self.human.store(true, Ordering::SeqCst);
             Ok(view::Controller {
                 owner: "human",
@@ -1265,6 +1277,7 @@ async fn a_delayed_hand_back_finishes_before_the_new_link_takes_control() {
     let target = desktop::Target {
         id: "d1".into(),
         alias: "Lab".into(),
+        session: None,
         fingerprint_prefix: "0123456789ab".into(),
         authority: "place".into(),
     };
@@ -1294,14 +1307,15 @@ async fn a_delayed_hand_back_finishes_before_the_new_link_takes_control() {
 
 #[tokio::test]
 async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
-    let auth = member_auth();
+    static NOW: AtomicU64 = AtomicU64::new(1000);
+    let auth = member_clock(|| NOW.load(Ordering::Relaxed));
     let cookie = member_cookie(&auth, "alice");
     let slow = Arc::new(Slow {
         human: AtomicBool::new(false),
         gate: tokio::sync::Semaphore::new(8),
         returning: tokio::sync::Semaphore::new(8),
     });
-    let page = DesktopViewer::new(auth, slow.clone());
+    let page = DesktopViewer::new(auth.clone(), slow.clone());
     let app = page.router();
     let watched = |id: &'static str, cookie: Option<String>| {
         let app = app.clone();
@@ -1362,9 +1376,9 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
             )
         }
     };
-    let press = Some(
-        r#"{"epoch":1,"input":{"type":"input_key","action":"press","key":"KeyA","modifiers":[]}}"#,
-    );
+    let key_body =
+        r#"{"epoch":1,"input":{"type":"input_key","action":"press","key":"KeyA","modifiers":[]}}"#;
+    let press = Some(key_body);
     let (code, told, renewed) = ask(0, "state", None).await;
     assert_eq!(
         (code, &told["control"], &told["mine"], renewed),
@@ -1377,6 +1391,15 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
         "NOT_CONTROLLER"
     );
     assert!(!page.holds("alice", "d1"));
+    let blocked = slow.gate.acquire_many(8).await.unwrap();
+    let pending = ask(0, "take", Some("{}"));
+    tokio::pin!(pending);
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let (taken, left) = tokio::join!(pending, ask(0, "leave", Some("{}")));
+    assert_eq!(taken.0, 409);
+    assert_eq!(left.1["control"], "ai");
+    assert!(!slow.human.load(Ordering::SeqCst));
+    drop(blocked);
     // Control is one viewer's; the other sees that it is the person's and may not act.
     assert_eq!(ask(0, "take", Some("{}")).await.0, 200);
     assert!(page.holds("alice", "d1"));
@@ -1384,7 +1407,30 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
     assert_eq!(ask(1, "state", None).await.1["mine"], false);
     assert_eq!(ask(0, "input", press).await.1["status"], "NOT_READY");
     assert_eq!(ask(1, "input", press).await.1["status"], "NOT_CONTROLLER");
+    let (send, recv) = tokio::sync::oneshot::channel::<String>();
+    let body = Body::from_stream(futures_util::stream::once(async {
+        recv.await.map_err(std::io::Error::other)
+    }));
+    let delayed = app.clone().oneshot(
+        Request::post(format!("{}/input", pages[0].0))
+            .header("cookie", &cookie)
+            .header("x-viewer-proof", &pages[0].1)
+            .header("origin", ORIGIN)
+            .header("content-type", "application/json")
+            .body(body)
+            .unwrap(),
+    );
+    tokio::pin!(delayed);
+    assert!(futures_util::poll!(&mut delayed).is_pending());
     assert_eq!(ask(1, "take", Some("{}")).await.0, 200);
+    send.send(key_body.into()).unwrap();
+    let answer = to_bytes(delayed.await.unwrap().into_body(), 1024)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&answer).unwrap()["status"],
+        "NOT_CONTROLLER"
+    );
     assert_eq!(ask(0, "input", press).await.1["status"], "NOT_CONTROLLER");
     // It is returned where it is held, and that viewer goes on watching.
     assert_eq!(ask(1, "return", Some("{}")).await.1["status"], "OK");
@@ -1420,6 +1466,22 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
         true
     );
     // A desktop that is over says so to the page that shows it, and takes nothing more.
+    assert_eq!(
+        call(
+            &app,
+            &format!("{path}/return"),
+            Some(&cookie),
+            Some("{}"),
+            &[("x-viewer-proof", &proof)]
+        )
+        .await
+        .code,
+        200
+    );
+    NOW.store(40_000, Ordering::Relaxed);
+    assert_eq!(ask_watch(&app, &path, &cookie, &proof, "state").await, 200);
+    assert_eq!(ask_watch(&app, &path, &cookie, &proof, "frame").await, 409);
+    assert_eq!(watched("d1", Some(cookie.clone())).await.code, 303);
     page.clear("alice", Some("d1"));
     let state = call(
         &app,
@@ -1452,6 +1514,23 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
         400
     );
     assert!(!page.holds("alice", "d1"));
+    assert_eq!(ask_watch(&app, &path, &cookie, &proof, "frame").await, 400);
+    NOW.store(61_001, Ordering::Relaxed);
+    let mut headers = HeaderMap::new();
+    headers.insert("cookie", cookie.parse().unwrap());
+    assert!(auth.identify(&headers).is_none());
+    assert_eq!(ask_watch(&app, &path, &cookie, &proof, "state").await, 400);
+}
+async fn ask_watch(app: &axum::Router, path: &str, cookie: &str, proof: &str, action: &str) -> u16 {
+    call(
+        app,
+        &format!("{path}/{action}"),
+        Some(cookie),
+        None,
+        &[("x-viewer-proof", proof)],
+    )
+    .await
+    .code
 }
 
 #[tokio::test]
@@ -1467,6 +1546,7 @@ async fn a_desktop_view_ends_with_its_own_link_and_not_with_an_older_one() {
     let target = || desktop::Target {
         id: "d1".into(),
         alias: "Lab".into(),
+        session: None,
         fingerprint_prefix: "0123456789ab".into(),
         authority: "place".into(),
     };
@@ -1563,6 +1643,7 @@ async fn gateway_chromium_owner_and_desktop_isolation() {
             desktop::Target {
                 id: "office".into(),
                 alias: "Office <desk>".into(),
+                session: None,
                 fingerprint_prefix: "0123456789ab".into(),
                 authority: "place".into(),
             },

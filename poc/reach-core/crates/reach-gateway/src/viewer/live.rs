@@ -67,12 +67,17 @@ pub trait LiveSource: Send + Sync {
     /// Whether the person may have control of it now.
     fn holdable(&self) -> bool;
     fn facts(&self) -> Facts;
+    fn work_ended(&self) -> bool {
+        false
+    }
     /// The picture without any way to act on the page.
     fn watch(&self) -> BoxFuture<'_, Option<Arc<dyn ViewerDriver>>>;
     /// Begins to take control for the person. What became of it is in the facts.
     fn take(&self) -> Result<(), &'static str>;
     /// The person leaves without returning control: the AI stays paused.
     fn left(&self);
+    /// Withdraw a pending takeover. If a transfer was committed, wait for its outcome.
+    fn withdraw(&self) -> BoxFuture<'_, ()>;
 }
 
 /// Pages that were told that another window shows the session now.
@@ -122,7 +127,7 @@ impl LiveView {
         self.drivers.lock().unwrap().person = Some(driver);
     }
 
-    fn person(&self) -> Option<Arc<dyn ViewerDriver>> {
+    pub(super) fn person(&self) -> Option<Arc<dyn ViewerDriver>> {
         let mut drivers = self.drivers.lock().unwrap();
         if drivers.person.as_ref().is_some_and(|driver| !alive(driver)) {
             drivers.person = None;
@@ -163,6 +168,19 @@ impl LiveView {
         self.source.take()
     }
 
+    pub(super) async fn withdraw(&self, requested: bool) -> Option<Value> {
+        if !requested && self.source.facts().holder != Holder::Taking {
+            return None;
+        }
+        self.source.withdraw().await;
+        // Closing needs no picture or tab information from the worker.
+        Some(match self.source.facts().holder {
+            Holder::Ai => json!({"control":"ai","mine":false}),
+            Holder::Person => json!({"control":"person","mine":true}),
+            Holder::Taking => json!({"control":"taking","mine":false}),
+        })
+    }
+
     pub(super) fn left(&self) {
         self.source.left();
     }
@@ -198,7 +216,7 @@ impl LiveView {
         }
         let facts = self.source.facts();
         if !self.admits() {
-            return json!({"control":"none","ended":if facts.holder == Holder::Person {"access"} else {"returned"}});
+            return json!({"control":"none","ended":if self.source.work_ended() {"work_ended"} else if facts.holder == Holder::Person {"access"} else {"returned"}});
         }
         let control = match facts.holder {
             Holder::Ai => "ai",
