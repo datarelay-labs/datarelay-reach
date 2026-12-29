@@ -135,6 +135,15 @@ c POS PO P AIO MW | FR-02 S02 U15 | Close everything and forget target sign-ins:
 d REC BR 1 AIO M | U18 FR-02 | Afterwards the same client opens a new Work and asks for one sign-in
 e POS PO P DEV M | PH-T05 | Test destination reports a wrong name, a closed port and a bad certificate differently and opens no browser
 """)
+step("J01.09","LIVE","first","J01.01 J08.07","SERVED AIO TEAM MEMBER2","dev-core:S human:X","site network work","calls=12 human=20","""
+a POS PO P DEV O | PH-FR-05 PH-FR-01 | An application whose network, name or certificate is not allowed yet is allowed on the way: the page shows the certificate before it is approved, and the form still has what was entered
+b NEG PO P DEV AM | PH-T02 PH-FR-05 | A Group Administrator and a User are told what to ask for and see no address of the server; reading and changing Application access is refused to them on the page and by the request itself
+c POS PO P DEV O | PH-FR-05 | A network, a name and an approval are added, changed and taken away: each holds at once, the process of the Core stays the same, and what will end is told before
+d POS BR 1 AIO M | PH-FR-05 PH-T03 | While something is added, open browsers, a public page, a Native API read and a desktop of other Works go on without a new sign-in
+e NEG PO P DEV O | PH-T01 PH-FR-05 | This server itself, all addresses, a network with bits of a host, a word, and a whole top level are refused before anything is kept
+f REC BR 1 AIO O | RESTART-01 PH-FR-05 | What was taken away ends only the browsers that rest on it, is refused at the next opening and is still away after a restart; allowed again, the saved sign-in is of use without a new one
+g REC PO P DEV O | PH-FR-05 PH-T01 | A server that has a new key is refused until that key was looked at and approved
+""")
 
 # ------------------------------------------------------------------ J02 ordinary web work
 step("J02.01","LIVE","web","J00.02","SERVED","dev-core:S","work","calls=30","""
@@ -649,7 +658,7 @@ PORTAL_PAGES = {
 "overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b", "target": "J07.01-a",
 "team": "J08.02-a", "password": "J08.01-a", "factor": "J08.07-f", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
 "administration/users": "J08.01-a J08.01-b", "administration/groups": "J08.02-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/capacity": "J09.01-c J09.01-d", "administration/health": "J08.07-d",
-"administration/network": "J09.10-a J09.10-c", "administration/desktop-networks": "J07.07-c J07.07-b", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
+"administration/network": "J09.10-a J09.10-c", "administration/desktop-networks": "J07.07-c J07.07-b", "administration/application-access": "J01.09-c J01.09-b", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
 }
 PORTAL_ACTIONS = {
 "revoke": "J01.03-c", "end": "J08.05-d", "login": "J07.01-a", "desktop": "J07.01-f", "delete": "J10.01-e", "retain": "J10.01-e", "acquire": "J05.07-a J10.01-e",
@@ -668,6 +677,12 @@ ADMIN_API = {
 "write desktops/check": "J07.07-a", "write desktops/add": "J07.07-a J07.07-b", "write desktops/change": "J07.07-a", "write desktops/delete": "J07.07-a", "write desktops/test": "J07.07-a",
 "write desktop-networks/add": "J07.07-c J07.07-e", "write desktop-networks/change": "J07.07-c", "write desktop-networks/remove": "J07.07-c J07.07-f",
 "write desktop-networks/preview-add": "J07.07-e", "write desktop-networks/preview-change": "J07.07-c", "write desktop-networks/preview-remove": "J07.07-c",
+"read application-access": "J01.09-c J01.09-b", "read former-applications": "J08.01-b", "write application-access/look": "J01.09-a J01.09-g", "write application-access/approve": "J01.09-a J01.09-g", "write application-access/withdraw": "J01.09-c",
+"write application-access/add-network": "J01.09-a J01.09-e", "write application-access/change-network": "J01.09-c", "write application-access/remove-network": "J01.09-c J01.09-f",
+"write application-access/add-name": "J01.09-a J01.09-e", "write application-access/remove-name": "J01.09-c", "write application-access/every-name": "J01.09-c",
+"write application-access/preview-add-network": "J01.09-e", "write application-access/preview-change-network": "J01.09-c", "write application-access/preview-remove-network": "J01.09-c",
+"write application-access/preview-add-name": "J01.09-a", "write application-access/preview-remove-name": "J01.09-c", "write application-access/preview-every-name": "J01.09-c",
+"write application-access/preview-approve": "J01.09-a", "write application-access/preview-withdraw": "J01.09-c",
 "write network/preview": "J09.10-a J09.10-b", "write network/save": "J09.10-a", "write network/apply": "J09.10-a", "write network/confirm": "J09.10-a J09.10-d", "write network/restore": "J09.10-c", "write network/forget": "J09.10-d",
 "write network/import": "J09.10-e", "write network/make": "J09.10-e", "write network/issue": "J09.10-e", "write network/renew": "J09.10-e",
 "write backup/create": "J09.11-a", "write backup/delete": "J09.11-b", "write backup/restore": "J09.11-a J09.11-c", "write backup/export": "J09.11-d", "write backup/upload": "J09.11-d", "write backup/import": "J09.11-d", "write backup/trial": "J09.11-f", "write backup/review": "J09.11-g", "write retention/archive": "J09.11-f",
@@ -698,6 +713,7 @@ GOALS = {
 "J01.06": "분석가: DP에 한 번 로그인한 뒤 화면 작업과 데이터 조회를 섞어서 시키세요.",
 "J01.07": "회원: 로그인하다가 그만두거나 늦거나 틀린 상황에서 다시 제대로 들어가 보세요.",
 "J01.08": "회원: 등록한 앱을 고치고, 연결을 시험하고, 끊고, 마지막에는 열린 것과 저장된 것을 모두 지우세요.",
+"J01.09": "관리자: 사설망에 있고 인증서를 직접 만든 업무 서버를 등록하세요. 막히는 곳마다 화면이 이끄는 대로 허용하고, 끝나면 다시 거두어 보세요.",
 "J02.01": "회원: 공개 웹 여러 곳을 찾아 기술 질문에 답하고 근거를 달아 주세요.",
 "J02.02": "업무 담당자: 업무 웹 앱에서 기록 하나를 찾아 고치고 저장한 뒤 원래대로 돌려놓으세요.",
 "J02.03": "회원: 아주 긴 표와 차트가 있는 화면에서 원하는 항목을 찾아 주세요.",

@@ -1522,3 +1522,18 @@ Twelve findings of a first analysis with the Native API alone, on the owner's re
 - **Run history was closed on PoC APAC.** It and the count are approved there for one tenant, and closed for every other (`browser/build_approval.test.mjs`, `native_lookup.test.mjs`).
 
 Three tests of the round before were wrong about the page and not the page: one read a certificate before it had been loaded, one pressed a key before the focus had moved to the detail (both waits are for what the page itself does; without the second one the failure is there on every run when the page's next frame is late), and the list of models still had the page of a team.
+
+## Foundation rework (2026-12-29)
+
+What runs in CI is in `.engineering/tests.yaml`; the ledger is [FOUNDATION_REWORK](FOUNDATION_REWORK.md) and the verdict on every
+audit item [AUDIT_VERDICTS](AUDIT_VERDICTS.md).
+
+| Check | What it shows | Where it runs |
+|---|---|---|
+| `deploy/test-deploy.sh`, `deploy/test-switch.sh` | Deploy, rollback and address service with stand-ins; a switch that is killed at every step is finished or taken back | CI, POC-DEPLOY-SCRIPTS-001 |
+| `release/test-install.sh` | Installation, upgrade, recovery and removal with stand-ins; every step fails once and is killed once | CI, POC-DEPLOY-SCRIPTS-001 |
+| `release/test-install-real.sh ARCHIVE [NEXT]` | The same with the real programs, nginx and browser of an archive, below a folder | By hand, before a release. It needs the archive |
+| `deploy/test-native-history-real.sh` | The record of changes with the real program | By hand, when that record changes |
+| Node.js floor | `reach-core/src/node.rs`: a Node.js below 22.24.0, 24.24.0 or 26.15.1, or of another line, is refused by name before anything is stopped. CI installs a version at or above the floor | CI, POC-CI-NODE-001 and the Core tests |
+| `reach-core/tests/work_sessions.rs` | Ten people fill the server, an eleventh waits, one is taken off the roster | CI, POC-CORE-PEOPLE-001 |
+| [INSTALLATION_VM_TEST](INSTALLATION_VM_TEST.md) | Installation, reboot, upgrade and recovery on a new server | By hand, on a server the owner approves |

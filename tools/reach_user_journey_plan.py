@@ -99,7 +99,9 @@ def administration():
     if 'if area == "password" {' in api:
         out.add("read password")
     # Areas that hand their changes on to a file of their own.
-    module = {"groups": "groups.rs", "applications": "applications.rs", "desktops": "desktops.rs", "desktop-networks": "networks.rs"}
+    module = {"groups": "groups.rs", "applications": "applications.rs", "desktops": "desktops.rs", "desktop-networks": "networks.rs", "application-access": "access.rs"}
+    # Areas where every change can be looked at before, by the same name with `preview-` in front.
+    looked = {"desktop-networks": "let (typed, change, review) = match action {", "application-access": "    Ok(match action {"}
     writes = cut(api, "    let answer = match (area, action) {", "        (area, action) => match platform(", "Administration changes")
     rows = re.findall(r'^        \("([a-z-]+)", ("[a-z-]*"|action[^)]*\)?)\)', writes, re.M)
     if len(rows) != len(re.findall(r'^        \("', writes, re.M)) or '(area, action) == ("password", "")' not in api:
@@ -114,15 +116,17 @@ def administration():
             if area not in module:
                 raise PlanError(f"Administration changes: {area} is handed on to a file nobody reads")
             body = text(GATE + "member/console/" + module[area])
-            start = "let (typed, change, review) = match action {" if area == "desktop-networks" else "    match action {"
+            start = looked.get(area, "    match action {")
             names = arms(cut(body, start, "\n        _ =>", f"changes of {area}"), 8)
             if not names:
                 raise PlanError(f"Administration changes: none found for {area}")
             out |= {f"write {area}/{n}" for n in names}
-            if area == "desktop-networks":
+            if area in looked:
                 if 'action.strip_prefix("preview-")' not in body:
-                    raise PlanError("desktop-networks: the preview is asked in another way")
+                    raise PlanError(f"{area}: the preview is asked in another way")
                 out |= {f"write {area}/preview-{n}" for n in names}
+            if 'if action == "look" && !preview {' in body:
+                out.add(f"write {area}/look")
     platform = text(CORE + "platform.rs")
     offers = set(re.findall(r'"([a-z]+)"', cut(platform, "fn offers(&self)", "\n    }\n", "areas of the server")))
     out |= {"read " + n for n in offers if n != "support"}

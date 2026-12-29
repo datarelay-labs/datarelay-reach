@@ -283,11 +283,27 @@ No row touches another member.
 - **SIGHUP takes the desktops of the file as well**, by the same means. What did not change stays the very row a session holds on to.
 - **Who.** Only a Platform Administrator, with the password again, because it decides what this server connects to. That is the rule of
   the other pages that administer the server, and no new one.
-- **Not done for web applications and DPs.** Their addresses and certificates (`dp.allowCidrs`, `dp.allowHosts`, `dp.approvedPins`) are
-  still read at the start, once for each of the three places that ask them: the registration, the decision about an address a browser
-  wants to open, and the proxy of the browsers. One value that is replaced as a whole would serve all three. What differs is what a
-  change means: an approved certificate is trust for the sign-ins of people, and taking a network away has to end the connections
-  browsers have open there. That needs a decision of its own.
+- **Web applications and DPs** have the same since the same day, by a value of their own (next section).
+
+## What applications may be opened changes while the server runs (2026-12-29)
+
+- **One policy, asked at every decision** (`LivePolicy` in `reach-netproxy`). The registration, the question of a browser for an
+  address and the proxy that dials it had a copy each, made at the start. They hold one handle now, and a change replaces the value as
+  a whole. The rules themselves did not change: nothing is allowed that was not allowed before, and the blocks that are never allowed
+  stay in the code.
+- **A connection is judged by what it was made with.** A browser remembers the address and the key it was opened by
+  (`Target`), and a connection of the proxy its address. After a change each is held against the new policy (`upholds`, `reaches`)
+  without asking a name service again: a name can lead elsewhere meanwhile, the connection does not.
+- **No gap between the answer and the connection.** A connection is put on record first and asks then whether its address is still
+  allowed, and a browser asks under the lock it is registered with. A change either finds it on record or is seen by it.
+- **An approval is for a key, given by a person who saw the certificate.** The page never sends a key: it sends the digest of the
+  certificate it showed, and the server looks again before it writes. An authority's certificate needs no approval, and an approval
+  for a web application narrows it to that key.
+- **The file and a restore** work as for the desktops: only what the file says anew is taken over, and a restored state allows only
+  what is allowed now as well.
+- **An unreadable state** does not fall back to the file. While the server runs, the last policy stays in force; a start is refused.
+- **Who sees what.** The page names addresses of registered applications and how many people have one. It does not name the people,
+  their accounts or the names they gave.
 
 ## Foundation rework: signing in, sizes, networks, address, time (2026-12-29)
 
@@ -306,3 +322,17 @@ No row touches another member.
 - **A browser has the zone of its person,** else the one of the server, else UTC. `Asia/Seoul` was a constant in the worker. The
   answer names what the page has, not what was asked for. A change holds for browsers that are opened after it.
 - **Over several Works the worst state is shown and counted.** One that is refused disappeared behind one that is verified.
+
+## Foundation rework: installation, groups, what is kept (2026-12-29)
+
+- **The customer's installation is an archive and one program** (`reach-install`), not the deploy scripts of the development service.
+  The archive holds the programs, Node.js and the browser at pinned digests. Nothing is built or fetched on the customer's server.
+  The scripts of the development service stay as they are for dev.
+- **Every step can be taken back.** The step is written down before it is taken. An installation that fails leaves the server as it
+  was, an upgrade that fails leaves the former version serving, and one that was cut off is settled by the next run.
+- **An empty list of networks is a server where nobody allowed one yet,** not a mistake. It used to refuse the start. Desktops in a
+  file that allows no network are still refused.
+- **A deleted group gives its name back and nothing else.** A new group under the same name is another group: it has no applications,
+  people or history of the former one. What the former one had is still found by a Platform Administrator.
+- **What Reach sent to products is kept until somebody deletes it.** Sealed parts are at least 30 days old when they can go, and a
+  change without a known outcome never goes.

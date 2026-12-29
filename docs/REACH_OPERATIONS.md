@@ -5,6 +5,10 @@ Use Foundation AdministrationHub to expose only implemented Reach health, member
 
 Status: written 2026-12-16 from what was measured and run on the development host (`dev-atlas`). Reach Core has never been deployed to Production; nothing here has been run on `prod-atlas`. Where a statement rests on a test or a live run, the TEST_PLAN row is named. Status words: VERIFIED (run, result recorded), DESIGNED (implemented, not run in the stated setting), UNVERIFIED.
 
+A customer installs Reach from its release archive: [INSTALLATION](INSTALLATION.md). This guide is for the development service
+and for what both have in common: configuration, keys, backups, monitoring and incidents. What Reach does not do, and the
+sizes at which something ends, are in [LIMITS](LIMITS.md).
+
 ## 1. What is supported and what has been verified
 
 | Area | Supported | Verified on dev |
@@ -138,6 +142,12 @@ Platform Administrator changes them in the portal without a restart ([Remote Des
 from the first change on the state holds them, and the file is compared with what it said before: only what was added to it or taken
 out of it since is taken over. `{"rdp": {"allowCidrs": ["10.20.30.0/24"], "targets": []}}` offers the registration without naming a
 desktop.
+
+**Which applications may be opened (`dp` in the members file, or `network` in `core.json`).** `allowCidrs`, `allowHosts` and
+`approvedPins` are where it begins. A Platform Administrator changes them in the portal without a restart
+([Application access](ADMINISTRATION.md#application-access)), and the file is followed by its differences as with the networks of
+desktops. SIGHUP reads the `dp` section again; `network` in `core.json` is read at a start. `genericTargets` stay in the file alone.
+The Core refuses to start when `access/applications.json` in the state cannot be read: restore a backup instead of deleting it.
 
 **The desktop section and SIGHUP.** `systemctl kill -s HUP --kill-whom=main reach-core-dev` reads the members file again without ending
 anything that did not change: networks, desktops and who has them hold at once, a desktop that moved, went away or is not somebody's any
@@ -336,6 +346,8 @@ steps above bring the new library in. Until then the Core runs with the old one.
 |---|---|
 | Upgrade fails readiness or stability | The script restores the previous release itself, with its unit file; read its output and the journal |
 | `refusing: still under way after 150 s` | A call does not end. The Core serves on. The journal names the call; run the deploy again later |
+| A deploy or rollback was cut off (killed, power lost) | Every script that changes something refuses with exit code 8 and names the marker. Run `deploy-core.sh --recover` as root: it finishes the switch when the new release serves and passes every check, and otherwise puts the previous one back. For the address service it goes on in `edge.sh recover` by itself. Never delete the marker by hand |
+| An installation or upgrade from the archive was cut off | Run the same `reach-install` command again: it takes back what the last one left before it begins |
 | Return to the Node gateway | `rollback-core.sh` as root: stops the Core, verifies the legacy state is untouched, backs up what the Core changed, starts the Node gateway, deletes nothing; sign-ins or grants made while the Core served must be made again |
 | Service does not start | `check-config` output; key file mode or path; state directory owner |
 | Evidence missing after a start | Journal `evidence_discarded` reasons; a wrong or replaced key file; a restore from the wrong backup; the 24 h lifetime |

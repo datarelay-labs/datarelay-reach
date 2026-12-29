@@ -15,6 +15,7 @@ Owner decision 2026-12-12 (O-12): IronRDP is the sole Windows RDP engine. Replac
 - [Charter](docs/PROJECT_CHARTER.md), [decisions](docs/DECISIONS.md), [requirements](docs/PRODUCT_SPEC.md)
 - [Design](docs/DESIGN.md), [roadmap](docs/ROADMAP.md), [browser capabilities](docs/UNIVERSAL_BROWSER.md)
 - [Test plan](docs/TEST_PLAN.md), [acceptance](docs/P5_ACCEPTANCE.md), [owner guide](docs/P5_OWNER_GUIDE_KO.md)
+- [Installation for customers](docs/INSTALLATION.md), [what Reach does not do](docs/LIMITS.md)
 - [Service boundary](docs/SECURITY.md), [deployment](deploy/README.md), [developer checks](poc/README.md)
 
 Read AGENTS.md and .engineering/project.yaml first for development. Follow the active Issue #2 and PR #92. Implementation and actual qualification are not complete; see ROADMAP. No production/release authorization.

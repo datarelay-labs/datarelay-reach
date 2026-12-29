@@ -27,6 +27,8 @@ A first upgrade from an unpinned installation reconstructs the prior bundle from
 
 ## Recovery
 
+A switch writes a marker before its first change and removes it after its last check. While it is there, every script that changes something refuses with exit code 8. `deploy-core.sh --recover` ends the switch: it asks what serves now, finishes when that is the new release and passes every check of a deploy, and puts the previous set back otherwise. `edge.sh recover` does the same for the address service; `deploy-core.sh --recover` goes there when the marker is one of the address service. A recovery that is cut off is run again.
+
 Use `rollback-core.sh --previous-release` for a Core rollback. Keep all files referenced by `previous.set` and the state backups. Automatic and explicit recovery recheck the old binary, RDP digest, browser bundle, saved configuration, initialized-mode fence and **current** state. The switch, manual rollback and automatic recovery apply the same three-state check before selecting a release and recheck after shutdown. Only `verified` and `absent` are valid in `previous.set`. Neither result exempts a release from a fresh check.
 
 - **absent** requires confirmed normal legacy state. Both configurations must parse as legacy (omission defaults to legacy), with identical absolute `state_dir` and `state_key_file` paths. The configured metadata directory must be real and contain no `native-intents` entry. The default metadata directory must satisfy the same conditions if it exists. Only then can Core skip the strict command and record `absent`.

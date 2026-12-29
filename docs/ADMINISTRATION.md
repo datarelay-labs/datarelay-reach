@@ -30,6 +30,7 @@ Four things are kept apart, on the pages as well as in the server:
 | `desktops` (read), `desktops/test` | the desktops one was given | the desktops one was given | all |
 | `desktops/check`, `add`, `change`, `delete` | refused | refused | yes |
 | `desktop-networks` (read, add, change, remove, and the look before) | refused | refused | yes, a change with the password again |
+| `application-access` (read, look at a certificate, every change, and the look before) | refused | refused | yes, a change with the password again |
 | `password`, `timezone` (personal), `mfa`, `sessions` | own | own; `sessions` and `mfa/reset` of the group's users | own; of every user |
 | `users`, `users/preview`, `users/apply` | refused | the group's users, not a Platform Administrator | all |
 | `groups?group=`, `groups/capability`, `groups/end-work`, `groups/disconnect` | refused | the own group | all |
@@ -61,6 +62,12 @@ offered any more; an account that is disabled loses its browsers, AI connections
 | Disabled | end | end; clients connect again after it is enabled | stay | stay |
 | Other group | end | end | those of the former group stay with it | those of the former group stay with it |
 | Deleted | end | end | a later account of the same name has none of them | deleted |
+
+**Changing the group.** Applications, files and saved sign-ins belong to the group they were made in, so that nothing of one
+customer goes with a person to another. Under *Add application* the person sees what they had registered before and adds what
+they want again: addresses, accounts and names. They sign in to each anew. A **deleted group** keeps its history in Audit, for
+Platform Administrators. Its name can be used again; the new group has nothing of the old one, and its administrator does not see
+what happened in it.
 
 Whoever changes the server (address, certificate, backups, retention) or gives or takes its administration types the own
 password again, once in 15 minutes. Every change, and every refusal, is in **Audit** with who, what and when. No password, code
@@ -121,6 +128,32 @@ person's own registration. A desktop is an address inside the network of this se
   registered in the portal are kept in the state (`desktops/registered.json`) and are part of its backups. An earlier version of
   Reach ignores them.
 
+### Application access
+
+A Platform Administrator sees and changes which web applications and DPs Reach may open: the private networks they may lie in, the
+names they may have, and the certificates that hold although no authority vouches for them. A change needs the password again, holds
+at once, and restarts nothing.
+
+- **They begin as what the configuration says** (`dp.allowCidrs`, `dp.allowHosts`, `dp.approvedPins` of the members file, or
+  `network` in `core.json`). The first change takes these over into the state, where they survive a restart and an upgrade. What the
+  operator adds to the file or takes out of it later is added or taken out here too; what was removed here does not come back
+  because it is still in the file. After a restore only what is allowed in both, the state of now and the snapshot, is allowed.
+- **Networks** are for private addresses. An application on the public internet needs none. Every address a name has must be
+  allowed. The public web pages an AI client opens never reach a private address, whatever is allowed here.
+- **Names** are any until one is listed. The page says before which applications the first entry takes away.
+- **Certificates.** One of a public authority needs no approval. For another one the page shows what the server shows now: for whom,
+  by whom, until when, and its SHA-256, to be compared with the one on the server. Approving looks again and holds for exactly the
+  key that was looked at. After a renewal with another key the application is refused until the new one is approved.
+- **Adding ends nothing.** Taking something away says first which applications cannot be opened any more, how many people registered
+  one of them and how many browsers are open there. Then these browsers end, and of other browsers only the connections to an
+  address that is not allowed. Registrations and saved sign-ins stay, and are of use again when the application is allowed.
+- **On the way:** a Platform Administrator whose application is refused for its network, name or certificate gets a button that
+  leads here with the value, and back to the form with what was entered. Everybody else is told what to ask for.
+- **What cannot be allowed:** this server itself, addresses of the machine it runs on, link-local and multicast ones, every address
+  at once, and a whole top level such as `*.com`.
+- When the state cannot be read, what was allowed last stays in force, nothing can be changed, and System Health says so. A start is
+  refused then, because the file could allow what an administrator took away.
+
 ### Remote Desktop networks
 
 A Platform Administrator sees, adds, changes and removes the networks Reach may open desktops in, one address (`10.20.30.5`) or a
@@ -170,8 +203,8 @@ themselves.
 ## Backup, retention, records and health
 
 - **Backup & Restore** writes a checked local snapshot. Restore keeps the current record of product changes,
-  accounts and second factors, memberships, registered sites, desktops and pins. It intersects saved desktop networks
-  with current access. An older snapshot can be used after another product change. Damaged access state can prevent restore.
+  accounts and second factors, memberships, registered sites, desktops and pins. It intersects saved desktop networks and
+  application access with the current ones. An older snapshot can be used after another product change. Damaged access state can prevent restore.
 - **Backup files.** Format 2 wraps the state key and seals the snapshot with Argon2id and AES-256-GCM.
   Choose a passphrase of 12 to 128 characters. Keep it separately. Download needs a browser with the File System Access API.
   The server transfers encrypted parts in order. Import verifies the file before listing it. Format 1 is refused.

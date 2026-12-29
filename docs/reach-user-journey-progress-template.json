@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "7c1f617f55c2d23e82d9eb42c0f3e7dbf02a300f396e40b8f51d6a435dab2278",
+ "plan_sha256": "3ec2370d92ac9e7871c6db657eb57bb6c7a2b60c5b58a56cd903f2ec0809c25a",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -85,6 +85,14 @@
   {"cell": "J01-08-D_ANY_AIO", "assertion": "J01.08-d", "client": "ANY", "target": "AIO", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
   {"cell": "J01-08-E_PERSON_DEV", "assertion": "J01.08-e", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
   {"cell": "J01-08-Z_ANY_DEV", "assertion": "J01.08-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
+  {"cell": "J01-09-A_PERSON_DEV", "assertion": "J01.09-a", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J01-09-B_PERSON_DEV", "assertion": "J01.09-b", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J01-09-C_PERSON_DEV", "assertion": "J01.09-c", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J01-09-D_ANY_AIO", "assertion": "J01.09-d", "client": "ANY", "target": "AIO", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J01-09-E_PERSON_DEV", "assertion": "J01.09-e", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J01-09-F_ANY_AIO", "assertion": "J01.09-f", "client": "ANY", "target": "AIO", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J01-09-G_PERSON_DEV", "assertion": "J01.09-g", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J01-09-Z_ANY_DEV", "assertion": "J01.09-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J02-01-A_CHATGPT_PUB", "assertion": "J02.01-a", "client": "CHATGPT", "target": "PUB", "level": "L3", "mandatory": true, "needs": ["SERVED", "CHATGPT"], "status": "NOT_RUN"},
   {"cell": "J02-01-A_CLAUDE_PUB", "assertion": "J02.01-a", "client": "CLAUDE", "target": "PUB", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
   {"cell": "J02-01-B_ANY_PUB", "assertion": "J02.01-b", "client": "ANY", "target": "PUB", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
