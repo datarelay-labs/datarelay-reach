@@ -108,6 +108,12 @@ struct Sent {
     time: u64,
     delivered: bool,
     detail: String,
+    /// Somebody tried the way there. It says nothing about the state of the server.
+    #[serde(default)]
+    test: bool,
+    /// Which webhook it went to (`Book::webhook_revision`).
+    #[serde(default)]
+    webhook: u64,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -176,6 +182,23 @@ impl Book {
             .collect()
     }
 
+    /// Whether this rule may tell somebody again. Only what was really told, or tried, at the present webhook makes it wait: a test
+    /// tells nobody of a failure, and whoever is at a new address has heard nothing yet.
+    fn rested(&self, rule: &str, now: u64) -> bool {
+        let tried = self
+            .history
+            .iter()
+            .rev()
+            .find(|s| s.rule == rule && !s.test && s.webhook == self.webhook_revision);
+        now.saturating_sub(tried.map_or(0, |s| s.time)) >= u64::from(self.cooldown) * 1000
+    }
+
+    /// Where a message of this rule goes now, when it is to go anywhere.
+    fn target(&self, rule: &str) -> Option<(Rule, String)> {
+        let rule = self.all().into_iter().find(|r| r.id == rule && r.enabled)?;
+        Some((rule, self.webhook.clone().filter(|_| self.monitor)?))
+    }
+
     /// As the shared page reads it. Where the messages go to is told by the host only.
     fn shown(&self) -> Value {
         let history: Vec<_> = self.history.iter().rev().map(receipt).collect();
@@ -198,7 +221,7 @@ impl Book {
     }
 
     fn record(&mut self, sent: Sent) {
-        if sent.delivered {
+        if sent.delivered && !sent.test {
             self.last.insert(sent.rule.clone(), sent.time);
         }
         self.history.push(sent);
@@ -315,20 +338,66 @@ fn post(curl: &Path, url: &str, body: &Value) -> Result<u16, &'static str> {
     }
 }
 
-/// One message with its tries. What went wrong is told without the address.
-fn deliver(curl: &Path, url: &str, body: &Value) -> (bool, String) {
+/// One message with its tries. What went wrong is told without the address. `wanted` is asked before every try, because
+/// somebody may have changed where messages go: then nothing more goes there. `None` when nothing was sent at all.
+fn deliver(
+    curl: &Path,
+    url: &str,
+    body: &Value,
+    wanted: impl Fn() -> bool,
+) -> Option<(bool, String)> {
     let mut why = String::new();
     for pause in TRIES {
         std::thread::sleep(pause);
+        if !wanted() {
+            why.push_str(" The settings were changed, so it was not tried again.");
+            return (pause > Duration::ZERO).then_some((false, why));
+        }
         match post(curl, url, body) {
             Ok(status) if (200..300).contains(&status) => {
-                return (true, format!("The webhook answered with status {status}."))
+                return Some((true, format!("The webhook answered with status {status}.")))
             }
             Ok(status) => why = format!("The webhook answered with status {status}."),
             Err(text) => why = text.into(),
         }
     }
-    (false, why)
+    Some((false, why))
+}
+
+/// Sends what a rule found, by the settings as they are at this moment, and writes down what came of it.
+fn tell(
+    store: &StateStore,
+    curl: &Path,
+    rule: &str,
+    text: &str,
+    origin: &Value,
+) -> io::Result<Option<bool>> {
+    let book = load(store)?;
+    let Some((rule, url)) = book.target(rule) else {
+        return Ok(None);
+    };
+    let webhook = book.webhook_revision;
+    let wanted = || {
+        load(store)
+            .is_ok_and(|now| now.webhook_revision == webhook && now.target(&rule.id).is_some())
+    };
+    let body = message(&rule, text, "monitor", origin);
+    let Some((delivered, detail)) = deliver(curl, &url, &body, wanted) else {
+        return Ok(None);
+    };
+    keep(
+        store,
+        Sent {
+            id: uuid::Uuid::new_v4().to_string(),
+            rule: rule.id,
+            time: crate::now(),
+            delivered,
+            detail,
+            test: false,
+            webhook,
+        },
+    )?;
+    Ok(Some(delivered))
 }
 
 /// What came of the rounds before, for rules that are patient.
@@ -350,12 +419,8 @@ impl Watch {
                 *times += 1;
                 *times > u32::from(rule.id == PATIENT)
             })
-            .filter(|(rule, _)| {
-                // A message that did not arrive waits as long, so that a webhook that is gone is not asked every minute.
-                let tried = book.history.iter().rev().find(|s| s.rule == rule.id);
-                let last = tried.map_or(0, |s| s.time);
-                now.saturating_sub(last) >= u64::from(book.cooldown) * 1000
-            })
+            // A message that did not arrive waits as long, so that a webhook that is gone is not asked every minute.
+            .filter(|(rule, _)| book.rested(&rule.id, now))
             .collect()
     }
 }
@@ -426,8 +491,9 @@ impl Server {
                 "The pause between two messages is 10 to 86400 seconds.",
             ));
         }
-        let known = |rule: &Rule| KINDS.iter().any(|kind| kind.id == rule.id);
-        if input.rules.len() != KINDS.len() || !input.rules.iter().all(known) {
+        // Each rule once: with one of them twice another would silently come as it was set at first.
+        let once = |kind: &Kind| input.rules.iter().filter(|rule| rule.id == kind.id).count() == 1;
+        if input.rules.len() != KINDS.len() || !KINDS.iter().all(once) {
             return Err(Refused::invalid("Invalid request."));
         }
         let address = match &input.webhook {
@@ -500,28 +566,28 @@ impl Server {
         let url = found
             .webhook
             .ok_or_else(|| Refused::conflict("There is no webhook yet. Save one first."))?;
+        let webhook = found.webhook_revision;
         let sent = apart(move || {
             let body = message(&rule, "This is a test. Nothing is wrong.", "test", &origin);
-            let (delivered, detail) = deliver(&curl, &url, &body);
-            // A test does not start the pause of the real one.
+            let wanted = || load(&store).is_ok_and(|now| now.webhook_revision == webhook);
+            let Some((delivered, detail)) = deliver(&curl, &url, &body, wanted) else {
+                return Ok(None);
+            };
             let sent = Sent {
                 id: uuid::Uuid::new_v4().to_string(),
                 rule: rule.id,
                 time: crate::now(),
                 delivered,
                 detail: format!("Test. {detail}"),
+                test: true,
+                webhook,
             };
-            let mut txn = store.begin()?;
-            let mut book = Book::load(&txn)?;
-            let last = book.last.clone();
-            book.record(sent.clone());
-            book.last = last;
-            book.save(&mut txn)?;
-            txn.commit()?;
-            io::Result::Ok(sent)
+            keep(&store, sent.clone())?;
+            io::Result::Ok(Some(sent))
         })
         .await?
-        .map_err(|_| unavailable("The test could not be written down."))?;
+        .map_err(|_| unavailable("The test could not be written down."))?
+        .ok_or_else(stale)?;
         self.note(
             &asker.id,
             "alert_tested",
@@ -547,7 +613,7 @@ impl Server {
         let Ok(Ok(book)) = apart(move || load(&store)).await else {
             return;
         };
-        let (true, Some(url), Some(curl)) = (book.monitor, book.webhook.clone(), &self.curl) else {
+        let (true, true, Some(curl)) = (book.monitor, book.webhook.is_some(), &self.curl) else {
             return;
         };
         let Ok(health) = self.health().await else {
@@ -555,26 +621,17 @@ impl Server {
         };
         let origin = json!(self.auth.origin());
         for (rule, text) in watch.due(&book, &health, crate::now()) {
-            let (store, curl, url) = (self.store.clone(), curl.clone(), url.clone());
-            let body = message(&rule, &text, "monitor", &origin);
-            let done = apart(move || {
-                let (delivered, detail) = deliver(&curl, &url, &body);
-                let sent = Sent {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    rule: rule.id,
-                    time: crate::now(),
-                    delivered,
-                    detail,
-                };
-                let told = (sent.rule.clone(), sent.delivered);
-                keep(&store, sent).map(|()| told)
-            })
-            .await;
+            let (store, curl, origin) = (self.store.clone(), curl.clone(), origin.clone());
+            let id = rule.id.clone();
+            let done = apart(move || tell(&store, &curl, &id, &text, &origin)).await;
             match done {
-                Ok(Ok((rule, delivered))) => crate::observe::event(
+                Ok(Ok(Some(delivered))) => crate::observe::event(
                     "alert_sent",
-                    &[("rule", &rule), ("delivered", &delivered)],
+                    &[("rule", &rule.id), ("delivered", &delivered)],
                 ),
+                Ok(Ok(None)) => {
+                    crate::observe::event("alert_withdrawn", &[("rule", &rule.id)]);
+                }
                 _ => crate::observe::event("alert_not_written", &[]),
             }
         }
@@ -633,6 +690,8 @@ mod tests {
             time: 100_000,
             delivered: false,
             detail: String::new(),
+            test: false,
+            webhook: 1,
         });
         assert_eq!(names(watch.due(&book, &bad, 130_000)), ["address_down"]);
         // It worked in between: the count starts again.
@@ -680,7 +739,8 @@ mod tests {
         let rule = Book::default().all().remove(0);
         let text = "quotes \" and \\ and\nlines 한글";
         let body = message(&rule, text, "test", &json!("https://reach.example"));
-        let (delivered, detail) = deliver(Path::new("/usr/bin/curl"), &url, &body);
+        let (delivered, detail) =
+            deliver(Path::new("/usr/bin/curl"), &url, &body, || true).unwrap();
         assert!(delivered, "{detail}");
         assert!(!detail.contains("s3cret"));
         let got = server.join().unwrap();
@@ -692,6 +752,84 @@ mod tests {
         };
         let shown = book.shown().to_string();
         assert!(shown.contains("Webhook to 127.0.0.1") && !shown.contains("s3cret"));
+    }
+
+    #[test]
+    fn a_test_and_a_former_webhook_do_not_keep_a_real_message_back() {
+        let sent = |test, webhook| Sent {
+            id: "1".into(),
+            rule: "disk_low".into(),
+            time: 10_000_000,
+            delivered: true,
+            detail: String::new(),
+            test,
+            webhook,
+        };
+        let bad = health(&[("disk", "bad")]);
+        let due = |sent: Sent| {
+            let mut book = Book {
+                webhook_revision: 2,
+                ..Book::default()
+            };
+            book.record(sent);
+            let told = book.last.contains_key("disk_low");
+            (Watch::default().due(&book, &bad, 10_001_000).len(), told)
+        };
+        assert_eq!(due(sent(true, 2)), (1, false), "a test, a second ago");
+        assert_eq!(due(sent(false, 1)).0, 1, "told at the address before");
+        assert_eq!(due(sent(false, 2)), (0, true), "told here");
+    }
+
+    #[test]
+    fn a_change_of_the_settings_ends_what_was_on_its_way() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        // It says that it was asked, and refuses.
+        let asked = root.path().join("asked");
+        let curl = root.path().join("curl");
+        std::fs::write(
+            &curl,
+            format!(
+                "#!/bin/sh\n/bin/cat > /dev/null\necho x >> {}\nprintf 500\n",
+                asked.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let times = || std::fs::read_to_string(&asked).map_or(0, |text| text.lines().count());
+        let change = |change: &dyn Fn(&mut Book)| {
+            let mut txn = store.begin().unwrap();
+            let mut book = Book::load(&txn).unwrap();
+            change(&mut book);
+            book.save(&mut txn).unwrap();
+            txn.commit().unwrap();
+        };
+        let tell = || tell(&store, &curl, "disk_low", "text", &Value::Null).unwrap();
+        change(&|book| book.webhook = Some("https://one.example/".into()));
+        // The address is taken away while the first try is answered: no second one, and the record says why.
+        std::thread::scope(|scope| {
+            let sending = scope.spawn(tell);
+            while times() == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            change(&|book| {
+                book.webhook = Some("https://two.example/".into());
+                book.webhook_revision += 1;
+            });
+            assert_eq!(sending.join().unwrap(), Some(false));
+        });
+        assert_eq!(times(), 1);
+        let book = load(&store).unwrap();
+        assert!(book.history[0].detail.contains("not tried again"));
+        assert!(
+            book.rested("disk_low", crate::now()),
+            "the new one has heard nothing"
+        );
+        // Switched off since the round looked: nothing goes out, and nothing is written.
+        change(&|book| book.monitor = false);
+        assert_eq!(tell(), None);
+        assert_eq!((times(), load(&store).unwrap().history.len()), (1, 1));
     }
 
     #[test]

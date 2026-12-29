@@ -115,6 +115,11 @@ fn tls(port: u16, host: &str, files: &Files<'_>) -> String {
     )
 }
 
+/// Whether what is served answers Let's Encrypt for this name already: on port 80, the only one it asks on.
+pub fn answers_for(settings: &Settings, name: &str) -> bool {
+    settings.http == Http::Redirect && settings.http_port == 80 && settings.host == name
+}
+
 pub fn nginx(site: &Site<'_>) -> String {
     let s = site.settings;
     let mut out = format!("{HEAD}# Revision {}.\n", site.revision);
@@ -145,7 +150,7 @@ pub fn nginx(site: &Site<'_>) -> String {
     let challenged: Vec<_> = site
         .challenged
         .iter()
-        .filter(|name| **name != s.host || s.http != Http::Redirect)
+        .filter(|name| !answers_for(s, name))
         .cloned()
         .collect();
     if !challenged.is_empty() {
@@ -254,6 +259,20 @@ mod tests {
         // The address that is current again is not sent anywhere.
         let conf = text(&settings(), &former, &[]);
         assert_eq!(conf.matches("listen 443 ssl;").count(), 1);
+    }
+
+    #[test]
+    fn a_challenge_is_answered_on_port_80_wherever_the_redirect_stands() {
+        let host = [settings().host];
+        let mut s = settings();
+        // The redirect stands on port 80 and answers it itself.
+        assert_eq!(text(&s, &[], &host).matches("listen 80;").count(), 1);
+        s.http_port = 8080;
+        let conf = text(&s, &[], &host);
+        let own = &conf[conf.find("listen 80;").unwrap()..];
+        let own = &own[..own.find("return 404;").unwrap()];
+        assert!(own.contains("server_name reach.example;") && own.contains("acme-challenge"));
+        assert!(!text(&s, &[], &[]).contains("listen 80;"));
     }
 
     #[test]

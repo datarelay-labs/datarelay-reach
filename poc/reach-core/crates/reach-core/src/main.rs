@@ -280,6 +280,7 @@ async fn serve() -> io::Result<Ended> {
     };
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
+    reach_core::check_programs(&config)?;
     run(
         config,
         async move {

@@ -9,7 +9,9 @@ type Backups = {
   contents: [string, boolean][];
   backups: { id: string; created: string; actor: string; kind: string; bytes: number; files: number }[];
   limit: number; waiting: boolean; directory: string;
-  lastRestore: null | { good: boolean; id: string; time: string; text: string };
+  lastRestore: null | { job: string; good: boolean; id: string; time: string; text: string };
+  /** A restore that waits for the start or is under way. */
+  restore: null | { job: string; id: string; actor: string; asked: string; state: "waiting" | "running" };
 };
 
 function saveAs(name: string, file: Blob) {
@@ -24,29 +26,37 @@ function saveAs(name: string, file: Blob) {
 export function Backup({ admin }: { admin: Admin }) {
   const { state, error, load } = useArea<Backups>("backup");
   const { busy, said, setSaid, work } = useWork();
-  const [restarting, setRestarting] = useState(false);
+  // The restore this page asked for, by its id, until it is known what came of it.
+  const [restoring, setRestoring] = useState("");
   const [leaving, setLeaving] = useState("");
   const time = clock(admin.timezone);
   // After a restore the server starts again; the page asks until it answers.
   useEffect(() => {
-    if (!restarting) return;
+    if (!restoring) return;
     let over = false;
     const timer = setInterval(async () => {
       const now = await read<Backups>("backup").catch(() => null);
-      if (over || !now || now.waiting) return;
-      setRestarting(false);
-      setSaid(null);
+      if (over || !now || now.restore?.job === restoring) return;
+      const ended = now.lastRestore?.job === restoring ? now.lastRestore : null;
+      setRestoring("");
+      setSaid(ended ? { tone: ended.good ? "success" : "critical", text: ended.text }
+        : { tone: "critical", text: "Reach answers again and does not say what came of this restore. The audit shows it." });
       void load();
     }, 2500);
     return () => { over = true; clearInterval(timer); };
-  }, [restarting]);
-  if (restarting) return <Alert tone="info" title="Reach restores the backup"><p>It starts again and this page comes back by itself. You may have to sign in again.</p></Alert>;
+  }, [restoring]);
+  if (restoring) return <Alert tone="info" title="Reach restores the backup"><p>It starts again and this page comes back by itself. You may have to sign in again.</p></Alert>;
   return (
     <>
       <Panel title="Backups on this server"
         intro="The settings and records of Reach. What a downloaded file holds is listed below.">
         <Told said={said} />
         {error && <p role="alert">{error}</p>}
+        {state?.restore && (
+          <Alert tone="info" title="A backup is about to be restored">
+            <p>{state.restore.actor} asked for it at {time(state.restore.asked)}. Reach starts again for it.</p>
+          </Alert>
+        )}
         {state?.lastRestore && (
           <Alert tone={state.lastRestore.good ? "success" : "critical"} title={state.lastRestore.good ? "The last restore worked" : "The last restore did not work"}>
             <p>{time(state.lastRestore.time)} · {state.lastRestore.text}</p>
@@ -65,12 +75,12 @@ export function Backup({ admin }: { admin: Admin }) {
                 <li className="reach-line" key={backup.id}>
                   <div className="reach-grow">
                     <div className="reach-label">{time(backup.created)}</div>
-                    <div className="reach-meta">{backup.kind === "before_restore" ? "Made by itself before a restore" : `Made by ${backup.actor}${backup.kind === "imported" ? ", brought in as a file" : ""}`} · {backup.files} files · {size(backup.bytes)}</div>
+                    <div className="reach-meta">{backup.kind === "before_restore" ? "Made by itself before a restore" : backup.kind === "interrupted" ? "Found whole after an interruption" : `Made by ${backup.actor}${backup.kind === "imported" ? ", brought in as a file" : ""}`} · {backup.files} files · {size(backup.bytes)}</div>
                   </div>
                   <Button variant="secondary" disabled={busy} aria-expanded={leaving === backup.id} onClick={() => setLeaving(leaving === backup.id ? "" : backup.id)}>Download</Button>
-                  <Sure label="Restore" disabled={busy}
+                  <Sure label="Restore" disabled={busy || state.waiting}
                     question="Access to registered applications and desktops stays as it is now. Accounts, teams, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back. Reach starts again, and open browsers and desktops end. The present state is backed up first."
-                    run={() => void work(async () => { await write("backup/restore", { id: backup.id }); setRestarting(true); })} />
+                    run={() => void work(async () => { setRestoring((await write<{ job: string }>("backup/restore", { id: backup.id })).job); })} />
                   <Sure label="Delete" question="This backup cannot be brought back." disabled={busy}
                     run={() => void work(async () => { await write("backup/delete", { id: backup.id }); await load(); return { tone: "success", text: "The backup was deleted." }; })} />
                   {leaving === backup.id && (

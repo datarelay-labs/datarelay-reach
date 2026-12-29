@@ -36,7 +36,7 @@ running_sha() { cat "$RELEASE_DIR/current-sha"; }
 # The scripts of the next upgrade compare the live configuration with this record.
 record_config() { digest "$LIVE" >"$RELEASE_DIR/config.$(running_sha).sha256"; }
 put_config() { # FILE: checked by the Core that will read it, then in place as a whole
-  as_aella "$RELEASE_DIR/reach-core" check-config "$1" >/dev/null || die "the Core refuses the changed configuration" 6
+  as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$RELEASE_DIR/reach-core" check-config "$1" >/dev/null || die "the Core refuses the changed configuration" 6
   mv -f "$1" "$LIVE"
   record_config
 }

@@ -326,79 +326,254 @@ fn take(
         files,
         checked: Some(crate::now()),
     };
-    fs::write(
-        directory.join(format!("{id}.json")),
-        serde_json::to_vec(&backup)?,
-    )?;
+    describe(directory, &backup)?;
     Ok(backup)
 }
 
+/// Takes a backup out of the list at once and then its files away. What is left when that fails has a name of its own (`GONE`),
+/// is no backup any more, and is tried again with every round (`clear_gone`).
 fn remove(directory: &Path, id: &str) -> io::Result<()> {
+    let gone = directory.join(format!("{id}{GONE}"));
+    fs::rename(directory.join(id), &gone)?;
     fs::remove_file(directory.join(format!("{id}.json")))?;
-    fs::remove_dir_all(directory.join(id))
+    fs::remove_dir_all(gone)
 }
 
-#[derive(Serialize, Deserialize)]
-struct Wish {
+const GONE: &str = ".gone";
+
+/// Finishes what was interrupted in the directory of the backups: files of deleted backups go, and a whole copy whose
+/// description was never written gets one. Says how many deleted ones are still there.
+fn clear_gone(directory: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return 0;
+    };
+    let mut left = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let described = |id: &str| directory.join(format!("{id}.json"));
+        if let Some(id) = name.strip_suffix(GONE).filter(|id| valid_backup(id)) {
+            // Its description may have outlived it.
+            if !directory.join(id).exists() {
+                let _ = fs::remove_file(described(id));
+            }
+            left += usize::from(fs::remove_dir_all(entry.path()).is_err());
+        } else if valid_backup(&name) && entry.path().is_dir() && !described(&name).exists() {
+            let created = name[1..].parse().unwrap_or(0);
+            let found = size(&entry.path()).and_then(|(bytes, files)| {
+                describe(
+                    directory,
+                    &Backup {
+                        id: name.clone(),
+                        created,
+                        actor: ITSELF.into(),
+                        kind: "interrupted".into(),
+                        bytes,
+                        files,
+                        checked: None,
+                    },
+                )
+            });
+            if found.is_err() {
+                crate::observe::event("backup_not_described", &[]);
+            }
+        }
+    }
+    left
+}
+
+/// Takes away what changes and backups that were cut off have left: at the start, when the state is known to be whole, and daily.
+pub(crate) fn clear_leftovers(store: &StateStore, state_dir: &Path) {
+    let directory = backups_dir(state_dir);
+    match store.clear_leftovers(&[&directory]) {
+        Ok(found) if found == Default::default() => (),
+        Ok(found) => crate::observe::event(
+            "leftovers_cleared",
+            &[
+                ("removed", &found.removed),
+                ("failed", &found.failed),
+                ("kept", &found.kept),
+            ],
+        ),
+        Err(error) => crate::observe::event("leftovers_not_cleared", &[("error", &error)]),
+    }
+    clear_gone(&directory);
+}
+
+/// Writes a file so that after a power cut it is the one of before or this one.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let directory = path.parent().unwrap_or(Path::new("/"));
+    let next = path.with_extension("next");
+    let _ = fs::remove_file(&next);
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&next)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&next, path)?;
+    fs::File::open(directory)?.sync_all()
+}
+
+fn describe(directory: &Path, backup: &Backup) -> io::Result<()> {
+    write_whole(
+        &directory.join(format!("{}.json", backup.id)),
+        &serde_json::to_vec(backup)?,
+    )
+}
+
+/// Putting one backup back, from the wish of an administrator to what came of it. There is one at a time; it is on the disk before
+/// Reach starts again, and the page follows it by its id.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Restore {
     id: String,
+    backup: String,
     actor: String,
+    asked: u64,
+    state: RestoreState,
+    /// How often a start began with it. One that ends in the middle leaves the state as it was or as the backup has it, and
+    /// putting the same backup back again comes to the same.
+    #[serde(default)]
+    tries: u32,
+    /// The state of before, kept as a backup by the first try.
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    ended: u64,
+    #[serde(default)]
+    text: String,
 }
 
-const WISH: &str = "restore-at-start.json";
-const RESULT: &str = "restore-result.json";
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RestoreState {
+    Waiting,
+    Running,
+    Done,
+    Failed,
+}
+
+const RESTORE: &str = "restore-job.json";
+const RESTORE_TRIES: u32 = 3;
+/// Held from looking whether a restore waits to writing the next one down.
+static ASKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl Restore {
+    /// The last one there was. A file that cannot be read is an error and not "none": something was asked for.
+    fn last(state_dir: &Path) -> io::Result<Option<Self>> {
+        match fs::read(state_dir.join(RESTORE)) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn open(&self) -> bool {
+        matches!(self.state, RestoreState::Waiting | RestoreState::Running)
+    }
+
+    fn keep(&self, state_dir: &Path) -> io::Result<()> {
+        write_whole(&state_dir.join(RESTORE), &serde_json::to_vec(self)?)
+    }
+
+    /// The backup that must stay because it is to be put back.
+    fn wanted(state_dir: &Path) -> io::Result<Option<String>> {
+        Ok(Self::last(state_dir)?
+            .filter(Self::open)
+            .map(|job| job.backup))
+    }
+}
 
 /// Puts a backup back that an administrator chose before this start. The state of now is backed up first, and a backup
-/// that cannot be taken back leaves it as it is. The wish is gone before it is carried out, so a start never repeats it.
+/// that cannot be taken back leaves it as it is.
 pub(crate) fn restore_if_asked(
     store: &StateStore,
     state_dir: &Path,
     restore: impl FnOnce(&Path) -> io::Result<()>,
     check: impl FnOnce(&reach_state::Txn) -> io::Result<()>,
 ) {
-    let wish = state_dir.join(WISH);
-    let Ok(bytes) = fs::read(&wish) else {
-        return;
+    let mut job = match Restore::last(state_dir) {
+        Ok(Some(job)) if job.open() => job,
+        Ok(_) => return,
+        Err(error) => {
+            crate::observe::event("restore_unreadable", &[("error", &error)]);
+            return;
+        }
     };
-    let _ = fs::remove_file(&wish);
     let directory = backups_dir(state_dir);
+    job.state = RestoreState::Running;
+    job.tries += 1;
+    // Nothing is touched before it is written down that it is begun: a start could otherwise repeat it for ever.
+    if let Err(error) = job.keep(state_dir) {
+        crate::observe::event("restore_not_begun", &[("error", &error)]);
+        return;
+    }
     let done = (|| {
-        let wish: Wish = serde_json::from_slice(&bytes)?;
-        if !valid_backup(&wish.id) || !directory.join(&wish.id).is_dir() {
+        if job.tries > RESTORE_TRIES {
+            return Err(io::Error::other(
+                "Reach was interrupted each time. The state is the one of before or the one of the backup",
+            ));
+        }
+        if !valid_backup(&job.backup) || !directory.join(&job.backup).is_dir() {
             return Err(io::Error::other("the backup is not there any more"));
         }
-        let before = take(store, &directory, &wish.actor, "before_restore", check)?;
-        restore(&directory.join(&wish.id))?;
-        Ok((wish, before))
+        if job.before.is_none() {
+            let before = take(store, &directory, &job.actor, "before_restore", check)?;
+            job.before = Some(before.id);
+            job.keep(state_dir)?;
+        }
+        restore(&directory.join(&job.backup))
     })();
-    let (good, id, actor, text) = match &done {
-        Ok((wish, before)) => (
-            true,
-            wish.id.clone(),
-            wish.actor.clone(),
-            format!("Restored. The state of before is backup {}", before.id),
+    let good = done.is_ok();
+    job.ended = crate::now();
+    (job.state, job.text) = match &done {
+        Ok(()) => (
+            RestoreState::Done,
+            format!(
+                "Restored. The state of before is backup {}",
+                job.before.as_deref().unwrap_or_default()
+            ),
         ),
         Err(error) => {
             crate::observe::event("restore_failed", &[("error", &error)]);
             (
-                false,
-                "backup".into(),
-                ITSELF.into(),
-                format!("Nothing was changed: {error}"),
+                RestoreState::Failed,
+                if job.tries > RESTORE_TRIES {
+                    format!("Not finished: {error}")
+                } else {
+                    format!("Nothing was changed: {error}")
+                },
             )
         }
     };
-    let result = json!({"good": good, "id": id, "time": crate::now(), "text": text});
-    let _ = fs::write(state_dir.join(RESULT), result.to_string());
+    if let Err(error) = job.keep(state_dir) {
+        crate::observe::event("restore_result_not_written", &[("error", &error)]);
+    }
     let entry = Entry {
-        actor: &actor,
+        actor: &job.actor,
         action: "backup_restored",
         kind: "backup",
-        target: &id,
+        target: &job.backup,
         team: None,
         success: good,
-        summary: text,
+        summary: job.text.clone(),
     };
     let _ = journal::record(store, crate::now(), entry);
+}
+
+/// Writes a restore down that is to happen at the next start. While one waits or is under way there is no other.
+fn ask_restore(state_dir: &Path, job: &Restore) -> Result<(), Refused> {
+    let _turn = ASKING.lock().unwrap_or_else(|e| e.into_inner());
+    let before = Restore::last(state_dir)
+        .map_err(|_| unavailable("Whether another restore waits cannot be read."))?;
+    if before.is_some_and(|job| job.open()) {
+        return Err(Refused::conflict(
+            "A restore was asked for already. Reach starts again for it.",
+        ));
+    }
+    job.keep(state_dir)
+        .map_err(|_| unavailable("The restore could not be prepared."))
 }
 
 impl Server {
@@ -423,15 +598,20 @@ impl Server {
                         "bytes": b.bytes, "files": b.files})
                 })
                 .collect();
-            let last = fs::read(state.join(RESULT))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .map(|mut last| {
-                    last["time"] = json!(iso(last["time"].as_u64().unwrap_or(0)));
-                    last
-                });
-            json!({"contents":crate::parcel::contents(),"recovery_desktops":desktops,"recovery_review":review,"backups": rows, "limit": BACKUPS, "lastRestore": last,
-                "waiting": state.join(WISH).exists(), "directory": directory.display().to_string()})
+            // The one that waits or is being put back, and the last that is over.
+            let job = Restore::last(&state);
+            let unknown = job.is_err();
+            let job = job.ok().flatten();
+            let waiting = unknown || job.as_ref().is_some_and(Restore::open);
+            let last = job.as_ref().filter(|job| !job.open()).map(|job| {
+                json!({"job": job.id, "good": job.state == RestoreState::Done, "id": job.backup,
+                    "time": iso(job.ended), "text": job.text})
+            });
+            let current = job.filter(Restore::open).map(|job| {
+                json!({"job": job.id, "id": job.backup, "actor": job.actor, "asked": iso(job.asked), "state": job.state})
+            });
+            json!({"contents":crate::parcel::contents(),"recovery_desktops":desktops,"recovery_review":review,"backups": rows, "limit": BACKUPS, "lastRestore": last, "restore": current,
+                "waiting": waiting, "directory": directory.display().to_string()})
         })
         .await
     }
@@ -509,6 +689,11 @@ impl Server {
                 }
                 if action == "delete" {
                     let id = chosen.id.clone();
+                    let wanted = Restore::wanted(&self.state_dir)
+                        .map_err(|_| unavailable("Whether a restore waits cannot be read."))?;
+                    if wanted.as_deref() == Some(&*id) {
+                        return Err(Refused::conflict("This backup is about to be restored."));
+                    }
                     let gone = apart(move || remove(&directory, &id)).await?;
                     let text = if gone.is_ok() {
                         "Deleted"
@@ -526,13 +711,18 @@ impl Server {
                     gone.map_err(|_| unavailable("The backup could not be deleted."))?;
                     return self.backups().await;
                 }
-                let wish = serde_json::to_vec(&Wish {
-                    id: chosen.id.clone(),
+                let job = Restore {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    backup: chosen.id.clone(),
                     actor: asker.id.clone(),
-                })
-                .unwrap_or_default();
-                fs::write(self.state_dir.join(WISH), wish)
-                    .map_err(|_| unavailable("The restore could not be prepared."))?;
+                    asked: crate::now(),
+                    state: RestoreState::Waiting,
+                    tries: 0,
+                    before: None,
+                    ended: 0,
+                    text: String::new(),
+                };
+                ask_restore(&self.state_dir, &job)?;
                 self.note(
                     &asker.id,
                     "restore_requested",
@@ -547,7 +737,7 @@ impl Server {
                     tokio::time::sleep(Duration::from_millis(800)).await;
                     restart.cancel();
                 });
-                Ok(json!({"restarting": true}))
+                Ok(json!({"restarting": true, "job": job.id}))
             }
             "export" => self.export(asker, parsed(input)?).await,
             "upload" => self.receive(asker, parsed(input)?),
@@ -903,7 +1093,11 @@ impl Default for Policy {
 const LEAST: [(&str, u32); 2] = [("audit", 30), ("backups", 7)];
 
 fn policy(store: &StateStore) -> io::Result<Policy> {
-    match store.begin_read()?.get(journal::NAMESPACE, RETENTION)? {
+    policy_in(&*store.begin_read()?)
+}
+
+fn policy_in(txn: &reach_state::Txn) -> io::Result<Policy> {
+    match txn.get(journal::NAMESPACE, RETENTION)? {
         None => Ok(Policy::default()),
         Some(bytes) => {
             serde_json::from_slice(bytes).map_err(|_| io::Error::other("invalid retention policy"))
@@ -911,8 +1105,9 @@ fn policy(store: &StateStore) -> io::Result<Policy> {
     }
 }
 
-/// What the policy deletes at this moment. The newest backup always stays.
+/// What the policy deletes at this moment. The newest backup always stays, and so does the one that is to be put back.
 fn due(store: &StateStore, directory: &Path, policy: &Policy) -> io::Result<(usize, Vec<String>)> {
+    let wanted = Restore::wanted(directory.parent().unwrap_or(directory))?;
     let now = crate::now();
     let before = |kept: &Kept| now.saturating_sub(u64::from(kept.days) * DAY);
     let events = if policy.audit.enabled {
@@ -924,7 +1119,7 @@ fn due(store: &StateStore, directory: &Path, policy: &Policy) -> io::Result<(usi
         list(directory)
             .into_iter()
             .skip(1)
-            .filter(|b| b.created < before(&policy.backups))
+            .filter(|b| b.created < before(&policy.backups) && Some(&b.id) != wanted.as_ref())
             .map(|b| b.id)
             .collect()
     } else {
@@ -933,38 +1128,64 @@ fn due(store: &StateStore, directory: &Path, policy: &Policy) -> io::Result<(usi
     Ok((events, backups))
 }
 
-fn sweep(store: &StateStore, directory: &Path, actor: &str) -> io::Result<(usize, usize)> {
-    let policy = policy(store)?;
-    let (events, backups) = due(store, directory, &policy)?;
-    let mut gone = 0;
-    for id in &backups {
-        gone += usize::from(remove(directory, id).is_ok());
-    }
-    if events + gone > 0 {
-        let now = crate::now();
-        let mut txn = store.begin()?;
-        if events > 0 {
-            journal::forget(
-                &mut txn,
-                now.saturating_sub(u64::from(policy.audit.days) * DAY),
-            )?;
+/// What a round did: entries and backups that are gone, and deleted backups whose files could not all be taken away.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Swept {
+    events: usize,
+    backups: usize,
+    left: usize,
+}
+
+/// Deletes what is due. The policy that counts is the one of the moment something is deleted: an administrator who keeps records
+/// longer from now on loses none to a round that had begun before.
+fn sweep(store: &StateStore, directory: &Path, actor: &str) -> io::Result<Swept> {
+    let mut swept = Swept::default();
+    let begun = policy(store)?;
+    for id in due(store, directory, &begun)?.1 {
+        if policy(store)? != begun {
+            break;
         }
-        journal::append(
-            &mut txn,
-            now,
-            Entry {
-                actor,
-                action: "retention_applied",
-                kind: "retention",
-                target: "records",
-                team: None,
-                success: true,
-                summary: format!("Deleted {events} audit entries and {gone} backups"),
-            },
-        )?;
-        txn.commit()?;
+        match remove(directory, &id) {
+            Ok(()) => swept.backups += 1,
+            Err(error) => crate::observe::event("backup_not_deleted", &[("error", &error)]),
+        }
     }
-    Ok((events, gone))
+    swept.left = clear_gone(directory);
+    let now = crate::now();
+    let mut txn = store.begin()?;
+    let kept = policy_in(&txn)?.audit;
+    if kept.enabled {
+        swept.events = journal::forget(&mut txn, now.saturating_sub(u64::from(kept.days) * DAY))?;
+    }
+    if swept == Swept::default() {
+        return Ok(swept);
+    }
+    let Swept {
+        events,
+        backups,
+        left,
+    } = swept;
+    let mut summary = format!("Deleted {events} audit entries and {backups} backups");
+    if left > 0 {
+        summary.push_str(&format!(
+            ". Files of {left} deleted backups could not be removed and are tried again"
+        ));
+    }
+    journal::append(
+        &mut txn,
+        now,
+        Entry {
+            actor,
+            action: "retention_applied",
+            kind: "retention",
+            target: "records",
+            team: None,
+            success: left == 0,
+            summary,
+        },
+    )?;
+    txn.commit()?;
+    Ok(swept)
 }
 
 impl Server {
@@ -1013,10 +1234,7 @@ impl Server {
                 }
                 apart(move || {
                     let mut txn = store.begin()?;
-                    let now: Policy = match txn.get(journal::NAMESPACE, RETENTION)? {
-                        None => Policy::default(),
-                        Some(bytes) => serde_json::from_slice(bytes)?,
-                    };
+                    let now = policy_in(&txn)?;
                     if now != input.expected {
                         return Ok(false);
                     }
@@ -1086,10 +1304,13 @@ impl Server {
                 Ok(json!({"deleted":count}))
             }
             "run" => {
-                apart(move || sweep(&store, &directory, &actor))
+                let swept = apart(move || sweep(&store, &directory, &actor))
                     .await?
                     .map_err(|_| unavailable("Not everything that is due could be deleted."))?;
-                self.retention().await
+                let mut answer = self.retention().await?;
+                answer["swept"] =
+                    json!({"audit": swept.events, "backups": swept.backups, "left": swept.left});
+                Ok(answer)
             }
             _ => Err(Refused::invalid("Invalid request.")),
         }
@@ -1098,11 +1319,16 @@ impl Server {
     /// The daily round.
     pub(crate) async fn tidy(&self) {
         let (store, directory) = (self.store.clone(), backups_dir(&self.state_dir));
+        clear_leftovers(&store, &self.state_dir);
         match apart(move || sweep(&store, &directory, ITSELF)).await {
-            Ok(Ok((0, 0))) => (),
-            Ok(Ok((events, backups))) => crate::observe::event(
+            Ok(Ok(swept)) if swept == Swept::default() => (),
+            Ok(Ok(swept)) => crate::observe::event(
                 "retention_applied",
-                &[("audit", &events), ("backups", &backups)],
+                &[
+                    ("audit", &swept.events),
+                    ("backups", &swept.backups),
+                    ("left", &swept.left),
+                ],
             ),
             _ => crate::observe::event("retention_failed", &[]),
         }
@@ -1169,6 +1395,17 @@ impl Server {
                 Some(desktops.live_count().to_string()),
                 "good",
                 "",
+            ));
+        }
+        // Said only when there is something: a copy of the state that a change left behind and that nobody may delete unasked.
+        let kept = self.store.leftovers().unwrap_or_default().kept;
+        if kept > 0 {
+            metrics.push(metric(
+                "state_copies",
+                "Copies of the state after an uncertain change",
+                Some(kept.to_string()),
+                "medium",
+                "The disk did not confirm a change. The copies are next to the state (.reach-kept-…) until somebody compares them.",
             ));
         }
         let space = free(&self.state_dir);
@@ -1430,7 +1667,10 @@ mod tests {
             .unwrap();
             std::thread::sleep(Duration::from_millis(3));
         }
-        assert_eq!(sweep(&store, &directory, "reach").unwrap(), (0, 0));
+        assert_eq!(
+            sweep(&store, &directory, "reach").unwrap(),
+            Swept::default()
+        );
         let chosen = Policy {
             audit: Kept {
                 enabled: true,
@@ -1449,7 +1689,8 @@ mod tests {
         )
         .unwrap();
         txn.commit().unwrap();
-        assert_eq!(sweep(&store, &directory, "reach").unwrap(), (1, 2));
+        let swept = sweep(&store, &directory, "reach").unwrap();
+        assert_eq!((swept.events, swept.backups, swept.left), (1, 2, 0));
         assert_eq!(list(&directory).len(), 1);
         let left: Vec<_> = journal::events(&store)
             .unwrap()
@@ -1484,21 +1725,32 @@ mod tests {
         let kept = take(&store, &directory, "rick", "manual", |_| Ok(())).unwrap();
         put("after");
         let restore = |from: &Path| store.restore_backup(from);
-        // No wish: nothing happens.
+        // Nobody asked: nothing happens.
         restore_if_asked(&store, root.path(), restore, |_| Ok(()));
         assert_eq!(get(), "\"after\"");
-        let wish = |id: &str| {
-            let wish = Wish {
-                id: id.into(),
-                actor: "rick".into(),
-            };
-            fs::write(root.path().join(WISH), serde_json::to_vec(&wish).unwrap()).unwrap();
+        let job = |backup: &str| Restore {
+            id: format!("job-{backup}"),
+            backup: backup.into(),
+            actor: "rick".into(),
+            asked: 1,
+            state: RestoreState::Waiting,
+            tries: 0,
+            before: None,
+            ended: 0,
+            text: String::new(),
         };
+        let last = || Restore::last(root.path()).unwrap().unwrap();
+        let wish = |id: &str| ask_restore(root.path(), &job(id)).unwrap();
         std::thread::sleep(Duration::from_millis(3));
         wish(&kept.id);
+        // Nobody takes it over, and what it needs is not deleted for its age.
+        assert!(ask_restore(root.path(), &job("b7")).is_err());
+        assert_eq!(last().id, job(&kept.id).id);
+        assert_eq!(Restore::wanted(root.path()).unwrap(), Some(kept.id.clone()));
         restore_if_asked(&store, root.path(), restore, |_| Ok(()));
         assert_eq!(get(), "\"before\"");
-        assert!(!root.path().join(WISH).exists());
+        assert_eq!((last().state, last().tries), (RestoreState::Done, 1));
+        assert_eq!(Restore::wanted(root.path()).unwrap(), None);
         let replaced = list(&directory).remove(0);
         assert_eq!(replaced.kind, "before_restore");
         store.restore_backup(directory.join(&replaced.id)).unwrap();
@@ -1513,7 +1765,84 @@ mod tests {
                 (told.action.as_str(), told.success),
                 ("backup_restored", false)
             );
+            assert_eq!(last().state, RestoreState::Failed);
         }
+        // Reach ended in the middle, before or after the backup was back: the next start does the same once more, and the state of
+        // before stays the one of the first try.
+        put("later");
+        std::thread::sleep(Duration::from_millis(3));
+        let mut cut = job(&kept.id);
+        cut.before = Some(
+            take(&store, &directory, "rick", "before_restore", |_| Ok(()))
+                .unwrap()
+                .id,
+        );
+        (cut.state, cut.tries) = (RestoreState::Running, 1);
+        cut.keep(root.path()).unwrap();
+        let held = list(&directory).len();
+        restore_if_asked(&store, root.path(), restore, |_| Ok(()));
+        assert_eq!(get(), "\"before\"");
+        assert_eq!(
+            (last().state, last().before),
+            (RestoreState::Done, cut.before.clone())
+        );
+        assert_eq!(list(&directory).len(), held);
+        // It is not repeated for ever, and it says that it does not know.
+        put("since");
+        cut.tries = RESTORE_TRIES;
+        cut.keep(root.path()).unwrap();
+        restore_if_asked(&store, root.path(), restore, |_| Ok(()));
+        assert_eq!(get(), "\"since\"");
+        assert!(last().text.starts_with("Not finished"));
+        // What was asked for and cannot be read is not taken for nothing.
+        fs::write(root.path().join(RESTORE), "{").unwrap();
+        assert!(ask_restore(root.path(), &job(&kept.id)).is_err());
+        restore_if_asked(&store, root.path(), restore, |_| Ok(()));
+        assert_eq!(get(), "\"since\"");
+    }
+
+    #[test]
+    fn a_deleted_backup_is_gone_at_once_and_its_files_are_tried_again() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(root.path());
+        let directory = backups_dir(root.path());
+        let made = |kind: &str| {
+            std::thread::sleep(Duration::from_millis(3));
+            take(&store, &directory, "rick", kind, |_| Ok(()))
+                .unwrap()
+                .id
+        };
+        let (first, second) = (made("manual"), made("manual"));
+        // Something in it cannot be removed.
+        let stuck = directory.join(&first).join("data");
+        fs::create_dir_all(stuck.join("held/inside")).unwrap();
+        let rights = |mode| {
+            fs::set_permissions(
+                directory.join(format!("{first}{GONE}")).join("data/held"),
+                std::os::unix::fs::PermissionsExt::from_mode(mode),
+            )
+        };
+        fs::set_permissions(
+            stuck.join("held"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o500),
+        )
+        .unwrap();
+        // The superuser removes it all the same.
+        let root_user = reach_supervisor::current_uid() == 0;
+        assert_eq!(remove(&directory, &first).is_err(), !root_user);
+        assert_eq!(list(&directory).len(), 1, "it is no backup any more");
+        assert_eq!(clear_gone(&directory), usize::from(!root_user));
+        if !root_user {
+            rights(0o700).unwrap();
+        }
+        assert_eq!(clear_gone(&directory), 0);
+        assert!(!directory.join(format!("{first}{GONE}")).exists());
+        // A whole copy whose description was never written is a backup all the same.
+        fs::remove_file(directory.join(format!("{second}.json"))).unwrap();
+        assert!(list(&directory).is_empty());
+        clear_gone(&directory);
+        assert_eq!(list(&directory)[0].kind, "interrupted");
+        assert_eq!(list(&directory)[0].id, second);
     }
 
     #[test]

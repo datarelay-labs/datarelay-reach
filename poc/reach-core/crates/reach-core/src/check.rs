@@ -57,7 +57,15 @@ fn state_directory(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The programs a start needs as they are on the machine now: a Node.js with its security fixes, and a browser worker whose
+/// packages and browser are, byte for byte, what the release was built with.
+pub fn check_programs(config: &Config) -> io::Result<()> {
+    crate::node::check(&config.node)?;
+    config.verify_installed()
+}
+
 pub fn check_config(config: &Config) -> io::Result<CheckReport> {
+    check_programs(config)?;
     let roster = config.roster()?;
     let _auth = MemberAuth::new(member::Config::new(config.origin.clone()), &roster.members)
         .map_err(invalid)?;
@@ -138,7 +146,7 @@ mod tests {
                     "listen":"127.0.0.1:0","origin":"https://reach.example",
                     "state_dir":fixture.root.path().join("state"),
                     "state_key_file":key,"members_file":members,
-                    "node":"/bin/sh","openssl":"/bin/sh","worker_script":"/bin/sh"
+                    "node":crate::node::stand_in(fixture.root.path(), "v24.24.0"),"openssl":"/bin/sh","worker_script":"/bin/sh"
                 })
                 .to_string(),
             )
@@ -166,6 +174,14 @@ mod tests {
             !fixture.root.path().join("state").exists(),
             "a check must not create the state directory"
         );
+    }
+
+    #[test]
+    fn an_outdated_node_is_found_before_anything_is_stopped() {
+        let fixture = Fixture::new();
+        crate::node::stand_in(fixture.root.path(), "v24.21.0");
+        let said = fixture.check().unwrap_err().to_string();
+        assert!(said.contains("24.24.0"), "{said}");
     }
 
     #[test]

@@ -949,15 +949,21 @@ test("sign-in and Administration", async (t) => {
   });
 
   await t.test("a restore says what it does, waits for the server and comes back", async () => {
-    let state = { contents: [], backups: [{ id: "b1", created: "2026-12-26T00:00:00Z", actor: "root", kind: "manual", bytes: 1500, files: 3 }], limit: 50, waiting: false, directory: "/srv/backups", lastRestore: null }, down = 0;
+    let state = { contents: [], backups: [{ id: "b1", created: "2026-12-26T00:00:00Z", actor: "root", kind: "manual", bytes: 1500, files: 3 }], limit: 50, waiting: false, restore: null, directory: "/srv/backups", lastRestore: { job: "j0", good: true, id: "b0", time: "2026-12-25T01:00:00Z", text: "An older one" } }, down = 0, asked = 0;
     start(model("backup"), {
-      "GET network": () => [200, edge()], "GET backup": () => (down-- > 0 ? [503, { error: "UNAVAILABLE", message: "" }] : [200, state]),
-      "POST backup/restore": () => { down = 1; state = { ...state, lastRestore: { good: true, id: "b1", time: "2026-12-26T01:00:00Z", text: "Restored" } }; return [200, { restarting: true }]; },
+      "GET network": () => [200, edge()], "GET backup": () => {
+        if (down-- > 0) return [503, { error: "UNAVAILABLE", message: "" }];
+        // It answers once before it starts again: the restore waits, and what the older one came to is not its result.
+        if (state.restore && ++asked > 1) state = { ...state, waiting: false, restore: null, lastRestore: { job: "j1", good: false, id: "b1", time: "2026-12-26T01:00:00Z", text: "Nothing was changed: the backup is not there any more" } };
+        return [200, state];
+      },
+      "POST backup/restore": () => { down = 1; state = { ...state, waiting: true, restore: { job: "j1", id: "b1", actor: "root", asked: "2026-12-26T00:59:00Z", state: "waiting" } }; return [200, { restarting: true, job: "j1" }]; },
     });
     const p = await open(PORTAL + "administration/backup");
     await p.getByText("2026-12-26 09:00:00 GMT+9").waitFor(); await p.getByRole("button", { name: "Restore" }).click();
     const box = p.getByRole("group", { name: "Restore" }); assert.match(await box.innerText(), /stay as they are now/); assert.equal(sent("backup/restore").length, 0);
-    await box.getByRole("button", { name: "Restore" }).click(); await p.getByText("Reach restores the backup").waitFor(); await p.getByText("The last restore worked").waitFor({ timeout: 9000 });
+    await box.getByRole("button", { name: "Restore" }).click(); await p.getByText("Reach restores the backup").waitFor(); await p.getByText("The last restore did not work").waitFor({ timeout: 12000 });
+    assert.equal(await p.getByText("Nothing was changed: the backup is not there any more").count(), 2, "the page says it, and the record of the last one");
     assert.deepEqual(sent("backup/restore"), [{ id: "b1" }]); await close(p);
   });
 
