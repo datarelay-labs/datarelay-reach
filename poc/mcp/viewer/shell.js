@@ -35,7 +35,8 @@ let activity = null, keeps = null, asking = false, resting = false, issued = 0, 
 const controlText = {offered:"AI is paused",held:"Your control",returning:"Returning control",watching:"AI control",
   taking:"Taking control",away:"Your control, other window"};
 const mine = () => control === "offered" || control === "held";
-const flushLimitMs = 30000;
+// Longer than an input waits for its answer: whoever returns control is asked about a lost one the first time.
+const flushLimitMs = 40000;
 let failedInputs = 0, acknowledgedFailures = 0;
 async function drained(pending) {
   // What was typed just before the hand-back must reach the product first.

@@ -53,7 +53,7 @@ To watch and to act are asked for apart, on the server, at every request, and ag
 - Then control moves. What the AI had observed is no longer good, and the pages stay as they are.
 - **Return control** stops accepting new input and waits for queued input in order. If an answer is missing or input was refused,
   control stays with the person. Check the picture before deciding whether to re-enter anything or return without that input.
-  Each input has 15 seconds for its answer. A timeout means the input may already have arrived. Reach drops dependent input
+  Each input has 35 seconds for its answer (Reach itself gives up after 30). A timeout means the input may already have arrived. Reach drops dependent input
   and lets you choose **Return control without that input**. Reach never replays an uncertain write. After hand-back the page watches and the AI observes afresh.
 - **Close viewer** or closing the window during takeover withdraws only that window’s request, even if the withdrawal
   reaches Reach first. Closing a second window cannot cancel the first window’s request. If control has already moved, Close viewer

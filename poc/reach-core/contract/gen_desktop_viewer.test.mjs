@@ -582,3 +582,16 @@ test('what the person sends waits for the first picture under their control', as
   await tick();
   assert.equal(view.others.send.disabled, false);
 });
+test('a key whose press got no answer is let go all the same, and nothing else of the time before is sent', async () => {
+  let answered = 0;
+  const view = await page({ answer: signal => (answered++ ? { status: 'OK' } : new Promise((_, reject) => signal?.addEventListener('abort', reject))) });
+  view.key('keydown', { key: 'Shift', code: 'ShiftLeft' });
+  view.key('keydown', { key: 'Enter', code: 'Enter' });
+  view.key('keyup', { key: 'Enter', code: 'Enter' });
+  view.key('keyup', { key: 'Shift', code: 'ShiftLeft' });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const sent = view.posts.map(({ body }) => `${body.input.action} ${body.input.key}`);
+  assert.equal(sent[0], 'down ShiftLeft');
+  assert.ok(sent.includes('up ShiftLeft'), sent.join());
+  assert.ok(!sent.slice(1).some(line => line.startsWith('down')), sent.join());
+});
