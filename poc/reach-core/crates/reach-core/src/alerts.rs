@@ -48,7 +48,19 @@ struct Kind {
     states: &'static [&'static str],
 }
 
-const KINDS: [Kind; 5] = [
+const KINDS: [Kind; 7] = [
+    Kind {
+        id: "backup_failed",
+        severity: Severity::Critical,
+        metric: "backup_failure",
+        states: &["bad"],
+    },
+    Kind {
+        id: "backup_not_exported",
+        severity: Severity::Warning,
+        metric: "backup_export",
+        states: &["medium"],
+    },
     Kind {
         id: "disk_low",
         severity: Severity::Critical,
@@ -590,6 +602,19 @@ mod tests {
             .map(|(id, status)| json!({"id": id, "label": id, "value": "shown", "status": status}))
             .collect();
         json!({"summary": {"metrics": metrics}})
+    }
+
+    #[test]
+    fn backup_failures_and_missing_exports_are_distinct() {
+        let found = holding(
+            &Book::default().all(),
+            &health(&[
+                ("backup_failure", "bad"),
+                ("backup_export", "medium"),
+                ("backup", "medium"),
+            ]),
+        );
+        assert_eq!(found.len(), 3);
     }
 
     #[test]

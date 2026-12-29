@@ -38,7 +38,7 @@ pub use check::{check_config, CheckReport};
 pub use config::Config;
 use config::{invalid, private_dir, secret_bytes, secret_text};
 use futures_util::future::BoxFuture;
-pub use migrate::{backup_state, migrate_state, provision_native_history, restore_state};
+pub use migrate::{backup_state, migrate_state, provision_native_history, recover, restore_state};
 
 /// Offline compatibility check for the exact binary and existing native history.
 /// Never provisions, rewrites or restores an intent namespace.
@@ -309,7 +309,15 @@ fn assemble_with(
     platform::restore_if_asked(
         &store,
         &config.state_dir,
-        |backup| migrate::restore_into(&store, &config.state_startup, &platform_key, backup),
+        |backup| {
+            migrate::restore_into(
+                &store,
+                &config.state_startup,
+                &platform_key,
+                backup,
+                roster.desktop.as_ref(),
+            )
+        },
         |txn| migrate::verify_startup_history(&config.state_startup, &platform_key, txn),
     );
     let native_builds = Arc::new(native_builds::NativeBuilds::load(

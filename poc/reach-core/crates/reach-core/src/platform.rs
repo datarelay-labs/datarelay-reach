@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs, io,
+    io::{Read, Seek, Write},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -62,7 +63,10 @@ pub(crate) struct Server {
 pub(crate) struct Upload {
     id: String,
     owner: String,
-    bytes: Vec<u8>,
+    file: fs::File,
+    offset: u64,
+    download: bool,
+    backup: String,
     at: Instant,
 }
 
@@ -247,6 +251,8 @@ struct Backup {
     kind: String,
     bytes: u64,
     files: u64,
+    #[serde(default)]
+    checked: Option<u64>,
 }
 
 fn valid_backup(id: &str) -> bool {
@@ -318,6 +324,7 @@ fn take(
         kind: kind.to_owned(),
         bytes,
         files,
+        checked: Some(crate::now()),
     };
     fs::write(
         directory.join(format!("{id}.json")),
@@ -401,12 +408,18 @@ impl Server {
     }
 
     pub(crate) async fn backups(&self) -> Answer {
+        let review = self.auth.recovery_review();
+        let events =
+            journal::events(&self.store).map_err(|_| unavailable("Cannot read backup history."))?;
+        let desktops = crate::desktop::recovery_desktops(&self.store)
+            .map_err(|_| unavailable("Cannot inspect desktop access."))?;
         let (directory, state) = (backups_dir(&self.state_dir), self.state_dir.clone());
         apart(move || {
             let rows: Vec<_> = list(&directory)
                 .into_iter()
                 .map(|b| {
-                    json!({"id": b.id, "created": iso(b.created), "actor": b.actor, "kind": b.kind,
+                    let fact=|action:&str|events.iter().filter(|e|e.action==action && e.target==b.id && e.success).map(|e|e.time).max();
+                    json!({"made":b.created,"checked":b.checked,"exported":fact("backup_exported"),"trial_restored":fact("backup_trial"),"id": b.id, "created": iso(b.created), "actor": b.actor, "kind": b.kind,
                         "bytes": b.bytes, "files": b.files})
                 })
                 .collect();
@@ -417,7 +430,7 @@ impl Server {
                     last["time"] = json!(iso(last["time"].as_u64().unwrap_or(0)));
                     last
                 });
-            json!({"backups": rows, "limit": BACKUPS, "lastRestore": last,
+            json!({"contents":crate::parcel::contents(),"recovery_desktops":desktops,"recovery_review":review,"backups": rows, "limit": BACKUPS, "lastRestore": last,
                 "waiting": state.join(WISH).exists(), "directory": directory.display().to_string()})
         })
         .await
@@ -431,6 +444,39 @@ impl Server {
         }
         let directory = backups_dir(&self.state_dir);
         match action {
+            "trial" => {
+                let chosen: Chosen = parsed(input)?;
+                if !valid_backup(&chosen.id) {
+                    return Err(Refused::invalid("Invalid backup."));
+                }
+                let path = directory.join(&chosen.id);
+                let check = self.check();
+                let result = apart(move || -> io::Result<()> {
+                    let temp = tempfile::tempdir()?;
+                    let store = StateStore::open(temp.path().join("metadata"))?;
+                    store.recover_empty(&path, |txn| check(txn))?;
+                    let _snapshot = store.begin_read()?;
+                    Ok(())
+                })
+                .await?;
+                self.note(
+                    &asker.id,
+                    "backup_trial",
+                    "backup",
+                    &chosen.id,
+                    result.is_ok(),
+                    "Trial restore into isolated metadata".into(),
+                );
+                result.map_err(|_| Refused::conflict("Trial restore failed."))?;
+                self.backups().await
+            }
+            "review" => {
+                let chosen: Chosen = parsed(input)?;
+                self.auth
+                    .release_recovered(&asker.id, &chosen.id)
+                    .map_err(|_| Refused::conflict("Recovery review could not be completed."))?;
+                self.backups().await
+            }
             "create" => {
                 let (store, check, actor) = (self.store.clone(), self.check(), asker.id.clone());
                 let made = apart(move || {
@@ -512,45 +558,103 @@ impl Server {
 
     /// A backup as one sealed file.
     async fn export(&self, asker: &Asker, input: Export) -> Answer {
+        if let Some(token) = input.download {
+            return self.download(asker, &token, input.at);
+        }
         passphrase_fits(&input.passphrase)?;
         let directory = backups_dir(&self.state_dir);
         let backup = list(&directory)
             .into_iter()
             .find(|b| valid_backup(&input.id) && b.id == input.id)
             .ok_or_else(|| Refused::conflict("This backup is not there any more."))?;
-        let (created, id) = (backup.created, backup.id.clone());
-        let made = apart(move || {
+        let backup_id = backup.id.clone();
+        let name = format!(
+            "reach-backup-{}-{}.reachbackup",
+            &iso(backup.created)[..10],
+            backup.id
+        );
+        let state_key = self.workers.settings.state_key.clone();
+        let exporter = asker.id.clone();
+        let file = apart(move || -> Result<_, Unfit> {
+            let mut file = tempfile::tempfile_in(&directory)?;
             parcel::pack(
                 &directory.join(&backup.id),
                 backup.created,
-                &backup.actor,
+                &exporter,
                 &input.passphrase,
-            )
+                &state_key,
+                &mut file,
+            )?;
+            file.rewind()?;
+            Ok(file)
         })
-        .await?;
-        let text = match &made {
-            Ok(file) => format!("Downloaded as a sealed file of {} bytes", file.len()),
-            Err(_) => "The file could not be made".into(),
-        };
-        self.note(
-            &asker.id,
-            "backup_exported",
-            "backup",
-            &id,
-            made.is_ok(),
-            text,
-        );
-        let file = made.map_err(|why| match why {
-            Unfit::TooLarge => Refused::conflict(
-                "This backup is too large for one file. Copy its folder on the server.",
-            ),
-            _ => unavailable("The file could not be made. Try again in a moment."),
-        })?;
-        let day = iso(created)[..10].to_owned();
-        Ok(
-            json!({"name": format!("reach-backup-{day}-{id}.reachbackup"), "bytes": file.len(),
-            "data": STANDARD.encode(file)}),
-        )
+        .await?
+        .map_err(|_| unavailable("The backup could not be sealed."))?;
+        let id = uuid::Uuid::new_v4().to_string();
+        {
+            let mut slot = self.upload.lock().unwrap();
+            if slot
+                .as_ref()
+                .is_some_and(|u| u.owner != asker.id && u.at.elapsed() <= UPLOAD_TIME)
+            {
+                return Err(Refused::conflict(
+                    "Another administrator is transferring a backup.",
+                ));
+            }
+            *slot = Some(Upload {
+                id: id.clone(),
+                owner: asker.id.clone(),
+                file,
+                offset: 0,
+                download: true,
+                backup: backup_id,
+                at: Instant::now(),
+            });
+        }
+        let mut answer = self.download(asker, &id, 0)?;
+        answer["name"] = json!(name);
+        Ok(answer)
+    }
+
+    fn download(&self, asker: &Asker, id: &str, at: u64) -> Answer {
+        let mut slot = self.upload.lock().unwrap();
+        let transfer = slot
+            .as_mut()
+            .filter(|u| {
+                u.download
+                    && u.owner == asker.id
+                    && u.id == id
+                    && u.offset == at
+                    && u.at.elapsed() <= UPLOAD_TIME
+            })
+            .ok_or_else(|| Refused::conflict("Start the download again."))?;
+        let bytes = transfer
+            .file
+            .metadata()
+            .map_err(|_| unavailable("Backup unavailable."))?
+            .len();
+        let mut part = vec![0; (bytes - at).min(120_000) as usize];
+        transfer
+            .file
+            .read_exact(&mut part)
+            .map_err(|_| unavailable("Backup unavailable."))?;
+        transfer.offset += part.len() as u64;
+        transfer.at = Instant::now();
+        let next = transfer.offset;
+        if next == bytes {
+            let backup = transfer.backup.clone();
+            *slot = None;
+            drop(slot);
+            self.note(
+                &asker.id,
+                "backup_exported",
+                "backup",
+                &backup,
+                true,
+                "Transferred the final part of the sealed backup".into(),
+            );
+        }
+        Ok(json!({"download":id,"at":next,"bytes":bytes,"data":STANDARD.encode(part)}))
     }
 
     /// One part of a file. They come in their order, and what somebody began nobody else goes on with.
@@ -575,14 +679,18 @@ impl Server {
                 *slot = Some(Upload {
                     id: uuid::Uuid::new_v4().to_string(),
                     owner: asker.id.clone(),
-                    bytes: Vec::new(),
+                    file: tempfile::tempfile_in(&self.state_dir)
+                        .map_err(|_| unavailable("Cannot stage the upload."))?,
+                    offset: 0,
+                    download: false,
+                    backup: String::new(),
                     at: Instant::now(),
                 });
             }
             Some(id) => {
                 if !slot
                     .as_ref()
-                    .is_some_and(|up| up.id == *id && up.owner == asker.id)
+                    .is_some_and(|up| !up.download && up.id == *id && up.owner == asker.id)
                 {
                     return Err(Refused::conflict("Choose the file again."));
                 }
@@ -591,34 +699,42 @@ impl Server {
         let Some(upload) = slot.as_mut() else {
             return Err(Refused::conflict("Choose the file again."));
         };
-        if upload.bytes.len() != input.at {
+        if upload.offset != input.at as u64 {
             *slot = None;
             return Err(Refused::conflict(
                 "A part of the file is missing. Choose it again.",
             ));
         }
-        if upload.bytes.len() + part.len() > parcel::LIMIT {
+        if upload.file.write_all(&part).is_err() {
             *slot = None;
-            return Err(Refused::conflict(
-                "This file is larger than a backup of Reach can be.",
-            ));
+            return Err(unavailable("Cannot write the upload."));
         }
-        upload.bytes.extend_from_slice(&part);
+        upload.offset += part.len() as u64;
         upload.at = Instant::now();
-        Ok(json!({"upload": upload.id, "received": upload.bytes.len()}))
+        Ok(json!({"upload": upload.id, "received": upload.offset}))
     }
 
     /// Makes the file that came in a backup of this server. Nothing of the state changes: putting it back is the next step.
     async fn import(&self, asker: &Asker, input: Import) -> Answer {
-        let bytes = {
-            let slot = self.upload.lock().unwrap();
-            slot.as_ref()
-                .filter(|up| up.id == input.upload && up.owner == asker.id)
-                .map(|up| up.bytes.clone())
+        let mut bytes = {
+            let mut slot = self.upload.lock().unwrap();
+            if !slot.as_ref().is_some_and(|up| {
+                !up.download
+                    && up.id == input.upload
+                    && up.owner == asker.id
+                    && up.at.elapsed() <= UPLOAD_TIME
+            }) {
+                return Err(Refused::conflict("Choose the file again."));
+            }
+            slot.take().unwrap().file
         };
-        let bytes = bytes.ok_or_else(|| Refused::conflict("Choose the file again."))?;
+        bytes
+            .rewind()
+            .map_err(|_| unavailable("Cannot read the upload."))?;
         let (directory, store) = (backups_dir(&self.state_dir), self.store.clone());
-        let made = apart(move || bring_in(&store, &directory, &bytes, &input.passphrase)).await?;
+        let key = self.workers.settings.state_key.clone();
+        let made =
+            apart(move || bring_in(&store, &directory, &bytes, &input.passphrase, &key)).await?;
         let (good, target, text) = match &made {
             Ok((backup, fits)) => (
                 true,
@@ -637,7 +753,7 @@ impl Server {
         };
         self.note(&asker.id, "backup_imported", "backup", &target, good, text);
         let (backup, fits) = made.map_err(Refused::conflict)?;
-        *self.upload.lock().unwrap() = None;
+
         let mut answer = self.backups().await?;
         answer["imported"] = json!({"id": backup.id, "created": iso(backup.created), "fits": fits});
         Ok(answer)
@@ -647,7 +763,12 @@ impl Server {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Export {
+    download: Option<String>,
+    #[serde(default)]
+    at: u64,
+    #[serde(default)]
     id: String,
+    #[serde(default)]
     passphrase: String,
 }
 
@@ -682,8 +803,9 @@ fn passphrase_fits(passphrase: &str) -> Result<(), Refused> {
 fn bring_in(
     store: &StateStore,
     directory: &Path,
-    bytes: &[u8],
+    bytes: impl Read,
     passphrase: &str,
+    key: &[u8; 32],
 ) -> Result<(Backup, bool), &'static str> {
     const IO: &str = "The file could not be written. Look at the free space of the server.";
     if list(directory).len() >= BACKUPS {
@@ -695,17 +817,21 @@ fn bring_in(
         .create(directory)
         .map_err(|_| IO)?;
     let id = format!("b{}", crate::now());
-    let place = directory.join(&id);
+    let staging = tempfile::tempdir_in(directory).map_err(|_| IO)?;
+    let place = staging.path().join("import");
     let found = parcel::unpack(bytes, passphrase, &place)
         .map_err(|why| match why {
             Unfit::Foreign => "This is not a backup file of Reach.",
             Unfit::Sealed => {
                 "The file does not open. The passphrase is another one, or the file is damaged."
             }
-            Unfit::TooLarge => "This file is larger than a backup of Reach can be.",
+
             Unfit::Io => IO,
         })
-        .and_then(|(created, actor)| {
+        .and_then(|(created, actor, wrapped)| {
+            if *wrapped != *key {
+                return Err("This file belongs to another installation.");
+            }
             let fits = store
                 .backup_fits(&place)
                 .map_err(|_| "What is in the file is not a whole backup of Reach.")?;
@@ -717,14 +843,25 @@ fn bring_in(
                 kind: "imported".into(),
                 bytes,
                 files,
+                checked: Some(crate::now()),
             };
             let text = serde_json::to_vec(&backup).map_err(|_| IO)?;
-            fs::write(directory.join(format!("{id}.json")), text).map_err(|_| IO)?;
+            let mut info = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(directory.join(format!("{id}.json")))
+                .map_err(|_| IO)?;
+            if info
+                .write_all(&text)
+                .and_then(|_| info.sync_all())
+                .and_then(|_| fs::rename(&place, directory.join(&id)))
+                .is_err()
+            {
+                let _ = fs::remove_file(directory.join(format!("{id}.json")));
+                return Err(IO);
+            }
             Ok((backup, fits))
         });
-    if found.is_err() {
-        let _ = fs::remove_dir_all(&place);
-    }
     found
 }
 
@@ -927,6 +1064,27 @@ impl Server {
                 })?;
                 self.retention().await
             }
+            "archive" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Cutoff {
+                    before_seconds: u64,
+                }
+                let cutoff: Cutoff = parsed(input)?;
+                let key = self.key.clone();
+                let count = apart(move || key.retain_since(&store, cutoff.before_seconds))
+                    .await?
+                    .map_err(|_| unavailable("Archive retention failed."))?;
+                self.note(
+                    &asker.id,
+                    "retention_applied",
+                    "retention",
+                    "archive",
+                    true,
+                    format!("Removed {count} retired segments"),
+                );
+                Ok(json!({"deleted":count}))
+            }
             "run" => {
                 apart(move || sweep(&store, &directory, &actor))
                     .await?
@@ -1034,15 +1192,22 @@ impl Server {
             "How long a call waits to read or write what this server keeps.",
         ));
         let (store, directory) = (self.store.clone(), backups_dir(&self.state_dir));
+        let key = self.key.clone();
         let (native, newest) = apart(move || {
             let native = store
                 .begin_read()
-                .and_then(|txn| reach_state::native_intent::history_percent(&txn))
+                .and_then(|txn| {
+                    Ok((
+                        reach_state::native_intent::history_percent(&txn)?,
+                        key.health(&txn)?,
+                    ))
+                })
                 .ok();
-            (native, list(&directory).first().map(|b| b.created))
+            (native, list(&directory).into_iter().next())
         })
         .await?;
-        if let Some(percent) = native {
+        if let Some((percent, _)) = &native {
+            let percent = *percent;
             metrics.push(metric(
                 "native",
                 "Record of product changes",
@@ -1051,7 +1216,18 @@ impl Server {
                 "When it is full no further change can be sent to a product.",
             ));
         }
-        let age = newest.map(|made| crate::now().saturating_sub(made) / DAY);
+        if native.is_none() && self.mode == crate::config::StateStartup::ExistingNative {
+            metrics.push(metric(
+                "native",
+                "Record of product changes",
+                None,
+                "bad",
+                "Native history could not be authenticated. New changes are refused.",
+            ));
+        }
+        let age = newest
+            .as_ref()
+            .map(|b| crate::now().saturating_sub(b.created) / DAY);
         metrics.push(metric(
             "backup",
             "Newest backup",
@@ -1059,6 +1235,46 @@ impl Server {
             grade(false, age.is_none_or(|days| days > 30)),
             "",
         ));
+        if let Ok(events) = journal::events(&self.store) {
+            let failed = events
+                .iter()
+                .rev()
+                .find(|e| e.action == "backup_created")
+                .is_some_and(|e| !e.success);
+            let pending = newest.is_some_and(|b| {
+                !events
+                    .iter()
+                    .any(|e| e.action == "backup_exported" && e.success && e.target == b.id)
+            });
+            metrics.push(metric(
+                "backup_failure",
+                "Last backup attempt",
+                Some(
+                    if failed {
+                        "failed"
+                    } else {
+                        "no failure recorded"
+                    }
+                    .into(),
+                ),
+                grade(failed, false),
+                "Check free space and retry a failed backup.",
+            ));
+            metrics.push(metric(
+                "backup_export",
+                "Newest backup export",
+                Some(
+                    if pending {
+                        "not exported"
+                    } else {
+                        "no export pending"
+                    }
+                    .into(),
+                ),
+                grade(false, pending),
+                "Keep a sealed copy away from this machine.",
+            ));
+        }
         let mut network = Value::Null;
         if self.edge.is_some() {
             match self.edge("state", json!({})).await {
@@ -1117,7 +1333,7 @@ impl Server {
             facts.push(json!({"id": "origin", "label": "Address", "value": origin}));
         }
         Ok(
-            json!({"summary": {"windowSeconds": up.max(1), "metrics": metrics}, "info": {"facts": facts}}),
+            json!({"summary": {"windowSeconds": up.max(1), "metrics": metrics}, "info": {"facts": facts,"native":native.map(|(_,v)|v)}}),
         )
     }
 }
@@ -1308,26 +1524,46 @@ mod tests {
         event(&store, 1, "old");
         let made = take(&store, &directory, "rick", "manual", |_| Ok(())).unwrap();
         let pass = "a passphrase of mine";
-        let file = parcel::pack(&directory.join(&made.id), made.created, "rick", pass).unwrap();
+        let mut file = vec![];
+        parcel::pack(
+            &directory.join(&made.id),
+            made.created,
+            "rick",
+            pass,
+            &[2; 32],
+            &mut file,
+        )
+        .unwrap();
         remove(&directory, &made.id).unwrap();
         std::thread::sleep(Duration::from_millis(3));
-        assert!(bring_in(&store, &directory, &file, "not the passphrase").is_err());
-        assert!(bring_in(&store, &directory, b"something else", pass).is_err());
+        assert!(bring_in(
+            &store,
+            &directory,
+            &file[..],
+            "not the passphrase",
+            &[2; 32]
+        )
+        .is_err());
+        assert!(bring_in(&store, &directory, &b"something else"[..], pass, &[2; 32]).is_err());
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-        let (backup, fits) = bring_in(&store, &directory, &file, pass).unwrap();
+        let (backup, fits) = bring_in(&store, &directory, &file[..], pass, &[2; 32]).unwrap();
         assert!(fits);
         assert_eq!(
             (backup.created, backup.kind.as_str(), list(&directory).len()),
             (made.created, "imported", 1)
         );
         store.restore_backup(directory.join(&backup.id)).unwrap();
-        // Something was sent to a product since: it is taken in, and said to be of no use here now.
+        // A newer live record no longer disqualifies an older snapshot at import.
         let mut txn = store.begin().unwrap();
         txn.put("native-intents", "fixture.json", b"{}".to_vec())
             .unwrap();
         txn.commit().unwrap();
         std::thread::sleep(Duration::from_millis(3));
-        assert!(!bring_in(&store, &directory, &file, pass).unwrap().1);
+        assert!(
+            bring_in(&store, &directory, &file[..], pass, &[2; 32])
+                .unwrap()
+                .1
+        );
     }
 
     #[test]

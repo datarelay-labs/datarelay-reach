@@ -1389,7 +1389,7 @@ impl ScheduleExecution<'_> {
             {
                 Ok(c) => c,
                 Err(reach_lease::Error::State(e)) if e.kind() == io::ErrorKind::StorageFull => {
-                    return status("CAPACITY")
+                    return json!({"status":"CAPACITY","data":{"reason":"native active record bytes or slots","effect":"none"}})
                 }
                 Err(_) => return status("OUTCOME_UNKNOWN"),
             }
@@ -1936,7 +1936,9 @@ impl ScheduleExecution<'_> {
             Admission::Verified | Admission::Cancelled => return status("REQUEST_ID_IN_USE"),
             Admission::Conflict => return status("CONFLICT"),
             Admission::TargetBusy => return status("TARGET_BUSY"),
-            Admission::Capacity => return status("CAPACITY"),
+            Admission::Capacity => {
+                return json!({"status":"CAPACITY","data":{"reason":"native active record bytes or slots","effect":"none"}})
+            }
         };
         if !self.current(transport).await {
             // We still own the unused permit and have not attempted the

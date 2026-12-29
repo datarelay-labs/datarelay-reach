@@ -353,6 +353,8 @@ impl Workers {
         let works = &self.settings.works;
         let key =
             reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key);
+        tokio::task::block_in_place(|| key.check_request(store, request))
+            .map_err(|_| "INVALID_INPUT")?;
         let known =
             tokio::task::block_in_place(|| origins::find(store, &scope.member, pin.site, request))
                 .map_err(|_| "OUTCOME_UNKNOWN")?;
@@ -480,9 +482,15 @@ impl Workers {
                 ..Trail::default()
             },
         };
-        match tokio::task::block_in_place(|| origins::record(store, &origin, now())) {
+        match tokio::task::block_in_place(|| {
+            origins::record_with_limit(store, &origin, now(), policy.uncertain_limit)
+        }) {
             Ok(Recorded::Kept) => {}
-            Ok(Recorded::NoRoom) => return Err(status("CAPACITY")),
+            Ok(Recorded::NoRoom) => {
+                return Err(
+                    json!({"status":"CAPACITY","data":{"reason":"native open request capacity","effect":"none"}}),
+                )
+            }
             Ok(Recorded::Refused(why)) => return turned(why),
             Err(_) => return Err(status("ROUTE_UNAVAILABLE")),
         }
@@ -707,7 +715,13 @@ impl Workers {
             args["operation_id"].as_str(),
             Some("ath.create.plan" | "change.plan")
         ) {
-            let request = Uuid::new_v4();
+            let request = tokio::task::block_in_place(|| {
+                reach_state::native_intent::NativeIntentKey::from_state_key(
+                    &self.settings.state_key,
+                )
+                .mint_request(&self.settings.store)
+            })
+            .map_err(|_| "WRITE_NOT_ENABLED")?;
             let mut grounds = Value::Null;
             let grounded;
             let p = if change {
@@ -775,8 +789,12 @@ impl Workers {
         {
             return Err("FORBIDDEN");
         }
-        let request = serde_json::from_value::<Uuid>(doc["request_id"].clone())
-            .map_err(|_| "INVALID_INPUT")?;
+        let request = crate::native::request_id(&doc["request_id"]).ok_or("INVALID_INPUT")?;
+        tokio::task::block_in_place(|| {
+            reach_state::native_intent::NativeIntentKey::from_state_key(&self.settings.state_key)
+                .check_request(&self.settings.store, request)
+        })
+        .map_err(|_| "INVALID_INPUT")?;
         check()?;
         let execution = execution(request, doc["parameters"].clone());
         let mut answer = if p["recover_only"] == true {
@@ -987,7 +1005,13 @@ impl Workers {
                 if plan["status"] != "OK" {
                     return Ok(plan);
                 }
-                let request = Uuid::new_v4();
+                let request = tokio::task::block_in_place(|| {
+                    reach_state::native_intent::NativeIntentKey::from_state_key(
+                        &self.settings.state_key,
+                    )
+                    .mint_request(&self.settings.store)
+                })
+                .map_err(|_| "WRITE_NOT_ENABLED")?;
                 let doc = json!({"format":PLAN,"request_id":request,"work_session":scope.work,"work_generation":scope.generation,
                         "allocation_sha256":allocation,"worker_generation":pin.generation,"control_epoch":pin.control_epoch,
                         "site_id":site,"page_id":page,"tenant":tenant,"analysis":p["analysis"],"case_id":plan["data"]["preview"]["parameters"]["id"],"worker_plan":plan["data"]["worker_plan"]});
@@ -1021,8 +1045,15 @@ impl Workers {
                 {
                     return Err("FORBIDDEN");
                 }
-                let request = serde_json::from_value::<Uuid>(doc["request_id"].clone())
-                    .map_err(|_| "INVALID_INPUT")?;
+                let request =
+                    crate::native::request_id(&doc["request_id"]).ok_or("INVALID_INPUT")?;
+                tokio::task::block_in_place(|| {
+                    reach_state::native_intent::NativeIntentKey::from_state_key(
+                        &self.settings.state_key,
+                    )
+                    .check_request(&self.settings.store, request)
+                })
+                .map_err(|_| "INVALID_INPUT")?;
                 let a = source(&doc["analysis"]).ok_or("INVALID_INPUT")?;
                 let id = doc["case_id"].as_str().ok_or("INVALID_INPUT")?;
                 check()?;

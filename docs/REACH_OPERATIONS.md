@@ -137,10 +137,23 @@ Existing connections survive a lower admission limit. A metadata host may occupy
 When the grants cannot be written for a moment (a full disk), nobody is signed out: the Core goes on with what it holds, tries
 again every second, and answers a token refresh `503 temporarily_unavailable` meanwhile, which clients repeat.
 
-**Restoring a backup.** `restore` brings back the backup's state except what people ended since: connections, team
-memberships, work sessions, saved sign-ins and the lockout record stay as they are now. When one of them cannot be read any
-more it comes from the backup too, and the journal line `state_restored` says so (`..._carried=false`): end again what was
-ended after that backup was taken.
+**Restoring a backup.** Same-installation restore keeps the authenticated live Native record, including the floor.
+It keeps current accounts, MFA, connections, team memberships, registered sites, saved sign-ins, desktop pins and
+lockouts. Desktop access is restricted to the intersection of the two network policies. An unreadable live access
+record can stop restore. Preserve both copies for investigation.
+
+**Empty-machine recovery (development).** Provision the configuration, private roster and edge credentials separately.
+Use `reach-core recover CONFIG FILE < PRIVATE_PASSPHRASE_FILE` with a format 2 export, an empty state directory and
+an unused state key path. The command reads descriptor 0. It refuses an existing key. The exporting administrator
+reviews the other restored accounts before they sign in. AI connections, portal sessions and Works must be opened
+again. Recovery excludes the entire recovery second from old Native requests. A failed publication may leave a key
+without metadata. Preserve it and investigate before attempting recovery again.
+
+**Native history.** Set `native_uncertain_per_person` from 1 through 128 (default 16). The admission count includes
+requests that have yet to be sent. System Health exposes `info.native` with counts, oldest known uncertain request time,
+floor, cumulative segment bytes and admission status. The active window is 30 days. Retired segments are held in
+`metadata.native-past/` beside the metadata. An administrator can request `retention/archive` with a Unix
+`before_seconds` value. Only authenticated segments covered by the committed floor are eligible.
 
 State directory (mode 0700): `metadata/` (grants, registered sites, saved sign-ins), `artifacts/` (session spools, swept at start), `evidence/<member sha-256>/<id>/{file, record.rcev}` (kept artifacts, sealed), `core.lock`. Evidence needs no migration step: the directory is created empty at the first start of a version that has it.
 

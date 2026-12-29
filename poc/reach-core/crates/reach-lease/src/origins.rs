@@ -144,6 +144,15 @@ fn change<T>(
 
 /// Writes the request down before it can be sent. One that names an opening takes one of its uses in the same step.
 pub fn record(store: &StateStore, origin: &Origin, now: u64) -> io::Result<Recorded> {
+    record_with_limit(store, origin, now, OPEN_PER_MEMBER)
+}
+
+pub fn record_with_limit(
+    store: &StateStore,
+    origin: &Origin,
+    now: u64,
+    limit: usize,
+) -> io::Result<Recorded> {
     change(store, |txn, rows| {
         if let Some(id) = origin.trail.opening {
             let word = |value: &Option<String>| value.clone().unwrap_or_default();
@@ -165,7 +174,7 @@ pub fn record(store: &StateStore, origin: &Origin, now: u64) -> io::Result<Recor
         }
         rows.retain(|r| r.request != origin.request);
         let open = |r: &&Origin| !r.settled && r.member == origin.member;
-        if rows.iter().filter(open).count() >= OPEN_PER_MEMBER {
+        if rows.iter().filter(open).count() >= limit.min(OPEN_PER_MEMBER) {
             return Ok((false, Recorded::NoRoom));
         }
         if rows.len() >= LIMIT {
@@ -247,8 +256,11 @@ pub fn list(store: &StateStore) -> io::Result<Vec<Origin>> {
 /// For a backup that is being restored: what was sent since does not become unsent. The rows stay as they are now.
 pub fn carry(now: &Txn, restored: &mut Txn) -> io::Result<()> {
     match now.get(NAMESPACE, KEY)?.map(<[u8]>::to_vec) {
-        Some(bytes) if rows(now).is_ok() => restored.put(NAMESPACE, KEY, bytes),
-        _ => Ok(()),
+        Some(bytes) => {
+            rows(now)?;
+            restored.put(NAMESPACE, KEY, bytes)
+        }
+        None => restored.delete(NAMESPACE, KEY),
     }
 }
 
@@ -304,6 +316,10 @@ mod tests {
         };
         let first = origin("busy");
         assert!(record(&store, &first).unwrap());
+        assert!(matches!(
+            record_with_limit(&store, &origin("busy"), 1, 1).unwrap(),
+            Recorded::NoRoom
+        ));
         for _ in 1..OPEN_PER_MEMBER {
             assert!(record(&store, &origin("busy")).unwrap());
         }

@@ -8,6 +8,10 @@ use sha2::Sha256;
 use std::{io, path::PathBuf};
 use uuid::Uuid;
 
+#[path = "lifecycle.rs"]
+mod lifecycle;
+use lifecycle::{seconds, RequestClock};
+
 const NS: &str = "native-intents";
 pub(super) fn namespace_present(txn: &Txn) -> bool {
     txn.tree.keys().any(|path| path.starts_with(NS))
@@ -496,6 +500,7 @@ pub enum Cancellation {
 }
 
 struct Record {
+    finished: Option<u64>,
     intent: NativeIntent,
     nonce: Uuid,
     phase: Phase,
@@ -527,10 +532,13 @@ fn load(txn: &Txn) -> io::Result<Vec<Record>> {
 fn parse_record(row: &Value, version: u64) -> io::Result<Record> {
     let has_receipt = row.get("assigned_id").is_some();
     let has_manual_ack = row.get("manual_ack").is_some();
-    if row
-        .as_object()
-        .is_none_or(|o| o.len() != 11 + usize::from(has_receipt) + usize::from(has_manual_ack))
-        || (has_receipt && !matches!(version, 6..=8))
+    if row.as_object().is_none_or(|o| {
+        o.len()
+            != 11
+                + usize::from(row.get("finished").is_some())
+                + usize::from(has_receipt)
+                + usize::from(has_manual_ack)
+    }) || (has_receipt && !matches!(version, 6..=8))
         || (has_manual_ack && (!matches!(version, 7 | 8) || has_receipt))
         || row.get("proof").is_none()
         || row.get("recovery").is_none()
@@ -622,7 +630,16 @@ fn parse_record(row: &Value, version: u64) -> io::Result<Record> {
     {
         return Err(invalid("invalid native transition evidence"));
     }
+    let finished = row
+        .get("finished")
+        .map(|time| {
+            time.as_u64()
+                .filter(|_| !phase.pending())
+                .ok_or_else(|| invalid("invalid native completion time"))
+        })
+        .transpose()?;
     Ok(Record {
+        finished,
         intent,
         nonce,
         phase,
@@ -744,6 +761,9 @@ fn encode_data(records: &[Record], workflows: &[Value]) -> io::Result<Value> {
                 "lease_tag": r.lease_tag,
                 "quiesced": r.quiesced,
             });
+            if let Some(time) = r.finished {
+                row["finished"] = json!(time);
+            }
             if let Some(id) = &r.assigned_id {
                 row["assigned_id"] = json!(id);
             }
@@ -957,7 +977,6 @@ fn stage_archive(
     prepared: PreparedArchive,
     key: &NativeIntentKey,
 ) -> io::Result<Txn> {
-    use hmac::Mac;
     use sha2::Digest;
     let PreparedArchive { mut hot, cold, .. } = prepared;
     let mut manifest = serde_json::Map::new();
@@ -1003,9 +1022,8 @@ fn stage_archive(
     if encoded.len() > MAX_BYTES || total.saturating_add(encoded.len()) > MAX_HISTORY_BYTES {
         return Err(invalid("native intent history too large"));
     }
-    let mut mac = key.mac(b"reach/native-intent/history/v1");
-    mac.update(&encoded);
-    txn.put(NS, HISTORY_MAC, mac.finalize().into_bytes().to_vec())?;
+    let clock = RequestClock::read(&txn)?;
+    txn.put(NS, HISTORY_MAC, clock.tag(key, &encoded))?;
     txn.put(NS, FILE, encoded)?;
     Ok(txn)
 }
@@ -1222,6 +1240,11 @@ impl NativeIntentKey {
         txn: &Txn,
         select: impl Fn(&Record) -> bool,
     ) -> io::Result<LoadedHistory> {
+        self.authenticate_root(txn)?;
+        sizing_phase!("load_history", load_history_selected(txn, true, select))
+    }
+
+    fn authenticate_root(&self, txn: &Txn) -> io::Result<()> {
         use hmac::Mac;
         let anchor = txn
             .get(NS, KEY_FILE)?
@@ -1235,11 +1258,19 @@ impl NativeIntentKey {
         let tag = txn
             .get(NS, HISTORY_MAC)?
             .ok_or_else(|| invalid("native intent history MAC missing"))?;
-        let mut mac = self.mac(b"reach/native-intent/history/v1");
+        let (mut mac, tag) = match tag.len() {
+            32 => (self.mac(b"reach/native-intent/history/v1"), tag),
+            112 => {
+                let mut mac = self.mac(b"reach/native-intent/history/v2");
+                mac.update(&tag[..80]);
+                (mac, &tag[80..])
+            }
+            _ => return Err(invalid("invalid native history authentication")),
+        };
         mac.update(bytes);
         mac.verify_slice(tag)
             .map_err(|_| invalid("native intent history authentication failed"))?;
-        sizing_phase!("load_history", load_history_selected(txn, true, select))
+        Ok(())
     }
 
     // A private unvalidated history snapshot never reaches a caller or a
@@ -1530,7 +1561,7 @@ impl NativeIntentKey {
         if request.is_nil() {
             return Err(invalid("invalid native workflow request"));
         }
-        let txn = store.begin_native()?;
+        let mut txn = store.begin_native()?;
         check(&txn)?;
         let LoadedHistory {
             records,
@@ -1543,6 +1574,10 @@ impl NativeIntentKey {
                 return Err(invalid("native workflow input conflict"));
             }
             return Ok(checkpoint);
+        }
+        let clock = RequestClock::read(&txn)?;
+        if clock.floor > 0 {
+            clock.check(self, request, seconds()?)?;
         }
         let used = |id: Uuid| {
             let text = id.to_string();
@@ -1565,8 +1600,11 @@ impl NativeIntentKey {
                 "native workflow capacity",
             ));
         }
-        let create = Uuid::new_v4();
-        let replace = Uuid::new_v4();
+        let mut clock = RequestClock::read(&txn)?;
+        let create = clock.next(self, seconds()?)?;
+        let replace = clock.next(self, seconds()?)?;
+        let tag = clock.tag(self, txn.get(NS, FILE)?.unwrap());
+        txn.put(NS, HISTORY_MAC, tag)?;
         if used(create)
             || used(replace)
             || create == replace
@@ -2254,6 +2292,7 @@ impl NativeIntentKey {
             match record.phase {
                 Phase::Reserved => {
                     record.phase = Phase::Cancelled;
+                    record.finished = Some(RequestClock::read(&txn)?.time()?);
                     record.recovery = None;
                     changed += 1;
                 }
@@ -2313,6 +2352,7 @@ impl NativeIntentKey {
             return Ok(Cancellation::Conflict);
         }
         record.phase = Phase::Cancelled;
+        record.finished = Some(RequestClock::read(&txn)?.time()?);
         record.recovery = None;
         save(txn, &records, &workflows, Some(self), || Ok(()))?;
         Ok(Cancellation::Cancelled)
@@ -2349,6 +2389,7 @@ impl NativeIntentKey {
             return Ok(false);
         }
         record.phase = Phase::Cancelled;
+        record.finished = Some(RequestClock::read(&txn)?.time()?);
         record.recovery = None;
         save(txn, &records, &workflows, Some(self), || Ok(()))?;
         Ok(true)
@@ -2507,6 +2548,12 @@ fn reserve_inner(
             }
         });
     }
+    if let Some(r) = &keyed_recovery {
+        let clock = RequestClock::read(&txn)?;
+        if clock.floor > 0 {
+            clock.check(r.key, intent.request, seconds()?)?;
+        }
+    }
     if records
         .iter()
         .any(|r| r.phase.pending() && r.intent.target == intent.target)
@@ -2528,6 +2575,7 @@ fn reserve_inner(
         None => (None, None, None, None),
     };
     records.push(Record {
+        finished: None,
         intent: intent.clone(),
         nonce,
         phase: Phase::Reserved,
@@ -2634,6 +2682,12 @@ fn dispatch_inner(
         Some(key) => key.verified_history(&txn)?,
         None => load_history(&txn)?,
     };
+    if let Some(key) = key {
+        let clock = RequestClock::read(&txn)?;
+        if clock.floor > 0 {
+            clock.check(key, permit.request, seconds()?)?;
+        }
+    }
     let Some(record) = records
         .iter_mut()
         .find(|r| r.intent.request == permit.request)
@@ -2704,7 +2758,10 @@ fn cancel_inner(
     match record.phase {
         Phase::Cancelled => return Ok(Cancellation::AlreadyCancelled),
         Phase::Dispatched | Phase::Verified => return Ok(Cancellation::DispatchStarted),
-        Phase::Reserved => record.phase = Phase::Cancelled,
+        Phase::Reserved => {
+            record.phase = Phase::Cancelled;
+            record.finished = Some(RequestClock::read(&txn)?.time()?);
+        }
     }
     record.recovery = None;
     save(txn, &records, &workflows, key, before_rename)?;
@@ -2801,6 +2858,7 @@ fn confirm_inner(
         });
     }
     record.phase = Phase::Verified;
+    record.finished = Some(RequestClock::read(&txn)?.time()?);
     record.proof = Some(evidence.to_owned());
     record.recovery = None;
     save(txn, &records, &workflows, key, before_rename)?;
@@ -3193,8 +3251,125 @@ mod tests {
             .is_ok());
     }
 
+    // Batch only the already settled rows. The live dispatch, archive publication,
+    // restart, rollback and recovery use the file store and its real locks.
+    #[test]
+    #[ignore = "large native lifecycle integration"]
+    fn native_lifecycle_beyond_former_maximum() {
+        let lab = Lab::new();
+        let store = lab.store();
+        let key = NativeIntentKey::from_state_key(&[7; 32]);
+        key.provision_new(&store).unwrap();
+        let before = lab.0.join("before");
+        store.snapshot_backup(&before).unwrap();
+        let request = key.mint_request(&store).unwrap();
+        let material = keyed_material("actor", &["one"], b"input");
+        let intent = key.derive_from_store(&store, request, &material).unwrap();
+        let owner = ("alice", "site");
+        let Admission::Reserved(permit) = key
+            .reserve(&store, &intent, owner, "lease", |_| Ok(()))
+            .unwrap()
+        else {
+            panic!("missing permit")
+        };
+        assert!(key
+            .begin_dispatch(&store, permit, "lease", |_| Ok(()))
+            .unwrap());
+        let mut sent = std::collections::HashSet::new();
+        for turn in 0..21 {
+            let mut txn = store.begin_native().unwrap();
+            let mut clock = RequestClock::read(&txn).unwrap();
+            let time = (clock.last >> 24) + 1;
+            let mut rows = key.verified_records(&txn).unwrap();
+            assert_eq!(rows.len(), 1);
+            for i in 0..4800 {
+                let id = clock.next(&key, time).unwrap();
+                assert!(sent.insert(id));
+                let tag = key
+                    .owner_tag((&format!("person-{}", i % 20), "site"))
+                    .unwrap();
+                let mut row = seed_terminal_record(id, tag, Phase::Verified);
+                row.finished = Some(time);
+                rows.push(row);
+            }
+            let tag = clock.tag(&key, txn.get(NS, FILE).unwrap().unwrap());
+            txn.put(NS, HISTORY_MAC, tag).unwrap();
+            save(txn, &rows, &[], Some(&key), || Ok(())).unwrap();
+            let cutoff = (time + 1) << 24;
+            if turn == 0 {
+                for step in ["created", "synced", "verified", "publish"] {
+                    let mut attempt = clock;
+                    let result = key
+                        .retire(store.begin_native().unwrap(), &mut attempt, cutoff, |at| {
+                            if step == at {
+                                Err(io::Error::other("injected"))
+                            } else {
+                                Ok(())
+                            }
+                        })
+                        .and_then(|txn| txn.commit_with(|| Err(io::Error::other("injected"))));
+                    assert!(result.is_err());
+                    assert_eq!(
+                        key.verified_records(&lab.store().begin().unwrap())
+                            .unwrap()
+                            .len(),
+                        4801
+                    );
+                }
+            }
+            key.retire(
+                store.begin_native().unwrap(),
+                &mut clock,
+                cutoff,
+                |_| Ok(()),
+            )
+            .unwrap()
+            .commit()
+            .unwrap();
+            assert!(key
+                .check_request(&lab.store(), rows[1].intent.request)
+                .is_err());
+        }
+        assert!(sent.len() > MAX_HISTORY_RECORDS);
+        assert_eq!(key.retain_since(&store, 0).unwrap(), 0);
+        assert!(key.retain_since(&store, u64::MAX).unwrap() >= 21);
+        assert!(key
+            .check_request(&store, *sent.iter().next().unwrap())
+            .is_err());
+        store
+            .restore_preserving_native(&before, &key, |txn| key.verify(txn), |_, _| Ok(()))
+            .unwrap();
+        let after = lab.0.join("after");
+        store.snapshot_backup(&after).unwrap();
+        let fresh = StateStore::open(lab.0.join("recovered")).unwrap();
+        fresh
+            .recover_empty(&after, |txn| key.recover_floor(txn))
+            .unwrap();
+        assert_eq!(
+            key.reserve(&fresh, &intent, owner, "lease", |_| Ok(()))
+                .unwrap(),
+            Admission::Pending
+        );
+        let next = key.mint_request(&fresh).unwrap();
+        let blocked = key.derive_from_store(&fresh, next, &material).unwrap();
+        assert_eq!(
+            key.reserve(&fresh, &blocked, owner, "lease", |_| Ok(()))
+                .unwrap(),
+            Admission::TargetBusy
+        );
+        let mut other = keyed_material("bob", &["two"], b"input");
+        other.resource_id = "watcher-2";
+        let allowed = key.derive_from_store(&fresh, next, &other).unwrap();
+        assert!(matches!(
+            key.reserve(&fresh, &allowed, ("bob", "site"), "other", |_| Ok(()))
+                .unwrap(),
+            Admission::Reserved(_)
+        ));
+    }
+
     fn seed_terminal_record(request: Uuid, owner_tag: String, phase: Phase) -> Record {
         Record {
+            finished: None,
             intent: NativeIntent::new(request, &hash('a'), &hash('b'), &hash('c')).unwrap(),
             nonce: Uuid::new_v4(),
             phase,

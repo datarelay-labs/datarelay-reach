@@ -40,6 +40,34 @@ pub(super) struct Book {
     later: BTreeMap<String, Value>,
 }
 
+// Never expose the flattened fields from a newer Book in a review response.
+pub(crate) fn recovery_desktops(store: &StateStore) -> io::Result<Value> {
+    let txn = store.begin_read()?;
+    let book = Book::read(&txn)?;
+    Ok(
+        serde_json::json!({"desktops":book.desktops,"networks":book.networks.map(|policy|policy.networks().texts())}),
+    )
+}
+
+pub(crate) fn carry_access(
+    now: &Txn,
+    restored: &mut Txn,
+    roster: Option<&DesktopRoster>,
+) -> io::Result<()> {
+    let mut current = Book::read(now)?;
+    let previous = Book::read(restored)?;
+    restored.copy_namespace(now, NAMESPACE)?;
+    if current.networks.is_some() || previous.networks.is_some() {
+        let file = networks::Followed::from_roster(roster)?;
+        let mut live = current.networks.take().unwrap_or_else(|| file.clone());
+        live.follow(&file.networks());
+        live.intersect(&previous.networks.unwrap_or(file))?;
+        current.networks = Some(live);
+        restored.put(NAMESPACE, KEY, serde_json::to_vec(&current)?)?;
+    }
+    Ok(())
+}
+
 impl Book {
     fn read(txn: &Txn) -> io::Result<Self> {
         match txn.get(NAMESPACE, KEY)? {

@@ -358,10 +358,15 @@ impl GrantStore {
     }
 
     /// For a backup that is being restored: the connections stay as they are `now`, so one that was ended after the backup
-    /// was taken does not come back and a refresh token used since is not good again. When there are none here, or they
-    /// cannot be read (which is what a backup is for), the backup's are used: `false`.
+    /// was taken does not come back and a refresh token used since is not good again. An empty live store also supersedes the backup.
+    /// When they cannot be read any more, nobody can tell which of the backup's were ended since. Then none is good: every AI
+    /// client connects anew, and the restore itself is not refused, because it may be what repairs the server (`false`).
     pub fn carry(&self, now: &Txn, restored: &mut Txn) -> io::Result<bool> {
-        if !matches!(self.read(now), Ok(Some(_))) {
+        if self.read(now).is_err() {
+            restored.delete(&self.namespace, GRANT_DATA)?;
+            for id in restored.keys(&self.display_root())? {
+                restored.delete(&self.display_root(), &id)?;
+            }
             return Ok(false);
         }
         restored.copy_namespace(now, &self.namespace)?;

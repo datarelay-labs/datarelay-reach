@@ -59,8 +59,11 @@ pub(super) struct Account {
     /// Counts the passwords.
     pub(super) credential: u64,
     /// The second factor, when the person turned one on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // Explicit null distinguishes an account without a factor from incomplete recovery data.
+    #[serde(default)]
     pub(super) mfa: Option<mfa::Factor>,
+    #[serde(default)]
+    pub(super) recovery_review: bool,
     /// When the person signed in last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) signed_in: Option<u64>,
@@ -86,6 +89,7 @@ impl Account {
             password_at: 0,
             credential: 0,
             mfa: None,
+            recovery_review: false,
             signed_in: None,
             timezone: None,
             later: BTreeMap::new(),
@@ -759,6 +763,106 @@ pub enum Proof {
     SignedOut,
 }
 
+/// A restored roster must not bypass review through legacy code sign-in.
+pub fn quarantine(
+    txn: &mut Txn,
+    files: &[MemberRecord],
+    admin: &str,
+    key: &[u8; 32],
+) -> io::Result<()> {
+    let encoded = txn
+        .get(NAMESPACE, KEY)?
+        .ok_or_else(|| io::Error::other("recovery requires accounts"))?;
+    let data: serde_json::Value = serde_json::from_slice(encoded)
+        .map_err(|_| io::Error::other("incomplete recovery accounts"))?;
+    if data["accounts"]
+        .as_object()
+        .is_none_or(|accounts| accounts.values().any(|a| a.get("mfa").is_none()))
+    {
+        return Err(io::Error::other(
+            "recovery requires explicit second-factor state for every account",
+        ));
+    }
+    let mut book = Book::load(txn)?;
+    let directory = Directory::read(txn)?;
+    if !book
+        .accounts
+        .get(admin)
+        .is_some_and(|a| a.server_admin && a.disabled.is_none() && !a.recovery_review)
+    {
+        return Err(io::Error::other(
+            "exporting administrator unavailable in backup",
+        ));
+    }
+    for (id, hash) in known(files, &directory, &book) {
+        book.accounts
+            .entry(id)
+            .or_insert_with(|| Account::adopted(&hash));
+    }
+    for (id, a) in &mut book.accounts {
+        if a.mfa.as_ref().is_some_and(|f| !mfa::opens(f, id, key)) {
+            return Err(io::Error::other("account second factor unavailable"));
+        }
+        a.recovery_review = id != admin;
+    }
+    book.save(txn)
+}
+
+impl MemberAuth {
+    pub fn recovery_review(&self) -> Vec<serde_json::Value> {
+        let state = self.state.lock().unwrap();
+        state.accounts.accounts.iter().filter(|(_,a)|a.recovery_review).map(|(id,a)|
+            serde_json::json!({"id":id,"disabled":a.disabled.is_some(),"administrator":a.server_admin,
+            "engines_off":a.engines_off,"desktops":a.desktops,"mfa":a.mfa.is_some()})).collect()
+    }
+
+    pub fn release_recovered(&self, actor: &str, id: &str) -> io::Result<()> {
+        let _guard = self.changing.lock().unwrap();
+        let store = self
+            .state
+            .lock()
+            .unwrap()
+            .store
+            .clone()
+            .ok_or_else(|| io::Error::other("state unavailable"))?;
+        let mut txn = store.begin()?;
+        let mut book = Book::load(&txn)?;
+        if !book
+            .accounts
+            .get(actor)
+            .is_some_and(|a| a.server_admin && !a.recovery_review && a.disabled.is_none())
+        {
+            return Err(io::Error::other("administrator required"));
+        }
+        let account = book
+            .accounts
+            .get_mut(id)
+            .filter(|a| a.recovery_review)
+            .ok_or_else(|| io::Error::other("account is not awaiting review"))?;
+        account.recovery_review = false;
+        book.save(&mut txn)?;
+        let now = self.clock_ms();
+        journal::append(
+            &mut txn,
+            now,
+            Entry {
+                actor,
+                action: "recovery_review",
+                kind: "account",
+                target: id,
+                team: None,
+                success: true,
+                summary: "Recovery review completed".into(),
+            },
+        )?;
+        let directory = Directory::read(&txn)?;
+        txn.commit()?;
+        let mut state = self.state.lock().unwrap();
+        state.accounts = book;
+        state.install(directory, now).map_err(io::Error::other)
+    }
+}
+
 impl MemberAuth {
     pub fn authority(&self, key: &str) -> Option<Authority> {
         self.state.lock().unwrap().authority(key)
@@ -1413,7 +1517,7 @@ pub(super) fn merged(
             Member {
                 seed: parse_digest(&account.seed)?,
                 secret: account.secret.clone(),
-                disabled: account.disabled.is_some(),
+                disabled: account.disabled.is_some() || account.recovery_review,
                 failures: Failures::default(),
             },
         );

@@ -214,6 +214,33 @@ async fn serve() -> io::Result<Ended> {
     {
         return restore(&arguments[1..]).map(|()| Ended::Stopped);
     }
+    if arguments.first().is_some_and(|name| name == "recover") {
+        use std::io::{IsTerminal, Read};
+        let [_, config, file] = arguments.as_slice() else {
+            return Err(io::Error::other(
+                "usage: reach-core recover CONFIG FILE < PASSPHRASE_FILE",
+            ));
+        };
+        if io::stdin().is_terminal() {
+            return Err(io::Error::other(
+                "supply the passphrase on a private input descriptor",
+            ));
+        }
+        let mut pass = zeroize::Zeroizing::new(String::new());
+        io::stdin()
+            .take(515)
+            .read_to_string(&mut pass)
+            .map_err(|_| io::Error::other("cannot read passphrase"))?;
+        if pass.len() >= 515 {
+            return Err(io::Error::other("invalid passphrase length"));
+        }
+        return reach_core::recover(
+            &Config::load(Path::new(config))?,
+            Path::new(file),
+            pass.trim_end_matches(['\r', '\n']),
+        )
+        .map(|()| Ended::Stopped);
+    }
     if arguments.first().is_some_and(|name| name == "backup-state") {
         return backup(&arguments[1..]).map(|()| Ended::Stopped);
     }
@@ -367,6 +394,7 @@ async fn main() -> ExitCode {
                     || name == "team"
                     || name == "account"
                     || name == "restore-state"
+                    || name == "recover"
                     || name == "backup-state"
                     || name == "check-config"
                     || name == "check-native-history"
