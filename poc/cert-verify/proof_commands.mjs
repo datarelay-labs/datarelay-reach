@@ -20,7 +20,12 @@ export function createProofCommands(binding){
   if(cmd!=="status"&&cmd!=="current_user")throw Error("Unknown proof command");
   try{const v=outcome(await binding.proof.status());if(v!=="authenticated"||cmd==="status")return v;
    return outcome(await binding.proof.compareVisibleIdentifier())==="authenticated"?"current_user_verified":"identity_lost";
-  }catch{invalid=true;return "identity_lost";}
+  }catch(error){
+   // The probe could not reach the DP (network failure, timeout, 502/5xx): nothing is concluded about the login. The
+   // fixed "invalid" outcome is a retryable UPSTREAM_ERROR in the Rust gateway and never invalidates the lease.
+   if(error?.code==="UPSTREAM_UNAVAILABLE")return "invalid";
+   invalid=true;return "identity_lost";
+  }
  }
  return Object.freeze({command,dispose});
 }

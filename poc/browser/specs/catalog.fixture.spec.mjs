@@ -1,11 +1,9 @@
 import {test,expect} from "@playwright/test";
-import {createHash} from "node:crypto";
-import {browserRead,operation} from "../read_catalog.mjs";
+import {approvedBuilds,browserRead,operation} from "../read_catalog.mjs";
 
 test("read catalog evaluator gates build, session and exact identity; returns only bounded projections",async({page,context})=>{
   const origin="https://fixture.invalid";
-  let authenticated=false, build="fixture-build", userCalls=0, preferenceCalls=0, mode="normal",userId="fixture-id",scope="root",custId="fixture-A",systemCalls=0,systemMode="normal";
-  const digest=createHash("sha256").update(build).digest("hex");
+  let authenticated=false, build="1d34e22e", userCalls=0, preferenceCalls=0, mode="normal",userId="fixture-id",scope="root",custId="fixture-A",systemCalls=0,systemMode="normal";
   await context.route("**/*",async r=>{
     const u=new URL(r.request().url());
     if(u.origin!==origin||r.request().method()!=="GET") return r.abort();
@@ -35,11 +33,11 @@ test("read catalog evaluator gates build, session and exact identity; returns on
     return respond(404,{});
   });
   await page.goto(origin);
-  const run=(id,extra={})=>page.evaluate(browserRead,{origin,op:operation(id),field:"name",expected:"fixture",denial:false,buildDigest:digest,...extra});
+  const run=(id,extra={})=>page.evaluate(browserRead,{origin,op:operation(id),field:"name",expected:"fixture",denial:false,approvedBuilds,...extra});
   await expect(run("user.current",{op:{id:"user.current",method:"GET",path:"/other"}})).rejects.toThrow("Unsupported PoC operation");
   const prefs=(extra={})=>page.evaluate(browserRead,{origin,
     op:{id:"candidate.user.preferences",path:"/api/user-settings",method:"GET"},
-    field:"UTC",expected:"en",denial:false,buildDigest:digest,...extra});
+    field:"UTC",expected:"en",denial:false,approvedBuilds,...extra});
   expect(await prefs()).toEqual({preferences_read:false,timezone_match:false,language_match:false});
   expect(preferenceCalls).toBe(0);
   expect(await run("auth.status")).toEqual({authenticated:false});
@@ -60,7 +58,7 @@ test("read catalog evaluator gates build, session and exact identity; returns on
   expect(bound.identity_match).toBe(true);
   expect(bound.binding).toMatch(/^[a-f0-9]{64}$/);
   expect(await run("user.current",{field:"trusted_binding",binding:bound.binding})).toEqual({authenticated:true,current_user_read:true,identity_match:true});
-  const candidate=(id,extra={})=>page.evaluate(browserRead,{origin,op:{id,path:id==="system.version"?"/api/software/version":"/api/system_info",method:"GET"},field:"trusted_binding",expected:"fixture",binding:bound.binding,denial:false,buildDigest:digest,...extra});
+  const candidate=(id,extra={})=>page.evaluate(browserRead,{origin,op:{id,path:id==="system.version"?"/api/software/version":"/api/system_info",method:"GET"},field:"trusted_binding",expected:"fixture",binding:bound.binding,denial:false,approvedBuilds,...extra});
   expect(await candidate("system.version")).toEqual({status:"OK",data:{software_version:"7.0.0s"}});
   expect(await candidate("system.info")).toEqual({status:"OK",data:{is_dark_site:true}});
   systemMode="forbidden";
@@ -96,6 +94,6 @@ test("read catalog evaluator gates build, session and exact identity; returns on
   expect(userCalls).toBe(before);
   await expect(prefs()).rejects.toThrow("Unsupported product build");
   expect(preferenceCalls).toBe(prefsBefore);
-  build="fixture-build"; authenticated=false;
+  build="1d34e22e"; authenticated=false;
   expect(await run("user.current",{denial:true})).toEqual({denied:true});
 });

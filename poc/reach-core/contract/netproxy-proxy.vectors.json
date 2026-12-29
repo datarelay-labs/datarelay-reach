@@ -1,0 +1,178 @@
+{
+  "context": "public",
+  "resolver": "a name starting with \"denied\" is refused; every other name is 127.0.0.1",
+  "cases": [
+    {
+      "authority": "ok.test:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "OK.TEST:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "ok.test.:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "sub.ok.test:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "xn--bcher-kva.example:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "bücher.example:{port}",
+      "status": "400"
+    },
+    {
+      "authority": "127.0.0.1:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "[::1]:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "[::ffff:127.0.0.1]:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "0.0.0.0:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "1.2.3:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "256.1.1.1:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "localhost:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "denied.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "denied-too.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:0",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:00",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:65536",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:99999",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:abc",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:+{port}",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:{port}0",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:{port}:{port}",
+      "status": "403"
+    },
+    {
+      "authority": ":{port}",
+      "status": "403"
+    },
+    {
+      "authority": "user@ok.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "user:pw@ok.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:{port}/path",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:{port}?q=1",
+      "status": "403"
+    },
+    {
+      "authority": "ok_test.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "-ok.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "ok-.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "ok..test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": ".ok.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "ok%2Etest:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test%20:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "http://ok.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "//ok.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "*.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test:{port}",
+      "status": "200"
+    },
+    {
+      "authority": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.test:{port}",
+      "status": "403"
+    },
+    {
+      "authority": "ok.test:1",
+      "status": "none"
+    }
+  ]
+}

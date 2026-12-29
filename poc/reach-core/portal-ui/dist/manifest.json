@@ -1,0 +1,18 @@
+{
+  "files": {
+    "portal.js": {
+      "sha256": "98aca963b03b1c12321e4857a8f4b07b18326330512fa8d613251a0838d83c05",
+      "bytes": 530557
+    },
+    "portal.css": {
+      "sha256": "d61438db12b5fab62bff7ddabdaaf158687ac6a1ea9862a32c349f4fa395bca4",
+      "bytes": 111770
+    },
+    "reach-favicon.svg": {
+      "sha256": "c586486ca7000765a78a11a86dcd40a1c29486f3ba5a791f4dacc11f5592a4fe",
+      "bytes": 511
+    }
+  },
+  "foundation": "0.1.0-rc.51",
+  "react": "19.3.1"
+}

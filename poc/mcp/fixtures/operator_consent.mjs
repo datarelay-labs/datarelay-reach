@@ -29,7 +29,7 @@ export function createOperatorConsent({clock=()=>Date.now(),ttlMs=600000,callbac
    if(fields.some(k=>req.query[k]!==undefined&&(typeof req.query[k]!=="string"||req.query[k].length>2048)))
      return res.status(400).type("text").send("Invalid authorization request.");
    const values=fields.filter(k=>typeof req.query[k]==="string").map(k=>'<input type="hidden" name="'+k+'" value="'+esc(req.query[k])+'">').join("");
-   res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>Stellar Cyber ISOC MCP — development consent</title><h1>Approve MCP connection</h1><p>Enter the one-time enrollment code provided by the synthetic test harness. Never enter your Stellar Cyber password or OTP here.</p><form method="post" action="/authorize">'+values+'<label>Enrollment code <input name="enrollment_code" type="password" required autocomplete="off" maxlength="32"></label><button type="submit">Approve connection</button></form></html>');
+   res.type("html").send('<!doctype html><html lang="en"><meta charset="utf-8"><title>DataRelay Reach — development consent</title><h1>Approve MCP connection</h1><p>Enter the one-time enrollment code provided by the synthetic test harness. Never enter your Stellar Cyber password or OTP here.</p><form method="post" action="/authorize">'+values+'<label>Enrollment code <input name="enrollment_code" type="password" required autocomplete="off" maxlength="32"></label><button type="submit">Approve connection</button></form></html>');
  });
  router.post("/",express.urlencoded({extended:false,limit:"8kb",parameterLimit:16}),(req,res,next)=>{
    headers(res);

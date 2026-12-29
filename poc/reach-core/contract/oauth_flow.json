@@ -1,0 +1,615 @@
+{
+  "callback": "https://client.invalid/callback",
+  "resource": "https://fixture.invalid/mcp",
+  "verifier": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+  "challenge": "oEhKYYWzJOLzVRlPM0SC_HkZTNgFGFFV3c9oBP25CQo",
+  "vectors": [
+    {
+      "method": "POST",
+      "path": "/register",
+      "fields": {
+        "redirect_uris": [
+          "https://client.invalid/callback"
+        ],
+        "token_endpoint_auth_method": "none"
+      },
+      "save": {
+        "client_id": "client"
+      },
+      "json": true,
+      "stable": {
+        "status": 201,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": [
+          "authorization_code",
+          "refresh_token"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/register",
+      "fields": {
+        "redirect_uris": [
+          "https://client.invalid/callback"
+        ],
+        "token_endpoint_auth_method": "none"
+      },
+      "save": {
+        "client_id": "other"
+      },
+      "json": true,
+      "stable": {
+        "status": 201,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": [
+          "authorization_code",
+          "refresh_token"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/register",
+      "fields": {
+        "redirect_uris": [
+          "https://foreign.invalid/"
+        ],
+        "token_endpoint_auth_method": "none"
+      },
+      "save": {},
+      "json": true,
+      "stable": {
+        "status": 400,
+        "error": "invalid_client_metadata",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/authorize",
+      "fields": {
+        "client_id": "$client",
+        "redirect_uri": "https://foreign.invalid/",
+        "response_type": "code",
+        "code_challenge": "$challenge",
+        "code_challenge_method": "S256",
+        "resource": "$resource",
+        "state": "fixture-state"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_request",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/authorize",
+      "fields": {
+        "client_id": "$client",
+        "redirect_uri": "$callback",
+        "response_type": "code",
+        "code_challenge": "$challenge",
+        "code_challenge_method": "S256",
+        "resource": "$resource",
+        "state": "fixture-state"
+      },
+      "save": {},
+      "json": false,
+      "approval": false,
+      "stable": {
+        "status": 302,
+        "error": "access_denied",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": {
+          "origin": "https://client.invalid",
+          "path": "/callback",
+          "iss": "https://fixture.invalid",
+          "state": "fixture-state",
+          "code": false
+        },
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/authorize",
+      "fields": {
+        "client_id": "$client",
+        "redirect_uri": "$callback",
+        "response_type": "code",
+        "code_challenge": "$challenge",
+        "code_challenge_method": "S256",
+        "resource": "$resource",
+        "state": "fixture-state"
+      },
+      "save": {
+        "code": "code"
+      },
+      "json": false,
+      "approval": true,
+      "stable": {
+        "status": 302,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": {
+          "origin": "https://client.invalid",
+          "path": "/callback",
+          "iss": "https://fixture.invalid",
+          "state": "fixture-state",
+          "code": true
+        },
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "authorization_code",
+        "client_id": "$other",
+        "code": "$code",
+        "code_verifier": "$verifier",
+        "redirect_uri": "$callback",
+        "resource": "$resource"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "120",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "authorization_code",
+        "client_id": "$client",
+        "code": "$code",
+        "code_verifier": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+        "redirect_uri": "$callback",
+        "resource": "$resource"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "120",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "authorization_code",
+        "client_id": "$client",
+        "code": "$code",
+        "code_verifier": "$verifier",
+        "redirect_uri": "$callback",
+        "resource": "https://foreign.invalid/mcp"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "120",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "authorization_code",
+        "client_id": "$client",
+        "code": "$code",
+        "code_verifier": "$verifier",
+        "redirect_uri": "$callback",
+        "resource": "$resource"
+      },
+      "save": {
+        "access_token": "access",
+        "refresh_token": "refresh"
+      },
+      "json": false,
+      "stable": {
+        "status": 200,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "120",
+        "location": null,
+        "tokenScope": "mcp:tools",
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "authorization_code",
+        "client_id": "$client",
+        "code": "$code",
+        "code_verifier": "$verifier",
+        "redirect_uri": "$callback",
+        "resource": "$resource"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "120",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "refresh_token",
+        "client_id": "$other",
+        "refresh_token": "$refresh",
+        "resource": "$resource"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "30",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "refresh_token",
+        "client_id": "$client",
+        "refresh_token": "$refresh",
+        "resource": "$resource"
+      },
+      "save": {
+        "refresh_token": "next"
+      },
+      "json": false,
+      "stable": {
+        "status": 200,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "600",
+        "location": null,
+        "tokenScope": "mcp:tools",
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "refresh_token",
+        "client_id": "$client",
+        "refresh_token": "$refresh",
+        "resource": "$resource"
+      },
+      "save": {
+        "refresh_token": "retry"
+      },
+      "json": false,
+      "stable": {
+        "status": 200,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "600",
+        "location": null,
+        "tokenScope": "mcp:tools",
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/revoke",
+      "fields": {
+        "client_id": "$other",
+        "token": "$next"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 200,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "refresh_token",
+        "client_id": "$client",
+        "refresh_token": "$next",
+        "resource": "$resource"
+      },
+      "save": {
+        "refresh_token": "latest"
+      },
+      "json": false,
+      "stable": {
+        "status": 200,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "600",
+        "location": null,
+        "tokenScope": "mcp:tools",
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "refresh_token",
+        "client_id": "$client",
+        "refresh_token": "$refresh",
+        "resource": "$resource"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "600",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "refresh_token",
+        "client_id": "$client",
+        "refresh_token": "$latest",
+        "resource": "$resource"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "30",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/authorize",
+      "fields": {
+        "client_id": "$client",
+        "redirect_uri": "$callback",
+        "response_type": "code",
+        "code_challenge": "$challenge",
+        "code_challenge_method": "S256",
+        "resource": "$resource",
+        "state": "fixture-state"
+      },
+      "save": {
+        "code": "code"
+      },
+      "json": false,
+      "stable": {
+        "status": 302,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": {
+          "origin": "https://client.invalid",
+          "path": "/callback",
+          "iss": "https://fixture.invalid",
+          "state": "fixture-state",
+          "code": true
+        },
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "authorization_code",
+        "client_id": "$client",
+        "code": "$code",
+        "code_verifier": "$verifier",
+        "redirect_uri": "$callback",
+        "resource": "$resource"
+      },
+      "save": {
+        "refresh_token": "refresh"
+      },
+      "json": false,
+      "stable": {
+        "status": 200,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "120",
+        "location": null,
+        "tokenScope": "mcp:tools",
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/revoke",
+      "fields": {
+        "client_id": "$client",
+        "token": "$refresh"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 200,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "refresh_token",
+        "client_id": "$client",
+        "refresh_token": "$refresh",
+        "resource": "$resource"
+      },
+      "save": {},
+      "json": false,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "30",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/authorize",
+      "fields": {
+        "client_id": "$client",
+        "redirect_uri": "$callback",
+        "response_type": "code",
+        "code_challenge": "$challenge",
+        "code_challenge_method": "S256",
+        "resource": "$resource",
+        "state": "fixture-state"
+      },
+      "save": {
+        "code": "code"
+      },
+      "json": false,
+      "stable": {
+        "status": 302,
+        "error": null,
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": null,
+        "location": {
+          "origin": "https://client.invalid",
+          "path": "/callback",
+          "iss": "https://fixture.invalid",
+          "state": "fixture-state",
+          "code": true
+        },
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/token",
+      "fields": {
+        "grant_type": "authorization_code",
+        "client_id": "$client",
+        "code": "$code",
+        "code_verifier": "$verifier",
+        "redirect_uri": "$callback",
+        "resource": "$resource"
+      },
+      "save": {},
+      "json": false,
+      "advance": 121000,
+      "stable": {
+        "status": 400,
+        "error": "invalid_grant",
+        "cacheControl": "no-store",
+        "retryAfter": null,
+        "rateLimit": "120",
+        "location": null,
+        "tokenScope": null,
+        "grantTypes": null
+      }
+    }
+  ]
+}

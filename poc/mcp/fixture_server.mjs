@@ -5,7 +5,7 @@ import {StdioServerTransport} from "@modelcontextprotocol/sdk/server/stdio.js";
 const activeAtStart=process.argv.length===3&&process.argv[2]==="--synthetic-active";
 if(process.argv.length>2&&!activeAtStart)process.exit(2);
 let active=activeAtStart;
-const {server}=createReadMcpServer({
+const {server}=await createReadMcpServer({
  status:async()=>({authenticated:active}),
  compareVisibleIdentifier:async()=>({authenticated:active,current_user_read:active})
 },{name:"isoc-synthetic-transport-poc",logoutCurrent:async()=>{

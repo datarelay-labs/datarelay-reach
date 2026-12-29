@@ -1,0 +1,9 @@
+[package]
+name = "worker-protocol"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+
+[dependencies]
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }

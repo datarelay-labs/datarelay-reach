@@ -1,0 +1,277 @@
+{
+ "capture memory limits #8": {
+  "data": {
+   "bytes": 33,
+   "captured_at": "2023-11-14T22:13:20.000Z",
+   "evicted_artifact_ids": [
+    "<id:1>"
+   ],
+   "expires_at": "2023-11-14T22:13:21.000Z",
+   "height": 30,
+   "id": "<id:9>",
+   "mime_type": "image/png",
+   "scope": {
+    "origin": "https://fixture.invalid",
+    "surface": "overflow"
+   },
+   "sha256": "ed4152569c5374c876386533dccbac088172e8572b064acbb9262b4631043be4",
+   "uri": "isoc-artifact://capture/<id:9>",
+   "width": 30
+  },
+  "status": "OK"
+ },
+ "capture memory limits #9": {
+  "expired_at": "2023-11-14T22:13:20.000Z",
+  "kind": "capture",
+  "message": "Capture it again.",
+  "status": "ARTIFACT_EXPIRED"
+ },
+ "capture memory limits #10": {
+  "data": {
+   "bytes": 33,
+   "captured_at": "2023-11-14T22:13:20.000Z",
+   "evicted_artifact_ids": [
+    "<id:2>"
+   ],
+   "expires_at": "2023-11-14T22:13:21.000Z",
+   "height": 30,
+   "id": "<id:10>",
+   "mime_type": "image/png",
+   "scope": {
+    "origin": "https://fixture.invalid",
+    "surface": "overflow"
+   },
+   "sha256": "ed4152569c5374c876386533dccbac088172e8572b064acbb9262b4631043be4",
+   "uri": "isoc-artifact://capture/<id:10>",
+   "width": 30
+  },
+  "status": "OK"
+ },
+ "capture memory limits #11": {
+  "data": {
+   "artifacts": [
+    {
+     "bytes": 33,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 10,
+     "id": "<id:3>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "s2"
+     },
+     "sha256": "1358a4e83edb4fc1f9e9b17df7e4e8a1a3446fb884b41324f824bba2a2f08cbd",
+     "uri": "isoc-artifact://capture/<id:3>",
+     "width": 12
+    },
+    {
+     "bytes": 33,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 10,
+     "id": "<id:4>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "s3"
+     },
+     "sha256": "aba6a4f9e75849cb1f4b9d892b8ce95e012e8fd367f2740c9c896dcc276aaeec",
+     "uri": "isoc-artifact://capture/<id:4>",
+     "width": 13
+    },
+    {
+     "bytes": 33,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 10,
+     "id": "<id:5>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "s4"
+     },
+     "sha256": "0121059e3b16a0633ac958aad89e6424e6b8d1447101e4faab182ab52d023834",
+     "uri": "isoc-artifact://capture/<id:5>",
+     "width": 14
+    },
+    {
+     "bytes": 33,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 10,
+     "id": "<id:6>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "s5"
+     },
+     "sha256": "1834505e7a4ad24191f48f327266192eca301f24b60120d70401176a73ee5939",
+     "uri": "isoc-artifact://capture/<id:6>",
+     "width": 15
+    },
+    {
+     "bytes": 33,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 10,
+     "id": "<id:7>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "s6"
+     },
+     "sha256": "05dcc12c6ea4254d56298c034509e158d903e9b1723f975b2ae7450289b03002",
+     "uri": "isoc-artifact://capture/<id:7>",
+     "width": 16
+    },
+    {
+     "bytes": 33,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 10,
+     "id": "<id:8>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "s7"
+     },
+     "sha256": "c0aa2b423d4dfa78b28b5f939d16f10449e2a2852d69717c6847d0a5e88a4fc0",
+     "uri": "isoc-artifact://capture/<id:8>",
+     "width": 17
+    },
+    {
+     "bytes": 33,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 30,
+     "id": "<id:9>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "overflow"
+     },
+     "sha256": "ed4152569c5374c876386533dccbac088172e8572b064acbb9262b4631043be4",
+     "uri": "isoc-artifact://capture/<id:9>",
+     "width": 30
+    },
+    {
+     "bytes": 33,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 30,
+     "id": "<id:10>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "overflow"
+     },
+     "sha256": "ed4152569c5374c876386533dccbac088172e8572b064acbb9262b4631043be4",
+     "uri": "isoc-artifact://capture/<id:10>",
+     "width": 30
+    }
+   ]
+  },
+  "status": "OK"
+ },
+ "capture eviction of delivered #3": {
+  "data": {
+   "bytes": 8388608,
+   "captured_at": "2023-11-14T22:13:20.000Z",
+   "evicted_artifact_ids": [
+    "<id:1>"
+   ],
+   "expires_at": "2023-11-14T22:13:21.000Z",
+   "height": 13,
+   "id": "<id:4>",
+   "mime_type": "image/png",
+   "scope": {
+    "origin": "https://fixture.invalid",
+    "surface": "d"
+   },
+   "sha256": "0cae9d8c1c0315fbf5601f23cdec776f10d4a263c68f77ef4be6237bb625c020",
+   "uri": "isoc-artifact://capture/<id:4>",
+   "width": 10
+  },
+  "status": "OK"
+ },
+ "capture eviction of delivered #4": {
+  "expired_at": "2023-11-14T22:13:20.000Z",
+  "kind": "capture",
+  "message": "Capture it again.",
+  "status": "ARTIFACT_EXPIRED"
+ },
+ "capture eviction of delivered #6": {
+  "data": {
+   "bytes": 8388608,
+   "captured_at": "2023-11-14T22:13:20.000Z",
+   "evicted_artifact_ids": [
+    "<id:2>"
+   ],
+   "expires_at": "2023-11-14T22:13:21.000Z",
+   "height": 13,
+   "id": "<id:5>",
+   "mime_type": "image/png",
+   "scope": {
+    "origin": "https://fixture.invalid",
+    "surface": "d"
+   },
+   "sha256": "0cae9d8c1c0315fbf5601f23cdec776f10d4a263c68f77ef4be6237bb625c020",
+   "uri": "isoc-artifact://capture/<id:5>",
+   "width": 10
+  },
+  "status": "OK"
+ },
+ "capture eviction of delivered #7": {
+  "data": {
+   "artifacts": [
+    {
+     "bytes": 8388608,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 12,
+     "id": "<id:3>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "c"
+     },
+     "sha256": "6258eca6acf6116dc149c653ac04b690a7d02aa922e4d60effb30f6638304cde",
+     "uri": "isoc-artifact://capture/<id:3>",
+     "width": 10
+    },
+    {
+     "bytes": 8388608,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 13,
+     "id": "<id:4>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "d"
+     },
+     "sha256": "0cae9d8c1c0315fbf5601f23cdec776f10d4a263c68f77ef4be6237bb625c020",
+     "uri": "isoc-artifact://capture/<id:4>",
+     "width": 10
+    },
+    {
+     "bytes": 8388608,
+     "captured_at": "2023-11-14T22:13:20.000Z",
+     "expires_at": "2023-11-14T22:13:21.000Z",
+     "height": 13,
+     "id": "<id:5>",
+     "mime_type": "image/png",
+     "scope": {
+      "origin": "https://fixture.invalid",
+      "surface": "d"
+     },
+     "sha256": "0cae9d8c1c0315fbf5601f23cdec776f10d4a263c68f77ef4be6237bb625c020",
+     "uri": "isoc-artifact://capture/<id:5>",
+     "width": 10
+    }
+   ]
+  },
+  "status": "OK"
+ }
+}
