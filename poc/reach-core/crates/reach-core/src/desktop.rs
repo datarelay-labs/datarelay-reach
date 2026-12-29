@@ -503,12 +503,7 @@ impl Live {
                 },
             );
         }
-        // A worker that ended without a confirmed clean-up of its own is gone all the same once its process is.
-        let clean = self.handle.close(CloseMode::Immediate)
-            || self.handle.ended().is_some()
-                && self
-                    .pid
-                    .is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
+        let clean = self.handle.close(CloseMode::Immediate);
         let removed = match &self.dir {
             Some(dir) => match fs::remove_dir_all(dir) {
                 Ok(()) => true,
@@ -613,7 +608,7 @@ impl WorkerSpawner {
         private_dir(&runtime.directory)?;
         let boot = boot_prefix()?;
         let pid = std::process::id();
-        let start = process_start(pid).ok_or_else(|| io::Error::other("process identity"))?;
+        let start = process_start(pid)?.ok_or_else(|| io::Error::other("process identity"))?;
         // Directories of workers whose launcher is gone belong to nobody; the live ones are left alone.
         for entry in fs::read_dir(&runtime.directory)? {
             let entry = entry?;
@@ -622,7 +617,10 @@ impl WorkerSpawner {
             else {
                 continue;
             };
-            if owner_boot == boot && process_start(owner).as_deref() == Some(owner_start) {
+            // One whose launcher cannot be looked at may be in use.
+            if owner_boot == boot
+                && process_start(owner).map_or(true, |start| start.as_deref() == Some(owner_start))
+            {
                 continue;
             }
             let path = entry.path();

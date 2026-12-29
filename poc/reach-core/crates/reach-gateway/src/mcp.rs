@@ -56,6 +56,8 @@ pub struct ToolCall<'a> {
     /// The client's protocol version follows resource links (2025-06-18 and later): an answer that names artifacts may link
     /// them.
     pub resource_links: bool,
+    /// The identifier the answer carries (`_meta.correlation_id`), so that a line about this call can be told from any other.
+    pub correlation: &'a str,
 }
 
 pub enum BindingReply {
@@ -627,7 +629,11 @@ impl Mcp {
                 let name = tool["name"].as_str().unwrap();
                 let start = Instant::now();
                 let described = arguments.clone();
-                let mut value = match self.run_tool(pending, token, name, arguments).await {
+                let correlation = uuid::Uuid::new_v4().to_string();
+                let answer = self
+                    .run_tool(pending, token, name, arguments, correlation.clone())
+                    .await;
+                let mut value = match answer {
                     BindingReply::Status(mut status) => {
                         catalog::attach_invalid_field(&mut status, tool, &described);
                         catalog::attach_error(&mut status);
@@ -641,7 +647,7 @@ impl Mcp {
                 if !value["_meta"].is_object() {
                     value["_meta"] = json!({});
                 }
-                value["_meta"]["correlation_id"] = json!(uuid::Uuid::new_v4().to_string());
+                value["_meta"]["correlation_id"] = json!(correlation);
                 if value["_meta"].get("phase_ms").is_none() {
                     value["_meta"]["phase_ms"] =
                         json!({"browser_dispatch":start.elapsed().as_millis() as u64});
@@ -659,6 +665,7 @@ impl Mcp {
         request: &RequestToken,
         name: &'static str,
         arguments: Value,
+        correlation: String,
     ) -> BindingReply {
         let unavailable = || {
             BindingReply::Status(json!({"status":"OUTCOME_UNKNOWN","data":{"effect":"unknown"}}))
@@ -692,6 +699,7 @@ impl Mcp {
                 deadline,
                 cancellation: cancel.clone(),
                 resource_links,
+                correlation: &correlation,
             });
             tokio::pin!(drive);
             let outcome = tokio::select! {

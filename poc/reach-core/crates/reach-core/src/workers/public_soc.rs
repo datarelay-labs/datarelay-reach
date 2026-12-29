@@ -287,7 +287,7 @@ impl Workers {
                 }
                 _ => None,
             };
-            let build = pin.control.native_build.lock().unwrap().clone();
+            let build = Self::build_told(&pin.control).await;
             let evaluate = |target: &Wanted| -> Option<bool> {
                 if unknown {
                     return None;
@@ -295,17 +295,19 @@ impl Workers {
                 if !enabled {
                     return Some(false);
                 }
-                let (hash, candidate) = build.as_ref()?;
-                if *candidate
-                    || !self.settings.native_builds.admits(
-                        &pin.record.origin,
-                        hash,
-                        &target.operation,
-                    )
-                {
+                // What nobody opened is closed on every build.
+                if policy.decide(&self.settings.store, target).ok()?.is_err() {
                     return Some(false);
                 }
-                Some(policy.decide(&self.settings.store, target).ok()?.is_ok())
+                let (hash, candidate) = build.as_ref()?;
+                Some(
+                    !*candidate
+                        && self.settings.native_builds.admits(
+                            &pin.record.origin,
+                            hash,
+                            &target.operation,
+                        ),
+                )
             };
             if let Some(target) = &target {
                 let open = if answer["data"]["build_admits_change"] == false {

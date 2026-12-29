@@ -197,7 +197,8 @@ fn what_a_member_kept_is_there_after_a_restart_in_every_size_and_never_plain_on_
         second.restore(),
         Restored {
             kept: 4,
-            discarded: 0
+            discarded: 0,
+            unread: 0
         }
     );
     for (id, bytes) in &kept {
@@ -235,7 +236,8 @@ fn a_restart_with_another_key_takes_nothing_back_and_leaves_nothing_behind() {
         other.restore(),
         Restored {
             kept: 0,
-            discarded: 4
+            discarded: 4,
+            unread: 0
         }
     );
     assert!(files_under(&root).is_empty());
@@ -268,7 +270,8 @@ fn what_a_save_that_did_not_end_left_is_removed_and_what_was_kept_before_it_is_n
         second.restore(),
         Restored {
             kept: 1,
-            discarded: 3
+            discarded: 3,
+            unread: 0
         }
     );
     assert!(!cut.exists() && !uncommitted.exists() && !member.join("stray").exists());
@@ -314,7 +317,8 @@ fn damaged_files_are_never_served_and_never_hide_the_sound_ones() {
         second.restore(),
         Restored {
             kept: 1,
-            discarded: 3
+            discarded: 3,
+            unread: 0
         }
     );
     let (id, bytes) = &kept[0];
@@ -360,7 +364,8 @@ fn another_member_reaches_nothing_and_a_directory_moved_to_another_member_is_not
         second.restore(),
         Restored {
             kept: 1,
-            discarded: 1
+            discarded: 1,
+            unread: 0
         }
     );
     assert!(second.items("bob", "").is_empty());
@@ -452,7 +457,8 @@ fn what_has_outlived_its_lifetime_is_not_taken_back_and_what_has_not_is() {
         late.restore_at(at + 25 * hour),
         Restored {
             kept: 0,
-            discarded: 1
+            discarded: 1,
+            unread: 0
         }
     );
     assert!(files_under(&root).is_empty());
@@ -469,7 +475,8 @@ fn what_has_outlived_its_lifetime_is_not_taken_back_and_what_has_not_is() {
         soon.restore_at(now() as i64 + 23 * hour),
         Restored {
             kept: 1,
-            discarded: 0
+            discarded: 0,
+            unread: 0
         }
     );
     assert_eq!(read_all(&soon, "alice", &id, bytes.len()), bytes);
@@ -495,7 +502,8 @@ fn signing_out_is_the_deletion_and_nothing_comes_back_at_the_next_start() {
         second.restore(),
         Restored {
             kept: 1,
-            discarded: 0
+            discarded: 0,
+            unread: 0
         }
     );
     assert_eq!(
@@ -548,7 +556,8 @@ fn members_that_save_and_ask_at_the_same_time_each_get_their_own_and_all_of_it_s
         second.restore(),
         Restored {
             kept: 12,
-            discarded: 0
+            discarded: 0,
+            unread: 0
         }
     );
     for (member, id, bytes) in &kept {
@@ -628,7 +637,8 @@ async fn the_artifact_tools_serve_what_was_kept_after_a_restart_a_picture_whole_
         second.restore(),
         Restored {
             kept: 2,
-            discarded: 0
+            discarded: 0,
+            unread: 0
         }
     );
     let source = Vaulted(second);
@@ -806,4 +816,126 @@ fn portal_kept_scope_and_durable_delete() {
     drop(kept);
     drop(vault);
     assert_eq!(vault_over(&root).0.restore().kept, 0);
+}
+
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn what_cannot_be_read_at_a_start_is_left_where_it_is_and_served_once_it_can() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (record_id, record_bytes) = page(&mut live, 1);
+    let (blob_id, blob_bytes) = page(&mut live, 2);
+    for id in [&record_id, &blob_id] {
+        assert_eq!(first.keep(&mut live, "alice", "site-a", id).status, "OK");
+    }
+    drop(first);
+    let closed = [record_of(&root, &record_id), blob_of(&root, &blob_id)];
+    for path in &closed {
+        mode(path, 0);
+    }
+    if fs::File::open(&closed[0]).is_ok() {
+        return; // This account may read anything, so there is nothing to see here.
+    }
+    let (second, _) = vault_over(&root);
+    assert_eq!(
+        second.restore(),
+        Restored {
+            kept: 0,
+            discarded: 0,
+            unread: 2
+        }
+    );
+    assert!(second.items("alice", "").is_empty());
+    assert_eq!(files_under(&root).len(), 4, "nothing was thrown away");
+    second.tick();
+    assert_eq!(files_under(&root).len(), 4);
+    for path in &closed {
+        mode(path, 0o600);
+    }
+    *second.tried.lock().unwrap() = None;
+    second.tick();
+    assert_eq!(
+        read_all(&second, "alice", &record_id, record_bytes.len()),
+        record_bytes
+    );
+    assert_eq!(
+        read_all(&second, "alice", &blob_id, blob_bytes.len()),
+        blob_bytes
+    );
+}
+
+#[test]
+fn what_a_sign_out_could_not_delete_never_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let (first, usage) = vault_over(&root);
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, _) = page(&mut live, 1);
+    let (next, next_bytes) = page(&mut live, 2);
+    assert_eq!(first.keep(&mut live, "alice", "site-a", &id).status, "OK");
+    let item = record_of(&root, &id).parent().unwrap().to_path_buf();
+    mode(&item, 0o500);
+    first.forget("alice");
+    if !item.exists() {
+        return; // This account may delete anything, so there is nothing to see here.
+    }
+    assert!(first.items("alice", "").is_empty());
+    // Signed in again, nothing new is put beside what is to be deleted.
+    let refused = first.keep(&mut live, "alice", "site-a", &next);
+    assert_eq!(refused.status, "DOWNLOAD_FAILED");
+    assert!(live.holds(&next));
+    let (second, _) = vault_over(&root);
+    assert_eq!(second.restore().kept, 0);
+    assert!(second.items("alice", "").is_empty());
+    mode(&item, 0o700);
+    assert_eq!(
+        second.keep(&mut live, "alice", "site-a", &next).status,
+        "OK"
+    );
+    assert!(!item.exists());
+    let (third, _) = vault_over(&root);
+    assert_eq!(third.restore().kept, 1);
+    assert_eq!(
+        read_all(&third, "alice", &next, next_bytes.len()),
+        next_bytes
+    );
+}
+
+#[test]
+fn a_download_makes_room_only_when_what_it_makes_room_for_is_safe() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("evidence");
+    let usage = Arc::new(SharedUsage::default());
+    let vault = EvidenceVault::new(
+        usage.clone(),
+        Some(Durable::new(root.clone(), &KEY).with_cap(20 * MIB as u64)),
+    );
+    let mut live = session(dir.path(), &usage, "alice");
+    let (old, old_bytes) = frame(&mut live, 12 * MIB, 1);
+    let (new, new_bytes) = frame(&mut live, 11 * MIB, 2);
+    assert_eq!(
+        vault
+            .keep_download(&mut live, "alice", "site-a", "", &old)
+            .status,
+        "OK"
+    );
+    // The record of the new one cannot be written.
+    let item = root.join(member_dir("alice")).join(&new);
+    fs::DirBuilder::new().mode(0o700).create(&item).unwrap();
+    let blocked = item.join(format!("{RECORD}.part"));
+    fs::create_dir(&blocked).unwrap();
+    assert_ne!(vault.keep(&mut live, "alice", "site-a", &new).status, "OK");
+    assert!(live.holds(&new));
+    assert_eq!(read_all(&vault, "alice", &old, old_bytes.len()), old_bytes);
+    let _ = fs::remove_dir_all(&item);
+    assert_eq!(vault.keep(&mut live, "alice", "site-a", &new).status, "OK");
+    assert_eq!(read_all(&vault, "alice", &new, new_bytes.len()), new_bytes);
+    assert_eq!(vault.items("alice", "").len(), 1);
+    assert_eq!(files_under(&root).len(), 2);
 }

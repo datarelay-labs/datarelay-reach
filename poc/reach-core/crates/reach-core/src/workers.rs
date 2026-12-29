@@ -34,6 +34,7 @@ use reach_supervisor::{
     CloseMode, RequestOptions, Supervisor, WorkerHandle, WorkerKind, WorkerLimits,
 };
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
@@ -294,6 +295,8 @@ pub(crate) struct Workers {
     /// starting, a sign-in being saved or a session being closed. Every tool call of every member routes through it, and so does
     /// the health check, so a slow opening must not be able to hold it.
     live: tokio::sync::Mutex<HashMap<LiveKey, Live>>,
+    /// Sessions that are over for everybody and of which something is still there (`finish_leaving`).
+    leaving: Arc<Mutex<Vec<Leaving>>>,
     /// One opening at a time for one site of one work session, so that two calls of the same job for the same site cannot
     /// both start a browser. Nothing else waits for it: not another site of the work session, not another work session, and
     /// routing never does.
@@ -346,6 +349,44 @@ struct Live {
     viewer_url: String,
     // Independent of both the Work id and the viewer address. Rotated on each takeover.
     handoff_scope: Option<Uuid>,
+}
+
+/// What is left of a session that ended: its worker or its files could not be removed yet.
+struct Leaving {
+    member: String,
+    work: String,
+    session: String,
+    worker: Arc<WorkerHandle>,
+    spool: Option<PathBuf>,
+    leased: bool,
+}
+
+impl Leaving {
+    fn empty_spool(&mut self) -> bool {
+        if let Some(spool) = &self.spool {
+            match fs::remove_dir_all(spool) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return false,
+                _ => self.spool = None,
+            }
+        }
+        true
+    }
+
+    /// `true` when nothing is left. The supervisor goes on ending the process by itself.
+    fn finish(&mut self, manager: &LeaseManager) -> bool {
+        let files = self.empty_spool();
+        if self.leased && self.worker.ended() == Some(true) {
+            self.leased = !(manager.close_session(&self.session).is_ok()
+                || manager
+                    .snapshot()
+                    .is_ok_and(|snapshot| snapshot.session_state(&self.session).is_none()));
+        }
+        let done = files && !self.leased;
+        if done {
+            crate::observe::event("session_reclaimed", &[("session", &self.session)]);
+        }
+        done
+    }
 }
 
 /// What each (member, work session)'s latest opening closed to make room: the site and whether its sign-in was saved.
@@ -421,11 +462,15 @@ impl Place {
                     data.insert("expires_at".into(), kept_as["expires_at"].clone());
                     data.insert("preserved".into(), json!("member"));
                 }
-                // The session still has it: it can be fetched until the Work ends.
-                _ => crate::observe::event(
-                    "download_not_kept",
-                    &[("site", &self.site), ("result", &kept.status)],
-                ),
+                // The session still has it: it can be fetched until the Work ends, and the caller is told so.
+                _ => {
+                    data.insert("preserved".into(), json!("work_session"));
+                    data.insert("not_preserved".into(), json!(kept.status));
+                    crate::observe::event(
+                        "download_not_kept",
+                        &[("site", &self.site), ("result", &kept.status)],
+                    );
+                }
             }
         }
         reply
@@ -939,6 +984,7 @@ impl Workers {
             stopping,
             restart: Default::default(),
             live: Default::default(),
+            leaving: Default::default(),
             opening: Default::default(),
             opening_public: Default::default(),
             signing_in: Default::default(),
@@ -1406,7 +1452,7 @@ impl Workers {
                                 own: key.1 == work,
                                 closed: entry.control.closed.load(Ordering::Acquire),
                                 ready: entry.control.ready.load(Ordering::Acquire),
-                                running: entry.control.running(),
+                                running: entry.control.running() || entry.control.downloading(),
                                 used: *entry.control.last_activity.lock().unwrap(),
                             },
                         )
@@ -1580,6 +1626,8 @@ impl Workers {
         let supervisor = Arc::clone(&settings.supervisor);
         let member = lease.member.clone();
         let opened_at = Instant::now();
+        // Which saved sign-in this browser is given. Another Work may save a newer one while the site looks at it.
+        let offered_as = saved_mark(&settings.store, &lease.member, &site);
         let (saved, discarded) = restore_checked(
             &settings.store,
             &settings.state_key,
@@ -1717,14 +1765,17 @@ impl Workers {
             if matches!(verdict, Restore::Rejected(_)) {
                 // The application said, in a way that cannot be mistaken, that it does not accept this sign-in:
                 // it is of no further use, and the next sign-in saves a new one.
-                kept = !end_saved(
-                    &settings.store,
-                    &settings.state_key,
-                    &lease.member,
-                    &site,
-                    "rejected_by_site",
-                )
-                .is_ok();
+                kept = !matches!(
+                    end_saved(
+                        &settings.store,
+                        &settings.state_key,
+                        &lease.member,
+                        &site,
+                        "rejected_by_site",
+                        offered_as,
+                    ),
+                    Ok(true)
+                );
             }
             crate::observe::event(
                 "session_restore",
@@ -2451,6 +2502,7 @@ impl Workers {
 
     pub async fn tick(&self) {
         self.expire_works().await;
+        self.finish_leaving().await;
         self.tick_public().await;
         self.evidence.tick();
         let mut live = self.live.lock().await;
@@ -2487,6 +2539,7 @@ impl Workers {
                         Duration::from_millis(self.settings.session_max_age_ms),
                         entry.control.replaceable(),
                     )
+                    && !entry.control.running()
                     && !entry.control.downloading()
                     && entry.control.return_attempt.lock().unwrap().is_none()
                 {
@@ -2573,9 +2626,34 @@ impl Workers {
         self.close_saved(entry, save).await.0
     }
 
+    /// Goes on with what could not be ended when its session closed. Whoever had it has no way to it any more; what is left is a
+    /// process, a file or a place in the count.
+    async fn finish_leaving(&self) {
+        if self.leaving.lock().unwrap().is_empty() {
+            return;
+        }
+        let (leaving, manager) = (self.leaving.clone(), self.settings.leases.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut left = std::mem::take(&mut *leaving.lock().unwrap());
+            left.retain_mut(|one| !one.finish(&manager));
+            leaving.lock().unwrap().extend(left);
+        })
+        .await;
+    }
+
+    /// Whether something of the member's Work (of all of them without one) is still being cleaned up.
+    fn is_leaving(&self, member: &str, work: Option<&str>) -> bool {
+        self.leaving
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|left| left.member == member && work.is_none_or(|work| left.work == work))
+    }
+
     /// Closes the session; whether everything was released, and whether a sign-in was written for it.
     async fn close_saved(&self, entry: Live, save: bool) -> (bool, bool) {
         entry.control.closed.store(true, Ordering::Release);
+        let leaving = self.leaving.clone();
         let store = self.settings.store.clone();
         let key = self.settings.state_key.clone();
         let registry = self.settings.registry.clone();
@@ -2631,12 +2709,24 @@ impl Workers {
                 false
             };
             entry.artifacts.lock().unwrap().close();
-            let spool_clean = fs::remove_dir_all(entry.spool).is_ok();
+            let mut left = Leaving {
+                member: entry.lease.member.clone(),
+                work: entry.work.clone(),
+                session: entry.lease.session.clone(),
+                worker: entry.worker.clone(),
+                spool: Some(entry.spool),
+                leased: true,
+            };
+            let spool_clean = left.empty_spool();
             let released = clean
                 && (manager.close_session(&entry.lease.session).is_ok()
                     || manager.snapshot().is_ok_and(|snapshot| {
                         snapshot.session_state(&entry.lease.session).is_none()
                     }));
+            left.leased = !released;
+            if !(released && spool_clean) {
+                leaving.lock().unwrap().push(left);
+            }
             if released && drained {
                 let native_key = reach_state::native_intent::NativeIntentKey::from_state_key(&key);
                 let result = if reach_lease::work::valid_id(&entry.work) {
@@ -2811,7 +2901,6 @@ impl Workers {
                 .map(crate::artifacts::left_item)
                 .collect();
             left.reverse();
-            left.truncate(10);
             if !left.is_empty() {
                 data.insert("from_ended_work".into(), json!(left));
             }
@@ -3050,7 +3139,7 @@ impl Workers {
             entries.into_iter().map(|entry| self.close(entry, true)),
         )
         .await;
-        public && results.into_iter().all(|clean| clean)
+        public && results.into_iter().all(|clean| clean) && !self.is_leaving(member, Some(work))
     }
 
     /// Ends the work sessions the registry has let go of (idle past the limit), at most every half minute.
@@ -3091,8 +3180,7 @@ impl Workers {
         for entry in mine {
             clean = self.close(entry, false).await && clean;
         }
-
-        clean
+        clean && !self.is_leaving(member, None)
     }
 }
 
@@ -3343,6 +3431,8 @@ pub(crate) struct SessionCounts {
     pub authenticating: usize,
     /// Browsers open on a sign-in page that nobody has started, however long they have waited.
     pub login_wait: usize,
+    /// All that are open, each once. The other numbers say what they are doing and overlap.
+    pub open: usize,
     /// Signed in with nothing saved yet.
     pub save_pending: usize,
     /// Signed in and the last save was not complete (failed, refused or partial).
@@ -3352,7 +3442,9 @@ pub(crate) struct SessionCounts {
 fn tally<'a>(controls: impl IntoIterator<Item = &'a Control>, grace: Duration) -> SessionCounts {
     let mut counts = SessionCounts::default();
     for control in controls {
-        match control.phase() {
+        let phase = control.phase();
+        counts.open += usize::from(!matches!(phase, Phase::Ended));
+        match phase {
             Phase::Ended | Phase::Open => (),
             Phase::LoginWait => {
                 counts.login_wait += 1;
@@ -3430,23 +3522,37 @@ fn restore_verdict(report: &Value) -> Restore {
 }
 
 /// Ends a saved sign-in that is of no further use: what it held goes, and the word that says why stays, so that the
-/// site is told as a sign-in that ended rather than as one that never was.
+/// site is told as a sign-in that ended rather than as one that never was. Only the one that was `offered` ends: `false` when
+/// another one has been saved since, which nobody refused.
 fn end_saved(
     store: &StateStore,
     key: &[u8; 32],
     member: &str,
     site: &Site,
     reason: &'static str,
-) -> io::Result<()> {
+    offered: Option<[u8; 32]>,
+) -> io::Result<bool> {
     let aad = legacy::saved_sign_in_aad(member, &site.site_id.to_string(), &site.origin)?;
     let mut tx = store.begin()?;
+    let there = tx.get("session-state", &state_path(member, site))?;
+    if there.map(|sealed| Sha256::digest(sealed).into()) != offered {
+        return Ok(false);
+    }
     let ended = json!({"savedAt": now(), "state": {}, "ended": reason});
     tx.put(
         "session-state",
         &state_path(member, site),
         legacy::seal_envelope(key, &aad, &ended)?,
     )?;
-    tx.commit()
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Stands for the saved sign-in there is now: every save makes another one.
+fn saved_mark(store: &StateStore, member: &str, site: &Site) -> Option<[u8; 32]> {
+    let tx = store.begin().ok()?;
+    let sealed = tx.get("session-state", &state_path(member, site)).ok()??;
+    Some(Sha256::digest(sealed).into())
 }
 
 fn state_path(member: &str, site: &Site) -> String {
@@ -3947,6 +4053,22 @@ fn persist_state(
 impl Workers {
     /// What the Core itself holds about a browser's Native capability. Registration as a DP never raises it: only a
     /// tenant the provider confirmed for this Work generation, worker and control epoch does.
+    fn native_writes_open(&self, entry: &Live) -> Option<usize> {
+        let tenant = {
+            let binding = entry.control.native_tenant.lock().unwrap();
+            binding.as_ref()?.tenant().to_owned()
+        };
+        let build = entry.control.native_build.lock().unwrap().clone();
+        let (build, candidate) = build?;
+        let open = self.settings.native_writes.operations(&tenant);
+        let builds = &self.settings.native_builds;
+        Some(
+            open.iter()
+                .filter(|change| !candidate && builds.admits(&entry.site.origin, &build, change))
+                .count(),
+        )
+    }
+
     fn native_status(&self, entry: &Live, work_generation: u64) -> &'static str {
         if !crate::native::eligible(&entry.site) {
             return "unsupported";
@@ -4036,6 +4158,7 @@ impl Workers {
                         entry.viewer_url.clone()
                     },
                     native: self.native_status(entry, work_generation),
+                    native_writes: self.native_writes_open(entry),
                 }
             })
             .collect()
@@ -4549,7 +4672,14 @@ mod tests {
             );
         }
         // A sign-in that ended takes the choices with it.
-        end_saved(&store, &key, "alice", &site, "rejected_by_site").unwrap();
+        let end = |offered| end_saved(&store, &key, "alice", &site, "rejected_by_site", offered);
+        let offered = saved_mark(&store, "alice", &site);
+        // Another Work saves a newer one while the site refuses the older: that one stays.
+        assert_eq!(save("ws_c", "newer", "Sales"), Save::Written);
+        assert!(!end(offered).unwrap());
+        let (state, _) = restore_checked(&store, &key, "alice", "ws_a", &site, 86_400_000).unwrap();
+        assert_eq!(state.unwrap()["cookies"][0]["value"], "newer");
+        assert!(end(saved_mark(&store, "alice", &site)).unwrap());
         assert_eq!(save("ws_b", "again", "Sales"), Save::Written);
         let (state, _) = restore_checked(&store, &key, "alice", "ws_a", &site, 86_400_000).unwrap();
         assert_eq!(
@@ -4626,6 +4756,7 @@ mod tests {
         assert_eq!(
             tally([&saved, &unsaved, &signing_in, &ended], LOGIN_WAIT_GRACE),
             SessionCounts {
+                open: 3,
                 signed_in: 2,
                 saved: 1,
                 with_person: 1,

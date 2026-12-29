@@ -472,15 +472,26 @@ pub(crate) fn select(sites: &[Site], selector: Option<&str>) -> Result<Site, Val
     match matches.as_slice() {
         [one] => Ok((*one).clone()),
         [] => Err(status("SITE_UNAVAILABLE")),
-        many => Err(json!({
-            "status": "AMBIGUOUS_SITE",
-            "candidates": many.iter().map(|site| json!({
+        many => Err(ambiguous(many)),
+    }
+}
+
+/// Several registrations fit, and which one is meant is not for Reach to guess.
+pub(crate) fn ambiguous(sites: &[&Site]) -> Value {
+    json!({
+        "status": "AMBIGUOUS_SITE",
+        "candidates": sites.iter().map(|site| {
+            let mut one = json!({
                 "site_id": site.site_id,
                 "alias": site.alias,
                 "origin": site.origin,
-            })).collect::<Vec<_>>(),
-        })),
-    }
+            });
+            if let Some(account) = &site.account {
+                one["account"] = json!(account);
+            }
+            one
+        }).collect::<Vec<_>>(),
+    })
 }
 
 pub(crate) fn activation_status(activation: &SiteActivation) -> &'static str {
@@ -574,7 +585,12 @@ fn parse_entry(value: &Value) -> Option<(Entry, Option<Kind>)> {
 }
 
 /// The site already registered for this request, so naming it again never creates a second registration.
-fn find_registered(sites: &[Site], entry: &Entry, kind: Option<Kind>) -> Option<Site> {
+/// The same address with several accounts and none of them named is refused: each is somebody else there.
+fn find_registered(
+    sites: &[Site],
+    entry: &Entry,
+    kind: Option<Kind>,
+) -> Result<Option<Site>, Value> {
     let kind = if entry.account.is_some() {
         Some(Kind::Dp)
     } else {
@@ -585,8 +601,10 @@ fn find_registered(sites: &[Site], entry: &Entry, kind: Option<Kind>) -> Option<
     } else {
         entry.origin.clone()
     };
-    let origin = canonical_site_origin(&origin).ok()?;
-    let mut matches = sites.iter().filter(|site| {
+    let Ok(origin) = canonical_site_origin(&origin) else {
+        return Ok(None);
+    };
+    let matches = sites.iter().filter(|site| {
         site.origin == origin
             && kind.is_none_or(|kind| {
                 site.kind == kind && (kind == Kind::Generic || site.account == entry.account)
@@ -596,16 +614,14 @@ fn find_registered(sites: &[Site], entry: &Entry, kind: Option<Kind>) -> Option<
                 .as_ref()
                 .is_none_or(|alias| &site.alias == alias)
     });
-    let first = matches.next()?;
+    let matches: Vec<&Site> = matches.collect();
     // Without a stated kind an ordinary web application is the registration meant.
-    if kind.is_none() {
-        return std::iter::once(first)
-            .chain(matches)
-            .find(|site| site.kind == Kind::Generic)
-            .or(Some(first))
-            .cloned();
+    let web = matches.iter().find(|site| site.kind == Kind::Generic);
+    match (web, matches.as_slice()) {
+        (Some(site), _) | (None, [site]) => Ok(Some((*site).clone())),
+        (None, []) => Ok(None),
+        (None, many) => Err(ambiguous(many)),
     }
-    Some(first.clone())
 }
 
 fn is_bare_address(value: &str) -> bool {
@@ -751,9 +767,14 @@ async fn add(plane: &dyn Plane, member: &str, args: &Map<String, Value>) -> Valu
     let Some(parsed) = requests.iter().map(parse_entry).collect::<Option<Vec<_>>>() else {
         return invalid();
     };
-    let known = (!batch)
-        .then(|| find_registered(&known_sites, &parsed[0].0, parsed[0].1))
-        .flatten();
+    let known = if batch {
+        None
+    } else {
+        match find_registered(&known_sites, &parsed[0].0, parsed[0].1) {
+            Ok(known) => known,
+            Err(refusal) => return refusal,
+        }
+    };
     let added = match known {
         Some(site) => vec![site],
         None => {
@@ -793,8 +814,9 @@ async fn login_origin(plane: &dyn Plane, member: &str, mut args: Map<String, Val
         return invalid();
     };
     let site = match find_registered(&known_sites, &entry, kind) {
-        Some(site) => site,
-        None => match plane.register(member, vec![entry]).await {
+        Err(refusal) => return refusal,
+        Ok(Some(site)) => site,
+        Ok(None) => match plane.register(member, vec![entry]).await {
             Ok(mut added) if added.len() == 1 => added.remove(0),
             Ok(_) => return status("OUTCOME_UNKNOWN"),
             Err(code) => return registration_failure(code),
@@ -833,6 +855,13 @@ async fn ending(
             Some(json!({"status": outcome(clean), "site_id": id}))
         }
         ("logout", None) => {
+            // Said wrongly, it ends nothing: neither the site's browser nor the public one.
+            if args
+                .iter()
+                .any(|(key, value)| key != "all_work_sessions" || *value != json!(true))
+            {
+                return Some(invalid());
+            }
             let sites = match plane.sites(member) {
                 Ok(sites) => sites,
                 Err(code) => return Some(status(code)),
@@ -840,7 +869,8 @@ async fn ending(
             if select(&sites, None).is_ok() {
                 // The selected site's logout runs, and the connection's whole browser state goes with it.
                 let mut answer = managed(plane, member, name, None, args.clone()).await;
-                if !plane.close_public(member).await && answer["status"] == "OK" {
+                let ended = answer["status"] == "OK" || answer["status"] == "OUTCOME_UNKNOWN";
+                if ended && !plane.close_public(member).await {
                     answer["status"] = json!("OUTCOME_UNKNOWN");
                 }
                 return Some(answer);
@@ -948,7 +978,13 @@ async fn managed(
             }
             let mut record = current_status(plane, member, &site).await;
             record["status"] = json!("OK");
-            record["authenticated"] = json!(record["auth_state"] == "ready");
+            // Whether the site has the person signed in is one thing, a browser that takes calls another. Only a sign-in the person
+            // made here is known to hold; one that was put back has not been answered by the site yet.
+            record["authenticated"] = match record["auth_evidence"].as_str() {
+                Some("signed_in_by_user") => json!(true),
+                Some("restored_unverified" | "saved_unverified") => Value::Null,
+                _ => json!(false),
+            };
             record
         }
         "authenticate" => {
@@ -1353,6 +1389,8 @@ pub(crate) mod tests {
         pub(crate) forgotten: Vec<String>,
         /// The work sessions whose browsers were ended.
         pub(crate) closed_works: Vec<String>,
+        /// Something of them is left behind.
+        pub(crate) works_unclean: bool,
         pub(crate) registered: Vec<Entry>,
         pub(crate) amended: Vec<(Uuid, Option<Change>)>,
         pub(crate) pages: Option<Vec<String>>,
@@ -1629,12 +1667,9 @@ pub(crate) mod tests {
         }
         fn close_work<'a>(&'a self, _: &'a str, work: &'a str) -> BoxFuture<'a, bool> {
             Box::pin(async {
-                self.world
-                    .lock()
-                    .unwrap()
-                    .closed_works
-                    .push(work.to_owned());
-                true
+                let mut world = self.world.lock().unwrap();
+                world.closed_works.push(work.to_owned());
+                !world.works_unclean
             })
         }
         fn sites(&self, _: &str) -> Result<Vec<Site>, Status> {
@@ -2029,13 +2064,47 @@ pub(crate) mod tests {
         let signed = Fake::new(vec![ready.clone()]).with_live(true, false, &ready);
         let listed = call(&signed, "site_list", json!({})).await;
         assert_eq!(listed["sites"][0]["auth_evidence"], "signed_in_by_user");
+        let known = call(&signed, "auth_status", json!({})).await;
+        assert_eq!(known["authenticated"], true, "{known}");
+        let restored = Fake::new(vec![ready.clone()]).with_live(true, true, &ready);
+        let known = call(&restored, "auth_status", json!({})).await;
+        assert_eq!(known["authenticated"], Value::Null, "nobody asked the site");
         assert!(listed["sites"][0].get("auth_note").is_none());
         // A sign-in the site refused for a product operation is never listed as confirmed, whoever signed in.
         signed.world.lock().unwrap().live.as_mut().unwrap().refused = true;
         let listed = call(&signed, "site_list", json!({})).await;
         assert_eq!(listed["sites"][0]["auth_state"], "ready");
         assert_eq!(listed["sites"][0]["auth_evidence"], "refused_by_site");
+        let known = call(&signed, "auth_status", json!({})).await;
+        assert_eq!(known["authenticated"], false);
         assert_eq!(listed["sites"][0]["auth_note"], REFUSED_NOTE);
+    }
+
+    #[test]
+    fn one_address_with_several_accounts_is_never_chosen_for_the_caller() {
+        let named = |account: &str| site(account, "https://dp.example", Kind::Dp, Some(account));
+        let (one, two) = (named("a@example.com"), named("b@example.com"));
+        let entry = |account: Option<&str>| Entry {
+            origin: "https://dp.example/".into(),
+            account: account.map(Into::into),
+            alias: None,
+        };
+        let both = [one.clone(), two.clone()];
+        let refused = find_registered(&both, &entry(None), None)
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(refused["status"], "AMBIGUOUS_SITE");
+        assert_eq!(refused["candidates"][0]["account"], "a@example.com");
+        assert_eq!(refused["candidates"].as_array().unwrap().len(), 2);
+        let found = find_registered(&both, &entry(Some("b@example.com")), None).unwrap();
+        assert_eq!(found.unwrap().site_id, two.site_id);
+        let found = find_registered(&both[..1], &entry(None), None).unwrap();
+        assert_eq!(found.unwrap().site_id, one.site_id);
+        // A site of the Web at the same address is the one a bare address means.
+        let web = site("Web", "https://dp.example", Kind::Generic, None);
+        let all = [one, web.clone(), two];
+        let found = find_registered(&all, &entry(None), None).unwrap();
+        assert_eq!(found.unwrap().site_id, web.site_id);
     }
 
     #[tokio::test]

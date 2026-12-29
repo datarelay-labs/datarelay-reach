@@ -804,7 +804,7 @@ fn profile_fixture(tag: &str) -> (std::path::PathBuf, std::path::PathBuf, String
     let pid = std::process::id();
     std::fs::write(
         dir.join(".isoc-owner"),
-        format!("{pid} {}\n", process_start(pid).unwrap()),
+        format!("{pid} {}\n", process_start(pid).unwrap().unwrap()),
     )
     .unwrap();
     (root, dir, name)

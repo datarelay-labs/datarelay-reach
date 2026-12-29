@@ -241,6 +241,16 @@ fn browser(phase: &'static str, viewer: Option<String>) -> State {
 }
 /// Browser and Native API use one sign-in to the DP. What can differ is told apart: a sign-in that is missing or was refused,
 /// a DP version or a registration Native API does not serve, a function that is off, and one that nobody has used yet.
+/// What Native API may do on the DP besides reading, and what that does not say.
+fn writes(open: Option<usize>) -> String {
+    let here = match open {
+        None => "Native API reads. Whether it may also change something depends on the tenant and on the DP's build, which are known once your AI client has read there.".to_owned(),
+        Some(0) => "Native API only reads here: no change is open for this tenant and the DP's build. An administrator opens them.".to_owned(),
+        Some(open) => format!("Native API reads, and may make {open} {} an administrator has opened for this tenant and the DP's build. Each is planned first and made once.", if open == 1 { "kind of change" } else { "kinds of change" }),
+    };
+    format!("{here} In the browser your AI client may do on the DP's pages what your DP account may do and you ask for.")
+}
+
 fn native(value: &str) -> State {
     const BROWSER: &str = "Sign in under Browser. One sign-in serves both";
     match value {
@@ -606,7 +616,7 @@ impl Console {
             if s.status == CONNECTED {
                 s.reason = format!("{} · {}", s.reason, s.target_auth.scope);
             }
-            Connection::new(
+            let mut api = Connection::new(
                 "native_api",
                 &id,
                 &site.alias,
@@ -614,7 +624,16 @@ impl Console {
                 data,
                 s,
                 natives,
-            )
+            );
+            let open = data.and_then(|data| {
+                let browsers = data.works.iter().flat_map(|work| &work.browsers);
+                browsers
+                    .filter(|browser| browser.site == id)
+                    .filter_map(|browser| browser.native_writes)
+                    .max()
+            });
+            api.impacts.insert("writes", writes(open));
+            api
         });
         (c, api)
     }

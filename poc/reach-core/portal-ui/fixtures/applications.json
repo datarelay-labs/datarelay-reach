@@ -470,7 +470,7 @@
               "scope": "Registration"
             },
             "works": [],
-            "impacts": {}
+            "impacts": {"writes": "Native API only reads here: no change is open for this tenant and the DP's build. An administrator opens them. In the browser your AI client may do on the DP's pages what your DP account may do and you ask for."}
           }
         }
       ],

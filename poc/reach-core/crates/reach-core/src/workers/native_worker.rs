@@ -20,6 +20,15 @@ pub(super) struct NativeTenantBinding {
     tenant: String,
 }
 impl NativeTenantBinding {
+    /// The tenant that was verified, or none's name.
+    pub(super) fn tenant(&self) -> &str {
+        if self.verified {
+            &self.tenant
+        } else {
+            ""
+        }
+    }
+
     fn same_target(
         &self,
         work_generation: u64,
@@ -447,9 +456,14 @@ impl Workers {
         site: &str,
     ) -> Option<String> {
         let (_, control, _, _) = self.native_route(scope, site).await?;
+        Some(Self::build_told(&control).await?.0)
+    }
+
+    /// The build and whether it is a candidate. `None`: the worker has not told it, so nothing that depends on it is known.
+    pub(super) async fn build_told(control: &Control) -> Option<(String, bool)> {
         for _ in 0..20 {
-            if let Some((build, _)) = control.native_build.lock().unwrap().clone() {
-                return Some(build);
+            if let Some(told) = control.native_build.lock().unwrap().clone() {
+                return Some(told);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

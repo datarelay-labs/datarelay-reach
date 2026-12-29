@@ -807,6 +807,9 @@
           "additionalProperties": false,
           "required": [],
           "properties": {
+            "writes": {
+              "type": "string"
+            },
             "remove": {
               "type": "string"
             },

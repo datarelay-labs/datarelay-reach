@@ -585,6 +585,32 @@ fn ten_members_open_and_work_at_once() {
     members(10);
 }
 
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_taken_from_the_roster_is_out() {
+    let world = boot_members(json!({"max_workers": 10}), 11);
+    let roster = world._dir.path().join("members");
+    let status = world.driver(
+        "eleven",
+        &[("REACH_ROSTER", roster.to_string_lossy().into_owned())],
+    );
+    if !status.success() {
+        journal(&world);
+    }
+    assert!(status.success(), "scenario eleven failed");
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn a_browser_nobody_uses_ends_by_itself_and_comes_back_signed_in() {
+    let world = boot_members(json!({"idle_ms": 20_000}), 2);
+    let status = world.driver("idle_end", &[("REACH_IDLE_MS", "20000".into())]);
+    if !status.success() {
+        journal(&world);
+    }
+    assert!(status.success(), "scenario idle_end failed");
+}
+
 fn concurrent(count: usize) {
     run(
         "concurrency",

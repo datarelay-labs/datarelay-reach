@@ -176,39 +176,71 @@ fn artifact_places(body: &Value) -> Vec<String> {
 }
 
 /// The Core takes over every capture and download a result names: the bytes move as a verified file into the member's
-/// store, which issues the identity, size, digest and expiry the client sees. A result is only delivered once the Core holds
-/// what it names; otherwise the worker keeps its copy and the answer says why.
+/// store, which issues the identity, size, digest and expiry the client sees. What the Core could not take over is not named to
+/// the client; the place where it stood says why. The rest of the result stays: what was done on the page was done.
+///
+/// `Err` when nothing but the one artifact was asked for, which is what a capture is.
 async fn adopt(
     plane: &dyn Plane,
     member: &str,
     site: &str,
+    operation: &str,
     body: &mut Value,
 ) -> Result<(), &'static str> {
-    let mut adopted: HashMap<String, Map<String, Value>> = HashMap::new();
+    let mut adopted: HashMap<String, Result<Map<String, Value>, &'static str>> = HashMap::new();
+    let mut failed = 0;
     for place in artifact_places(body) {
         let Some(id) = body.pointer(&place).and_then(worker_artifact) else {
             continue;
         };
         if !adopted.contains_key(&id) {
-            let operation = ArtifactOp::Adopt {
+            let take = ArtifactOp::Adopt {
                 worker_artifact: id.clone(),
             };
-            let described = match plane.artifact(member, site, operation).await {
-                Some(ArtifactAnswer::Reply(reply)) if reply.status == "OK" => {
-                    reply.data.and_then(|data| data.as_object().cloned())
-                }
-                Some(ArtifactAnswer::Reply(reply)) => return Err(reply.status),
-                _ => return Err("ARTIFACT_UNAVAILABLE"),
+            let described = match plane.artifact(member, site, take).await {
+                Some(ArtifactAnswer::Reply(reply)) if reply.status == "OK" => reply
+                    .data
+                    .and_then(|data| data.as_object().cloned())
+                    .ok_or("ARTIFACT_UNAVAILABLE"),
+                Some(ArtifactAnswer::Reply(reply)) => Err(reply.status),
+                _ => Err("ARTIFACT_UNAVAILABLE"),
             };
-            adopted.insert(id.clone(), described.ok_or("ARTIFACT_UNAVAILABLE")?);
+            if let (Err(code), "capture" | "preview") = (&described, operation) {
+                return Err(code);
+            }
+            adopted.insert(id.clone(), described);
         }
         if let Some(item) = body.pointer_mut(&place).and_then(Value::as_object_mut) {
-            for (key, value) in &adopted[&id] {
-                item.insert(key.clone(), value.clone());
+            match &adopted[&id] {
+                Ok(described) => {
+                    for (key, value) in described {
+                        item.insert(key.clone(), value.clone());
+                    }
+                }
+                Err(code) => {
+                    // Only what says how the step went stays of it.
+                    item.retain(|key, _| {
+                        matches!(key.as_str(), "effect" | "page_id" | "revision" | "name")
+                    });
+                    item.insert("artifact_status".into(), json!(code));
+                    failed += 1;
+                }
             }
         }
     }
+    if failed > 0 {
+        body["data"]["artifacts_not_kept"] = json!(failed);
+    }
     Ok(())
+}
+
+/// The browser answered and has ended meanwhile, or was taken over: its answer may show what the caller must not see any more.
+/// Whether something was done on the page is told all the same, so that nobody does it a second time. `None`: nothing was.
+fn ended(effect: &str, body: &Value) -> Option<Value> {
+    (effect != "none" && body["data"]["effect"] != "none").then(|| {
+        json!({"status": "OUTCOME_UNKNOWN",
+            "data": {"effect": "dispatched", "reason": "browser_ended", "reported_status": body["status"]}})
+    })
 }
 
 /// A person who has to sign in gets the stable link.
@@ -478,10 +510,10 @@ pub(crate) async fn page_tool(
                 .await
                 .is_some_and(|live| live.ready);
             if !still {
-                return Some(unavailable());
+                return Some(ended(effect, &body).map_or_else(unavailable, scoped));
             }
             let mut body = body;
-            if let Err(code) = adopt(plane, member, &id, &mut body).await {
+            if let Err(code) = adopt(plane, member, &id, operation, &mut body).await {
                 return Some(scoped(json!({"status": code})));
             }
             if operation == "preview" {
@@ -626,13 +658,13 @@ async fn public_call(
         Done { body, .. } => {
             // An answer from a context that has meanwhile ended is not an answer.
             if plane.public_context(member).await.as_deref() != Some(context.as_str()) {
-                return unavailable();
+                return ended(effect, &body).map_or_else(unavailable, scoped);
             }
             match body["registered_site_id"].as_str() {
                 Some(site) => registered_redirect(plane, member, site, &body, expect, bounds).await,
                 None => {
                     let mut body = body;
-                    if let Err(code) = adopt(plane, member, &context, &mut body).await {
+                    if let Err(code) = adopt(plane, member, &context, operation, &mut body).await {
                         return scoped(json!({"status": code}));
                     }
                     if operation == "preview" {
@@ -658,12 +690,24 @@ async fn registered_redirect(
     let Ok(sites) = plane.sites(member) else {
         return unavailable();
     };
+    // The browser names one registration of the address. Which of several accounts there is meant is decided here.
+    let lives = plane.lives(member).await;
+    let open: Vec<&str> = lives.iter().map(|live| live.site.as_str()).collect();
+    let named = sites.iter().find(|known| known.site_id.to_string() == site);
+    let Some(address) = named.and_then(|site| url::Url::parse(&site.origin).ok()) else {
+        return unavailable();
+    };
+    let chosen = match registered_site(&sites, &address, &open) {
+        Ok(Some(chosen)) => chosen,
+        Ok(None) => return unavailable(),
+        Err(refusal) => return reply(refusal),
+    };
+    let site = chosen.as_str();
     let Some(record) = sites.iter().find(|known| known.site_id.to_string() == site) else {
         return unavailable();
     };
     let destination = body["registered_url"].as_str().and_then(public_web_url);
-    if let Some(url) =
-        destination.filter(|url| registered_site(&sites, url).as_deref() == Some(site))
+    if let Some(url) = destination.filter(|url| url.origin().ascii_serialization() == record.origin)
     {
         let mut arguments = json!({"site_id": site, "surface": "page", "url": url.as_str()});
         if let Some(expect) = expect {
@@ -1055,6 +1099,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_that_could_not_be_taken_over_does_not_take_the_rest_of_the_answer_with_it() {
+        let named = |id: &str| json!({"id": id, "uri": format!("isoc-artifact://download/{id}"), "name": "a.txt"});
+        let (docs, plane) = open_site();
+        let plane = plane
+            .with_store()
+            .worker_download("d1", "a.txt", "text/plain", b"abc".to_vec())
+            .then(done(
+                json!({"status": "OK", "data": {"effect": "dispatched",
+                "downloads": [named("d1"), named("lost")]}}),
+            ));
+        let result = call(&plane, "browser_act_ref", json!({"site_id": "Docs"})).await;
+        assert_eq!(result["status"], "OK", "{result}");
+        assert_eq!(result["data"]["effect"], "dispatched");
+        assert_eq!(result["data"]["artifacts_not_kept"], 1);
+        let downloads = result["data"]["downloads"].as_array().unwrap();
+        assert_eq!(downloads[0]["name"], "a.txt");
+        assert!(downloads[0]["uri"]
+            .as_str()
+            .unwrap()
+            .contains(&docs.site_id.to_string()));
+        assert_eq!(
+            downloads[1],
+            json!({"name": "a.txt", "artifact_status": "NOT_OBSERVED"}),
+            "no address nobody can open"
+        );
+        // A capture is nothing but its picture.
+        let (_, plane) = open_site();
+        let plane = plane.with_store().then(done(json!({"status": "OK", "data":
+            {"id": "gone", "uri": "isoc-artifact://capture/gone"}})));
+        let result = call(&plane, "browser_capture", json!({"site_id": "Docs"})).await;
+        assert_eq!(result["status"], "NOT_OBSERVED", "{result}");
+    }
+
+    #[tokio::test]
     async fn an_answer_from_a_browser_that_ended_meanwhile_is_not_delivered() {
         let (docs, plane) = open_site();
         let plane = plane.then(done(json!({"status": "OK", "data": {"secret": 1}})));
@@ -1063,6 +1141,18 @@ mod tests {
         assert_eq!(
             result,
             json!({"status": "ROUTE_UNAVAILABLE", "site_id": docs.site_id})
+        );
+        // What was done on the page before it ended is said, without anything the page showed.
+        let (docs, plane) = open_site();
+        let plane = plane.then(done(
+            json!({"status": "OK", "data": {"secret": 1, "effect": "dispatched"}}),
+        ));
+        plane.world.lock().unwrap().end_on_call = true;
+        let result = call(&plane, "browser_act_ref", json!({"site_id": "Docs"})).await;
+        assert_eq!(
+            result,
+            json!({"status": "OUTCOME_UNKNOWN", "site_id": docs.site_id, "page_id": "p1",
+                "data": {"effect": "dispatched", "reason": "browser_ended", "reported_status": "OK"}})
         );
     }
 
@@ -1643,6 +1733,13 @@ mod tests {
         let result = call(&plane, "browser_observe", json!({})).await;
         assert_eq!(result["status"], "ROUTE_UNAVAILABLE", "{result}");
         assert!(result.get("data").is_none());
+        let plane = Fake::new(vec![])
+            .with_public(&["w1"])
+            .then(done(json!({"status": "OK", "data": {"secret": 1}})));
+        plane.world.lock().unwrap().end_on_call = true;
+        let result = call(&plane, "browser_act_ref", json!({})).await;
+        assert_eq!(result["status"], "OUTCOME_UNKNOWN", "{result}");
+        assert!(result["data"].get("secret").is_none());
     }
 
     #[tokio::test]

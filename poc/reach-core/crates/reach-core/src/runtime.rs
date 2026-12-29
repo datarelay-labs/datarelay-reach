@@ -115,11 +115,12 @@ impl CoreRuntime {
     /// One line for one call, when the deployment asks for it: the connection and the work session by the start of their
     /// identifiers (never a whole one), the tool, and what happened to the call's binding (`named`, `default`,
     /// `refused` or `refused_<reason>`; `work` is `none` where no work session took the call).
-    fn note_call(&self, connection: &str, work: Option<&str>, tool: &str, how: &str) {
+    fn note_call(&self, call: &ToolCall<'_>, work: Option<&str>, how: &str) {
         if self.audit != crate::config::WorkAudit::Calls {
             return;
         }
-        let short: String = connection.chars().take(8).collect();
+        let short: String = call.identity.connection.chars().take(8).collect();
+        let request: String = call.correlation.chars().take(8).collect();
         let work: String = work
             .map(|id| id.trim_start_matches("ws_").chars().take(8).collect())
             .unwrap_or_else(|| "none".to_owned());
@@ -128,8 +129,9 @@ impl CoreRuntime {
             &[
                 ("connection", &short),
                 ("work", &work),
-                ("tool", &tool),
+                ("tool", &call.name),
                 ("how", &how),
+                ("request", &request),
             ],
         );
     }
@@ -207,11 +209,18 @@ async fn end_works_of(
     plane: Option<&Arc<dyn Plane>>,
     member: &str,
     connection: &str,
+    closed: &mut Vec<String>,
 ) -> bool {
     let Ok(open) = works.open_of(member) else {
         return false;
     };
     let mut ended = true;
+    // Closed already, and something of it was not cleaned up the last time.
+    if let Some(plane) = plane {
+        for id in closed.iter() {
+            ended &= plane.close_work(member, id).await;
+        }
+    }
     for record in open.iter().filter(|record| record.principal == connection) {
         let id = record.id.to_string();
         if works.close(member, connection, &id).is_err() {
@@ -219,7 +228,10 @@ async fn end_works_of(
             continue;
         }
         if let Some(plane) = plane {
-            plane.close_work(member, &id).await;
+            if !plane.close_work(member, &id).await {
+                ended = false;
+                closed.push(id);
+            }
         }
     }
     ended
@@ -297,14 +309,16 @@ impl EnrollmentRuntime for CoreRuntime {
                 .map(|(member, _)| member);
             if let (Some(works), Some(member)) = (&self.works, member) {
                 let (works, plane, grant) = (works.clone(), self.plane.clone(), grant.id.clone());
-                if !end_works_of(&works, plane.as_ref(), &member, &grant).await {
+                let mut closed = Vec::new();
+                if !end_works_of(&works, plane.as_ref(), &member, &grant, &mut closed).await {
                     // The connection is refused already; what it opened must not live on because the store could not be
                     // written just now.
                     tokio::spawn(async move {
                         let mut pause = Duration::from_secs(1);
                         loop {
                             tokio::time::sleep(pause).await;
-                            if end_works_of(&works, plane.as_ref(), &member, &grant).await {
+                            let plane = plane.as_ref();
+                            if end_works_of(&works, plane, &member, &grant, &mut closed).await {
                                 break;
                             }
                             pause = (pause * 2).min(Duration::from_secs(60));
@@ -427,6 +441,14 @@ impl BindingRuntime for CoreRuntime {
         uri: &'a str,
     ) -> BoxFuture<'a, Option<Value>> {
         Box::pin(async move {
+            // Reading a file is work under way like a call: a restart waits for it, and takes no new one on its way out.
+            let _under_way = match &self.restart {
+                Some(restart) => match restart.enter() {
+                    Some(under) => Some(under),
+                    None => return Some(artifacts::coming_back()),
+                },
+                None => None,
+            };
             let member = &identity.member;
             self.auth.scope_access(member)?;
             let wanted = artifacts::parse_resource(uri)?;
@@ -460,6 +482,10 @@ impl BindingRuntime for CoreRuntime {
             let scoped = scope
                 .as_ref()
                 .and_then(|scope| self.plane.as_ref()?.scoped(&scope.work));
+            // The Work is in use while something of it is read: it does not end as an idle one meanwhile.
+            let _running = scope
+                .as_ref()
+                .and_then(|scope| Some(self.works.as_ref()?.running(&scope.work)));
             let plane = scoped.as_deref().or(self.plane.as_deref());
             let answer = async {
                 if let (Some(desktop), Some(site)) = (&self.desktop, wanted.site.as_deref()) {
@@ -507,7 +533,8 @@ impl CoreRuntime {
                     call.arguments,
                 )
                 .await;
-                if call.name == "work_close" && result["status"] == "OK" {
+                // Its desktops end with it, also when something else of it is still being cleaned up.
+                if call.name == "work_close" && result["data"]["state"] == "closed" {
                     if let Some(desktop) = &self.desktop {
                         desktop.manager.close_ended().await;
                     }
@@ -522,7 +549,7 @@ impl CoreRuntime {
                     Err(refused) => {
                         if let Some(reason) = refused["data"]["reason"].as_str() {
                             let how = format!("refused_{reason}");
-                            self.note_call(&call.identity.connection, None, call.name, &how);
+                            self.note_call(&call, None, &how);
                         }
                         return BindingReply::Status(refused);
                     }
@@ -548,7 +575,7 @@ impl CoreRuntime {
                     };
                     self.note_binding(&call.identity.connection, how);
                     if named.is_none() && required {
-                        self.note_call(&call.identity.connection, None, call.name, how);
+                        self.note_call(&call, None, how);
                         return BindingReply::Status(work::required());
                     }
                     match work::resolve(
@@ -558,12 +585,7 @@ impl CoreRuntime {
                         named.as_deref(),
                     ) {
                         Ok(record) => {
-                            self.note_call(
-                                &call.identity.connection,
-                                Some(&record.id),
-                                call.name,
-                                how,
-                            );
+                            self.note_call(&call, Some(&record.id), how);
                             _running = Some(works.running(&record.id));
                             scoped = self.plane.as_ref().and_then(|base| base.scoped(&record.id));
                             bound = Some(record);
@@ -572,7 +594,7 @@ impl CoreRuntime {
                             if let Some(reason) = refused["data"]["reason"].as_str() {
                                 let how = format!("refused_{reason}");
                                 self.note_binding(&call.identity.connection, &how);
-                                self.note_call(&call.identity.connection, None, call.name, &how);
+                                self.note_call(&call, None, &how);
                             }
                             return BindingReply::Status(refused);
                         }
@@ -967,6 +989,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_resource_read_counts_as_a_call_and_none_begins_while_the_service_goes_down() {
+        let restart = Arc::new(crate::restart::Restart::default());
+        let runtime = with_desktops().with_restart(restart.clone());
+        let uri = "isoc-artifact://download/11111111-1111-4111-8111-111111111111";
+        let read = || async { runtime.resource(&identity("alice"), "session", uri).await };
+        assert!(read().await.is_none());
+        assert_eq!(restart.calls(), 0, "it is counted out again");
+        restart.drain(true);
+        assert_eq!(read().await, Some(artifacts::coming_back()));
+        restart.drain(false);
+        assert!(read().await.is_none());
+    }
+
+    #[tokio::test]
     async fn desktop_tools_are_served_for_the_calling_member_only() {
         let runtime = with_desktops();
         let call = |member: &'static str, name: &'static str, arguments: Value| {
@@ -982,6 +1018,7 @@ mod tests {
                         deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
                         cancellation: CancellationToken::new(),
                         resource_links: false,
+                        correlation: "00000000-0000-4000-8000-000000000000",
                     })
                     .await;
                 match reply {
@@ -1045,6 +1082,7 @@ mod tests {
                         deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
                         cancellation: CancellationToken::new(),
                         resource_links: false,
+                        correlation: "00000000-0000-4000-8000-000000000000",
                     })
                     .await;
                 match reply {
@@ -1129,6 +1167,7 @@ mod tests {
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
                 cancellation: CancellationToken::new(),
                 resource_links: false,
+                correlation: "00000000-0000-4000-8000-000000000000",
             })
             .await
         {
@@ -1254,6 +1293,39 @@ mod tests {
             run(&runtime, &alice, "work_open", json!({})).await["status"],
             "OK"
         );
+    }
+
+    #[tokio::test]
+    async fn a_work_whose_browser_did_not_end_cleanly_is_closed_and_not_called_done() {
+        let (runtime, plane, _directory) = with_works();
+        let alice = identity("alice");
+        let opened = run(&runtime, &alice, "work_open", json!({})).await;
+        let id = opened["data"]["work_session"].as_str().unwrap().to_owned();
+        plane.world.lock().unwrap().works_unclean = true;
+        let closed = run(&runtime, &alice, "work_close", json!({"work_session": id})).await;
+        assert_eq!(closed["status"], "OUTCOME_UNKNOWN", "{closed}");
+        assert_eq!(closed["data"]["state"], "closed");
+        assert_eq!(closed["data"]["cleanup"], "pending");
+        // Nobody gets to it any more, and asking again tells when it is done.
+        let used = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
+        assert_ne!(used["status"], "OK", "{used}");
+        plane.world.lock().unwrap().works_unclean = false;
+        let again = run(&runtime, &alice, "work_close", json!({"work_session": id})).await;
+        assert_eq!(again["status"], "OK", "{again}");
+        assert!(again["data"].get("cleanup").is_none());
+        // A connection that ends takes its Works with it, and one that was not cleaned up is not forgotten.
+        let works = runtime.works.clone().unwrap();
+        let opened = run(&runtime, &alice, "work_open", json!({})).await;
+        assert_eq!(opened["status"], "OK");
+        let plane_ref: Arc<dyn Plane> = plane.clone();
+        let mut left = Vec::new();
+        plane.world.lock().unwrap().works_unclean = true;
+        let grant = alice.connection.as_str();
+        assert!(!end_works_of(&works, Some(&plane_ref), "alice", grant, &mut left).await);
+        assert_eq!(left.len(), 1);
+        assert!(!end_works_of(&works, Some(&plane_ref), "alice", grant, &mut left).await);
+        plane.world.lock().unwrap().works_unclean = false;
+        assert!(end_works_of(&works, Some(&plane_ref), "alice", grant, &mut left).await);
     }
 
     #[tokio::test]

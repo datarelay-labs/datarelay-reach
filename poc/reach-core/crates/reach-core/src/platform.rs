@@ -1376,17 +1376,16 @@ fn grade(bad: bool, medium: bool) -> &'static str {
 impl Server {
     pub(crate) async fn health(&self) -> Answer {
         let mut metrics = Vec::new();
-        let counts = json!(self.workers.session_counts().await);
-        let browsers: u64 = counts
-            .as_object()
-            .map(|all| all.values().filter_map(Value::as_u64).sum())
-            .unwrap_or(0);
+        let counts = self.workers.session_counts().await;
         metrics.push(metric(
             "browsers",
             "Open browsers",
-            Some(browsers.to_string()),
+            Some(counts.open.to_string()),
             "good",
-            "Browsers that work for people or AI clients now.",
+            &format!(
+                "{} signed in, {} with a person at a sign-in or in control, {} waiting for a sign-in to begin.",
+                counts.signed_in, counts.with_person, counts.login_wait
+            ),
         ));
         if let Some(desktops) = &self.desktops {
             metrics.push(metric(
@@ -1406,6 +1405,15 @@ impl Server {
                 Some(kept.to_string()),
                 "medium",
                 "The disk did not confirm a change. The copies are next to the state (.reach-kept-…) until somebody compares them.",
+            ));
+        }
+        if self.auth.sign_ins_unsaved_since().is_some() {
+            metrics.push(metric(
+                "sign_ins",
+                "Sign-ins to Reach",
+                Some("Not saved".into()),
+                "bad",
+                "The state cannot be written. Everybody goes on working, and has to sign in again after a restart. It is tried again all the time.",
             ));
         }
         let space = free(&self.state_dir);

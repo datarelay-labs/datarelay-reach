@@ -22,6 +22,7 @@ mod desktops;
 mod groups;
 mod model;
 mod networks;
+mod outcomes;
 use model::{Block, Model, Post};
 pub mod portal;
 mod sign_ins;
@@ -113,6 +114,7 @@ pub struct Console {
     generic: bool,
     profiles: Arc<Mutex<HashMap<String, Profile>>>,
     validating: Arc<Mutex<std::collections::HashSet<String>>>,
+    outcomes: outcomes::Outcomes,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -145,6 +147,7 @@ impl Console {
             return Err("Trusted member channel configuration required");
         }
         Ok(Self {
+            outcomes: outcomes::Outcomes::new(auth.clock_ms()),
             auth,
             workspace,
             caller: None,

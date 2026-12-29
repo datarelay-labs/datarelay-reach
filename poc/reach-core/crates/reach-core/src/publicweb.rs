@@ -51,17 +51,31 @@ pub(crate) fn public_web_url(raw: &str) -> Option<Url> {
     (is_ip || (host.len() <= 253 && host.split('.').all(plain))).then_some(url)
 }
 
-/// The registered site whose origin `url` is on, if any (one that is signed in or opened is no different here).
-pub(crate) fn registered_site(sites: &[Site], url: &Url) -> Option<String> {
+/// The registered site whose origin `url` is on, if any. A site of the generic kind answers for a page of the Web. Of several
+/// accounts at one address it is the one this work session has open, and none is chosen for the caller otherwise.
+pub(crate) fn registered_site(
+    sites: &[Site],
+    url: &Url,
+    open: &[&str],
+) -> Result<Option<String>, Value> {
     let origin = url.origin().ascii_serialization();
-    let mut named = sites.iter().filter(|site| site.origin == origin);
-    // A site of the generic kind answers for a page of the Web; a native one only when it is the only one.
+    let named: Vec<&Site> = sites.iter().filter(|site| site.origin == origin).collect();
     let generic = named
-        .clone()
+        .iter()
         .find(|site| site.kind == reach_gateway::sites::Kind::Generic);
-    generic
-        .or_else(|| named.next())
+    if let Some(site) = generic {
+        return Ok(Some(site.site_id.to_string()));
+    }
+    let mut live = named
+        .iter()
         .map(|site| site.site_id.to_string())
+        .filter(|id| open.contains(&id.as_str()));
+    match (named.as_slice(), live.next(), live.next()) {
+        ([], ..) => Ok(None),
+        ([one], ..) => Ok(Some(one.site_id.to_string())),
+        (_, Some(one), None) => Ok(Some(one)),
+        (many, ..) => Err(crate::tools::ambiguous(many)),
+    }
 }
 
 /// Where a page call goes.
@@ -109,6 +123,7 @@ pub(crate) async fn plan(
     };
     let context = plane.public_context(member).await;
     let lives = plane.lives(member).await;
+    let open: Vec<&str> = lives.iter().map(|live| live.site.as_str()).collect();
     let by_context = site_id.is_some() && site_id == context.as_deref();
     // A page alone names its browser: the open registered site's, or the public context's.
     let mut registered_owner = None;
@@ -162,8 +177,10 @@ pub(crate) async fn plan(
         if site_id.is_some() && !by_context {
             return Plan::Registered { site: None };
         }
-        if let Some(site) = registered_site(&sites, &url) {
-            return Plan::Registered { site: Some(site) };
+        match registered_site(&sites, &url, &open) {
+            Ok(Some(site)) => return Plan::Registered { site: Some(site) },
+            Ok(None) => (),
+            Err(refusal) => return Plan::Refused(refusal),
         }
         if !by_context && !public_owner {
             return match open_public(plane, member).await {
@@ -186,14 +203,18 @@ pub(crate) async fn plan(
     // A batch that starts with a public navigation is a public browse.
     if operation == "batch" && site_id.is_none() && page_id.is_none() {
         if let Some(url) = first_navigation(input) {
-            if registered_site(&sites, &url).is_none() {
-                return match open_public(plane, member).await {
-                    Ok(context) => Plan::Public {
-                        context,
-                        page: None,
-                    },
-                    Err(refusal) => Plan::Refused(refusal),
-                };
+            match registered_site(&sites, &url, &open) {
+                Ok(Some(_)) => (),
+                Err(refusal) => return Plan::Refused(refusal),
+                Ok(None) => {
+                    return match open_public(plane, member).await {
+                        Ok(context) => Plan::Public {
+                            context,
+                            page: None,
+                        },
+                        Err(refusal) => Plan::Refused(refusal),
+                    }
+                }
             }
         }
     }
@@ -266,5 +287,31 @@ mod tests {
             public_web_url(&wide).is_none(),
             "a host past 253 characters"
         );
+    }
+
+    #[test]
+    fn a_page_on_an_address_with_several_accounts_goes_to_the_one_this_work_has_open() {
+        use crate::tools::tests::site;
+        use reach_gateway::sites::Kind;
+        let dp = |account: &str| site(account, "https://dp.example", Kind::Dp, Some(account));
+        let (one, two) = (dp("a@example.com"), dp("b@example.com"));
+        let (first, second) = (one.site_id.to_string(), two.site_id.to_string());
+        let both = [one.clone(), two.clone()];
+        let url = Url::parse("https://dp.example/cases").unwrap();
+        let ask = |sites: &[Site], open: &[&str]| registered_site(sites, &url, open);
+        assert_eq!(ask(&both[..1], &[]), Ok(Some(first.clone())));
+        assert_eq!(ask(&both, &[&second]), Ok(Some(second.clone())));
+        for open in [
+            &[][..],
+            &[first.as_str(), second.as_str()][..],
+            &["else"][..],
+        ] {
+            assert_eq!(ask(&both, open).unwrap_err()["status"], "AMBIGUOUS_SITE");
+        }
+        let web = site("Web", "https://dp.example", Kind::Generic, None);
+        let id = web.site_id.to_string();
+        assert_eq!(ask(&[one, web, two], &[&second]), Ok(Some(id)));
+        let other = Url::parse("https://other.example/").unwrap();
+        assert_eq!(registered_site(&both, &other, &[&second]), Ok(None));
     }
 }

@@ -18,7 +18,8 @@ type Person = {
   id: string; role: string; status: "active" | "disabled"; lastSignIn: string | null;
   capabilities: { ref: string; label: string; allowed: boolean; why: string | null }[];
   desktops: string[];
-  applications: { id: string; name: string; address: string; kind: string; works: string[] }[];
+  /** Null when the list could not be read just now. */
+  applications: { id: string; name: string; address: string; kind: string; works: string[] }[] | null;
   works: Work[];
   clients: { id: string; label: string; host: string | null; connected: string | null; lastUsed: string | null }[];
 };
@@ -157,7 +158,7 @@ function One({ person: p, time, busy, end, disconnect }: {
     <details className="reach-person" data-person={p.id}>
       <summary>
         <span className="reach-label">{p.id}</span>{" "}
-        <span className="reach-meta">{p.role} · {[count(p.applications.length, "application"), `${p.works.length} open Work`, count(p.clients.length, "AI client")].join(" · ")}</span>{" "}
+        <span className="reach-meta">{p.role} · {[p.applications ? count(p.applications.length, "application") : "applications not known now", `${p.works.length} open Work`, count(p.clients.length, "AI client")].join(" · ")}</span>{" "}
         {p.status === "disabled" && <StatusBadge tone="warning">Disabled</StatusBadge>}
       </summary>
       <div className="reach-stack">
@@ -174,9 +175,9 @@ function One({ person: p, time, busy, end, disconnect }: {
         </section>
         <section className="reach-stack">
           <h4>Registered applications</h4>
-          {!p.applications.length && <p>None.</p>}
+          {!p.applications ? <p>They cannot be read just now. Look again in a moment.</p> : !p.applications.length && <p>None.</p>}
           <ul className="reach-plain">
-            {p.applications.map((it) => (
+            {p.applications?.map((it) => (
               <li key={it.id}><strong>{it.name}</strong> · {it.kind} · {it.address}
                 <div className="reach-meta">{it.works.length ? `Open in ${it.works.map((id) => p.works.find((w) => w.id === id)?.label ?? id).join(", ")}` : "Not open in any Work"}</div></li>
             ))}

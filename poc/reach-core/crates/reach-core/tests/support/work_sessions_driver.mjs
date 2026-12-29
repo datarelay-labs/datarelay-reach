@@ -124,7 +124,7 @@ async function tool(connection, name, args = {}) {
     const reason = data?.data?.reason ?? data?.reason ?? "";
     // A reply that is bound to a work session carries that work session's identifier; where it does, it is the one sent.
     const stamp = short(data?.data?.work_session ?? data?.work_session);
-    calls.push({ tool: name, work: short(args.work_session), refused: /^work_session_/u.test(reason), stamp });
+    calls.push({ client: connection.label ?? "chat", request: result?._meta?.correlation_id?.slice(0, 8) ?? null, tool: name, work: short(args.work_session), refused: /^work_session_/u.test(reason), stamp });
   }
   return { data: data ?? {}, error: Boolean(result?.isError || answer.payload?.error), ms: Date.now() - started, http: answer.status };
 }
@@ -509,8 +509,8 @@ async function snapshot_race() {
     const text = await sees(chat, next.id, pageOf(page));
     const cookie = /Cookie tenant (\w+)/u.exec(text)?.[1], storage = /Storage tenant (\w+)/u.exec(text)?.[1];
     log(`round ${round}: cookie=${cookie} storage=${storage}`);
-    // A cookie and a storage of the same tenant, or neither: the one pair that was saved.
-    if (cookie === storage) consistent++;
+    // A cookie and a storage of one tenant that was really picked: that both are missing is no saved pair.
+    if (["alpha", "beta"].includes(cookie) && cookie === storage) consistent++;
     await tool(chat, "work_close", { work_session: next.id });
   }
   check("the saved sign-in restores a site for the next work every time", ready === 3, `${ready}/3`);
@@ -684,6 +684,62 @@ async function longDay(chats, pages, count, minutes) {
 
 /** The same load from N members, each with one work session and one browser on its own registration of the site, so that N browsers
  *  can be compared where they are N members and where they are N work sessions of one member. */
+// Ten people work, an eleventh comes: the server serves ten browsers. Then one of the ten is taken from the roster.
+async function eleven() {
+  const roster = JSON.parse(env.REACH_MEMBERS);
+  const chats = await Promise.all(roster.map((member, index) => connect(`member-${index}`, member)));
+  for (const chat of chats) chat.work = (await openWork(chat, "member")).id;
+  const ten = chats.slice(0, 10), last = chats[10];
+  const signed = await Promise.all(ten.map(async chat => (await signInAsThePerson(chat)).ok && (await readySite(chat, undefined, 180)).ok));
+  check("ten people sign in at once and each has a browser", signed.every(Boolean) && browsers().length === 10, `${signed.filter(Boolean).length} signed in, ${browsers().length} browsers`);
+  const pages = await Promise.all(ten.map((chat, index) => pickTenant(chat, undefined, `t${index}`)));
+  const own = async skip => (await Promise.all(ten.map(async (chat, index) => skip.includes(index) || holds(await sees(chat, undefined, pages[index]), `t${index}`)))).every(Boolean);
+  check("each sees their own tenant", await own([]));
+  const refused = await tool(last, "site_login", { site_id: last.site });
+  check("the eleventh is told that there is no room now", refused.data.status === "CAPACITY_WAIT", textOf(refused).slice(0, 400));
+  check("nobody lost a browser for the eleventh", browsers().length === 10 && await own([]), `${browsers().length}`);
+  await tool(ten[0], "site_close", { site_id: ten[0].site });
+  check("one of the ten leaves", await eventually(() => browsers().length === 9), `${browsers().length}`);
+  check("then the eleventh gets in", (await signInAsThePerson(last)).ok && (await readySite(last, undefined, 180)).ok && browsers().length === 10, `${browsers().length}`);
+  check("and the nine others go on as before", await own([0]));
+
+  const gone = ten[2], file = env.REACH_ROSTER;
+  fs.writeFileSync(file, JSON.stringify(JSON.parse(fs.readFileSync(file, "utf8")).filter(member => member.id !== "m2")));
+  process.kill(CORE, "SIGHUP");
+  check("a person taken from the roster loses the browser at once", await eventually(() => browsers().length === 9), `${browsers().length}`);
+  check("their AI connection is refused", (await rpc(gone, "tools/list", {})).status === 401);
+  const refresh = await request("POST", "/token", { headers: formHeaders(), body: form({ grant_type: "refresh_token", client_id: gone.clientId, refresh_token: gone.refresh, resource: ORIGIN + "/mcp" }) });
+  check("and cannot be renewed", refresh.status === 400 && JSON.parse(refresh.text).error === "invalid_grant", `${refresh.status}`);
+  const home = await request("GET", "/native-login/member/", { headers: { cookie: gone.cookie } });
+  check("their sign-in to Reach has ended", !home.text.includes("Signed in as"), `${home.status}`);
+  check("everybody else goes on", await own([0, 2]) && (await readySite(last)).ok);
+}
+
+// Nobody calls for a while: the browser goes by itself, somebody who works keeps theirs, and the next call brings it back.
+async function idle_end() {
+  const roster = JSON.parse(env.REACH_MEMBERS);
+  const [away, busy] = await Promise.all(roster.map((member, index) => connect(`member-${index}`, member)));
+  for (const chat of [away, busy]) {
+    chat.work = (await openWork(chat, "member")).id;
+    check(`${chat.label} signs in`, (await signInAsThePerson(chat)).ok && (await readySite(chat)).ok);
+  }
+  const page = await pickTenant(busy, undefined, "busy");
+  await pickTenant(away, undefined, "away");
+  const began = Date.now(), limit = Number(env.REACH_IDLE_MS);
+  let kept = true;
+  while (browsers().length === 2 && Date.now() - began < limit * 6) {
+    kept &&= holds(await sees(busy, undefined, page), "busy");
+    await pause(1000);
+  }
+  const took = Date.now() - began;
+  check("the browser nobody uses ends by itself, and not before its time", browsers().length === 1 && took >= limit - 1000, `${browsers().length} browsers after ${took} ms`);
+  check("the one in use stays", kept && holds(await sees(busy, undefined, page), "busy"));
+  const back = await readySite(away);
+  check("the next call brings it back signed in", back.ok, textOf(back.last ?? { data: {} }).slice(0, 300));
+  const text = await sees(away, undefined, pageOf(await navigate(away, undefined, "/who")));
+  check("with the sign-in it had", holds(text, "away"), text.slice(0, 200));
+}
+
 async function members() {
   const roster = JSON.parse(env.REACH_MEMBERS);
   const count = roster.length;
@@ -1289,7 +1345,7 @@ async function public_site() {
   check("another client uses that sign-in and asks nobody", reused.ok && !reused.login, words(reused.last?.data));
 }
 
-const scenarios = { public_site, handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+const scenarios = { public_site, handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, eleven, idle_end, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

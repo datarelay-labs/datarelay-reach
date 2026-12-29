@@ -173,6 +173,8 @@ pub struct Browser {
     /// What the Core itself holds about the Native capability of this browser: `tenant verified`, `candidate`, `sign_in`,
     /// `refused`, `unverified_build`, `unsupported`, `off` or `unavailable`. A DP label never raises it.
     pub native: &'static str,
+    /// How many kinds of change Native API may make there now, for its tenant and the DP's build. `None` while either is not known.
+    pub native_writes: Option<usize>,
 }
 /// One desktop target as seen from one Work: the session, its sign-in and its control belong to that Work only.
 pub struct Desktop {
@@ -1811,6 +1813,7 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
         ready: control.starts_with("AI"),
         control,
         native: "off",
+        native_writes: None,
     };
     let mut data = Summary::default();
     data.works.push(Work {
@@ -1942,6 +1945,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                                 ready: false,
                                 control: "Human control",
                                 native: "off",
+                                native_writes: None,
                             }],
                         }],
                         desktop_targets: self.desktop_targets(&a.member),
@@ -2130,6 +2134,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                 ready: true,
                 control: "AI",
                 native: "off",
+                native_writes: None,
             }],
         }],
         ..Default::default()
@@ -2151,6 +2156,7 @@ async fn portal_http_permissions_and_stream_integrity() {
             ready: false,
             control: "Human",
             native: "candidate",
+            native_writes: None,
         }],
     });
     let (ready, native) = console.connections(&aliases[1], "ready", Some(&data));

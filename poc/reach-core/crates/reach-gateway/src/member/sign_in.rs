@@ -183,6 +183,8 @@ pub(super) struct Book {
     unsaved: bool,
     /// Since when a time of last use is not written.
     touched: Option<u64>,
+    /// Since when they cannot be written. People go on working; a restart now would make them sign in again.
+    failing: Option<u64>,
     next_upkeep: u64,
 }
 
@@ -758,6 +760,11 @@ impl MemberAuth {
     }
 
     /// Whether `upkeep` has something to do. Cheap: it is asked all the time.
+    /// Since when the sign-ins could not be written, while that is so.
+    pub fn sign_ins_unsaved_since(&self) -> Option<u64> {
+        self.state.lock().unwrap().book.failing
+    }
+
     pub fn upkeep_due(&self) -> bool {
         self.state.lock().unwrap().book.next_upkeep <= self.clock_ms()
     }
@@ -799,8 +806,15 @@ impl MemberAuth {
             txn.put(NAMESPACE, KEY, bytes)?;
             txn.commit()
         })();
+        let now = self.clock_ms();
+        let mut state = self.state.lock().unwrap();
         if written.is_err() {
-            self.state.lock().unwrap().book.unsaved = true;
+            state.book.unsaved = true;
+            state.book.failing.get_or_insert(now);
+            // It is not left until the next round.
+            state.book.next_upkeep = state.book.next_upkeep.min(now.saturating_add(10_000));
+        } else {
+            state.book.failing = None;
         }
         written
     }

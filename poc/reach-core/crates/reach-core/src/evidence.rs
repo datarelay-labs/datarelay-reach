@@ -37,6 +37,11 @@ use uuid::Uuid;
 pub(crate) const VAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Why an artifact is kept that nobody asked to keep: the browser downloaded it.
 const DOWNLOAD: &str = "download";
+/// The reason of what cannot be read at the moment, which is no reason to throw it away.
+const UNREAD: &str = "unread";
+/// Beside a member's directory: the member signed out, and what is still in it is to go.
+const FORGOTTEN: &str = ".forgotten";
+const TRY_AGAIN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// The sealed record that commits a kept artifact: it is the last thing written for it.
 const RECORD: &str = reach_artifact::EVIDENCE_RECORD;
 
@@ -89,6 +94,8 @@ impl Durable {
 pub(crate) struct Restored {
     pub kept: usize,
     pub discarded: usize,
+    /// It is there and could not be read now.
+    pub unread: usize,
 }
 
 pub(crate) struct EvidenceVault {
@@ -98,6 +105,9 @@ pub(crate) struct EvidenceVault {
     members: Mutex<HashMap<String, MemberEvidence>>,
     /// One artifact at a time is taken in, so that the room left on disk is judged against what is really there.
     gate: Mutex<()>,
+    /// What a start found and could not read: whose directory it is in, and where it is.
+    unread: Mutex<Vec<(String, PathBuf)>>,
+    tried: Mutex<Option<std::time::Instant>>,
 }
 
 impl EvidenceVault {
@@ -107,6 +117,8 @@ impl EvidenceVault {
             durable,
             members: Default::default(),
             gate: Default::default(),
+            unread: Default::default(),
+            tried: Default::default(),
         })
     }
 
@@ -257,50 +269,56 @@ impl EvidenceVault {
 
     fn take_in(&self, evidence: Evidence, member: &str, site: &str, work: &str, id: &str) -> Reply {
         let _one_at_a_time = self.gate.lock().unwrap();
+        if let Some(durable) = &self.durable {
+            // What is left of an earlier sign-out goes first: nothing new is put where everything is to be deleted.
+            let directory = member_dir(member);
+            self.forgotten(durable, &directory);
+            if durable
+                .root
+                .join(format!("{directory}{FORGOTTEN}"))
+                .exists()
+            {
+                return Reply::refused("DOWNLOAD_FAILED");
+            }
+        }
         let store = self.store(member);
-        loop {
-            let room = self
-                .durable
-                .as_ref()
-                .is_none_or(|durable| self.held_bytes() + evidence.size() <= durable.cap);
-            let mut vault = store.lock().unwrap();
-            let mut reply = if room {
-                vault.accept_work_evidence(evidence.clone(), site, work)
+        let over = self.durable.as_ref().map_or(0, |durable| {
+            (self.held_bytes() + evidence.size()).saturating_sub(durable.cap)
+        });
+        let mut vault = store.lock().unwrap();
+        // The oldest downloads kept without being asked for make room. They go only when the new one is safe: when it cannot be
+        // kept, nothing was lost for it.
+        let spared = vault.room_for_evidence(id, evidence.size(), over, |item| {
+            item.get("kept").is_some_and(|kept| kept == DOWNLOAD)
+        });
+        let Some(spared) = spared else {
+            return Reply::refused(if over > 0 {
+                "FILE_QUOTA"
             } else {
-                Reply::refused("FILE_QUOTA")
-            };
-            if matches!(reply.status, "ARTIFACT_LIMIT" | "FILE_QUOTA") {
-                // The oldest download kept without being asked for makes room.
-                let oldest = vault.list().data.and_then(|data| {
-                    data["artifacts"]
-                        .as_array()?
-                        .iter()
-                        .find(|item| item["kept"] == DOWNLOAD && item["id"] != id)
-                        .and_then(|item| item["id"].as_str().map(str::to_owned))
-                });
-                let Some(oldest) = oldest else {
-                    return reply;
-                };
-                let forgotten = self.directory(member).is_none_or(|directory| {
-                    fs::remove_file(directory.join(&oldest).join(RECORD)).is_ok()
-                });
-                if !forgotten {
-                    return reply;
-                }
-                vault.discard(&oldest);
-                continue;
-            }
-            if reply.status == "OK" {
-                if let Err(status) = self.commit(&vault, member, id) {
-                    vault.discard(id);
-                    return Reply::refused(status);
-                }
-                if let Some(Value::Object(data)) = reply.data.as_mut() {
-                    data.insert("preserved".into(), json!("member"));
-                }
-            }
+                "ARTIFACT_LIMIT"
+            });
+        };
+        let new = !vault.has(id);
+        let mut reply = vault.accept_work_evidence(evidence, site, work, &spared);
+        if reply.status != "OK" {
             return reply;
         }
+        if let Err(status) = self.commit(&vault, member, id) {
+            if new {
+                vault.discard(id);
+            }
+            return Reply::refused(status);
+        }
+        for oldest in &spared {
+            // One whose record stays would come back at the next start, so it is not given up here either.
+            if self.uncommit(member, oldest).is_ok() {
+                vault.discard(oldest);
+            }
+        }
+        if let Some(Value::Object(data)) = reply.data.as_mut() {
+            data.insert("preserved".into(), json!("member"));
+        }
+        reply
     }
 
     /// Where the member kept an artifact, when the Work it was made in has ended: its file belongs to the member and is
@@ -339,6 +357,14 @@ impl EvidenceVault {
             let path = member.path();
             let name = member.file_name().to_string_lossy().into_owned();
             let short: String = name.chars().take(8).collect();
+            // The member signed out and their directory could not be deleted: it still goes, and nothing of it is taken back.
+            if let Some(owner) = name.strip_suffix(FORGOTTEN) {
+                self.forgotten(durable, owner);
+                continue;
+            }
+            if durable.root.join(format!("{name}{FORGOTTEN}")).exists() {
+                continue;
+            }
             if !is_member_dir(&name) || !path.is_dir() {
                 remove_any(&path);
                 restored.discarded += 1;
@@ -351,6 +377,16 @@ impl EvidenceVault {
             for item in fs::read_dir(&path).into_iter().flatten().flatten() {
                 match self.restore_item(durable, &name, &item.path(), now_ms) {
                     Ok(()) => restored.kept += 1,
+                    // It is there and cannot be read at the moment: that says nothing about what it holds. It is not served, and
+                    // it is tried again (`tick`).
+                    Err(UNREAD) => {
+                        restored.unread += 1;
+                        observe::event("evidence_unread", &[("member", &short)]);
+                        self.unread
+                            .lock()
+                            .unwrap()
+                            .push((name.clone(), item.path()));
+                    }
                     Err("unsupported version") => {
                         observe::event("evidence_unsupported", &[("member", &short)]);
                     }
@@ -394,7 +430,7 @@ impl EvidenceVault {
         let bytes = durable
             .sealer
             .open_record(&item.join(RECORD), &record_aad(member_hex, id))
-            .map_err(|_| "no record")?;
+            .map_err(|error| broken(&error, "no record"))?;
         let record: Value = serde_json::from_slice(&bytes).map_err(|_| "record unreadable")?;
         if record.get("evidence_version").is_some_and(|v| v != 2) {
             return Err("unsupported version");
@@ -409,24 +445,21 @@ impl EvidenceVault {
         }
         let store = self.store(member);
         let mut store = store.lock().unwrap();
-        store
-            .adopt_sealed(&record, item)
-            .map_err(|_| "file missing")?;
         let site = record["site"].as_str().unwrap_or_default();
-        let intact = record["leaf"].as_str().is_some_and(|leaf| {
-            durable
-                .sealer
-                .verify(&item.join(leaf), &seal_aad(Some(member), site, id))
-                .is_ok_and(|(size, sha)| {
-                    record["size"].as_u64() == Some(size)
-                        && record["metadata"]["sha256"].as_str() == Some(sha.as_str())
-                })
-        });
-        if !intact {
-            store.discard(id);
+        let leaf = record["leaf"].as_str().ok_or("record unreadable")?;
+        // It is looked at before the store takes it: a store that lets go of an item deletes its file.
+        let (size, sha) = durable
+            .sealer
+            .verify(&item.join(leaf), &seal_aad(Some(member), site, id))
+            .map_err(|error| broken(&error, "file missing"))?;
+        if record["size"].as_u64() != Some(size)
+            || record["metadata"]["sha256"].as_str() != Some(sha.as_str())
+        {
             return Err("does not open");
         }
-        Ok(())
+        store
+            .adopt_sealed(&record, item)
+            .map_err(|_| "file missing")
     }
 
     /// One artifact operation for a member with the evidence they kept in mind. `live` is the store of the site's open session,
@@ -574,6 +607,7 @@ impl EvidenceVault {
 
     /// Ends what has outlived its lifetime, and forgets members who hold nothing.
     pub(crate) fn tick(&self) {
+        self.try_again();
         let mut members = self.members.lock().unwrap();
         let mut gone = Vec::new();
         members.retain(|member, store| {
@@ -597,8 +631,65 @@ impl EvidenceVault {
         if let Some(store) = self.members.lock().unwrap().remove(member) {
             store.lock().unwrap().close();
         }
-        if let Some(directory) = self.directory(member) {
-            remove_any(&directory);
+        let Some(durable) = &self.durable else {
+            return;
+        };
+        let name = member_dir(member);
+        self.unread
+            .lock()
+            .unwrap()
+            .retain(|(owner, _)| *owner != name);
+        if remove_any(&durable.root.join(&name)) {
+            return;
+        }
+        // It is noted beside the directory, so that no later start takes back what is still there.
+        let noted = fs::write(durable.root.join(format!("{name}{FORGOTTEN}")), b"").is_ok();
+        observe::event(
+            "evidence_undeleted",
+            &[("member", &digest(member)), ("noted", &noted)],
+        );
+    }
+
+    /// Deletes what a member left when they signed out, and the note about it once it is gone.
+    fn forgotten(&self, durable: &Durable, name: &str) {
+        let note = durable.root.join(format!("{name}{FORGOTTEN}"));
+        if note.exists() && is_member_dir(name) && remove_any(&durable.root.join(name)) {
+            remove_any(&note);
+        }
+    }
+
+    /// What could not be deleted, or not be read, at the time: it is tried again every few minutes.
+    fn try_again(&self) {
+        {
+            let mut last = self.tried.lock().unwrap();
+            if last.is_some_and(|last| last.elapsed() < TRY_AGAIN) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let (files, bytes) = self.usage.delete_again();
+        if files > 0 {
+            observe::event("files_undeleted", &[("files", &files), ("bytes", &bytes)]);
+        }
+        let Some(durable) = &self.durable else {
+            return;
+        };
+        let _one_at_a_time = self.gate.lock().unwrap();
+        for entry in fs::read_dir(&durable.root).into_iter().flatten().flatten() {
+            if let Some(owner) = entry.file_name().to_string_lossy().strip_suffix(FORGOTTEN) {
+                self.forgotten(durable, owner);
+            }
+        }
+        let unread = std::mem::take(&mut *self.unread.lock().unwrap());
+        for (owner, item) in unread {
+            match self.restore_item(durable, &owner, &item, now() as i64) {
+                Ok(()) => observe::event("evidence_read_at_last", &[]),
+                Err(UNREAD) => self.unread.lock().unwrap().push((owner, item)),
+                Err(reason) => {
+                    remove_any(&item);
+                    observe::event("evidence_discarded", &[("reason", &reason)]);
+                }
+            }
         }
     }
 
@@ -630,12 +721,26 @@ fn record_aad(member_hex: &str, id: &str) -> Vec<u8> {
     format!("reach-evidence-record-v1\0{member_hex}\0{id}").into_bytes()
 }
 
-fn remove_any(path: &Path) {
-    if fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
-        let _ = fs::remove_dir_all(path);
-    } else {
-        let _ = fs::remove_file(path);
+/// Why something kept could not be taken back: it is damaged or gone (`why`), or it cannot be read now.
+fn broken(error: &std::io::Error, why: &'static str) -> &'static str {
+    use std::io::ErrorKind::{InvalidData, NotFound, UnexpectedEof};
+    match error.kind() {
+        NotFound => why,
+        InvalidData | UnexpectedEof => "does not open",
+        _ => UNREAD,
     }
+}
+
+fn remove_any(path: &Path) -> bool {
+    let removed = if fs::symlink_metadata(path).is_ok_and(|found| found.is_dir()) {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    };
+    removed.map_or_else(
+        |error| error.kind() == std::io::ErrorKind::NotFound,
+        |()| true,
+    )
 }
 
 /// A member as an operator may see them: enough to tell members apart, not to tell who they are.

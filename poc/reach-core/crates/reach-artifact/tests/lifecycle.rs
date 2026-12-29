@@ -168,7 +168,8 @@ fn large_frames_in_the_spool_are_replaced_the_same_way() {
     let shared = Arc::new(SharedUsage::default());
     let mut f = fixture("spool", Limits::default(), shared.clone(), None);
     let mut taken = Vec::new();
-    for _ in 0..40 {
+    // More than one connection may hold in bytes, and fewer than it may hold in number.
+    for _ in 0..50 {
         taken.push(frame(&mut f, 9 * MIB).expect("an unread frame must not stop the next one"));
     }
     let (held, global) = f.store.file_usage();

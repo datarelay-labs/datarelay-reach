@@ -452,20 +452,17 @@ fn vectors() -> Value {
     serde_json::from_str(&fs::read_to_string(path).expect("vectors file")).expect("vectors json")
 }
 
-/// Operations where the Rust store deliberately differs from the retired Node store. A capture nobody has read is an
-/// observation: when room is needed a newer capture replaces it, and the answer lists what was replaced. Node refused
-/// the new capture with `ARTIFACT_LIMIT`, so a long job that looks at the screen again and again stopped working. The
-/// behaviour that replaces it is pinned by `tests/lifecycle.rs`.
-const OBSERVATION_POLICY: &[(&str, usize)] = &[
-    ("capture memory limits", 8),
-    ("capture memory limits", 9),
-    ("capture memory limits", 10),
-    ("capture memory limits", 11),
-    ("capture eviction of delivered", 3),
-    ("capture eviction of delivered", 4),
-    ("capture eviction of delivered", 6),
-    ("capture eviction of delivered", 7),
-];
+/// Operations where the Rust store deliberately differs from the retired Node store, each with what the Rust store answers
+/// instead (`deliberate.json`): "differs" alone would let any wrong answer pass.
+///
+/// * A capture nobody has read is an observation: when room is needed a newer capture replaces it, and the answer lists what was
+///   replaced. Node refused the new capture with `ARTIFACT_LIMIT`, so a long job that looks at the screen again and again stopped
+///   working (`tests/lifecycle.rs`).
+/// * An upload goes on after a part that did not fit, where Node gave all of it up; the same part may come twice
+///   (`tests/upload.rs`).
+fn deliberate() -> Map<String, Value> {
+    serde_json::from_str(include_str!("deliberate.json")).expect("deliberate differences")
+}
 
 #[test]
 fn artifact_store_behaves_like_node() {
@@ -473,7 +470,8 @@ fn artifact_store_behaves_like_node() {
     let scenarios = vectors["scenarios"].as_array().expect("scenarios");
     assert!(scenarios.len() >= 14);
     let mut failures = Vec::new();
-    let mut compared = 0;
+    let (mut compared, mut excluded) = (0, 0);
+    let mut deliberate = deliberate();
     for (index, scenario) in scenarios.iter().enumerate() {
         eprintln!("scenario {}", scenario["name"]);
         let actual = run(scenario, index);
@@ -487,11 +485,17 @@ fn artifact_store_behaves_like_node() {
         for (step, (got, want)) in actual.iter().zip(expected).enumerate() {
             compared += 1;
             let name = scenario["name"].as_str().unwrap_or_default();
-            if OBSERVATION_POLICY.contains(&(name, step)) {
-                // Deliberate difference: it must still be one, or the exception has outlived its reason.
+            if let Some(instead) = deliberate.remove(&format!("{name} #{step}")) {
+                excluded += 1;
+                compared -= 1;
+                if *got != instead {
+                    failures.push(format!(
+                        "{name} op #{step} is not what replaced node's answer\n  meant: {instead}\n  rust: {got}"
+                    ));
+                }
                 if got == want {
                     failures.push(format!(
-                        "{name} op #{step} no longer differs from node: remove it from OBSERVATION_POLICY"
+                        "{name} op #{step} no longer differs from node: remove it from deliberate.json"
                     ));
                 }
                 continue;
@@ -504,7 +508,13 @@ fn artifact_store_behaves_like_node() {
             }
         }
     }
+    println!("{compared} operations are as node's, {excluded} deliberately are not");
     assert!(compared > 200, "only {compared} operations replayed");
+    assert!(
+        deliberate.is_empty(),
+        "no such operation: {:?}",
+        deliberate.keys()
+    );
     assert!(
         failures.is_empty(),
         "{} of {compared} operations differ:\n{}",

@@ -40,7 +40,20 @@ const EVENT_LIMIT: usize = 256;
 const MAX_DEADLINE_MS: u64 = 2_147_482_647;
 
 /// A queued write and whether it is a credential record (wiped after it is written).
-type Outgoing = (Vec<u8>, bool);
+/// Bytes on their way to the worker. A credential is overwritten wherever they end: written, refused, or left in the line when
+/// the worker is gone.
+struct Outgoing {
+    bytes: Vec<u8>,
+    secret: bool,
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        if self.secret {
+            wipe(&mut self.bytes);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkerKind {
@@ -399,7 +412,9 @@ impl Core {
         process: Arc<dyn ProcessControl>,
         grant: Option<Grant>,
     ) -> Arc<Self> {
-        let owner_start = process.id().and_then(reap::process_start);
+        let owner_start = process
+            .id()
+            .and_then(|pid| reap::process_start(pid).ok().flatten());
         let (tx, rx) = mpsc::channel::<Outgoing>();
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let mut incoming = CreditWindow::default();
@@ -578,23 +593,18 @@ impl Core {
         self.raw_write_marked(bytes, false)
     }
 
-    /// `secret` bytes are overwritten once written (or dropped unwritten).
-    fn raw_write_marked(&self, mut bytes: Vec<u8>, secret: bool) -> Result<(), ErrorCode> {
+    fn raw_write_marked(&self, bytes: Vec<u8>, secret: bool) -> Result<(), ErrorCode> {
+        let outgoing = Outgoing { bytes, secret };
+        let len = outgoing.bytes.len();
         let out = lock(&self.out);
         let Some(tx) = out.as_ref() else {
-            if secret {
-                wipe(&mut bytes);
-            }
             return Ok(());
         };
-        if self.queued_bytes.load(Ordering::SeqCst) + bytes.len() > OUT_LIMIT_BYTES {
-            if secret {
-                wipe(&mut bytes);
-            }
+        if self.queued_bytes.load(Ordering::SeqCst) + len > OUT_LIMIT_BYTES {
             return Err(ErrorCode::CREDIT_VIOLATION);
         }
-        self.queued_bytes.fetch_add(bytes.len(), Ordering::SeqCst);
-        if tx.send((bytes, secret)).is_err() {
+        self.queued_bytes.fetch_add(len, Ordering::SeqCst);
+        if tx.send(outgoing).is_err() {
             // The writer is gone; the loss path handles the rest.
             return Ok(());
         }
@@ -627,12 +637,12 @@ impl Core {
         rx: mpsc::Receiver<Outgoing>,
         queued: Arc<AtomicUsize>,
     ) {
-        while let Ok((mut bytes, secret)) = rx.recv() {
-            let len = bytes.len();
-            let written = writer.write_all(&bytes).and_then(|()| writer.flush());
-            if secret {
-                wipe(&mut bytes);
-            }
+        while let Ok(outgoing) = rx.recv() {
+            let len = outgoing.bytes.len();
+            let written = writer
+                .write_all(&outgoing.bytes)
+                .and_then(|()| writer.flush());
+            drop(outgoing);
             if written.is_err() {
                 self.stop_wire(None);
                 break;
@@ -796,6 +806,7 @@ impl Core {
             clean = self.clean_up().0;
             if clean {
                 release();
+                lock(&self.st).ended = Some(true);
             }
         }
     }

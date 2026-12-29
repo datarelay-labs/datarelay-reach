@@ -419,7 +419,7 @@ async fn native_core_loss_child() {
         .remove(0);
     let (worker, _, _, _) = workers.native_route(&scope, &id).await.unwrap();
     let pid = worker.process_id().unwrap();
-    let start = reach_supervisor::process_start(pid).unwrap();
+    let start = reach_supervisor::process_start(pid).unwrap().unwrap();
     let profile = worker.verified_profile().unwrap();
     // The parent uses this identity only for fixture cleanup observation,
     // never as durable application quiescence evidence.
@@ -908,14 +908,17 @@ async fn fixture_body(mode: Fault) {
         let pid = identity["pid"].as_u64().unwrap() as u32;
         let start = identity["start"].as_str().unwrap();
         let profile = PathBuf::from(identity["profile"].as_str().unwrap());
-        assert_eq!(reach_supervisor::process_start(pid).as_deref(), Some(start));
+        assert_eq!(
+            reach_supervisor::process_start(pid).unwrap().as_deref(),
+            Some(start)
+        );
         child.0.kill().unwrap();
         assert!(!child.0.wait().unwrap().success());
         // EOF retires the Worker; the killed Core cannot remove its outer
         // profile. Cleanup is restricted to this fixture's verified identity
         // and directory. Neither observation is application recovery proof.
         let live = || {
-            if reach_supervisor::process_start(pid).as_deref() != Some(start) {
+            if reach_supervisor::process_start(pid).unwrap().as_deref() != Some(start) {
                 return false;
             }
             let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
@@ -6084,7 +6087,7 @@ async fn fixture_body(mode: Fault) {
                     entry.worker.verified_profile().unwrap()
                 };
                 // A sandboxed page process has no directory of its own: it is known by the session of its browser.
-                let rows = reach_supervisor::browser_process_table(&profile);
+                let rows = reach_supervisor::browser_process_table(&profile).unwrap();
                 let sessions: Vec<i64> = rows
                     .iter()
                     .filter(|row| row.owned)
@@ -8167,6 +8170,7 @@ async fn fixture_body(mode: Fault) {
                     deadline: Instant::now() + Duration::from_secs(30),
                     cancellation: tokio_util::sync::CancellationToken::new(),
                     resource_links: false,
+                    correlation: "00000000-0000-4000-8000-000000000000",
                 })
             };
             let args = json!({"site_id":id,"page_id":peer_page,"kind":"saved_query","id":"query-1","start":1000,"end":2000});
@@ -8888,6 +8892,7 @@ async fn public_fixture(
             deadline: fixture_bounds().deadline,
             cancellation: fixture_bounds().cancellation,
             resource_links: false,
+            correlation: "00000000-0000-4000-8000-000000000000",
         })
     };
     let args = |op: &str, mut p: Value| {
@@ -9008,6 +9013,7 @@ async fn public_fixture(
                     deadline: fixture_bounds().deadline,
                     cancellation: fixture_bounds().cancellation,
                     resource_links: false,
+                    correlation: "00000000-0000-4000-8000-000000000000",
                 })
                 .await
             else {
@@ -9513,6 +9519,7 @@ async fn public_fixture(
                     deadline: fixture_bounds().deadline,
                     cancellation: fixture_bounds().cancellation,
                     resource_links: false,
+                    correlation: "00000000-0000-4000-8000-000000000000",
                 })
                 .await
             else {
@@ -9608,6 +9615,7 @@ async fn public_fixture(
                     deadline: fixture_bounds().deadline,
                     cancellation: fixture_bounds().cancellation,
                     resource_links: false,
+                    correlation: "00000000-0000-4000-8000-000000000000",
                 })
                 .await
             else {

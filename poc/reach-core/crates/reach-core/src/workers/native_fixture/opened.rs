@@ -75,6 +75,7 @@ impl<'a> Desk<'a> {
                 deadline: fixture_bounds().deadline,
                 cancellation: fixture_bounds().cancellation,
                 resource_links: false,
+                correlation: "00000000-0000-4000-8000-000000000000",
             })
             .await;
         let BindingReply::Status(body) = reply else {

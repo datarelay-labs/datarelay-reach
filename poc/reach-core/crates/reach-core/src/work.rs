@@ -226,10 +226,18 @@ pub(crate) async fn tool(
             if !closed {
                 note("work_closed", connection, &id);
             }
-            if let Some(plane) = plane {
-                plane.close_work(member, &id).await;
+            let clean = match plane {
+                Some(plane) => plane.close_work(member, &id).await,
+                None => true,
+            };
+            let mut data = json!({"work_session": id, "state": "closed", "already_closed": closed});
+            if clean {
+                return json!({"status": "OK", "data": data});
             }
-            json!({"status": "OK", "data": {"work_session": id, "state": "closed", "already_closed": closed}})
+            // Nobody gets to anything of it any more. That is not all a caller asked for, so it is not called done.
+            data["cleanup"] = json!("pending");
+            data["note"] = json!("The Work is closed and cannot be used any more. Something it had open is still being cleaned up, which goes on by itself; a sign-in it had may not have been saved. Close it again to see whether it is done.");
+            json!({"status": "OUTCOME_UNKNOWN", "data": data})
         }
         "work_list" => {
             let with_closed = match (arguments.len(), arguments.get("include_closed")) {

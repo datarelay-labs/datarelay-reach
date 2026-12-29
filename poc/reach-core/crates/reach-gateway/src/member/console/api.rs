@@ -116,7 +116,12 @@ pub(super) fn routes() -> Router<Console> {
 }
 
 fn reply(answer: Answer) -> Response {
-    let (code, body) = match answer {
+    let (code, body) = answered(answer);
+    sent(code, &body)
+}
+
+fn answered(answer: Answer) -> (StatusCode, Value) {
+    match answer {
         Ok(value) => (StatusCode::OK, value),
         Err(why) => {
             let mut told = json!({"error": why.code, "message": why.message});
@@ -128,7 +133,10 @@ fn reply(answer: Answer) -> Response {
             }
             (why.status, told)
         }
-    };
+    }
+}
+
+fn sent(code: StatusCode, body: &Value) -> Response {
     secured(
         response(code, "application/json; charset=utf-8", body.to_string()),
         false,
@@ -235,39 +243,85 @@ async fn write(
     let Some(input) = input.filter(Value::is_object) else {
         return reply(Err(Refused::invalid("Invalid request.")));
     };
-    if (area.as_str(), action.as_str()) == ("password", "") {
-        return reply(change_password(&c, &headers, input).await);
+    // Also somebody who has to choose a password first: that is a change like the others.
+    let person = c.auth.session_any(&headers, false).map(|(key, _, _)| key);
+    if let (Some(person), "outcome") = (&person, area.as_str()) {
+        return reply(c.outcomes.ask(person, c.auth.clock_ms(), &input));
     }
-    let (actor, cookie) = match signed(&c, &headers) {
-        Ok(found) => found,
+    let secret = matches!(area.as_str(), "mfa" | "password" | "confirm");
+    let run = person.map(|person| {
+        let now = c.auth.clock_ms();
+        c.outcomes.begin(&person, &headers, now, secret)
+    });
+    let run = match run.transpose() {
+        Ok(run) => run.flatten(),
         Err(why) => return reply(Err(why)),
     };
-    let mut c = c;
-    c.caller = c.auth.caller(&actor, &headers);
-    if c.caller.is_none() {
-        return reply(Err(Refused::forbidden()));
+    // A page that goes away does not stop a change half way: it is finished, and its outcome is kept.
+    let work = tokio::spawn(async move {
+        let clock = c.auth.clone();
+        let response = perform(c, &area, &action, &headers, input).await;
+        if let Some(run) = run {
+            run.done(response.0, &response.1, clock.clock_ms());
+        }
+        response
+    });
+    let (code, body, cookie) = work.await.unwrap_or_else(|_| {
+        let broken = "Reach broke off, so it is not known whether this was done. Look at the page again before you repeat it.";
+        let (code, body) = answered(Err(Refused::new(StatusCode::INTERNAL_SERVER_ERROR, "BROKEN", broken)));
+        (code, body, None)
+    });
+    let response = sent(code, &body);
+    match cookie {
+        Some(cookie) => set_cookie(response, cookie),
+        None => response,
     }
-    let answer = match (area.as_str(), action.as_str()) {
-        ("confirm", "") => confirm(&c, &headers, input).await,
+}
+
+/// The change itself: its answer, and the sign-in to go on with where there still is one.
+async fn perform(
+    mut c: Console,
+    area: &str,
+    action: &str,
+    headers: &HeaderMap,
+    input: Value,
+) -> (StatusCode, Value, Option<HeaderValue>) {
+    let alone = |answer| {
+        let (code, body) = answered(answer);
+        (code, body, None)
+    };
+    if (area, action) == ("password", "") {
+        return alone(change_password(&c, headers, input).await);
+    }
+    let (actor, cookie) = match signed(&c, headers) {
+        Ok(found) => found,
+        Err(why) => return alone(Err(why)),
+    };
+    c.caller = c.auth.caller(&actor, headers);
+    if c.caller.is_none() {
+        return alone(Err(Refused::forbidden()));
+    }
+    let answer = match (area, action) {
+        ("confirm", "") => confirm(&c, headers, input).await,
         ("users", "preview") => preview(&c, &actor, input),
-        ("users", "apply") => apply(&c, &headers, &actor, input).await,
+        ("users", "apply") => apply(&c, headers, &actor, input).await,
         ("groups", action @ ("create" | "delete")) => {
-            team(&c, &headers, &actor, action, input).await
+            team(&c, headers, &actor, action, input).await
         }
         ("applications", action) => {
-            applications::write(&c, &headers, &actor.member, action, input).await
+            applications::write(&c, headers, &actor.member, action, input).await
         }
         ("desktops", action) => desktops_page::write(&c, &actor, action, input).await,
-        ("desktop-networks", action) => networks::write(&c, &headers, &actor, action, input).await,
+        ("desktop-networks", action) => networks::write(&c, headers, &actor, action, input).await,
         ("groups", action) => groups::write(&c, &actor, action, input).await,
-        ("sessions", "revoke") => revoke(&c, &headers, &actor, input).await,
+        ("sessions", "revoke") => revoke(&c, headers, &actor, input).await,
         ("timezone", "") => set_timezone(&c, &actor, input).await,
-        ("mfa", "start") => start_factor(&c, &headers, input).await,
-        ("mfa", "confirm") => confirm_factor(&c, &headers, input).await,
-        ("mfa", "reset") => reset_factor(&c, &headers, &actor, input).await,
+        ("mfa", "start") => start_factor(&c, headers, input).await,
+        ("mfa", "confirm") => confirm_factor(&c, headers, input).await,
+        ("mfa", "reset") => reset_factor(&c, headers, &actor, input).await,
         (area, action) => match platform(&c, &actor, area) {
             Err(why) => Err(why),
-            Ok(_) if !c.auth.password_confirmed(&headers) => Err(ask_password()),
+            Ok(_) if !c.auth.password_confirmed(headers) => Err(ask_password()),
             Ok(platform) => {
                 let asker = Asker {
                     id: c.auth.display_member(&actor.member),
@@ -280,12 +334,9 @@ async fn write(
             }
         },
     };
+    let (code, body) = answered(answer);
     // The change may have ended this very sign-in.
-    if c.auth.identify(&headers).is_some() {
-        set_cookie(reply(answer), cookie)
-    } else {
-        reply(answer)
-    }
+    (code, body, c.auth.identify(headers).map(|_| cookie))
 }
 
 pub(super) fn ask_password() -> Refused {

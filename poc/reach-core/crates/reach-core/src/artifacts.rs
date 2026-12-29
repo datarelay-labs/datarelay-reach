@@ -482,6 +482,15 @@ pub(crate) async fn resource<S: ArtifactSource + ?Sized>(
 
 /// The protocol error for a whole read that is not offered now: too large to carry in one message, or too many whole
 /// reads under way (the Node gateway's `maxWholeReads`). It points at the chunked tool.
+/// The service is on its way out for a restart: nothing was read, and the same read works in a moment.
+pub(crate) fn coming_back() -> Value {
+    resource_failure(
+        -32603,
+        "The service restarts. Read it again in a moment",
+        json!({"status": "TRANSPORT_CLOSING", "reason": "service_restarting", "retry_after_ms": 20_000}),
+    )
+}
+
 pub(crate) fn busy() -> Value {
     resource_failure(
         -32603,

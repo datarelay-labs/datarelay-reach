@@ -38,14 +38,25 @@ fn stat_fields(stat: &str) -> Option<Vec<&str>> {
     Some(tail.split(' ').collect())
 }
 
-/// Kernel start time (clock ticks since boot) of `pid`, or None when it is gone.
-pub fn process_start(pid: u32) -> Option<String> {
-    let text = pid.to_string();
-    if !valid_pid(&text) {
-        return None;
+/// Whether `error` says that a process is gone. Anything else says only that it could not be looked at.
+fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Kernel start time (clock ticks since boot) of `pid`, or `None` when it is gone. An error is neither: nobody may act as if
+/// the process had ended.
+pub fn process_start(pid: u32) -> io::Result<Option<String>> {
+    if !valid_pid(&pid.to_string()) {
+        return Ok(None);
     }
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat_fields(&stat)?.get(19).map(|s| (*s).to_owned())
+    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if gone(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    stat_fields(&stat)
+        .and_then(|fields| fields.get(19).map(|start| Some((*start).to_owned())))
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,12 +85,15 @@ fn is_browser_binary(arg0: &str) -> bool {
     )
 }
 
-pub fn browser_process_table(directory: &Path) -> Vec<ProcessRow> {
+/// Every process there is, as far as it concerns the browser of `directory`. An error when that cannot be said: a table with a
+/// gap would read as a browser that has ended.
+pub fn browser_process_table(directory: &Path) -> io::Result<Vec<ProcessRow>> {
+    // A process that ends while it is looked at is not in the table; one that belongs to somebody else and does not show itself
+    // is not the browser's.
+    let seen = |error: &io::Error| !gone(error) && error.kind() != io::ErrorKind::PermissionDenied;
     let mut rows = Vec::new();
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return rows;
-    };
-    for entry in entries.flatten() {
+    for entry in fs::read_dir("/proc")? {
+        let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if !valid_pid(name) {
@@ -88,8 +102,10 @@ pub fn browser_process_table(directory: &Path) -> Vec<ProcessRow> {
         let Ok(pid) = name.parse::<u32>() else {
             continue;
         };
-        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
+        let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat,
+            Err(error) if seen(&error) => return Err(error),
+            Err(_) => continue,
         };
         let Some(fields) = stat_fields(&stat) else {
             continue;
@@ -100,7 +116,11 @@ pub fn browser_process_table(directory: &Path) -> Vec<ProcessRow> {
         let Ok(session) = fields[3].parse::<i64>() else {
             continue;
         };
-        let cmdline = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        let cmdline = match fs::read(format!("/proc/{pid}/cmdline")) {
+            Ok(line) => line,
+            Err(error) if seen(&error) => return Err(error),
+            Err(_) => Vec::new(),
+        };
         let args: Vec<String> = cmdline
             .split(|b| *b == 0)
             .map(|a| String::from_utf8_lossy(a).into_owned())
@@ -110,7 +130,11 @@ pub fn browser_process_table(directory: &Path) -> Vec<ProcessRow> {
             .filter(|a| a.starts_with("--user-data-dir="))
             .cloned()
             .collect();
-        let cwd = fs::read_link(format!("/proc/{pid}/cwd")).ok();
+        let cwd = match fs::read_link(format!("/proc/{pid}/cwd")) {
+            Ok(cwd) => Some(cwd),
+            Err(error) if seen(&error) => return Err(error),
+            Err(_) => None,
+        };
         let owned = cwd.is_some_and(|c| c.starts_with(directory))
             && args.first().is_some_and(|a| is_browser_binary(a));
         rows.push(ProcessRow {
@@ -121,7 +145,7 @@ pub fn browser_process_table(directory: &Path) -> Vec<ProcessRow> {
             owned,
         });
     }
-    rows
+    Ok(rows)
 }
 
 #[derive(Debug)]
@@ -132,8 +156,8 @@ pub enum ReapError {
 }
 
 pub struct ReapOps<'a> {
-    pub table: &'a dyn Fn(&Path) -> Vec<ProcessRow>,
-    pub start: &'a dyn Fn(u32) -> Option<String>,
+    pub table: &'a dyn Fn(&Path) -> io::Result<Vec<ProcessRow>>,
+    pub start: &'a dyn Fn(u32) -> io::Result<Option<String>>,
     pub kill: &'a dyn Fn(u32) -> io::Result<()>,
     pub pause: &'a dyn Fn(),
 }
@@ -158,7 +182,7 @@ pub fn reap_browser_processes(directory: &Path, ops: &ReapOps) -> Result<(), Rea
     let mut known: Vec<(u32, String)> = Vec::new();
     let prefix = format!("--user-data-dir={}/", directory.display());
     for _ in 0..40 {
-        let rows = (ops.table)(directory);
+        let rows = (ops.table)(directory).map_err(ReapError::Io)?;
         let sessions: Vec<i64> = rows
             .iter()
             .filter(|row| {
@@ -180,7 +204,8 @@ pub fn reap_browser_processes(directory: &Path, ops: &ReapOps) -> Result<(), Rea
         known = live.iter().map(|r| (r.pid, r.start.clone())).collect();
         for row in live {
             // A pid whose start time changed is a different process now.
-            if (ops.start)(row.pid).as_deref() != Some(row.start.as_str()) {
+            let start = (ops.start)(row.pid).map_err(ReapError::Io)?;
+            if start.as_deref() != Some(row.start.as_str()) {
                 continue;
             }
             (ops.kill)(row.pid).map_err(ReapError::Io)?;
@@ -218,14 +243,21 @@ pub struct Sweep<'a> {
     pub strict: bool,
 }
 
-fn parse_owner(directory: &Path) -> Option<(String, String)> {
-    let text = fs::read_to_string(directory.join(OWNER_MARKER)).ok()?;
+/// Who the directory says it belongs to. `None` when it does not say; an error when that cannot be read now.
+fn parse_owner(directory: &Path) -> io::Result<Option<(u32, String)>> {
+    let text = match fs::read_to_string(directory.join(OWNER_MARKER)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let parts: Vec<&str> = text.trim().split(' ').collect();
-    if parts.len() == 2 && valid_pid(parts[0]) && parts[1].bytes().all(|b| b.is_ascii_digit()) {
-        Some((parts[0].to_owned(), parts[1].to_owned()))
-    } else {
-        None
-    }
+    Ok(match parts.as_slice() {
+        [pid, start] if valid_pid(pid) && start.bytes().all(|b| b.is_ascii_digit()) => {
+            pid.parse().ok().map(|pid| (pid, (*start).to_owned()))
+        }
+        _ => None,
+    })
 }
 
 /// Remove dead worker-owned profile directories under `root`; returns their names.
@@ -257,22 +289,18 @@ pub fn sweep_worker_profiles(sweep: &Sweep) -> io::Result<Vec<String>> {
             if !marker.is_some_and(|m| m.is_file() && m.uid() == sweep.uid) {
                 return Ok(false);
             }
-            let owner = parse_owner(&directory);
+            let owner = parse_owner(&directory)?;
             if let Some(identity) = sweep.owner {
-                let matches = owner.as_ref().is_some_and(|(pid, start)| {
-                    *pid == identity.pid.to_string() && *start == identity.start
-                });
+                let matches = owner
+                    .as_ref()
+                    .is_some_and(|(pid, start)| *pid == identity.pid && *start == identity.start);
                 if !matches {
                     return Ok(false);
                 }
             }
             if let Some((pid, start)) = &owner {
-                let alive = pid
-                    .parse::<u32>()
-                    .ok()
-                    .and_then(process_start)
-                    .is_some_and(|s| s == *start);
-                if alive {
+                // An owner that cannot be looked at may be alive: the directory is left for the next time.
+                if process_start(*pid)?.as_ref() == Some(start) {
                     return Ok(false);
                 }
             } else {
@@ -354,9 +382,9 @@ mod tests {
 
     #[test]
     fn own_process_has_a_start_time_and_a_missing_one_has_none() {
-        assert!(process_start(std::process::id()).is_some());
-        assert!(process_start(0).is_none());
-        assert!(process_start(4_000_000_000).is_none());
+        assert!(process_start(std::process::id()).unwrap().is_some());
+        assert!(process_start(0).unwrap().is_none());
+        assert!(process_start(4_000_000_000).unwrap().is_none());
     }
 
     fn profile(root: &Path, name: &str, owner: Option<&str>) -> PathBuf {
@@ -398,7 +426,7 @@ mod tests {
         let live = format!(
             "{} {}\n",
             std::process::id(),
-            process_start(std::process::id()).unwrap()
+            process_start(std::process::id()).unwrap().unwrap()
         );
         let dead = profile(&root, "isoc-playwright-AAAAAA", Some("4000000000 1\n"));
         let kept = profile(&root, "isoc-playwright-BBBBBB", Some(&live));
@@ -490,7 +518,7 @@ mod tests {
         let table = |_: &Path| {
             let mut round = round.borrow_mut();
             *round += 1;
-            match *round {
+            Ok(match *round {
                 1 => vec![
                     row(10, 7, "a", true),
                     row(11, 7, "b", false),
@@ -499,13 +527,15 @@ mod tests {
                 // A helper appeared after the first kill.
                 2 => vec![row(12, 7, "c", false), row(10, 7, "a", true)],
                 _ => Vec::new(),
-            }
+            })
         };
-        let start = |pid: u32| match pid {
-            10 => Some("a".to_owned()),
-            11 => Some("b".to_owned()),
-            12 => Some("c".to_owned()),
-            _ => None,
+        let start = |pid: u32| {
+            Ok(match pid {
+                10 => Some("a".to_owned()),
+                11 => Some("b".to_owned()),
+                12 => Some("c".to_owned()),
+                _ => None,
+            })
         };
         let kill = |pid: u32| {
             killed.borrow_mut().push(pid);
@@ -526,8 +556,8 @@ mod tests {
     #[test]
     fn reaper_never_kills_a_reused_pid_and_gives_up_on_immortal_processes() {
         let killed = RefCell::new(Vec::new());
-        let table = |_: &Path| vec![row(10, 7, "old", true)];
-        let start = |_: u32| Some("new".to_owned());
+        let table = |_: &Path| Ok(vec![row(10, 7, "old", true)]);
+        let start = |_: u32| Ok(Some("new".to_owned()));
         let kill = |pid: u32| {
             killed.borrow_mut().push(pid);
             Ok(())
@@ -543,5 +573,32 @@ mod tests {
             Err(ReapError::Alive)
         ));
         assert!(killed.borrow().is_empty());
+    }
+
+    #[test]
+    fn what_cannot_be_looked_at_is_not_taken_for_gone() {
+        let nothing = |_: u32| Ok(());
+        let unread = |_: &Path| Err(io::Error::from_raw_os_error(libc::EMFILE));
+        let ops = ReapOps {
+            table: &unread,
+            start: &process_start,
+            kill: &nothing,
+            pause: &|| {},
+        };
+        let directory = Path::new("/dev/shm/isoc-playwright-AAAAAA");
+        assert!(matches!(
+            reap_browser_processes(directory, &ops),
+            Err(ReapError::Io(_))
+        ));
+        // A browser that is seen and whose process cannot be asked any more is neither killed nor called ended.
+        let table = |_: &Path| Ok(vec![row(10, 7, "a", true)]);
+        let start = |_: u32| Err(io::ErrorKind::PermissionDenied.into());
+        let ops = ReapOps {
+            table: &table,
+            start: &start,
+            kill: &|_| panic!("not on a guess"),
+            pause: &|| {},
+        };
+        assert!(reap_browser_processes(directory, &ops).is_err());
     }
 }

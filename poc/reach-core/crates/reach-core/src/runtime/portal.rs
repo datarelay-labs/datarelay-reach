@@ -610,16 +610,26 @@ impl Portal for MemberPortal {
                     desktop: false,
                 })
             }
-            let mut files = Vec::new();
+            // A Work that ends while the list is made takes its own files out of it and nothing else. One that is there and cannot be
+            // read is not left out silently.
+            let ended =
+                |s: &Scope| s.generation != 0 && self.owned(a, &s.work, s.generation).is_err();
+            let mut listed = Vec::new();
             for s in &scopes {
-                if let Answer::Files(rows) = self.file(a, s, Operation::List).await? {
-                    files.extend(rows)
+                match self.file(a, s, Operation::List).await {
+                    Ok(Answer::Files(rows)) => listed.push((s, rows)),
+                    Ok(_) => (),
+                    Err(_) if ended(s) => (),
+                    Err(why) => return Err(why),
                 }
             }
-            for s in scopes.iter().filter(|s| s.generation != 0) {
-                self.owned(a, &s.work, s.generation)?;
-            }
-            Ok(files)
+            // The person may have lost their access meanwhile: then they see nothing at all.
+            self.current(a)?;
+            Ok(listed
+                .into_iter()
+                .filter(|(s, _)| !ended(s))
+                .flat_map(|(_, rows)| rows)
+                .collect())
         })
     }
     fn desktop_login<'a>(&'a self, a: &'a Actor, s: &'a Scope) -> BoxFuture<'a, ResultOf<String>> {

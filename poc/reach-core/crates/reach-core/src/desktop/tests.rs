@@ -2512,7 +2512,7 @@ fn startup_removes_only_directories_of_launchers_that_are_gone() {
     let run = root.path().join("run");
     fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
     let own = std::process::id();
-    let start = process_start(own).unwrap();
+    let start = process_start(own).unwrap().unwrap();
     let boot = boot_prefix().unwrap();
     let make = |name: String, mode: u32| {
         let path = run.join(name);

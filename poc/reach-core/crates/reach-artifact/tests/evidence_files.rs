@@ -63,6 +63,16 @@ fn world(tag: &str) -> World {
 
 impl World {
     fn store(&self, name: &str, spooled: bool, evidence: bool) -> ArtifactStore<TestEnv> {
+        self.store_of("member-1", name, spooled, evidence)
+    }
+
+    fn store_of(
+        &self,
+        member: &str,
+        name: &str,
+        spooled: bool,
+        evidence: bool,
+    ) -> ArtifactStore<TestEnv> {
         let directory = self.root.join(name);
         fs::create_dir_all(&directory).unwrap();
         ArtifactStore::new(
@@ -75,7 +85,7 @@ impl World {
                 shared: self.shared.clone(),
             },
         )
-        .with_owner("member-1")
+        .with_owner(member)
     }
 
     fn files_under(&self, name: &str) -> usize {
@@ -285,7 +295,7 @@ fn what_is_kept_by_one_member_is_not_reachable_through_another_members_store() {
     let w = world("members");
     let mut live = w.store("session", true, false);
     let mut mine = w.store("mine", true, true);
-    let mut theirs = w.store("theirs", true, true);
+    let mut theirs = w.store_of("member-2", "theirs", true, true);
     let (id, bytes) = frame(&mut live, 9 * MIB, 6);
     assert_eq!(keep(&mut live, &mut mine, &id), "OK");
     assert!(matches!(
@@ -293,5 +303,19 @@ fn what_is_kept_by_one_member_is_not_reachable_through_another_members_store() {
         ReadOutcome::Status(_)
     ));
     assert!(listed(&mut theirs).is_empty());
+    assert_eq!(read_all(&mut mine, &id, bytes.len()), bytes);
+    // Each is charged for what is theirs, and nobody for the other's.
+    assert_eq!(w.shared.owner_bytes("member-1"), bytes.len() as u64);
+    assert_eq!(w.shared.owner_bytes("member-2"), 0);
+    let mut session = w.store_of("member-2", "session-2", true, false);
+    let (other, other_bytes) = frame(&mut session, 9 * MIB + 7, 7);
+    assert_eq!(keep(&mut session, &mut theirs, &other), "OK");
+    assert_eq!(w.shared.owner_bytes("member-2"), other_bytes.len() as u64);
+    assert!(matches!(
+        mine.read(&other, &ReadOptions::default()),
+        ReadOutcome::Status(_)
+    ));
+    theirs.discard(&other);
+    assert_eq!(w.shared.owner_bytes("member-2"), 0);
     assert_eq!(read_all(&mut mine, &id, bytes.len()), bytes);
 }

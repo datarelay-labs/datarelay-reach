@@ -3528,6 +3528,8 @@ mod tests {
                     page["alert_count"] = json!(count);
                     page["observed_association_count"] = json!(count);
                     page["associated_alerts"] = json!(rows);
+                    // One page of several never holds all of them.
+                    page["association_coverage"] = json!("partial");
                     page["offset"] = json!(20 * n);
                     page["next_offset"] = json!((20 * (n + 1) < count).then_some(20 * (n + 1)));
                     page
@@ -3551,7 +3553,9 @@ mod tests {
                 v["site_id"] = json!("site");
                 v["page_id"] = json!("page");
                 v["allocation_sha256"] = json!("allocation");
-                let a = store.store_generated_json(&v, || Ok(())).data.unwrap();
+                let stored = store.store_generated_json(&v, || Ok(()));
+                assert_eq!(stored.status, "OK", "{count} after {verified}");
+                let a = stored.data.unwrap();
                 let source = crate::native::source(&a).unwrap();
                 let review = load_analysis_review(
                     store,

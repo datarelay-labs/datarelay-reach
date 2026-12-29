@@ -66,7 +66,9 @@ impl Default for Limits {
             file: 320 * MIB,
             binding: 384 * MIB,
             global: 1536 * MIB,
-            items: 16,
+            // The evidence of one Case with 1,000 Alerts is 48 files (an analysis, its review and its handover for every 64) beside
+            // what was read for it. What they may hold together is bounded in bytes.
+            items: 96,
             ttl: 3_600_000,
             max_lifetime: 3_600_000,
             relay: 1024 * MIB,
@@ -113,6 +115,23 @@ pub struct SharedUsage {
     pinned_bytes: AtomicU64,
     /// Picture bytes held per member, across every session of the member.
     owner_captures: Mutex<HashMap<String, u64>>,
+    /// Held while room is looked for and taken: two stores must not both find the last of it.
+    reserving: Mutex<()>,
+    /// What was given up and is still on the disk, because it could not be deleted. It goes on counting until it is gone.
+    undeleted: Mutex<Vec<Undeleted>>,
+}
+
+struct Undeleted {
+    directory: PathBuf,
+    owner: Option<String>,
+    bytes: u64,
+}
+
+fn delete_directory(directory: &Path) -> bool {
+    match fs::remove_dir_all(directory) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 impl SharedUsage {
@@ -161,6 +180,32 @@ impl SharedUsage {
                     .collect()
             },
         )
+    }
+
+    /// Tries again to delete what could not be deleted, and gives its room back where that works. Returns how much is left:
+    /// files and bytes.
+    pub fn delete_again(&self) -> (usize, u64) {
+        let Ok(mut undeleted) = self.undeleted.lock() else {
+            return (0, 0);
+        };
+        undeleted.retain(|left| {
+            if !delete_directory(&left.directory) {
+                return true;
+            }
+            self.free(left.owner.as_deref(), left.bytes);
+            false
+        });
+        (
+            undeleted.len(),
+            undeleted.iter().map(|left| left.bytes).sum(),
+        )
+    }
+
+    fn free(&self, owner: Option<&str>, bytes: u64) {
+        Self::sub(&self.global_file_bytes, bytes);
+        if let Some(owner) = owner {
+            self.owner_sub(owner, bytes);
+        }
     }
 
     fn owner_captures_add(&self, owner: &str, bytes: u64) {
@@ -826,15 +871,23 @@ impl<E: Env> ArtifactStore<E> {
 
     fn refund(&mut self, bytes: u64) {
         self.file_bytes = self.file_bytes.saturating_sub(bytes);
-        SharedUsage::sub(&self.shared.global_file_bytes, bytes);
-        if let Some(owner) = &self.owner {
-            self.shared.owner_sub(owner, bytes);
-        }
+        self.shared.free(self.owner.as_deref(), bytes);
     }
 
     fn drop_disk(&mut self, directory: &Path, reserved: u64, item: bool) {
-        let _ = fs::remove_dir_all(directory);
-        self.refund(reserved);
+        // Its room is free when it is really gone. This store lets go of it either way.
+        if delete_directory(directory) {
+            self.refund(reserved);
+        } else {
+            self.file_bytes = self.file_bytes.saturating_sub(reserved);
+            if let Ok(mut undeleted) = self.shared.undeleted.lock() {
+                undeleted.push(Undeleted {
+                    directory: directory.to_path_buf(),
+                    owner: self.owner.clone(),
+                    bytes: reserved,
+                });
+            }
+        }
         if item {
             self.file_items = self.file_items.saturating_sub(1);
         }
@@ -960,6 +1013,8 @@ impl<E: Env> ArtifactStore<E> {
         if bytes + reserved > self.limits.file {
             return "FILE_TOO_LARGE";
         }
+        let shared = self.shared.clone();
+        let _reserving = shared.reserving.lock();
         let (temp_binding, temp_global) = self
             .spool
             .as_ref()
@@ -1523,11 +1578,16 @@ impl<E: Env> ArtifactStore<E> {
                     && entry.metadata.is_none()
             })
             .map(|entry| entry.id.clone());
-        let reject = |store: &mut Self, status: &'static str| {
-            if let Some(id) = &staged {
-                store.remove(id, None);
+        // What was taken stays taken: a call that does not fit says where the upload stands, and the next right part goes on from
+        // there. Only a file that cannot become the one that was announced is given up.
+        let refuse = |store: &Self, status: &'static str| {
+            let at = staged.as_ref().and_then(|id| store.position(id));
+            Reply {
+                status,
+                data: at.map(
+                    |at| json!({"upload_id": upload_id, "next_offset": store.entries[at].size}),
+                ),
             }
-            Reply::status(status)
         };
         const FIELDS: [&str; 7] = [
             "upload_id",
@@ -1542,11 +1602,12 @@ impl<E: Env> ArtifactStore<E> {
             || object.len() != FIELDS.len()
             || FIELDS.iter().any(|key| !object.contains_key(*key))
         {
-            return reject(self, "INVALID_INPUT");
+            return refuse(self, "INVALID_INPUT");
         }
         let name = object["name"].as_str();
         let mime = object["mime_type"].as_str();
         let total = safe_integer(&object["total_bytes"]).filter(|total| *total >= 0);
+        let offset = safe_integer(&object["offset"]).filter(|offset| *offset >= 0);
         let sha = object["sha256"].as_str();
         let data = object["data_base64"].as_str();
         let valid = name.is_some_and(|name| {
@@ -1554,29 +1615,20 @@ impl<E: Env> ArtifactStore<E> {
                 && name.encode_utf16().count() <= 1024
                 && !name.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}')
         }) && mime.is_some_and(is_mime_value)
-            && total.is_some()
             && sha.is_some_and(|sha| {
                 sha.len() == 64
                     && sha
                         .bytes()
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
-            && data.is_some();
-        let (Some(name), Some(mime), Some(total), Some(sha), Some(data), true) =
-            (name, mime, total, sha, data, valid)
+            });
+        let (Some(name), Some(mime), Some(total), Some(sha), Some(data), Some(offset), true) =
+            (name, mime, total, sha, data, offset, valid)
         else {
-            return reject(self, "INVALID_INPUT");
+            return refuse(self, "INVALID_INPUT");
         };
-        let total = total as u64;
+        let (total, offset) = (total as u64, offset as u64);
         if total > self.limits.file || data.len() as u64 > FILE_CHUNK.div_ceil(3) * 4 {
-            return reject(self, "FILE_TOO_LARGE");
-        }
-        let size = staged
-            .as_ref()
-            .and_then(|id| self.position(id))
-            .map_or(0, |at| self.entries[at].size);
-        if safe_integer(&object["offset"]) != Some(size as i64) {
-            return reject(self, "INVALID_OFFSET");
+            return refuse(self, "FILE_TOO_LARGE");
         }
         let decoded = STANDARD.decode(data).ok();
         let lenient = data
@@ -1586,22 +1638,54 @@ impl<E: Env> ArtifactStore<E> {
             * 3
             / 4;
         let length = decoded.as_ref().map_or(lenient, Vec::len) as u64;
-        if length > FILE_CHUNK || size + length > total {
-            return reject(self, "FILE_TOO_LARGE");
+        if length > FILE_CHUNK || offset + length > total {
+            return refuse(self, "FILE_TOO_LARGE");
         }
         let bytes = match decoded {
             Some(bytes) if STANDARD.encode(&bytes) == data && (!bytes.is_empty() || total == 0) => {
                 bytes
             }
-            _ => return reject(self, "INVALID_INPUT"),
+            _ => return refuse(self, "INVALID_INPUT"),
         };
         let description = (name.to_string(), mime.to_string(), total, sha.to_string());
-        if let Some(at) = staged.as_ref().and_then(|id| self.position(id)) {
-            if self.entries[at].upload.as_ref().map(|(_, known)| known)
-                != Some(&format!("{description:?}"))
-            {
-                return reject(self, "INVALID_INPUT");
-            }
+        let known = self
+            .entries
+            .iter()
+            .find(|entry| entry.upload.as_ref().is_some_and(|(id, _)| id == upload_id));
+        if known.is_some_and(|entry| {
+            entry.upload.as_ref().map(|(_, known)| known) != Some(&format!("{description:?}"))
+        }) {
+            return refuse(self, "INVALID_INPUT");
+        }
+        // The answer to a part can get lost, and then the same part comes again. The same bytes at a place that is taken change
+        // nothing.
+        if let Some(entry) = known.filter(|entry| {
+            offset + length <= entry.size
+                && (offset < entry.size || length == 0 && entry.metadata.is_some())
+        }) {
+            let mut there = vec![0; bytes.len()];
+            let read = match &entry.path {
+                Some(path) if !entry.sealed => fs::File::open(path).and_then(|file| {
+                    std::os::unix::fs::FileExt::read_exact_at(&file, &mut there, offset)
+                }),
+                _ => return Reply::status("ARTIFACT_UNAVAILABLE"),
+            };
+            return match (read, &entry.metadata) {
+                (Err(_), _) => Reply::status("ARTIFACT_UNAVAILABLE"),
+                (Ok(()), _) if there != bytes => refuse(self, "INVALID_INPUT"),
+                (Ok(()), Some(metadata)) => Reply::ok(Value::Object(metadata.clone())),
+                (Ok(()), None) => Reply::ok(
+                    json!({"upload_id": upload_id, "next_offset": entry.size, "complete": false}),
+                ),
+            };
+        }
+        if offset
+            != known
+                .filter(|entry| entry.metadata.is_none())
+                .map_or(0, |entry| entry.size)
+            || known.is_some_and(|entry| entry.metadata.is_some())
+        {
+            return refuse(self, "INVALID_OFFSET");
         }
         let id = match staged {
             Some(id) => id,
@@ -2228,10 +2312,48 @@ impl<E: Env> ArtifactStore<E> {
     /// Takes a kept picture into this store (the member's evidence store) from the session it was taken in. It lives for its
     /// own lifetime from now, whatever happens to that session. `site` says where it was taken.
     pub fn accept_evidence(&mut self, evidence: Evidence, site: &str) -> Reply {
-        self.accept_work_evidence(evidence, site, "")
+        self.accept_work_evidence(evidence, site, "", &[])
     }
 
-    pub fn accept_work_evidence(&mut self, evidence: Evidence, site: &str, work: &str) -> Reply {
+    /// What has to go so that `size` more bytes can be kept as `id`: nothing, or the oldest of what `spare` names. `None` when that
+    /// is not enough. `over` is how much the vaults of all members would be over their limit. Nothing is removed here.
+    pub fn room_for_evidence(
+        &self,
+        id: &str,
+        size: u64,
+        over: u64,
+        spare: impl Fn(&Map<String, Value>) -> bool,
+    ) -> Option<Vec<String>> {
+        if self.position(id).is_some() {
+            return Some(Vec::new());
+        }
+        let kept = self.entries.iter().filter_map(|entry| {
+            let metadata = entry.metadata.as_ref()?;
+            Some((entry, metadata))
+        });
+        let mut items = kept.clone().count();
+        let mut held = self.total + self.file_bytes;
+        let (mut spared, mut freed) = (Vec::new(), 0);
+        let mut oldest = kept.filter(|(_, metadata)| spare(metadata));
+        while items >= MAX_EVIDENCE_ITEMS || held + size > MAX_EVIDENCE_BYTES || freed < over {
+            let (entry, _) = oldest.next()?;
+            let bytes = entry.data.as_ref().map_or(entry.size, |d| d.len() as u64);
+            items -= 1;
+            held = held.saturating_sub(bytes);
+            freed += bytes;
+            spared.push(entry.id.clone());
+        }
+        Some(spared)
+    }
+
+    /// `spared` go once this one is safe (`room_for_evidence`): until then both are held, and the limits count without them.
+    pub fn accept_work_evidence(
+        &mut self,
+        evidence: Evidence,
+        site: &str,
+        work: &str,
+        spared: &[String],
+    ) -> Reply {
         if !self.authorized() {
             return Reply::status("AUTH_REQUIRED");
         }
@@ -2248,9 +2370,16 @@ impl<E: Env> ArtifactStore<E> {
         let items = self
             .entries
             .iter()
-            .filter(|held| held.metadata.is_some())
+            .filter(|held| held.metadata.is_some() && !spared.contains(&held.id))
             .count();
-        if items >= MAX_EVIDENCE_ITEMS || self.total + self.file_bytes + size > MAX_EVIDENCE_BYTES {
+        let leaving: u64 = self
+            .entries
+            .iter()
+            .filter(|held| spared.contains(&held.id))
+            .map(|held| held.data.as_ref().map_or(held.size, |d| d.len() as u64))
+            .sum();
+        let held = (self.total + self.file_bytes).saturating_sub(leaving);
+        if items >= MAX_EVIDENCE_ITEMS || held + size > MAX_EVIDENCE_BYTES {
             return Reply::status("ARTIFACT_LIMIT");
         }
         if self.sealer.is_some() {
@@ -2505,6 +2634,10 @@ impl<E: Env> ArtifactStore<E> {
         self.file_items += 1;
         self.entries.push(entry);
         Ok(())
+    }
+
+    pub fn has(&self, id: &str) -> bool {
+        self.position(id).is_some()
     }
 
     /// Gives an artifact up without a word to anyone (what was kept could not be made safe): its files and its counts go.

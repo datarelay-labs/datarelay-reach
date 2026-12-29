@@ -49,7 +49,7 @@ export type Connection = ConnectionState & {
   registration: { id: string; alias: string; reference: string };
   ai_access: string;
   works: (ConnectionState & { id: string; generation: string; label: string; state_label: string })[];
-  impacts: Partial<Record<"remove" | "disconnect" | "close" | "login" | "desktop", string>>;
+  impacts: Partial<Record<"remove" | "disconnect" | "close" | "login" | "desktop" | "writes", string>>;
 };
 export type Block = {
   connection?: Connection;

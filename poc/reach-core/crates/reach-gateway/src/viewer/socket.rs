@@ -6,9 +6,10 @@ use std::{
     io,
     path::Path,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
         Arc, Weak,
     },
+    time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -17,6 +18,16 @@ use tokio::{
 };
 
 const LIMIT: usize = 5 * 1024 * 1024;
+/// How many calls wait for the browser at once, and how many places are kept for those that end what is under way.
+const CALLS: usize = 32;
+const LEAVING: usize = 4;
+/// How long the browser has for an answer. A page that is still loading answers sooner, with that.
+#[cfg(not(test))]
+const ANSWER: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const ANSWER: Duration = Duration::from_millis(150);
+/// So many calls in a row without an answer, and the browser is not one that will answer.
+const SILENT: u32 = 3;
 const CALL: u8 = 1;
 const REPLY: u8 = 2;
 const FRAME: u8 = 3;
@@ -45,6 +56,9 @@ pub struct SocketDriver {
 struct Shared {
     commands: mpsc::Sender<(u8, u32, Vec<u8>)>,
     permits: Semaphore,
+    leaving: Semaphore,
+    /// Calls in a row that got no answer in time.
+    silent: AtomicU32,
     stream_operation: tokio::sync::Mutex<()>,
     live: watch::Sender<bool>,
     state: Mutex<State>,
@@ -89,7 +103,9 @@ impl SocketDriver {
         let (live, mut lifetime) = watch::channel(true);
         let shared = Arc::new(Shared {
             commands,
-            permits: Semaphore::new(32),
+            permits: Semaphore::new(CALLS),
+            leaving: Semaphore::new(LEAVING),
+            silent: AtomicU32::new(0),
             stream_operation: tokio::sync::Mutex::new(()),
             live,
             state: Mutex::new(State::default()),
@@ -130,13 +146,31 @@ impl SocketDriver {
         self.shared.finish();
     }
 
+    /// Asks the browser something. `Null` when no answer came: the connection ended, or the time for it was over. What was asked
+    /// may still have been done then. Giving control back and ending do not wait behind the rest.
     async fn call(&self, method: &str, args: Value) -> Value {
-        let _permit = self
-            .shared
-            .permits
-            .acquire()
-            .await
-            .expect("semaphore is never closed");
+        match tokio::time::timeout(ANSWER, self.ask(method, args)).await {
+            Ok(answer) => {
+                self.shared.silent.store(0, Ordering::Release);
+                answer
+            }
+            Err(_) => {
+                if self.shared.silent.fetch_add(1, Ordering::AcqRel) + 1 >= SILENT {
+                    // The worker ends the person's lease when its connection goes, whatever hangs in it.
+                    self.disconnect();
+                }
+                Value::Null
+            }
+        }
+    }
+
+    async fn ask(&self, method: &str, args: Value) -> Value {
+        let line = if matches!(method, "giveBack" | "cancel" | "end" | "stopStream") {
+            &self.shared.leaving
+        } else {
+            &self.shared.permits
+        };
+        let _permit = line.acquire().await.expect("semaphore is never closed");
         let payload = json!({"method":method,"args":args})
             .to_string()
             .into_bytes();
@@ -365,6 +399,40 @@ async fn read_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_browser_that_does_not_answer_holds_nobody_up_and_is_let_go() {
+        let (near, far) = UnixStream::pair().unwrap();
+        let driver = SocketDriver::from_socket(near);
+        // As many as may wait do, and none gets an answer.
+        let waiting: Vec<_> = (0..CALLS)
+            .map(|_| {
+                let driver = driver.clone();
+                tokio::spawn(async move { driver.input(json!({}), None).await })
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        tokio::time::sleep(ANSWER / 5).await;
+        // One who leaves is heard at once: the far side has their call although the line is full.
+        let leaving = {
+            let driver = driver.clone();
+            tokio::spawn(async move { driver.give_back().await })
+        };
+        let mut read = vec![0; 1 << 16];
+        let mut seen = String::new();
+        let mut far = far;
+        while !seen.contains("giveBack") {
+            let n = far.read(&mut read).await.unwrap();
+            seen.push_str(&String::from_utf8_lossy(&read[..n]));
+        }
+        assert!(started.elapsed() < ANSWER);
+        for call in waiting {
+            assert_eq!(call.await.unwrap()["status"], 502);
+        }
+        assert_eq!(leaving.await.unwrap(), 502);
+        assert!(started.elapsed() < ANSWER * 4);
+        assert!(!driver.live(), "it is not asked for ever");
+    }
 
     #[tokio::test]
     async fn refuses_unknown_types_and_oversized_messages_from_header() {

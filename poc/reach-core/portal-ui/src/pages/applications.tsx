@@ -167,7 +167,7 @@ function Detail({ app, viewers }: { app: App; viewers: Map<string, string> }) {
         <div>{native.reason}</div>
         {native.status !== "connected" && native.status !== "ready" && <div>Next: {native.next_action}</div>}
         {native.status === "connected" && <div className="reach-meta">Checked in {native.target_auth.scope}</div>}
-        <div className="reach-meta">Native API reads. That it does not write says nothing about the browser: there your AI client may do on the DP's pages what your DP account may do and you ask for.</div>
+        <div className="reach-meta">{native.impacts.writes}</div>
       </div>}
     </header>
     <section className="reach-stack">

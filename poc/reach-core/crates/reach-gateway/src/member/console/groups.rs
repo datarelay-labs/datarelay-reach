@@ -94,17 +94,17 @@ async fn detail(
             .person(actor, &x.owner)
             .await
             .map_err(|_| Refused::from(Refusal::Unavailable))?;
-        let sites = c
-            .sites
-            .as_ref()
-            .and_then(|sites| sites.list(&x.owner).ok())
-            .unwrap_or_default();
+        // A list that cannot be read is not an empty one, and what is open is then not called something it may not be.
+        let listed = c.sites.as_ref().map(|sites| sites.list(&x.owner));
+        let known = !matches!(listed, Some(Err(_)));
+        let sites = listed.and_then(Result::ok).unwrap_or_default();
         let place = |id: &str| {
-            sites
-                .iter()
-                .find(|site| site.site_id.to_string() == id)
-                .map_or("A public site", |site| site.alias.as_str())
-                .to_owned()
+            let named = sites.iter().find(|site| site.site_id.to_string() == id);
+            match named {
+                Some(site) => site.alias.clone(),
+                None if known => "A public site".to_owned(),
+                None => "Not known now".to_owned(),
+            }
         };
         let applications: Vec<_> = sites
             .iter()
@@ -154,7 +154,7 @@ async fn detail(
         people.push(json!({"id": view.id, "role": role, "status": if view.disabled { "disabled" } else { "active" },
             "lastSignIn": view.signed_in.map(iso), "capabilities": capabilities,
             "desktops": open.desktop_targets.iter().map(|d| d.alias.as_str()).collect::<Vec<_>>(),
-            "applications": applications, "works": works, "clients": clients}));
+            "applications": known.then_some(applications), "works": works, "clients": clients}));
     }
     let capabilities: Vec<_> = ENGINES
         .iter()
