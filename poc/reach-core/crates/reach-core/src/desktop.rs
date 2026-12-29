@@ -963,6 +963,12 @@ struct Entry {
 
 /// A request of the AI that is under way.
 pub(crate) struct Asked(Arc<Entry>);
+
+tokio::task_local! {
+    // Only the admitted tool future is bound. A lookup outside it (for example a viewer) has its own admission.
+    static ADMITTED: Option<uuid::Uuid>;
+}
+
 impl Drop for Asked {
     fn drop(&mut self) {
         self.0.asked.fetch_sub(1, Ordering::AcqRel);
@@ -1113,6 +1119,7 @@ pub(crate) struct Manager {
     counts: Arc<Counts>,
     /// Sessions that are over and whose worker or directory is not confirmed as gone. Each still holds its place.
     left: Mutex<Vec<Arc<Entry>>>,
+    retire_view: std::sync::OnceLock<Arc<dyn Fn(uuid::Uuid) + Send + Sync>>,
     inner: Mutex<Inner>,
     /// Byte counters the session artifact stores share (with the browser sessions, once the Core has assembled).
     usage: Mutex<Arc<SharedUsage>>,
@@ -1267,6 +1274,7 @@ impl Manager {
             limits: Mutex::new((IDLE, LIFETIME)),
             counts: Arc::default(),
             left: Mutex::default(),
+            retire_view: Default::default(),
             inner: Mutex::default(),
             usage: Mutex::new(Arc::default()),
             evidence: Mutex::default(),
@@ -1362,6 +1370,21 @@ impl Manager {
             .map(|(_, entry)| entry.clone())
             .collect();
         others.iter().any(|entry| entry.session().state == "active")
+    }
+
+    fn entry(&self, member: &str, row: &Arc<Row>) -> Option<Arc<Entry>> {
+        if !self.targets.allows(member, row) {
+            return None;
+        }
+        self.lock()
+            .sessions
+            .get(&(member.to_owned(), row.key()))
+            .filter(|entry| {
+                ADMITTED
+                    .try_with(|id| *id == Some(entry.id))
+                    .unwrap_or(true)
+            })
+            .cloned()
     }
 
     /// Counts a request of the AI for the desktop for as long as it is held.
@@ -1529,6 +1552,9 @@ impl Manager {
     /// The session keeps its worker and its place until that is confirmed. So somebody who ends it at the same time waits for
     /// the same end, and what could not be confirmed is tried again (`tick`) and gives its place back then.
     fn retire_entry(self: &Arc<Self>, entry: &Arc<Entry>, disconnect: bool) -> bool {
+        if let Some(retire) = self.retire_view.get() {
+            retire(entry.id);
+        }
         let live = entry.session().live.clone();
         if let Some(mut store) = entry.store.lock().unwrap().take() {
             store.close();
@@ -2517,6 +2543,7 @@ impl Desktop {
             auth.clone(),
             Arc::new(view::ViewBackend::new(targets.clone(), manager.clone())),
         );
+        let _ = manager.retire_view.set(view.retirement());
         Self {
             targets,
             manager,
@@ -2553,8 +2580,8 @@ impl Desktop {
                 let row = &target.bind(self.scope.as_ref());
                 // Control that is on its way to the person is not taken back, and the desktops are told as they stand.
                 let asked = self.manager.asked(member, row);
-                if asked.is_ok() {
-                    self.reclaim(member, row).await;
+                if let Ok(Some(admitted)) = &asked {
+                    self.reclaim(member, row, admitted.0.id).await;
                 }
                 let (state, last_result) = self.manager.state(member, row);
                 let control = self

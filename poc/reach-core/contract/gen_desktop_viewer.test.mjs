@@ -17,7 +17,7 @@ const FIRST = { 'x-frame-revision': 7, 'x-controller-owner': 'human', 'x-control
 const MINE = { control: 'person', mine: true, working: false, idle_s: 0, keeps_s: 290, epoch: 1 };
 const WATCHED = { control: 'ai', mine: false, working: false, idle_s: 0, keeps_s: 290, epoch: 2 };
 
-async function page({ left = WATCHED, answer = () => ({ status: "OK" }), nextFrame = () => new Promise(() => {}), first = reply(200, FIRST), giveBack = { status: 'OK' }, state = MINE, take = reply(200, {}, { status: 'OK' }) } = {}) {
+async function page({ left = { status: "OK" }, answer = () => ({ status: "OK" }), nextFrame = () => new Promise(() => {}), first = reply(200, FIRST), giveBack = { status: 'OK' }, state = MINE, take = reply(200, {}, { status: 'OK' }) } = {}) {
   const listeners = {};
   const element = (id) => {
     const attributes = {};
@@ -40,6 +40,8 @@ async function page({ left = WATCHED, answer = () => ({ status: "OK" }), nextFra
   const session = { state };
   let frames = 0, closed = 0;
   const context = {
+    crypto: { randomUUID: () => '11111111-1111-4111-8111-111111111111' },
+    AbortSignal: { timeout: ms => AbortSignal.timeout(Math.min(ms, 10)) },
     location: { pathname: '/native-login/desktop-view/TOKEN', host: 'reach.example', reload() {} },
     document: {
       hidden: false,
@@ -53,7 +55,7 @@ async function page({ left = WATCHED, answer = () => ({ status: "OK" }), nextFra
         posts.push({ url, headers: init.headers, body: JSON.parse(init.body) });
         if (url.endsWith('/take')) { if (take.ok) session.state = { ...MINE, epoch: 3 }; return take; }
         if (url.endsWith('/return')) { if (giveBack.status === 'OK') session.state = WATCHED; return reply(200, {}, giveBack); }
-        return reply(200, {}, url.endsWith('/leave') ? left : answer());
+        return reply(200, {}, url.endsWith('/leave') ? left : await answer(init.signal));
       }
       if (url.endsWith('/state')) return reply(200, {}, session.state);
       frames += 1;
@@ -74,7 +76,7 @@ async function page({ left = WATCHED, answer = () => ({ status: "OK" }), nextFra
   const fire = (target, type, event = {}) => listeners[`${target}:${type}`]({ preventDefault() {}, ...event });
   const { screen: canvas, capture, text } = elements;
   const click = async (id) => { await fire(id, 'click'); await tick(); };
-  return { canvas, state: elements.status, who: elements.control, bar: elements.bar, back: elements.return, take: elements.take, leave: elements.leave, text, capture, others: elements, posts, session, frames: () => frames, closed: () => closed,
+  return { look: () => vm.runInContext('look()',context), canvas, state: elements.status, who: elements.control, bar: elements.bar, back: elements.return, take: elements.take, leave: elements.leave, text, capture, others: elements, posts, session, frames: () => frames, closed: () => closed,
     key: (type, event) => fire('capture', type, event), write: (value, isComposing = false) => { capture.value = value; fire('capture', 'input', { isComposing }); },
     unload: () => fire('window', 'pagehide'),
     hide: (hidden) => { context.document.hidden = hidden; fire('document', 'visibilitychange'); },
@@ -494,20 +496,63 @@ test('uncertain desktop input keeps control until an explicit decision', async (
 });
 
 test('closing during a takeover withdraws it before the window closes', async () => {
-  const view = await page({ state: { ...WATCHED, control: 'taking' } });
+  const view = await page({ state: WATCHED, left: WATCHED, take: new Promise(() => {}) });
+  view.press('take');
   await view.choose('close');
   assert.ok(view.posts.some(post => post.url.endsWith('/leave')));
   assert.equal(view.closed(), 1);
 });
 
 test('a completed takeover still asks, and closing the tab while waiting sends withdrawal', async () => {
-  const state = { ...WATCHED, control: 'taking' };
-  const moved = await page({ state, left: MINE });
+  const state = WATCHED;
+  const moved = await page({ state, left: { ...MINE, epoch: 3 }, take: new Promise(() => {}) });
+  moved.press('take');
   await moved.choose('close');
   assert.equal(moved.closed(), 0);
   assert.equal(moved.leave.open, true);
-  const pending = await page({ state });
+  const pending = await page({ state, take: new Promise(() => {}) });
+  pending.press('take');
   pending.unload();
+  assert.ok(pending.posts[0].headers['x-viewer-attempt']);
+  assert.equal(pending.posts[0].headers['x-viewer-attempt'], pending.posts.at(-1).headers['x-viewer-attempt']);
   assert.equal(pending.posts.at(-1).headers['x-viewer-withdraw'], '1');
   assert.ok(pending.posts.at(-1).url.endsWith('/leave'));
+});
+
+test('another window taking control has nothing for this page to withdraw', async () => {
+  const view = await page({ state: { ...WATCHED, control: 'taking' } });
+  view.unload();
+  assert.equal(view.posts.length, 0);
+});
+
+test('an unanswered input expires, drops dependent input and allows an explicit return', async () => {
+  const view = await page({ answer: signal => new Promise((_, reject) => signal?.addEventListener('abort', reject)) });
+  view.type('first');
+  view.type('second');
+  view.press('return');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(view.back.textContent, 'Return control without that input');
+  await view.click();
+  assert.deepEqual(view.posts.map(p => p.url.split('/').at(-1)), ['input', 'return']);
+});
+
+test('a late state cannot replace a newer answer even at the same epoch', async () => {
+  const view = await page();
+  let release;
+  view.session.state = new Promise(resolve => { release = resolve; });
+  const old = view.look();
+  await tick();
+  view.session.state = MINE;
+  await view.look();
+  release({ ...MINE, mine: false });
+  await old;
+  assert.equal(view.bar.dataset.control, 'offered');
+});
+
+test('old epochs cannot replace control or supply a picture', async () => {
+  const view = await page({ state: WATCHED });
+  assert.equal(view.canvas.src, '');
+  view.session.state = MINE;
+  await view.look();
+  assert.equal(view.bar.dataset.control, 'watching');
 });

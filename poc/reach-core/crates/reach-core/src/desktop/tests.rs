@@ -5785,3 +5785,29 @@ async fn live_desktop_withdrawal_does_not_interrupt_the_ai_or_move_control() {
     let link = drive(&h, "site_request_control", json!({"site_id":"Jump"})).await;
     assert_eq!(link["status"], "OK");
 }
+
+#[tokio::test]
+async fn live_desktop_admission_never_follows_a_replacement() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let admitted = h.manager.asked("rick", &row).unwrap().unwrap();
+    let old = admitted.0.id;
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    active(&h, "Jump").await;
+    first_frame(&h, &row).await;
+    for session in [Some(old), None] {
+        ADMITTED
+            .scope(session, async {
+                let controller = h.manager.controller("rick", &row);
+                let input = h
+                    .manager
+                    .input("rick", &row, Actor::Ai, 0, pointer(1, 1))
+                    .await;
+                assert_eq!(
+                    (controller, input),
+                    (None, Delivery::Rejected(control::Rejection::NotReady))
+                );
+            })
+            .await;
+    }
+}

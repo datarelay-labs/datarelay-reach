@@ -4,14 +4,14 @@ import assert from "node:assert/strict";
 import {runInNewContext} from "node:vm";
 import {liveScript,loginHtml,genericLoginHtml,loginScript,loginScriptFor} from "./native_login_view.mjs";
 
-function viewer(inputStatus=503,script=loginScript){
+function viewer(inputStatus=503,script=loginScript,signals=AbortSignal){
  const nodes=new Map(),requests=[];
  const element=id=>{
    if(!nodes.has(id))nodes.set(id,{dataset:{},getAttribute(){},events:{},value:"",removeAttribute(){},addEventListener(name,fn){this.events[name]=fn;}});
    return nodes.get(id);
  };
- const context={crypto:{randomUUID:()=>"fixture"},location:{host:"reach.example:8443"},document:{getElementById:element,addEventListener(){}},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,
-   fetch:async(path,options)=>{requests.push([path,options?.body]);return {ok:path!=="input",status:path==="input"?inputStatus:204};}};
+ const context={crypto:{randomUUID:()=>"fixture"},location:{host:"reach.example:8443"},document:{getElementById:element,addEventListener(){}},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,AbortSignal:signals,
+   fetch:async(path,options)=>{requests.push([path,options?.body]);if(path==="input" && typeof inputStatus==="function")return inputStatus(options);return {ok:path!=="input",status:path==="input"?inputStatus:204};}};
  runInNewContext(script.replace(/void connect\(\);\nvoid checkReadiness\(\);/u,""),context);
  return {element,requests,returnControl:element("return").events.click};
 }
@@ -133,7 +133,7 @@ test("a commit refused while the picture is being replaced also takes the previe
     if (!nodes.has(id)) nodes.set(id, {dataset: {}, events: {}, value: "", hidden: false, removeAttribute() {}, addEventListener(name, fn) { this.events[name] = fn; }});
     return nodes.get(id);
   };
-  const context = {document: {getElementById: element, addEventListener() {}}, window: {addEventListener() {}}, setTimeout, clearTimeout, AbortController,
+  const context = {document: {getElementById: element, addEventListener() {}}, window: {addEventListener() {}}, setTimeout, clearTimeout, AbortController, AbortSignal,
     fetch: async (path, options) => { requests.push([path, options?.body]); return {ok: path !== "input", status: path === "input" ? 503 : 204}; }};
   // The test needs to move the viewer between "a picture is acknowledged" and "none is" the way a stream reconnect does.
   const script = loginScriptFor(null, true).replace(/void connect\(\);\nvoid checkReadiness\(\);/u, "")
@@ -220,4 +220,19 @@ test("live hand-back drains queued text in order and remembers refusals",async()
  await returning;
  assert.deepEqual(requests.map(([path,body])=>[path,JSON.parse(body).text]),[["input","first"],["input","second"]]);
  assert.equal(element("return").textContent,"Return control without that input");
+});
+
+test("a timed out browser write drops dependent text and the next explicit return works",async()=>{
+ const script=liveScript.slice(0,liveScript.lastIndexOf("void connect();"))+'show("held"); acknowledgedStream="fixture";';
+ const pending=({signal})=>new Promise((_,reject)=>signal?.addEventListener("abort",()=>reject(signal.reason)));
+ const {element,requests,returnControl}=viewer(pending,script,{timeout:ms=>AbortSignal.timeout(Math.min(ms,10))});
+ for(const text of ["first","second"]){
+  element("capture").value=text;
+  element("capture").events.input({});
+ }
+ void returnControl();
+ await new Promise(resolve=>setTimeout(resolve,100));
+ assert.equal(element("return").textContent,"Return control without that input");
+ await returnControl();
+ assert.deepEqual(requests.map(([path])=>path),["input","return"]);
 });

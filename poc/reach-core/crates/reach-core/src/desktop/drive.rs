@@ -287,14 +287,7 @@ fn refused_before_dispatch(reply: &reach_supervisor::Reply) -> bool {
 impl Manager {
     /// The member's active session for the target, with its worker.
     pub(super) fn active(&self, member: &str, row: &Arc<Row>) -> Option<(Arc<Entry>, Arc<Live>)> {
-        if !self.targets.allows(member, row) {
-            return None;
-        }
-        let entry = self
-            .lock()
-            .sessions
-            .get(&(member.to_owned(), row.key()))
-            .cloned()?;
+        let entry = self.entry(member, row)?;
         let live = {
             let session = entry.session();
             if session.state != "active" || session.cancelled {
@@ -415,6 +408,7 @@ impl Manager {
     /// Hands control of the desktop to `to`, at the next epoch. The worker learns of it first, so an input of the
     /// old controller is refused by the worker as well as by the gate. Inputs that were waiting end as unknown.
     /// `Err` carries the fixed code why control did not move.
+    #[cfg(test)]
     pub(crate) async fn transfer(
         self: &Arc<Self>,
         member: &str,

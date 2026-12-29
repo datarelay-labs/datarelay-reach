@@ -22,11 +22,16 @@ const take = document.getElementById("take");
 const more = document.getElementById("more");
 const leave = document.getElementById("leave");
 const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
+const page = LIVE ? crypto.randomUUID() : null;
+let attempt = null;
+const attemptHeaders = () => ({"x-reach-page":page,"x-viewer-attempt":attempt});
+// Reach answers every input within 30 seconds. When nothing came by then the answer is lost, and the queue behind it settles.
+const inputSignal = () => AbortSignal.timeout(35000);
 let stopped = false, returning = false, frameUrl, geometry;
 // "offered": the AI is paused and the person has not said yet that they want to use the page. "watching": the AI has control and
 // nothing done here reaches the page. "away": the person has control in another window.
 let control = LIVE ? "watching" : "offered";
-let activity = null, keeps = null, asking = false, resting = false, showing = 0;
+let activity = null, keeps = null, asking = false, resting = false, issued = 0, applied = 0;
 const controlText = {offered:"AI is paused",held:"Your control",returning:"Returning control",watching:"AI control",
   taking:"Taking control",away:"Your control, other window"};
 const mine = () => control === "offered" || control === "held";
@@ -70,6 +75,7 @@ function show(next = control, link = bar.dataset.link) {
     if (!mine() && more.getAttribute("aria-expanded") === "true") openMore(false);
   }
   // While the last input is on its way we still own the queue and any warning about it.
+  if (before === "returning" && next === "watching") applied = ++issued;
   if (before !== next && next !== "returning") {
     if (LIVE && !mine()) {
       failedInputs = acknowledgedFailures = 0;
@@ -85,16 +91,17 @@ function takeControl() {
 // Asks for control. The AI's running request ends first; the session says when control has moved, or why it has not.
 async function askControl() {
   if (stopped || asking || returning) return;
+  attempt = crypto.randomUUID();
   asking = true;
   show("taking");
   status.textContent = "Waiting for the AI's running request to finish. It is not cancelled.";
   let refused = null;
   try {
-    const response = await ask("take",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    const response = await ask("take",{method:"POST",headers:{...attemptHeaders(),"Content-Type":"application/json"},body:"{}"});
     if (!response.ok) refused = response.status === 409 ? (await response.json().catch(() => ({}))).refused ?? "unavailable" : "unavailable";
   } catch { refused = "unavailable"; }
   asking = false;
-  if (stopped) return;
+  if (stopped || !attempt) return;
   if (refused) refuse(refused);
   else await look();
 }
@@ -267,20 +274,26 @@ function elsewhere() {
 }
 
 // What the session itself says, once a second: who has control, whether a request of the AI runs, and why it ended.
+function acceptState(order,state) {
+  if (stopped || order < applied || noted?.(state) === false) return false;
+  applied = order;
+  return true;
+}
 async function look() {
+  const order = ++issued;
   const response = await ask("state",{cache:"no-store"});
-  if (stopped) return;
+  if (stopped || order < applied) return;
   if (response.status === 404 || response.status === 403 || response.status === 400) { finish("gone"); return; }
   if (!response.ok) return;
   const state = await response.json();
-  if (stopped) return;
+  if (!acceptState(order,state)) return;
   if (state.ended) { finish(state.ended); return; }
   keeps = state.keeps_s ?? null;
   activity = state.control !== "ai" ? null : state.working ? "AI working" : state.idle_s >= 10 ? "AI idle" : null;
   if (state.origin && control === "watching") showAddress(state.origin);
-  noted?.(state);
   // While control goes back the answer to the hand-back says what became of it.
   if (returning || asking) return;
+  if (state.control !== "taking") attempt = null;
   if (state.control === "ai") {
     if (control === "taking" && state.refused) refuse(state.refused);
     else show("watching");
@@ -317,15 +330,18 @@ function shut(title,text) {
 }
 async function closeViewer() {
   if (stopped) return;
+  if (control === "taking" && !attempt) { shut("Viewer closed","Another window requested control."); return; }
   if (control === "taking") {
     try {
+      const order = ++issued;
       let response = await tellLeft(true);
       // The driver may have changed while the withdrawal was in flight.
       if (response.status === 409) response = await ask("state",{cache:"no-store"});
       if (!response.ok) throw Error();
       const state = await response.json();
-      if (stopped) return;
+      if (!acceptState(order,state)) throw Error();
       if (state.ended) { finish(state.ended); return; }
+      attempt = null;
       if (state.control === "person") show(state.mine ? "held" : "away");
       else if (state.control === "ai") show("watching");
       else throw Error();
@@ -352,14 +368,21 @@ document.getElementById("leave-return").addEventListener("click",async()=>{
 });
 document.getElementById("leave-pause").addEventListener("click",async()=>{
   leave.close();
-  await tellLeft().catch(() => {});
+  try {
+    const response = await tellLeft();
+    if (!response.ok || (DESKTOP && (await response.json()).status !== "OK")) throw Error();
+  } catch {
+    await look().catch(() => {});
+    status.textContent = "Reach could not confirm who has control. Check the toolbar before closing.";
+    return;
+  }
   shut("Viewer closed, the AI is paused","You still have control. Open the viewer again to go on, or to return control to the AI.");
 });
-const tellLeft = (withdraw = false) => ask("leave",{method:"POST",keepalive:true,headers:{"Content-Type":"application/json",...(withdraw ? {"x-viewer-withdraw":"1"} : {})},body:"{}"});
+const tellLeft = (withdraw = false) => ask("leave",{method:"POST",keepalive:true,headers:{"Content-Type":"application/json",...(withdraw ? {...attemptHeaders(),"x-viewer-withdraw":"1"} : {})},body:"{}"});
 submit.addEventListener("click",()=>giveBack());
 window.addEventListener("beforeunload",event=>{ if (LIVE && !stopped && control === "held") event.preventDefault(); });
 window.addEventListener("pagehide",()=>{
-  if (LIVE && !stopped && (control === "held" || control === "taking")) void tellLeft(control === "taking").catch(() => {});
+  if (LIVE && !stopped && (control === "held" || (control === "taking" && attempt))) void tellLeft(control === "taking").catch(() => {});
   stop("");
 });
 // A window the browser brings back from its memory starts anew.

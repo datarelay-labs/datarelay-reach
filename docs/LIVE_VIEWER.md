@@ -43,6 +43,7 @@ To watch and to act are asked for apart, on the server, at every request, and ag
   the one viewer that holds control, under the present epoch. Each takeover starts a new epoch, even between two windows of the
   same person. Delayed input and hand-backs for a previous controller are refused.
 - A watcher changes no size, sends no clipboard, renews no Reach session and keeps no browser or desktop open.
+- A refused action or invalid link does not extend the Reach sign-in.
 - The link holds no credential. It is good only with the session of the person it was made for.
 
 ## Control
@@ -52,9 +53,13 @@ To watch and to act are asked for apart, on the server, at every request, and ag
 - Then control moves. What the AI had observed is no longer good, and the pages stay as they are.
 - **Return control** stops accepting new input and waits for queued input in order. If an answer is missing or input was refused,
   control stays with the person. Check the picture before deciding whether to re-enter anything or return without that input.
-  Reach never replays an uncertain write. After hand-back the page watches and the AI observes afresh.
-- **Close viewer** or closing the window during takeover withdraws the request. If control has already moved, Close viewer
+  Each input has 15 seconds for its answer. A timeout means the input may already have arrived. Reach drops dependent input
+  and lets you choose **Return control without that input**. Reach never replays an uncertain write. After hand-back the page watches and the AI observes afresh.
+- **Close viewer** or closing the window during takeover withdraws only that window’s request, even if the withdrawal
+  reaches Reach first. Closing a second window cannot cancel the first window’s request. If control has already moved, Close viewer
   asks what to do with it. When the window itself is gone, control stays with the person.
+- A desktop window that lost control cannot return or keep it. Reach answers `NOT_CONTROLLER`. Kept control ends with
+  the desktop session. An AI action admitted for a previous session cannot continue on a replacement (`NOT_READY`).
 - The AI never takes control back by itself, and a window that is closed gives nothing back.
 - **Close viewer** while watching ends that window's picture and nothing else. With control it asks: return control and close, close and keep
   the AI paused, or stay.
@@ -73,7 +78,8 @@ for none. If attaching to a tab times out, Reach detaches any late session and r
 
 To see what this costs the AI: `cargo test -p reach-core --test work_sessions what_a_watcher_costs_the_ai -- --ignored --nocapture`.
 
-A desktop makes one picture at a time. The AI waits for one that is being made for a viewer; a viewer never keeps the AI waiting for more
+A desktop hides the previous controller’s picture until a frame from the current epoch arrives. Late state replies cannot
+move the toolbar back to an earlier owner. A desktop makes one picture at a time. The AI waits for one that is being made for a viewer; a viewer never keeps the AI waiting for more
 than that one.
 
 ## Journal

@@ -1251,7 +1251,8 @@ impl ViewBackend for Slow {
         _: Option<u64>,
         _: bool,
     ) -> BoxFuture<'a, view::Frame> {
-        Box::pin(async { view::Frame::Failed("NOT_READY") })
+        // Unlike the 409 of a viewer that is over: whoever gets this has reached the desktop.
+        Box::pin(async { view::Frame::NotModified })
     }
     fn input<'a>(
         &'a self,
@@ -1354,18 +1355,28 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
             .to_owned();
         pages.push((path, proof));
     }
-    let ask = |at: usize, action: &'static str, body: Option<&'static str>| {
+    let request = |attempt: &'static str,
+                   withdraw: bool,
+                   at: usize,
+                   action: &'static str,
+                   body: Option<&'static str>| {
         let ((path, proof), app, cookie) = (pages[at].clone(), app.clone(), cookie.clone());
         async move {
+            let mut headers = vec![
+                ("x-viewer-proof", proof.as_str()),
+                ("x-viewer-attempt", attempt),
+                ("x-reach-page", "00000000-0000-4000-8000-000000000004"),
+                ("content-type", "application/json"),
+            ];
+            if withdraw {
+                headers.push(("x-viewer-withdraw", "1"));
+            }
             let answer = call(
                 &app,
                 &format!("{path}/{action}"),
                 Some(&cookie),
                 body,
-                &[
-                    ("x-viewer-proof", &proof),
-                    ("content-type", "application/json"),
-                ],
+                &headers,
             )
             .await;
             let value: Value = serde_json::from_str(&answer.text).unwrap_or_default();
@@ -1376,6 +1387,9 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
             )
         }
     };
+    let first = "00000000-0000-4000-8000-000000000001";
+    let next = "00000000-0000-4000-8000-000000000002";
+    let ask = |at, action, body| request(next, false, at, action, body);
     let key_body =
         r#"{"epoch":1,"input":{"type":"input_key","action":"press","key":"KeyA","modifiers":[]}}"#;
     let press = Some(key_body);
@@ -1392,14 +1406,18 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
     );
     assert!(!page.holds("alice", "d1"));
     let blocked = slow.gate.acquire_many(8).await.unwrap();
-    let pending = ask(0, "take", Some("{}"));
+    let pending = request(first, false, 0, "take", Some("{}"));
     tokio::pin!(pending);
     assert!(futures_util::poll!(&mut pending).is_pending());
-    let (taken, left) = tokio::join!(pending, ask(0, "leave", Some("{}")));
+    let reserved = page.holds("alice", "d1");
+    let (taken, left) = tokio::join!(pending, request(first, true, 0, "leave", Some("{}")));
     assert_eq!(taken.0, 409);
     assert_eq!(left.1["control"], "ai");
     assert!(!slow.human.load(Ordering::SeqCst));
     drop(blocked);
+    let early = "00000000-0000-4000-8000-000000000003";
+    request(early, true, 0, "leave", Some("{}")).await;
+    let late = request(early, false, 0, "take", Some("{}")).await.0;
     // Control is one viewer's; the other sees that it is the person's and may not act.
     assert_eq!(ask(0, "take", Some("{}")).await.0, 200);
     assert!(page.holds("alice", "d1"));
@@ -1422,7 +1440,37 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
     );
     tokio::pin!(delayed);
     assert!(futures_util::poll!(&mut delayed).is_pending());
-    assert_eq!(ask(1, "take", Some("{}")).await.0, 200);
+    let gate = slow
+        .gate
+        .acquire_many(slow.gate.available_permits() as u32)
+        .await
+        .unwrap();
+    let competing = ask(1, "take", Some("{}"));
+    tokio::pin!(competing);
+    assert!(futures_util::poll!(&mut competing).is_pending());
+    tokio::task::yield_now().await;
+    let back = ask(0, "return", Some("{}"));
+    let leave = ask(0, "leave", Some("{}"));
+    tokio::pin!(back, leave);
+    let (taken, back, leave, ()) = tokio::join!(biased; competing,back,leave,async {drop(gate)});
+    assert_eq!(taken.0, 200);
+    let refused_renewal = ask(0, "input", press).await.2;
+    assert_eq!(
+        (
+            reserved,
+            late,
+            &back.1["status"],
+            &leave.1["status"],
+            refused_renewal
+        ),
+        (
+            true,
+            409,
+            &json!("NOT_CONTROLLER"),
+            &json!("NOT_CONTROLLER"),
+            false
+        )
+    );
     send.send(key_body.into()).unwrap();
     let answer = to_bytes(delayed.await.unwrap().into_body(), 1024)
         .await
@@ -1480,7 +1528,7 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
     );
     NOW.store(40_000, Ordering::Relaxed);
     assert_eq!(ask_watch(&app, &path, &cookie, &proof, "state").await, 200);
-    assert_eq!(ask_watch(&app, &path, &cookie, &proof, "frame").await, 409);
+    assert_eq!(ask_watch(&app, &path, &cookie, &proof, "frame").await, 204);
     assert_eq!(watched("d1", Some(cookie.clone())).await.code, 303);
     page.clear("alice", Some("d1"));
     let state = call(
@@ -1514,7 +1562,11 @@ async fn to_look_at_a_desktop_and_to_act_on_it_are_two_rights() {
         400
     );
     assert!(!page.holds("alice", "d1"));
-    assert_eq!(ask_watch(&app, &path, &cookie, &proof, "frame").await, 400);
+    assert_eq!(ask_watch(&app, &path, &cookie, &proof, "frame").await, 409);
+    let invalid_path = format!("{}/{}", view::PREFIX, "x".repeat(43));
+    let refused = call(&app, &invalid_path, Some(&cookie), None, &[]).await;
+    assert_eq!(refused.code, 400);
+    assert!(!refused.headers.contains_key("set-cookie"));
     NOW.store(61_001, Ordering::Relaxed);
     let mut headers = HeaderMap::new();
     headers.insert("cookie", cookie.parse().unwrap());
@@ -1785,4 +1837,48 @@ async fn site_logout_during_restoration_cancels_the_binding() {
         .as_ref()
         .unwrap()
         .is_cancelled());
+}
+
+#[tokio::test]
+async fn kept_control_ends_with_its_session_and_with_the_viewer() {
+    let auth = member_auth();
+    let cookie = member_cookie(&auth, "alice");
+    let slow = Arc::new(Slow {
+        human: AtomicBool::new(false),
+        gate: tokio::sync::Semaphore::new(2),
+        returning: tokio::sync::Semaphore::new(2),
+    });
+    let page = DesktopViewer::new(auth, slow.clone());
+    let app = page.router();
+    for shutdown in [false, true] {
+        let mut target = slow.target("alice", "d1").unwrap();
+        let id = uuid::Uuid::new_v4();
+        target.session = Some(id);
+        let url = page.issue("alice", target.clone()).await.unwrap().url;
+        let path = url.strip_prefix(ORIGIN).unwrap();
+        let opened = call(&app, path, Some(&cookie), None, &[]).await;
+        let proof = &opened
+            .text
+            .split_once("viewer-proof\" content=\"")
+            .unwrap()
+            .1[..43];
+        let left = call(
+            &app,
+            &format!("{path}/leave"),
+            Some(&cookie),
+            Some("{}"),
+            &[("x-viewer-proof", proof)],
+        )
+        .await;
+        assert_eq!(left.code, 200);
+        page.reclaim("alice", &target).await;
+        assert!(slow.human.load(Ordering::SeqCst));
+        if shutdown {
+            page.close()
+        } else {
+            page.retirement()(id)
+        }
+        page.reclaim("alice", &target).await;
+        assert!(!slow.human.load(Ordering::SeqCst));
+    }
 }

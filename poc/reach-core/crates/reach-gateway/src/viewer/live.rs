@@ -100,8 +100,15 @@ struct Watched {
     frames: Option<watch::Receiver<Option<Frame>>>,
 }
 
+#[derive(Default)]
+struct Attempts {
+    pending: Option<Attempt>,
+    withdrawn: VecDeque<Attempt>,
+}
+
 /// The driver of a live session: the person's while they have control, else one that only looks.
 pub(super) struct LiveView {
+    attempts: tokio::sync::Mutex<Attempts>,
     source: Arc<dyn LiveSource>,
     drivers: Mutex<Drivers>,
     lifetime: watch::Sender<bool>,
@@ -117,6 +124,7 @@ impl LiveView {
     pub(super) fn new(source: Arc<dyn LiveSource>) -> Arc<Self> {
         Arc::new(Self {
             source,
+            attempts: Default::default(),
             drivers: Mutex::default(),
             lifetime: watch::Sender::new(true),
             turnover: watch::Sender::new(0),
@@ -164,21 +172,33 @@ impl LiveView {
         .collect()
     }
 
-    pub(super) fn take(&self) -> Result<(), &'static str> {
-        self.source.take()
+    pub(super) async fn take(&self, attempt: Attempt) -> Result<(), &'static str> {
+        let mut attempts = self.attempts.lock().await;
+        if attempts.withdrawn.contains(&attempt) {
+            return Err("unavailable");
+        }
+        if self.source.facts().holder == Holder::Taking {
+            return Err("busy");
+        }
+        self.source.take()?;
+        attempts.pending = Some(attempt);
+        Ok(())
     }
 
-    pub(super) async fn withdraw(&self, requested: bool) -> Option<Value> {
-        if !requested && self.source.facts().holder != Holder::Taking {
-            return None;
+    pub(super) async fn withdraw(&self, attempt: Attempt) -> Value {
+        // Admission and cancellation stay ordered even when the take body is still in transit.
+        let mut attempts = self.attempts.lock().await;
+        remember(&mut attempts.withdrawn, attempt);
+        if attempts.pending == Some(attempt) {
+            attempts.pending = None;
+            self.source.withdraw().await;
         }
-        self.source.withdraw().await;
         // Closing needs no picture or tab information from the worker.
-        Some(match self.source.facts().holder {
+        match self.source.facts().holder {
             Holder::Ai => json!({"control":"ai","mine":false}),
             Holder::Person => json!({"control":"person","mine":true}),
             Holder::Taking => json!({"control":"taking","mine":false}),
-        })
+        }
     }
 
     pub(super) fn left(&self) {

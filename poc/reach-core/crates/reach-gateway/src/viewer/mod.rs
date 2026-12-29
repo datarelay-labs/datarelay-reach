@@ -51,7 +51,27 @@ pub trait AuthorizeOwner: Send + Sync {
 }
 
 #[derive(Clone, Default)]
-struct CookieRenewal(Arc<Mutex<Option<HeaderValue>>>);
+struct CookieRenewal(Arc<Mutex<bool>>);
+
+pub(crate) type Attempt = (Uuid, Uuid);
+
+pub(crate) fn attempt(headers: &HeaderMap) -> Option<Attempt> {
+    let id = |name: &str| {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next()?.to_str().ok()?.parse::<Uuid>().ok()?;
+        values.next().is_none().then_some(value)
+    };
+    Some((id("x-reach-page")?, id("x-viewer-attempt")?))
+}
+
+pub(crate) fn remember(history: &mut std::collections::VecDeque<Attempt>, attempt: Attempt) {
+    if !history.contains(&attempt) {
+        if history.len() == 32 {
+            history.pop_front();
+        }
+        history.push_back(attempt);
+    }
+}
 
 pub enum DriverCall {
     Readiness,
@@ -352,15 +372,7 @@ impl Viewer {
         if !*entry.driver.lifetime().borrow() {
             return None;
         }
-        let owner = if initial {
-            let (owner, cookie) = self.authorize.authorize_with_cookie(request).await?;
-            if let Some(renewal) = request.extensions.get::<CookieRenewal>() {
-                *renewal.0.lock().unwrap() = cookie;
-            }
-            owner
-        } else {
-            self.authorize.authorize_owner(request).await?
-        };
+        let owner = self.authorize.authorize_owner(request).await?;
         if owner != entry.options.owner || entry.live.as_ref().is_some_and(|live| !live.admits()) {
             return None;
         }
@@ -371,6 +383,11 @@ impl Viewer {
             .is_some_and(|current| Arc::ptr_eq(current, &entry))
             && *entry.driver.lifetime().borrow()
         {
+            if initial {
+                if let Some(renewal) = request.extensions.get::<CookieRenewal>() {
+                    *renewal.0.lock().unwrap() = true;
+                }
+            }
             Some(entry)
         } else {
             None
@@ -428,9 +445,12 @@ async fn route(State(viewer): State<Viewer>, mut request: Request<Body>) -> Resp
         .get(header::CACHE_CONTROL)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|value| value.split(',').any(|part| part.trim() == "no-cache"));
-    let mut response = dispatch(viewer, request).await;
-    if let Some(cookie) = renewal.0.lock().unwrap().take() {
-        response.headers_mut().append(header::SET_COOKIE, cookie);
+    let (parts, body) = request.into_parts();
+    let mut response = dispatch(viewer.clone(), Request::from_parts(parts.clone(), body)).await;
+    if response.status().is_success() && *renewal.0.lock().unwrap() {
+        if let Some((_, Some(cookie))) = viewer.authorize.authorize_with_cookie(&parts).await {
+            response.headers_mut().append(header::SET_COOKIE, cookie);
+        }
     }
     if !force_fresh
         && response.status().is_success()
@@ -586,7 +606,10 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
             }
             match action.as_str() {
                 "take" => {
-                    return match live.take() {
+                    let Some(id) = attempt(&parts.headers) else {
+                        return status(400);
+                    };
+                    return match live.take(id).await {
                         Ok(()) => status(202),
                         Err(reason) => {
                             let mut response = json_response(json!({"refused":reason}));
@@ -596,16 +619,20 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
                     };
                 }
                 "leave" => {
-                    if let Some(state) = live
-                        .withdraw(
-                            parts
-                                .headers
-                                .get("x-viewer-withdraw")
-                                .is_some_and(|v| v == "1"),
-                        )
-                        .await
-                    {
-                        return json_response(state);
+                    if parts.headers.contains_key("x-viewer-withdraw") {
+                        if parts
+                            .headers
+                            .get_all("x-viewer-withdraw")
+                            .iter()
+                            .map(|v| v.as_bytes())
+                            .ne([b"1".as_slice()])
+                        {
+                            return status(400);
+                        }
+                        let Some(id) = attempt(&parts.headers) else {
+                            return status(400);
+                        };
+                        return json_response(live.withdraw(id).await);
                     }
                     live.left();
                     return status(204);

@@ -12,7 +12,16 @@ let trouble = "";
 const say = text => { status.textContent = trouble || text; };
 const complain = text => { trouble = text; say(text); };
 const calm = () => { if (trouble) { trouble = ""; status.textContent = ""; } };
-const noted = state => { if (typeof state.epoch === "number" && state.epoch !== epoch) { epoch = state.epoch; revision = 0; } };
+const noted = state => {
+  if (state.epoch == null) return;
+  if (!Number.isSafeInteger(state.epoch) || state.epoch < epoch) return false;
+  if (state.epoch > epoch) {
+    epoch = state.epoch;
+    revision = 0;
+    // The picture stays, and is not aimed at before one of this controller has come.
+    geometry = null;
+  }
+};
 // To use the picture is to take what was offered.
 const acts = () => {
   if (stopped || returning || !mine()) return false;
@@ -21,20 +30,22 @@ const acts = () => {
 };
 
 async function post(path,body) {
-  const response = await ask(path,{method:"POST",headers:{"content-type":"application/json"},body:body === undefined ? "{}" : JSON.stringify(body)});
+  const response = await ask(path,{signal:path === "input" ? inputSignal() : undefined,method:"POST",headers:{"content-type":"application/json"},body:body === undefined ? "{}" : JSON.stringify(body)});
   if (!response.ok) return {status:"VIEWER_UNAVAILABLE"};
   return response.json();
 }
 
 // One input at a time and in order, so that a click never overtakes the move before it. Moves that pile up while one is in
 // flight are replaced by the latest.
-let chain = Promise.resolve(), move = null;
+let chain = Promise.resolve(), move = null, losses = 0;
 // What the person types on the picture is one line of changes, each made on the one before it. When it is not known that one
 // arrived, the ones after it would change something else: they are not sent, and nothing is sent twice.
 let line = 0, waiting = false;
 const enable = on => { for (const element of controls) element.disabled = !on; };
 enable(false);
+submit.disabled = true;
 const lost = () => {
+  losses++;
   waiting = true;
   enable(false);
   line += 1;
@@ -52,8 +63,8 @@ const finishInput = (result,own) => {
 };
 function send(action,own) {
   if (!acts()) return;
-  const asked = epoch;
-  chain = chain.then(() => (own !== undefined && own !== line ? {status:"OK"} : post("input",{epoch:asked,input:action})))
+  const asked = epoch, before = losses;
+  chain = chain.then(() => (before !== losses || own !== undefined && own !== line ? {status:"OK"} : post("input",{epoch:asked,input:action})))
     // No answer: the desktop may have it.
     .catch(() => ({status:"UNKNOWN"})).then(result => finishInput(result,own));
 }
@@ -63,12 +74,13 @@ function sendMove(x,y) {
   const queued = move !== null;
   move = {x,y};
   if (queued) return;
-  const asked = epoch;
+  const asked = epoch, before = losses;
   chain = chain.then(() => {
     const point = move;
     move = null;
+    if (before !== losses) return {status:"OK"};
     return post("input",{epoch:asked,input:{type:"input_pointer",action:"move",x:point.x,y:point.y}});
-  }).then(finishInput,() => say("The connection was interrupted."));
+  }).then(finishInput,() => finishInput({status:"UNKNOWN"}));
 }
 const button = event => (event.button === 2 ? "right" : event.button === 1 ? "middle" : "left");
 
@@ -319,11 +331,13 @@ async function pull() {
       if (response.status === 200) {
         const bytes = await response.arrayBuffer();
         const seen = Number(response.headers.get("x-frame-revision"));
-        const asked = epoch;
-        await present({bytes,type:"image/png",width:null,height:null,over:() => false,shown:() => {
+        const asked = response.headers.get("x-controller-epoch");
+        // Control moved since the session was last asked: who has it is known before the picture is shown.
+        if (Number(asked) > epoch) await look();
+        await present({bytes,type:"image/png",width:null,height:null,over:() => asked !== String(epoch),shown:() => {
           // A picture already on its way when the answer was lost may predate the input.
           if (waiting && requestedLine === line && seen > revision) { waiting = false; calm(); }
-          if (asked === epoch) revision = seen || revision;
+          revision = seen || revision;
           enable(mine() && !waiting);
           submit.disabled = !mine() || returning;
         }});

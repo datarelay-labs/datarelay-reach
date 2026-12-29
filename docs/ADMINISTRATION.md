@@ -86,7 +86,7 @@ opens nothing but a page that asks for the code, for three minutes and in that b
 once, also over a restart; eight wrong ones pause the factor for five minutes. Turning it on signs the person's other browsers
 out; AI connections and Work go on. The key is sealed under a key derived from the key of the state; of the recovery codes only
 digests are kept. Whoever lost the app is reset by an administrator (*Reset authenticator* at the user in User Management, with the own password
-again) or on the server with `reach-core account reset-mfa`. 
+again) or on the server with `reach-core account reset-mfa`.
 The same place shows when the account was made and last signed in.
 
 The invitation codes are not used for new people, and there is no page to join a group with a code. A person of before

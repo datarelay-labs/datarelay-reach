@@ -1421,6 +1421,14 @@ async function live_viewer() {
   const plain = await request("GET", new URL("state", address).pathname, { headers: { cookie: me.cookie } });
   check("looking on does not renew the person's session", quiet === 200 && !plain.headers["set-cookie"], words(plain.headers));
 
+  const delayed = await page.evaluate(async () => {
+    const headers = { "content-type": "application/json", "x-reach-page": page, "x-viewer-attempt": crypto.randomUUID() };
+    const left = await fetch("leave", { method: "POST", headers: { ...headers, "x-viewer-withdraw": "1" }, body: "{}" });
+    const take = await fetch("take", { method: "POST", headers, body: "{}" });
+    return [left.status, take.status, (await (await fetch("state")).json()).control];
+  });
+  check("a withdrawal that arrives first prevents the delayed takeover", delayed[0] === 200 && delayed[1] === 409 && delayed[2] === "ai", words(delayed));
+
   // Leaving during a pending takeover withdraws it without interrupting the running request.
   const inFlight = navigate(ai, undefined, "/slow");
   await until(page, view => view.control === "AI working", 3000);

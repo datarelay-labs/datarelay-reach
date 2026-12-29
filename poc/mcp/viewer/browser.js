@@ -5,8 +5,6 @@ const streamSilenceMs = __VIEWER_HEARTBEAT__ * 3;
 let pumping = false, composing = false, frameRequest;
 const tabs = GENERIC ? document.getElementById("tabs") : null;
 const tabOrigin = GENERIC ? document.getElementById("tab-origin") : null;
-// One name for this window, so that two of them do not take the picture from each other for ever.
-const page = LIVE ? crypto.randomUUID() : null;
 const ask = (path,init) => fetch(path,init);
 const noted = null;
 let switching = false, acknowledgedStream = null, tabOptions = "";
@@ -196,8 +194,8 @@ async function deliver(action) {
       const {epoch,viewerStream,preview,...inputAction} = action;
       const headers = {"Content-Type":"application/json"};
       if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
-      const response = await fetch("input",{method:"POST",headers,body:JSON.stringify(inputAction)});
-      if (response.status === 404 && LIVE) { failedInputs++; await look().catch(() => {}); return false; }
+      const response = await fetch("input",{signal:inputSignal(),method:"POST",headers,body:JSON.stringify(inputAction)});
+      if (response.status === 404 && LIVE) { failedInputs++; void look().catch(() => {}); return false; }
       if (response.status === 404) { stop(""); notice("This sign-in session has ended",GENERIC ? "AI 채팅에서 새 로그인 링크를 요청하세요" : "Go back to your assistant and connect again to start a new sign-in."); return false; }
       if (response.ok) {
         if (action.kind === "compose") return true;
@@ -217,7 +215,10 @@ async function deliver(action) {
       }
       // A preview is tried once: it is replaced by the next one, and waiting to retry it would only hold up the commit behind it.
       if (response.status !== 409 || action.kind === "compose") break;
-    } catch { break; }
+    } catch (error) {
+      if (error?.name === "TimeoutError") return holdUntilClick("Reach could not confirm your last input. Check the screen before continuing.");
+      break;
+    }
     await pause(150);
   }
   if (!stopped && movesFocus(action)) {

@@ -532,11 +532,13 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
         )
         .unwrap();
     let app = viewer.router();
+    let attempt = std::cell::Cell::new(uuid::Uuid::new_v4());
     let ask = |method: &'static str,
                action: &'static str,
                page: Option<uuid::Uuid>,
                who: &'static str| {
         let (app, id) = (app.clone(), lease.id);
+        let id_attempt = attempt.get();
         async move {
             let mut request = Request::builder()
                 .method(method)
@@ -546,6 +548,12 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
                 .header("content-type", "application/json");
             if let Some(page) = page {
                 request = request.header("x-reach-page", page.to_string());
+            }
+            if action == "take" || (action == "leave" && page.is_some()) {
+                request = request.header("x-viewer-attempt", id_attempt.to_string());
+                if action == "leave" {
+                    request = request.header("x-viewer-withdraw", "1");
+                }
             }
             app.oneshot(request.body(Body::from("{}")).unwrap())
                 .await
@@ -628,17 +636,26 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
     assert!(two.next().await.unwrap().is_err());
     assert!(before.elapsed() <= std::time::Duration::from_secs(1));
     assert_eq!(state("owner-a").await.1["ended"], "returned");
-    assert_eq!(ask("POST", "take", None, "owner-a").await.status(), 404);
+    assert_eq!(
+        ask("POST", "take", Some(second), "owner-a").await.status(),
+        404
+    );
     session.may_watch.store(true, Ordering::Relaxed);
 
     // Control moves in the same viewer, and what the person's driver answers is what is answered.
-    assert_eq!(ask("POST", "take", None, "owner-a").await.status(), 202);
+    assert_eq!(
+        ask("POST", "take", Some(second), "owner-a").await.status(),
+        202
+    );
     assert_eq!(state("owner-a").await.1["control"], "taking");
     assert_eq!(
         ask("GET", "stream", Some(second), "owner-a").await.status(),
         409
     );
-    let withdrawn = ask("POST", "leave", None, "owner-a").await;
+    let other = ask("POST", "leave", Some(first), "owner-a").await;
+    assert_eq!(other.status(), 200);
+    assert_eq!(session.facts().holder, Holder::Taking);
+    let withdrawn = ask("POST", "leave", Some(second), "owner-a").await;
     assert_eq!(withdrawn.status(), 200);
     let body = to_bytes(withdrawn.into_body(), 1024).await.unwrap();
     assert_eq!(
@@ -646,7 +663,20 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
         "ai"
     );
     assert_eq!(session.facts().holder, Holder::Ai);
-    assert_eq!(ask("POST", "take", None, "owner-a").await.status(), 202);
+    attempt.set(uuid::Uuid::new_v4());
+    assert_eq!(
+        ask("POST", "leave", Some(second), "owner-a").await.status(),
+        200
+    );
+    assert_eq!(
+        ask("POST", "take", Some(second), "owner-a").await.status(),
+        409
+    );
+    attempt.set(uuid::Uuid::new_v4());
+    assert_eq!(
+        ask("POST", "take", Some(second), "owner-a").await.status(),
+        202
+    );
     let person = Arc::new(Fake::default());
     *person.fixture.lock().unwrap() = (true, Value::Null, true);
     lease.hold(person.clone());
@@ -774,6 +804,15 @@ async fn watching_a_browser_does_not_move_the_sign_in_clock() {
         assert_eq!(response.status(), 200);
         assert!(!response.headers().contains_key("set-cookie"));
     }
+    let refused = Request::post(format!("/{}/return", lease.id))
+        .header("cookie", &headers["cookie"])
+        .header("origin", origin)
+        .header("content-type", "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = viewer.router().oneshot(refused).await.unwrap();
+    assert_eq!(response.status(), 409);
+    assert!(!response.headers().contains_key("set-cookie"));
     NOW.store(61_001, Ordering::Relaxed);
     assert!(auth.identify(&headers).is_none());
 }

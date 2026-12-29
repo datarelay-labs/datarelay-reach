@@ -103,7 +103,7 @@ export const loginHtml=`<!doctype html>
 export const genericLoginHtml=loginHtml
   .replace(/<title>.*?<\/title>/,"<title>DataRelay Reach · Browser sign-in</title>")
   .replace("<h1>Stellar Cyber sign-in</h1>","<h1>DataRelay Reach · Browser sign-in</h1>")
-  
+
   .replace('<span id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</span>','<span id="readiness" role="status"><span id="ready-text">Waiting for the approved page to load.</span> <span id="guidance" lang="ko">대상 사이트 화면에서 직접 로그인하세요. 비밀번호나 인증 코드는 AI 채팅에 입력하지 마세요. 로그인 후 Return control을 누르세요.</span></span>')
   .replaceAll("Stellar Cyber sign-in","Web application sign-in")
   .replace("This is the Web application sign-in page.","Check the sign-in tab\u2019s origin before entering credentials.")
