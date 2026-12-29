@@ -177,7 +177,7 @@ struct Application {
     owner: Option<OwnerChannel>,
     auth: MemberAuth,
     members_file: std::path::PathBuf,
-    desktop_roster: Option<config::DesktopRoster>,
+    desktop_service: Option<desktop::Desktop>,
     desktop_manager: Option<Arc<desktop::Manager>>,
     desktop: DesktopLogin,
     viewer: Viewer,
@@ -354,17 +354,9 @@ fn assemble_with(
     // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
     let desktop_service = match (&roster.desktop, &config.rdp) {
         (Some(raw), Some(runtime)) => {
-            // A desktop may be given to somebody the file lists and to somebody who has an account.
-            let mut people = roster.members.clone();
-            for account in auth.all_accounts() {
-                if !people.iter().any(|record| record.id == account.id) {
-                    people.push(member::MemberRecord {
-                        id: account.id,
-                        code_hash: String::new(),
-                    });
-                }
-            }
+            let people = desktop_people(&roster.members, &auth);
             let targets = Arc::new(desktop::Targets::new(raw, &people)?);
+            targets.attach(store.clone(), Arc::new(resolver()))?;
             targets.bind_people(auth.clone());
             let policies = desktop::Policies::from_config(
                 runtime.auth_policy.as_ref(),
@@ -529,6 +521,7 @@ fn assemble_with(
         || DesktopLogin::new(auth.clone(), Arc::new(Unavailable)),
         |service| service.login.clone(),
     );
+    let desktop_handle = desktop_service.clone();
     let desktop_view = desktop_service.as_ref().map(|service| service.view.clone());
     let desktop_manager = desktop_service
         .as_ref()
@@ -665,7 +658,7 @@ fn assemble_with(
         owner,
         auth,
         members_file,
-        desktop_roster: roster.desktop,
+        desktop_service: desktop_handle,
         desktop_manager,
         desktop,
         viewer,
@@ -684,8 +677,27 @@ pub(crate) struct Reloaded {
     pub added: usize,
     pub removed: usize,
     pub rotated: usize,
+    /// Desktops of the file that are other ones now, or not there any more. What is open on them ends.
+    pub desktops: Vec<String>,
     /// Members that were removed or re-keyed. Their workers and saved sign-ins are revoked in the background.
     pub ended: Vec<String>,
+}
+
+/// Whom a desktop of the file may be given to: whoever the file lists and whoever has an account.
+fn desktop_people(
+    members: &[member::MemberRecord],
+    auth: &MemberAuth,
+) -> Vec<member::MemberRecord> {
+    let mut people = members.to_vec();
+    for account in auth.all_accounts() {
+        if !people.iter().any(|record| record.id == account.id) {
+            people.push(member::MemberRecord {
+                id: account.id,
+                code_hash: String::new(),
+            });
+        }
+    }
+    people
 }
 
 /// Re-reads the roster file and applies it without a restart (SIGHUP). A bad file is refused and the roster in
@@ -694,19 +706,35 @@ pub(crate) struct Reloaded {
 pub(crate) fn reload_roster(
     path: &std::path::Path,
     auth: &MemberAuth,
-    desktop: &Option<config::DesktopRoster>,
+    desktop: Option<&desktop::Desktop>,
 ) -> io::Result<Reloaded> {
     let roster = Config::read_roster(path)?;
-    // Desktop targets are fixed for the life of the process: their pins and addresses are validated once at start.
-    if roster.desktop != *desktop {
-        return Err(invalid("desktop targets change only with a restart"));
-    }
+    // The desktops and their networks are read and checked as a whole before anything is replaced. Only whether there are
+    // any at all is fixed: without the section the service that opens them was not built.
+    let file = match (&roster.desktop, desktop) {
+        (Some(raw), Some(service)) => {
+            let people = desktop_people(&roster.members, auth);
+            let file = service.targets.read_file(raw, &people)?;
+            if !service.manager.limits_fit(&file.aliases()) {
+                return Err(invalid("rdp auth_policy names a desktop that is gone"));
+            }
+            Some((file, service))
+        }
+        (None, None) => None,
+        _ => {
+            return Err(invalid(
+                "Remote Desktop is turned on or off only with a restart",
+            ))
+        }
+    };
     let change = auth.reload(&roster.members).map_err(invalid)?;
+    let desktops = file.map_or_else(Vec::new, |(file, service)| service.targets.adopt(file));
     Ok(Reloaded {
         members: roster.members.len(),
         added: change.added,
         removed: change.removed,
         rotated: change.rotated,
+        desktops,
         ended: change.ended,
     })
 }
@@ -740,7 +768,7 @@ pub async fn run(
         owner,
         auth,
         members_file,
-        desktop_roster,
+        desktop_service,
         desktop_manager,
         desktop,
         viewer,
@@ -855,7 +883,7 @@ pub async fn run(
                     ),
                     Err(_) => observe::event("native_writes_reload_failed", &[]),
                 }
-                match reload_roster(&members_file, &auth, &desktop_roster) {
+                match reload_roster(&members_file, &auth, desktop_service.as_ref()) {
                     Ok(done) => {
                         if !done.ended.is_empty() {
                             let enrollment = enrollment.clone();
@@ -871,6 +899,17 @@ pub async fn run(
                                 use reach_gateway::member::console::Workspace;
                                 workers.revoke(&member).await;
                                 logins.revoke_member(&member).await;
+                            });
+                        }
+                        if let Some(service) = &desktop_service {
+                            let (manager, others) =
+                                (service.manager.clone(), done.desktops.clone());
+                            tokio::spawn(async move {
+                                let ended = manager.end_what_changed(&others).await;
+                                observe::event(
+                                    "desktops_reloaded",
+                                    &[("changed", &others.len()), ("ended", &ended)],
+                                );
                             });
                         }
                         println!(
@@ -1759,11 +1798,15 @@ mod tests {
                 );
                 let cookie = signed.cookie("__Host-isoc_member=");
                 // Nothing else is open yet: every page leads to the one for a password.
-                for page in ["/native-login/member/", "/native-login/member/portal/team"] {
+                for page in [
+                    "/native-login/member/",
+                    "/native-login/member/portal/administration/groups",
+                ] {
                     let shut =
                         send("GET", page.to_owned(), form_headers(&cookie), String::new()).await;
+                    let to = shut.headers["location"].to_str().unwrap();
                     assert_eq!(
-                        shut.headers["location"],
+                        to.split('?').next().unwrap(),
                         "/native-login/member/portal/password"
                     );
                 }
@@ -1814,44 +1857,32 @@ mod tests {
                 "username": id, "roleRef": role, "status": "active", "expectedRevision": revision,
                 "passwordChange": operation == "create", "teamRef": "red", "featureRefs": ["browser", "rdp", "api"]})
         };
-        let admin_page = |cookie: &str| {
-            send(
-                "GET",
-                "/native-login/member/portal/team".into(),
-                form_headers(cookie),
-                String::new(),
-            )
-        };
-        let manage = |cookie: &str, op: &str, id: &str| {
-            send(
+        let group = |cookie: &str| api("GET", cookie, "groups?group=red", Value::Null);
+        let shut_browser = |cookie: &str| {
+            api(
                 "POST",
-                "/native-login/member/portal".into(),
-                form_headers(cookie),
-                form(&[
-                    ("action", op),
-                    ("surface", "red"),
-                    ("site", "alice"),
-                    ("id", id),
-                    ("confirm", "yes"),
-                ]),
+                cookie,
+                "groups/capability",
+                json!({"group": "red", "capability": "browser", "on": false}),
             )
         };
         let mut admin = String::new();
         let code = if team {
             admin = login("admin", INVITATION).await;
             let other = login("other", &"other".repeat(10)).await;
-            assert_eq!(admin_page(&admin).await.status, StatusCode::OK);
-            assert!(!admin_page(&other).await.text().contains("People of red"));
+            assert_eq!(group(&admin).await.status, StatusCode::OK);
+            assert_eq!(group(&other).await.status, StatusCode::CONFLICT);
+            // The address of before leads to the page that took its place.
+            let before = send(
+                "GET",
+                "/native-login/member/portal/team?team=red".into(),
+                form_headers(&admin),
+                String::new(),
+            )
+            .await;
             assert_eq!(
-                send(
-                    "GET",
-                    "/native-login/member/portal/team?team=red".into(),
-                    form_headers(&other),
-                    String::new()
-                )
-                .await
-                .status,
-                StatusCode::FORBIDDEN
+                before.headers["location"].to_str().unwrap(),
+                "/native-login/member/portal/administration/groups?group=red"
             );
             // The pages' models, for `npm run test:models` to hold against the schema the portal is built for.
             let kept = |name: &str, r: &Reply| {
@@ -1919,11 +1950,10 @@ mod tests {
             assert_eq!(made.json()["applied"], true, "{}", made.text());
             let after = read(&admin).await.json();
             assert_eq!(after["revision"], made.json()["revision"]);
-            let page = admin_page(&admin).await;
-            kept("page", &page);
             for task in [
                 "",
                 "/users",
+                "/groups",
                 "/password",
                 "/sessions",
                 "/audit",
@@ -1972,12 +2002,15 @@ mod tests {
             })
             .unwrap();
         if team {
-            assert_eq!(admin_page(&alice).await.status, StatusCode::FORBIDDEN);
-            assert_eq!(
-                manage(&alice, "team_disable", "Browser").await.status,
-                StatusCode::FORBIDDEN
-            );
-            for path in ["users", "audit", "network", "sessions?subject=admin"] {
+            assert_eq!(group(&alice).await.status, StatusCode::FORBIDDEN);
+            assert_eq!(shut_browser(&alice).await.status, StatusCode::FORBIDDEN);
+            for path in [
+                "users",
+                "groups",
+                "audit",
+                "network",
+                "sessions?subject=admin",
+            ] {
                 assert_eq!(
                     api("GET", &alice, path, Value::Null).await.status,
                     StatusCode::FORBIDDEN,
@@ -1995,7 +2028,7 @@ mod tests {
                 )
                 .await;
                 assert_eq!(menu.status, StatusCode::OK);
-                assert_eq!(menu.text().contains(">Teams</a>"), visible);
+                assert_eq!(menu.text().contains(">Groups</a>"), visible);
                 assert!(menu.text().contains("Administration"));
             }
             for (role, status) in [
@@ -2006,7 +2039,7 @@ mod tests {
                     api("GET", &admin, "users", Value::Null).await.json()["revision"].clone();
                 let done = account(&admin, draft("update", "alice", role, &revision), None).await;
                 assert_eq!(done.json()["applied"], true, "{}", done.text());
-                assert_eq!(admin_page(&alice).await.status, status);
+                assert_eq!(group(&alice).await.status, status);
             }
         }
         let registered = send(
@@ -2262,7 +2295,16 @@ mod tests {
             }
             let opened = tool("work_open", json!({"label":"session"})).0.await;
             assert_eq!(opened.json()["result"]["isError"], false);
-            assert!(admin_page(&admin).await.text().contains("Open Work"));
+            let shown = group(&admin).await.json();
+            let person = shown["people"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|person| person["id"] == "alice")
+                .expect("alice is of the group");
+            let works = person["works"].as_array().unwrap();
+            assert!(works.iter().any(|w| w["label"] == "session"), "{shown}");
+            assert!(!person["clients"].as_array().unwrap().is_empty());
             assert!(!application
                 .workers
                 .settings
@@ -2270,10 +2312,15 @@ mod tests {
                 .open_of(&scoped_alice)
                 .unwrap()
                 .is_empty());
-            assert!(manage(&admin, "team_disable", "Browser")
-                .await
-                .status
-                .is_redirection());
+            assert_eq!(shut_browser(&admin).await.status, StatusCode::OK);
+            let shown = group(&admin).await.json();
+            assert!(shown["people"].as_array().unwrap().iter().all(|person| {
+                person["capabilities"].as_array().unwrap().iter().any(|c| {
+                    c["ref"] == "browser"
+                        && c["allowed"] == false
+                        && c["why"] == "Off for the group"
+                })
+            }));
             let restricted = mcp(
                 Some(&access),
                 Some(&session),
@@ -2300,7 +2347,7 @@ mod tests {
                 .open_of(&scoped_alice)
                 .unwrap()
                 .is_empty());
-            assert_eq!(admin_page(&alice).await.status, StatusCode::UNAUTHORIZED);
+            assert_eq!(group(&alice).await.status, StatusCode::UNAUTHORIZED);
             assert_eq!(
                 mcp(Some(&access), None, initialize.clone()).await.status,
                 StatusCode::UNAUTHORIZED
@@ -2521,7 +2568,7 @@ mod tests {
             ))
             .unwrap();
             assert!(with.owner.is_none());
-            assert!(with.desktop_roster.is_some() && with.desktop_manager.is_some());
+            assert!(with.desktop_service.is_some() && with.desktop_manager.is_some());
             let request = Request::builder()
                 .uri("/health")
                 .header("host", "127.0.0.1:4000")
@@ -2547,7 +2594,341 @@ mod tests {
             let other = tempfile::tempdir().unwrap();
             let without =
                 build(config(other.path(), &roster(&[("rick", "a")], None), false)).unwrap();
-            assert!(without.desktop_roster.is_none() && without.desktop_manager.is_none());
+            assert!(without.desktop_service.is_none() && without.desktop_manager.is_none());
+        }
+
+        /// UAT 2026-12-29: a desktop could only be written into a file on the server. An administrator registers one in the
+        /// portal now; everybody else chooses among those they were given and can neither add nor see an address.
+        #[tokio::test]
+        async fn an_administrator_registers_a_desktop_and_others_only_choose_what_they_were_given()
+        {
+            use axum::{
+                body::{to_bytes, Body},
+                http::StatusCode,
+            };
+            use reach_gateway::member::accounts::{Change, Draft, Grade};
+            use sha2::{Digest, Sha256};
+            use std::{fs, os::unix::fs::PermissionsExt};
+            use tower::ServiceExt;
+            const PREFIX: &str = "/native-login/member";
+            let root = tempfile::tempdir().unwrap();
+            // Stands in for the worker, which reads the certificate of the address it is given.
+            let shown = "cd".repeat(32);
+            let worker = root.path().join("worker");
+            let script = format!("#!/bin/sh\n[ \"$1 $2 $3\" = \"--certificate 10.9.9.9 3390\" ] && echo '{{\"status\":\"OK\",\"sha256\":\"{shown}\",\"subject\":\"CN=desk\",\"not_after_ms\":1800000000000}}' || echo '{{\"status\":\"CONNECT_FAILED\"}}'\n");
+            fs::write(&worker, &script).unwrap();
+            fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
+            config(
+                root.path(),
+                &roster(&[("rick", "a")], Some(desktop_block())),
+                true,
+            );
+            let file = root.path().join("core.json");
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            value["rdp"]["worker"] = json!(worker);
+            value["rdp"]["worker_sha256"] = json!(format!("{:x}", Sha256::digest(&script)));
+            fs::write(&file, value.to_string()).unwrap();
+            let start = || build(Config::load(&file).unwrap()).unwrap();
+            // Everything of the first server is let go of before the second one opens its state.
+            let (cookies, id) = async {
+            let application = start();
+            let auth = application.auth.clone();
+            auth.operate_account(&Change::CreateTeam("lab".into()), None)
+                .unwrap();
+            for (id, grade) in [
+                ("boss", Grade::ServerAdmin),
+                ("lead", Grade::TeamAdmin),
+                ("uma", Grade::Member),
+            ] {
+                let draft = Draft {
+                    id: id.into(),
+                    team: Some("lab".into()),
+                    grade,
+                    disabled: false,
+                    engines_off: vec![],
+                    desktops: None,
+                };
+                auth.operate_account(&Change::Create(draft), Some("given-by-somebody"))
+                    .unwrap();
+            }
+            let app = application.router.clone();
+            let send = |method: &'static str, path: String, cookie: String, body: String| {
+                let app = app.clone();
+                async move {
+                    let kind = if body.starts_with('{') {
+                        "application/json"
+                    } else {
+                        "application/x-www-form-urlencoded"
+                    };
+                    let request = Request::builder()
+                        .method(method)
+                        .uri(format!("{PREFIX}{path}"))
+                        .header("host", "127.0.0.1:4000")
+                        .header("origin", "https://reach.example")
+                        .header("content-type", kind)
+                        .header("cookie", cookie)
+                        .body(Body::from(body))
+                        .unwrap();
+                    let reply = app.oneshot(request).await.unwrap();
+                    let (parts, body) = reply.into_parts();
+                    let text = to_bytes(body, 1 << 20).await.unwrap();
+                    (parts, String::from_utf8(text.to_vec()).unwrap())
+                }
+            };
+            let mut cookies = std::collections::HashMap::new();
+            for id in ["boss", "lead", "uma"] {
+                let given = format!("member={id}&password=given-by-somebody");
+                let (parts, _) = send("POST", "/session".into(), String::new(), given).await;
+                let cookie = parts.headers["set-cookie"].to_str().unwrap();
+                let cookie = cookie.split(';').next().unwrap().to_owned();
+                let own = "current=given-by-somebody&new=only-they-know-it&again=only-they-know-it";
+                let (parts, text) =
+                    send("POST", "/password".into(), cookie.clone(), own.into()).await;
+                assert_eq!(parts.status, StatusCode::SEE_OTHER, "{text}");
+                cookies.insert(id, cookie);
+            }
+            let api = |method: &'static str, who: &str, path: &str, body: serde_json::Value| {
+                let text = if method == "GET" {
+                    String::new()
+                } else {
+                    body.to_string()
+                };
+                let call = send(method, format!("/api/{path}"), cookies[who].clone(), text);
+                async move {
+                    let (parts, text) = call.await;
+                    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+                    (parts.status, value)
+                }
+            };
+            let desktops = |who: &'static str| {
+                let call = api("GET", who, "desktops", json!(null));
+                async move { call.await.1 }
+            };
+            let desk =
+                json!({"name": "Lab desk", "host": "10.9.9.9", "port": 3390, "certificate": shown});
+
+            // Nobody but a Platform Administrator may look at an address or register one, whatever the page showed.
+            for who in ["lead", "uma"] {
+                let seen = desktops(who).await;
+                assert_eq!(
+                    seen,
+                    json!({"offered": true, "allowed": true, "mine": [], "mayRegister": false})
+                );
+                for (action, body) in [
+                    ("check", json!({"host": "10.9.9.9", "port": 3390})),
+                    ("add", desk.clone()),
+                    ("delete", json!({"id": "x"})),
+                ] {
+                    let (status, said) =
+                        api("POST", who, &format!("desktops/{action}"), body).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{who} {action} {said}");
+                }
+            }
+            let (status, said) = api(
+                "POST",
+                "boss",
+                "desktops/check",
+                json!({"host": "192.0.2.1", "port": 3389}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(
+                (said["error"].as_str(), said["hint"].as_str()),
+                (Some("OUTSIDE"), Some("192.0.2.1")),
+                "{said}"
+            );
+            let (_, never) = api(
+                "POST",
+                "boss",
+                "desktops/check",
+                json!({"host": "127.0.0.1", "port": 3389}),
+            )
+            .await;
+            assert_eq!((never["error"].as_str(), never.get("hint")), (Some("REFUSED"), None));
+
+            // The networks are the Platform Administrator's, whoever asks and however.
+            let one = |network: &str| json!({"network": network});
+            for who in ["lead", "uma"] {
+                assert_eq!(
+                    api("GET", who, "desktop-networks", json!(null)).await.0,
+                    StatusCode::FORBIDDEN
+                );
+                for action in ["add", "remove", "preview-remove"] {
+                    let path = format!("desktop-networks/{action}");
+                    let (status, _) = api("POST", who, &path, one("10.0.0.0/8")).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{who} {action}");
+                }
+            }
+            let networks = || async {
+                let (_, seen) = api("GET", "boss", "desktop-networks", json!(null)).await;
+                seen
+            };
+            let before = json!({"networks": [{"network": "10.0.0.0/8", "desktops": ["Jump"]}], "outside": []});
+            assert_eq!(networks().await, before);
+            for (network, code) in [
+                ("desk.lab", "INVALID"),
+                ("192.0.2.1/24", "INVALID"),
+                ("0.0.0.0/0", "INVALID"),
+                ("127.0.0.1", "INVALID"),
+                ("10.0.0.0/8", "REFUSED"),
+            ] {
+                let (_, said) = api("POST", "boss", "desktop-networks/add", one(network)).await;
+                assert_eq!(said["error"], code, "{network} {said}");
+            }
+            assert_eq!(networks().await, before);
+            // Allowed, the same address is looked at: nothing answers there.
+            let (status, said) =
+                api("POST", "boss", "desktop-networks/add", one("192.0.2.1")).await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            assert_eq!(said["network"], "192.0.2.1/32");
+            let (_, said) = api(
+                "POST",
+                "boss",
+                "desktops/check",
+                json!({"host": "192.0.2.1", "port": 3389}),
+            )
+            .await;
+            assert!(said["message"].as_str().unwrap().contains("does not answer"), "{said}");
+            // Taking away the one of the file says what goes with it, and is done only when it is asked for.
+            let wide = one("10.0.0.0/8");
+            let (_, impact) =
+                api("POST", "boss", "desktop-networks/preview-remove", wide.clone()).await;
+            assert_eq!(impact, json!({"desktops": ["Jump"], "sessions": 0}));
+            assert_eq!(networks().await["networks"].as_array().unwrap().len(), 2);
+            let (status, _) = api("POST", "boss", "desktop-networks/remove", wide.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+            let seen = networks().await;
+            assert_eq!(seen["outside"], json!(["Jump"]), "{seen}");
+            assert_eq!(desktops("boss").await["registered"][0]["outside"], true);
+            let (status, _) = api("POST", "boss", "desktop-networks/remove", wide.clone()).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let (status, _) = api("POST", "boss", "desktop-networks/add", wide).await;
+            assert_eq!(status, StatusCode::OK);
+            let (_, book) = api("GET", "boss", "audit", json!(null)).await;
+            let book = book.to_string();
+            for told in ["desktop_network_added", "desktop_network_removed", "out of reach now: Jump"] {
+                assert!(book.contains(told), "{told} {book}");
+            }
+            let (_, found) = api(
+                "POST",
+                "boss",
+                "desktops/check",
+                json!({"host": "10.9.9.9", "port": 3390}),
+            )
+            .await;
+            assert_eq!(
+                (found["certificate"].as_str(), found["subject"].as_str()),
+                (Some(shown.as_str()), Some("CN=desk"))
+            );
+            assert_eq!(
+                desktops("boss").await["registered"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+
+            // Registered, it is the administrator's own at once and nobody else's.
+            let (status, made) = api("POST", "boss", "desktops/add", desk.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{made}");
+            assert!(made.get("warning").is_none(), "{made}");
+            let id = made["id"].as_str().unwrap().to_owned();
+            let mine = json!([{"id": id, "name": "Lab desk"}]);
+            assert_eq!(desktops("boss").await["mine"], mine);
+            assert_eq!(desktops("uma").await["mine"], json!([]));
+            assert_eq!(
+                api("POST", "boss", "desktops/add", desk).await.0,
+                StatusCode::CONFLICT
+            );
+            let test = json!({"id": id});
+            assert_eq!(
+                api("POST", "uma", "desktops/test", test.clone()).await.0,
+                StatusCode::CONFLICT
+            );
+
+            // It is given to somebody where every permission is given.
+            let give = |features: serde_json::Value| {
+                let (looked, api) = (api("GET", "boss", "users", json!(null)), &api);
+                async move {
+                    let (_, seen) = looked.await;
+                    let draft = json!({"operation": "update", "accountId": "uma", "username": "uma", "roleRef": "member",
+                        "status": "active", "expectedRevision": seen["revision"], "passwordChange": false, "teamRef": "lab",
+                        "featureRefs": features});
+                    let (_, looked) =
+                        api("POST", "boss", "users/preview", json!({"draft": draft})).await;
+                    assert_eq!(looked["allowed"], true, "{looked}");
+                    let body = json!({"draft": draft, "previewToken": looked["token"]});
+                    let (status, done) = api("POST", "boss", "users/apply", body).await;
+                    assert_eq!(status, StatusCode::OK, "{done}");
+                }
+            };
+            give(json!(["browser", "rdp", "api", format!("desktop:{id}")])).await;
+            assert_eq!(desktops("uma").await["mine"], mine);
+            let (status, said) = api("POST", "uma", "desktops/test", test.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            assert!(said["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Lab desk answers"));
+            let page = |who: &str| send("GET", "/".into(), cookies[who].clone(), String::new());
+            let (_, listed) = page("uma").await;
+            assert!(listed.contains(&format!("desktop-{id}")) && listed.contains("Remote Desktop"));
+            assert!(!listed.contains("10.9.9.9") && !said.to_string().contains("10.9.9.9"));
+            assert!(!page("lead").await.1.contains(&id));
+
+            (cookies.clone(), id)
+            }
+            .await;
+
+            // A restart keeps the desktop and who has it. The one of the file is still changed in the file alone.
+            let (mine, test) = (json!([{"id": id, "name": "Lab desk"}]), json!({"id": id}));
+            let again = start();
+            let ask = |method: &'static str, path: &str, body: serde_json::Value, who: &str| {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(format!("{PREFIX}/api/{path}"))
+                    .header("host", "127.0.0.1:4000")
+                    .header("origin", "https://reach.example")
+                    .header("content-type", "application/json")
+                    .header("cookie", cookies[who].clone())
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let call = again.router.clone().oneshot(request);
+                async move {
+                    let (parts, body) = call.await.unwrap().into_parts();
+                    let text = to_bytes(body, 1 << 20).await.unwrap();
+                    let value: serde_json::Value = serde_json::from_slice(&text).unwrap();
+                    (parts.status, value)
+                }
+            };
+            let (_, seen) = ask("GET", "desktops", json!(null), "boss").await;
+            let all = seen["registered"].as_array().unwrap();
+            let shown = |d: &serde_json::Value| (d["name"].clone(), d["managed"].clone());
+            assert_eq!(
+                all.iter().map(shown).collect::<Vec<_>>(),
+                [
+                    (json!("Jump"), json!(false)),
+                    (json!("Lab desk"), json!(true))
+                ]
+            );
+            let of_file = json!({"id": all[0]["id"]});
+            assert_eq!(seen["networks"], json!(["192.0.2.1/32", "10.0.0.0/8"]));
+            let (_, seen) = ask("GET", "desktops", json!(null), "uma").await;
+            assert_eq!(seen["mine"], mine);
+            let (status, said) = ask("POST", "desktops/delete", of_file, "boss").await;
+            assert_eq!(status, StatusCode::CONFLICT, "{said}");
+            // Deleted, it is gone for everybody, and whoever had it can still be changed.
+            let (status, said) = ask("POST", "desktops/delete", test.clone(), "boss").await;
+            assert_eq!(status, StatusCode::OK, "{said}");
+            let (status, _) = ask("POST", "desktops/test", test, "uma").await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let (_, seen) = ask("GET", "desktops", json!(null), "uma").await;
+            assert_eq!(seen["mine"], json!([]));
+            let (_, seen) = ask("GET", "users", json!(null), "boss").await;
+            let uma = seen["accounts"].as_array().unwrap().iter();
+            let uma = uma.into_iter().find(|a| a["id"] == "uma").unwrap();
+            assert_eq!(uma["featureRefs"], json!(["browser", "rdp", "api"]));
         }
 
         #[test]
@@ -2598,7 +2979,7 @@ mod tests {
             );
             let auth = auth_for(&path);
             // Unchanged.
-            let same = reload_roster(&path, &auth, &None).unwrap();
+            let same = reload_roster(&path, &auth, None).unwrap();
             assert_eq!(
                 same,
                 Reloaded {
@@ -2606,6 +2987,7 @@ mod tests {
                     added: 0,
                     removed: 0,
                     rotated: 0,
+                    desktops: vec![],
                     ended: vec![]
                 }
             );
@@ -2616,7 +2998,7 @@ mod tests {
                     .to_string()
                     .as_bytes(),
             );
-            let mut changed = reload_roster(&path, &auth, &None).unwrap();
+            let mut changed = reload_roster(&path, &auth, None).unwrap();
             changed.ended.sort();
             assert_eq!(
                 changed,
@@ -2625,69 +3007,59 @@ mod tests {
                     added: 1,
                     removed: 1,
                     rotated: 1,
+                    desktops: vec![],
                     ended: vec!["lee".to_owned(), "rick".to_owned()]
                 }
             );
         }
 
-        #[test]
-        fn a_bad_or_desktop_changing_reload_is_refused_and_the_roster_in_force_stays() {
+        #[tokio::test]
+        async fn a_reload_takes_other_desktops_and_networks_and_a_bad_file_changes_nothing() {
             let root = tempfile::tempdir().unwrap();
+            let first = roster(&[("rick", "a")], Some(desktop_block()));
+            let application = build(config(root.path(), &first, true)).unwrap();
             let path = root.path().join("members.json");
-            private(
-                &path,
-                roster(&[("rick", "a")], Some(desktop_block()))
-                    .to_string()
-                    .as_bytes(),
-            );
-            let current = Config::read_roster(&path).unwrap().desktop;
-            let auth = auth_for(&path);
-            // The same desktop section reloads.
-            assert!(reload_roster(&path, &auth, &current).is_ok());
-            // A changed or removed desktop section needs a restart.
-            let mut moved = desktop_block();
-            moved["targets"][0]["host"] = json!("10.0.0.6");
-            private(
-                &path,
-                roster(&[("rick", "a"), ("kim", "c")], Some(moved))
-                    .to_string()
-                    .as_bytes(),
-            );
-            assert!(reload_roster(&path, &auth, &current).is_err());
-            private(
-                &path,
-                roster(&[("rick", "a"), ("kim", "c")], None)
-                    .to_string()
-                    .as_bytes(),
-            );
-            assert!(reload_roster(&path, &auth, &current).is_err());
-            // The refused reloads changed nothing: the same roster as before applies as unchanged.
-            private(
-                &path,
-                roster(&[("rick", "a")], Some(desktop_block()))
-                    .to_string()
-                    .as_bytes(),
-            );
-            let again = reload_roster(&path, &auth, &current).unwrap();
-            assert_eq!((again.added, again.removed, again.rotated), (0, 0, 0));
-            // Garbage and an empty roster are refused too.
-            private(&path, b"not json");
-            assert!(reload_roster(&path, &auth, &current).is_err());
-            private(
-                &path,
-                roster(&[], Some(desktop_block())).to_string().as_bytes(),
-            );
-            assert!(reload_roster(&path, &auth, &current).is_err());
-            let again = {
-                private(
-                    &path,
-                    roster(&[("rick", "a")], Some(desktop_block()))
-                        .to_string()
-                        .as_bytes(),
-                );
-                reload_roster(&path, &auth, &current).unwrap()
+            let (auth, service) = (&application.auth, application.desktop_service.as_ref());
+            let targets = &service.unwrap().targets;
+            let write = |value: &serde_json::Value| {
+                private(&path, value.to_string().as_bytes());
             };
-            assert_eq!(again.members, 1);
+            let reload = || reload_roster(&path, auth, service);
+            // The same file changes nothing, and no desktop is another one for it.
+            assert_eq!(reload().unwrap().desktops, Vec::<String>::new());
+            // Another address, another network and another person hold at once.
+            let mut moved = desktop_block();
+            moved["allowCidrs"] = json!(["10.0.0.0/8", "192.0.2.0/24"]);
+            moved["targets"][0]["host"] = json!("192.0.2.6");
+            moved["targets"][0]["members"] = json!(["rick", "kim"]);
+            let next = roster(&[("rick", "a"), ("kim", "c")], Some(moved.clone()));
+            write(&next);
+            let done = reload().unwrap();
+            assert_eq!((done.added, done.desktops.len()), (1, 1));
+            assert_eq!(targets.networks(), ["10.0.0.0/8", "192.0.2.0/24"]);
+            assert_eq!(targets.settings()[0].host, "192.0.2.6");
+            assert_eq!(targets.for_member("kim").len(), 1);
+            // Whatever is wrong with a file, all of what is in force stays.
+            let mut outside = moved.clone();
+            outside["targets"][0]["host"] = json!("198.51.100.1");
+            let mut stranger = moved.clone();
+            stranger["targets"][0]["members"] = json!(["nobody"]);
+            let mut unreadable = moved.clone();
+            unreadable["allowCidrs"] = json!(["10.0.0.0/8", "nonsense"]);
+            for desktop in [Some(outside), Some(stranger), Some(unreadable), None] {
+                write(&roster(&[("rick", "a")], desktop));
+                assert!(reload().is_err());
+            }
+            write(&roster(&[], Some(moved)));
+            assert!(reload().is_err());
+            private(&path, b"not json");
+            assert!(reload().is_err());
+            assert_eq!(targets.networks(), ["10.0.0.0/8", "192.0.2.0/24"]);
+            assert_eq!(targets.for_member("kim").len(), 1);
+            write(&next);
+            let again = reload().unwrap();
+            assert_eq!((again.added, again.removed, again.members), (0, 0, 2));
+            assert!(again.desktops.is_empty());
         }
     }
 }

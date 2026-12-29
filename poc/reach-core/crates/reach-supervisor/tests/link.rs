@@ -341,6 +341,30 @@ fn events_arrive_in_order_and_diagnostics_never_carry_content() {
 }
 
 #[test]
+fn a_download_is_told_whenever_it_ends_and_only_in_its_own_words() {
+    let sup = supervisor(1);
+    let l = launch(&sup, "m1", Hello::default(), echo_handler(), limits());
+    let handle = ok_handle(&l);
+    assert!(handle.request("downloads", json!({}), opts(2000)).is_ok());
+    let mut told = Vec::new();
+    while let Some(event) = handle.next_event(Duration::from_millis(500)) {
+        if event.name == "pages" {
+            break;
+        }
+        assert_eq!(event.name, "download");
+        told.push(event.data);
+    }
+    assert_eq!(
+        told,
+        [
+            json!({"sequence": 1, "phase": "started", "id": null, "status": null}),
+            json!({"sequence": 1, "phase": "ready", "id": "0a-1b", "status": null}),
+            json!({"sequence": 2, "phase": "failed", "id": null, "status": "ARTIFACT_LIMIT"}),
+        ]
+    );
+}
+
+#[test]
 fn a_spool_handle_from_an_unverified_profile_is_a_broken_worker() {
     let sup = supervisor(1);
     let l = launch(&sup, "m1", Hello::default(), echo_handler(), limits());

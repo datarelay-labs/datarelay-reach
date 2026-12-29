@@ -43,6 +43,32 @@ fn vectors() -> Value {
     .unwrap()
 }
 
+/// What a page would send, and where: its forms with their fields, their buttons and the values they carry.
+fn asked(page: &str) -> Vec<String> {
+    let attribute = |tag: &str, name: &str| {
+        tag.split_once(&format!(" {name}=\""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(value, _)| format!("{name}={value}"))
+    };
+    page.split('<')
+        .filter(|tag| {
+            ["form ", "input ", "button ", "select "]
+                .iter()
+                .any(|kind| tag.starts_with(kind))
+        })
+        .map(|tag| {
+            let tag = tag.split('>').next().unwrap();
+            let mut out = vec![tag.split(' ').next().unwrap().to_owned()];
+            out.extend(
+                ["method", "action", "type", "name", "value"]
+                    .iter()
+                    .filter_map(|name| attribute(tag, name)),
+            );
+            out.join(" ")
+        })
+        .collect()
+}
+
 struct Exchange {
     code: u16,
     headers: HeaderMap,
@@ -62,20 +88,29 @@ impl Exchange {
     fn compare(&self, row: &Value) {
         assert_eq!(self.code, row["status"].as_u64().unwrap() as u16);
         for (key, value) in row["headers"].as_object().unwrap() {
+            // The Core's pages have a look of their own, from its own style sheet and icon.
+            let plain = |value: &str| {
+                value
+                    .replace("; style-src 'self'; img-src 'self'", "")
+                    .replace("; img-src 'self'", "")
+            };
             assert_eq!(
-                self.headers[key].to_str().unwrap(),
-                value.as_str().unwrap(),
+                plain(self.headers[key].to_str().unwrap()),
+                plain(value.as_str().unwrap()),
                 "{key}"
             );
         }
-        // The width of a phone is said by this gateway only; the pages are otherwise those of the reference.
         let body = row["body"].as_str().unwrap();
-        let text = if body.contains(desktop::VIEWPORT) {
-            self.text.clone()
+        if body.starts_with("<!doctype") {
+            // What a page asks for and where it sends it is the contract. How it is worded and laid out is the Core's own.
+            assert_eq!(asked(&self.text), asked(body), "{}", self.text);
+            // The owner's page belongs to the deployment without a portal, which has no style sheet to serve.
+            assert!(
+                self.text.contains("DataRelay Reach logo") || body.contains("Reach owner</title>")
+            );
         } else {
-            self.text.replacen(desktop::VIEWPORT, "", 1)
-        };
-        assert_eq!(text, body);
+            assert_eq!(self.text, body);
+        }
         assert_eq!(
             self.headers.get_all("set-cookie").iter().count(),
             row["cookies"].as_array().unwrap().len()
@@ -611,7 +646,7 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
     let failed = call(&app, &first_path, Some(&alice), Some(&body), &post).await;
     assert_eq!(failed.code, 200);
     for expected in [
-        "<h1>AUTH_FAILED</h1>",
+        "<dt>Code</dt><dd>AUTH_FAILED</dd>",
         "1 of 2 failed attempts left in 30 minutes",
         "for this desktop's local account",
         "not the Windows lockout counter",
@@ -651,7 +686,7 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
     let body = format!("csrf={second_csrf}&username=human&password={PASSWORD}");
     let spent = call(&app, &second_path, Some(&alice), Some(&body), &post).await;
     for expected in [
-        "<h1>AUTH_FAILED</h1>",
+        "<dt>Code</dt><dd>AUTH_FAILED</dd>",
         "0 of 2 failed attempts left",
         "shared by every desktop that uses this domain account",
         "another attempt in about 29 minutes",
@@ -768,7 +803,7 @@ async fn a_sign_in_the_browser_let_go_of_is_finished_and_its_answer_waits_for_th
         });
         assert_eq!(second.code, 200, "{}", second.text);
         assert!(
-            second.text.contains("<h1>AUTH_FAILED</h1>"),
+            second.text.contains("<dt>Code</dt><dd>AUTH_FAILED</dd>"),
             "{}",
             second.text
         );

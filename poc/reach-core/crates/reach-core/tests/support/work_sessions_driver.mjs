@@ -1264,7 +1264,32 @@ async function identity_restarted() {
   check("still one sign-in", (await desk.signIns()).length === 1);
 }
 
-const scenarios = { handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+/** A registered site that needs no sign-in: every Work of every client opens it at once, and the person comes in only when an account is needed. */
+async function public_site() {
+  const left = await connect("left"), right = await connect("right");
+  const visit = async (chat, label) => { const work = (await openWork(chat, label)).id; return { work, answer: await navigate(chat, work, "/who") }; };
+  for (const [index, chat] of [left, right, left, right].entries()) {
+    const { work, answer } = await visit(chat, `public-${index}`);
+    check(`Work ${index} opens the site without the person`, succeeded(answer) && !/login_url|control_url|AUTH_REQUIRED/u.test(textOf(answer)), textOf(answer));
+    const listed = await tool(chat, "site_list", { work_session: work });
+    const row = (listed.data.sites ?? []).find(site => site.site_id === SITE);
+    check(`and Work ${index} is told that nothing is missing`, row?.auth_state === "not_signed_in" && row.reauth_required === false && !row.login_url, words(row));
+    await tool(chat, "work_close", { work_session: work });
+  }
+  // The job turns out to need the person's account: the browser that is open is the one they get.
+  const { work, answer } = await visit(left, "account");
+  const page = pageOf(answer);
+  const signed = await signInAsThePerson(left, work);
+  check("the person is given the open browser and returns it", signed.ok, words(signed));
+  const ready = await readySite(left, work);
+  check("the same Work goes on, signed in", ready.ok, words(ready.last?.data));
+  check("on the page it had", succeeded(await observe(left, work, page, "compact")), page);
+  const after = (await openWork(right, "after")).id;
+  const reused = await readySite(right, after);
+  check("another client uses that sign-in and asks nobody", reused.ok && !reused.login, words(reused.last?.data));
+}
+
+const scenarios = { public_site, handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

@@ -3,13 +3,14 @@
 mod ath_observation;
 mod config_review;
 mod intent;
+pub(crate) mod lookup;
 #[allow(unused_imports)]
 pub(crate) use config_review::{ConfigKind, ConfigReview, ConfigTarget};
 mod soc;
 pub(crate) use ath_observation::{
-    ath_threshold_study, compare_historical_previews, load_ath_continuity,
-    valid_hypothetical_thresholds, AthObservation, AthReadiness, HistoricalPreview,
-    PreviewRevision,
+    assessment as ath_assessment, ath_threshold_study, compare_historical_previews,
+    load_ath_continuity, valid_hypothetical_thresholds, AthObservation, AthReadiness,
+    HistoricalPreview, PreviewRevision,
 };
 pub(crate) use intent::{validate_inspection, NativeScheduleTransport, ScheduleExecution};
 pub(crate) use soc::{
@@ -17,10 +18,11 @@ pub(crate) use soc::{
     load_alert_comment_observations, load_alert_comment_plans, load_analysis_review,
     load_case_comment_plan, load_case_evidence_prefix, load_original_reference_projection,
     load_period_source_followup, load_selected_report_period, load_soc_handoff,
-    load_source_followup, package_from_receipts, read_admitted_analysis, valid_ser_source_batch,
-    valid_source_bundle, verify_soc_handoff, writeback_capabilities, AlertCommentObservation,
-    AnalysisSource, NativeSourceWitness, SocRead, SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT,
-    INLINE_ANALYSIS_REVIEW_LIMIT, MAX_SER_SOURCE_BATCH, SOURCES_AT_ONCE,
+    load_source_followup, original_events_of, original_evidence, package_from_receipts,
+    read_admitted_analysis, valid_ser_source_batch, valid_source_bundle, verify_soc_handoff,
+    writeback_capabilities, AlertCommentObservation, AnalysisSource, NativeSourceWitness, SocRead,
+    SourceFollowup, DURABLE_ANALYSIS_REVIEW_LIMIT, INLINE_ANALYSIS_REVIEW_LIMIT,
+    MAX_SER_SOURCE_BATCH, SOURCES_AT_ONCE,
 };
 
 use crate::{
@@ -414,6 +416,7 @@ fn operation_input(args: &Value) -> Option<Value> {
             .input()
         }
         ("soc.case.list", _) => soc::selected_cases_input(p),
+        ("soc.alert.list", _) => soc::selected_alerts_input(p),
         ("soc.case.inventory", 2) => SocRead::SelectedCaseInventory {
             tenant,
             id: p["id"].as_str()?,
@@ -473,7 +476,7 @@ fn operation_input(args: &Value) -> Option<Value> {
         ("soc.original_reference", 3) => {
             soc::original_input(tenant, p["id"].as_str()?, p["index"].as_str()?)
         }
-        ("ath.create.plan", 6) if intent::valid_selected_ath(p) => Some(p.clone()),
+        ("ath.create.plan", _) if intent::valid_selected_ath(p) => Some(p.clone()),
         ("change.plan", _) if intent::object_change::valid_input(p) => Some(p.clone()),
         ("ath.create" | "change.apply", n)
             if n == 2 + usize::from(p.get("recover_only").is_some())
@@ -485,6 +488,9 @@ fn operation_input(args: &Value) -> Option<Value> {
         {
             Some(p.clone())
         }
+        ("query.inventory", _) => lookup::input("queries", p),
+        ("query.detail", 2) => lookup::input("query", p),
+        ("alert_type.inventory", _) => lookup::input("alert_types", p),
         ("ath.inventory", 1) => AthRead::SelectedWatchers(tenant).input(),
         ("ath.detail", 2) => AthRead::SelectedWatcher {
             tenant,
@@ -506,9 +512,11 @@ fn operation_forms(operation: &str) -> Option<&'static [Form]> {
     ];
     Some(match operation {
         "work.tenant.verify" | "ath.inventory" => &[(&[], Some(&[]))],
-        "ath.detail" | "soc.case.inventory" => &[(&["id"], Some(&[]))],
+        "query.inventory" | "alert_type.inventory" => &[(&[], Some(&["offset"]))],
+        "ath.detail" | "query.detail" | "soc.case.inventory" => &[(&["id"], Some(&[]))],
         "ath.lifecycle" => &[(&["id", "desired_active"], Some(&["expected_revision"]))],
         "soc.case.list" => &[(&[], Some(&["from_created_at", "to_created_at", "offset"]))],
+        "soc.alert.list" => &[(&[], Some(&["start", "end", "limit", "offset", "min_score"]))],
         "soc.alert.detail" => &[(&["id", "index"], Some(&["include_source"]))],
         "soc.original_reference" => &[(&["id", "index"], Some(&[]))],
         "soc.case.evidence" => &[
@@ -525,10 +533,133 @@ fn operation_forms(operation: &str) -> Option<&'static [Form]> {
                 "minimum_hits",
                 "alert",
             ],
-            Some(&[]),
+            Some(&["data_source"]),
         )],
         "change.plan" => &[(&["object", "action"], None)],
         "ath.create" | "change.apply" | "soc.case.comment.write" => PLANNED,
+        _ => return None,
+    })
+}
+
+type Check = fn(&Value) -> bool;
+/// What a value of an operation has to be, in words, and whether it is that. It explains and decides nothing.
+fn expected(operation: &str, name: &str) -> Option<(&'static str, Check)> {
+    const ID: &str = "an ID as the product lists it: 1-128 of letters, digits, _ and -";
+    const ATH: &str = "24 lowercase hex digits: the id ath.inventory lists";
+    const MS: &str = "whole milliseconds since 1970, UTC";
+    const RECEIPT: &str = "{id, sha256} of an artifact of this Work";
+    const BOOLEAN: &str = "true or false";
+    let id: Check = |v| v.as_str().is_some_and(valid_id);
+    let ath: Check = |v| v.as_str().is_some_and(valid_watcher_handle);
+    let ms: Check = |v| v.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991);
+    let listed: Check = |v| {
+        v.as_array()
+            .is_some_and(|rows| rows.len() <= 256 && rows.iter().all(receipt))
+    };
+    Some(match (operation, name) {
+        ("ath.detail" | "ath.lifecycle", "id") => (ATH, ath),
+        ("soc.alert.detail" | "soc.original_reference", "id") => {
+            ("the id of an Alert or event: 1-256 characters", |v| {
+                v.as_str().is_some_and(|s| (1..=256).contains(&s.len()))
+            })
+        }
+        ("soc.alert.detail" | "soc.original_reference", "index") => (
+            "the index soc.alert.list or soc.case.inventory gave with that id, of this tenant: aella-ser-...",
+            |v| v.as_str().is_some_and(|s| s.starts_with("aella-ser-") && s.len() > 10),
+        ),
+        ("change.plan", "object") => ("ath, query, case, alert or alert_type", |v| {
+            matches!(v.as_str(), Some("ath" | "query" | "case" | "alert" | "alert_type"))
+        }),
+        ("change.plan", "index") => (
+            "the dated index of this tenant: aella-ser-YYYY.MM.DD-<selected_tenant_id>",
+            |v| v.as_str().is_some_and(|s| s.starts_with("aella-ser-")),
+        ),
+        ("change.plan", "status") => ("New, In Progress, Ignored or Closed", |v| {
+            matches!(v.as_str(), Some("New" | "In Progress" | "Ignored" | "Closed"))
+        }),
+        ("change.plan", "set") => (
+            "an object with at least one field to change. ath: interval_minutes, minimum_hits, query_id, alert. query: name, description, conditions, data_source",
+            |v| v.as_object().is_some_and(|o| !o.is_empty()),
+        ),
+        (_, "conditions") => (
+            "{modifier: and|or, conditions: [...]} with leaves {field, type: string|number|ip|boolean, op, value: [...], caseSensitive}. To ask whether a field is there, the leaf is {field, type: string|number|ip, op: exists or does not exist} and nothing else",
+            intent::object_change::valid_conditions,
+        ),
+        (_, "data_source") => (
+            "a list of 1-8 index names of the product, such as [\"aella-ser-*\"] for Alerts, [\"aella-adr-*\"] for traffic or [\"aella-maltrace-*\"] for IDS",
+            lookup::data_source,
+        ),
+        (_, "id" | "query_id") => (ID, id),
+        ("ath.create.plan", "name") => (
+            "1-128 of letters, digits, space, _ . and -, starting with a letter or digit",
+            |v| {
+                v.as_str().is_some_and(|s| {
+                    (1..=128).contains(&s.len())
+                        && s.trim() == s
+                        && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b" _.-".contains(&b))
+                })
+            },
+        ),
+        ("ath.create.plan", "interval_minutes") => ("a whole number from 1 to 10080", |v| {
+            v.as_u64().is_some_and(|n| (1..=10_080).contains(&n))
+        }),
+        ("ath.create.plan", "minimum_hits") => ("a whole number, 1 or more", |v| {
+            v.as_u64().is_some_and(|n| n >= 1)
+        }),
+        ("ath.create.plan", "alert") => (
+            "{type, fidelity, severity}: the name of an Alert Type (alert_type.inventory lists the custom ones), and two whole numbers from 1 to 100",
+            |v| {
+                v.as_object().is_some_and(|o| o.len() == 3)
+                    && v["type"].as_str().is_some_and(lookup::alert_type_name)
+                    && [&v["fidelity"], &v["severity"]]
+                        .iter()
+                        .all(|n| n.as_u64().is_some_and(|n| (1..=100).contains(&n)))
+            },
+        ),
+        (_, "kind") => ("saved_query or ath", |v| {
+            matches!(v.as_str(), Some("saved_query" | "ath"))
+        }),
+        (_, "start" | "end" | "from_created_at" | "to_created_at") => (MS, ms),
+        (_, "offset") => ("a whole number from 0 to 100000", |v| {
+            v.as_u64().is_some_and(|n| n <= 100_000)
+        }),
+        (_, "limit") => ("a whole number from 1 to 50", |v| {
+            v.as_u64().is_some_and(|n| (1..=50).contains(&n))
+        }),
+        (_, "min_score") => ("a number from 0 to 100", |v| {
+            v.as_f64().is_some_and(|n| (0.0..=100.0).contains(&n))
+        }),
+        (_, "expected_revision") => ("64 lowercase hex digits: a definition_revision", |v| {
+            v.as_str().is_some_and(valid_revision)
+        }),
+        (_, "request_id") => ("the request_id a plan answered with", |v| {
+            request_id(v).is_some()
+        }),
+        (_, "recover_only" | "resume" | "include_source" | "desired_active") => {
+            (BOOLEAN, Value::is_boolean)
+        }
+        ("soc.analysis.admit" | "soc.case.evidence", "sources") => {
+            ("a list of {id, sha256} of artifacts of this Work", listed)
+        }
+        (_, "plan" | "target") | ("soc.case.comment.plan", "analysis") => (RECEIPT, receipt),
+        _ => return None,
+    })
+}
+
+/// The fields a change needs and may have, besides the tenant, the object and the action.
+fn change_fields(change: &str) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    Some(match change {
+        "ath.edit" | "query.edit" => (&["id", "set"], &[]),
+        "ath.clone" | "query.clone" => (&["id", "name"], &[]),
+        "ath.enable" | "ath.disable" | "ath.delete" | "ath.run" | "query.delete"
+        | "alert_type.delete" => (&["id"], &[]),
+        "query.create" => (&["name", "conditions"], &["description", "data_source"]),
+        "case.tags" => (&["id"], &["add", "remove"]),
+        "alert.status" => (&["id", "index", "status"], &[]),
+        "alert.tag" => (&["id", "index"], &["add", "remove"]),
+        "alert_type.create" => (&["name", "stage", "tactic", "technique"], &["description"]),
         _ => return None,
     })
 }
@@ -631,8 +762,105 @@ fn operation_fault(args: &Value) -> Value {
             return fault(format!("invalid:parameters.{reason}"), Some(accepted));
         }
     }
-    // Every name is in place: a value has the wrong type, form or range. The tool description says what each takes.
-    fault("invalid_value".into(), Some(accepted))
+    let told = |reason: String, expected: Value| {
+        let mut answer = fault(reason, Some(accepted.clone()));
+        answer["data"]["expected"] = expected;
+        answer
+    };
+    if operation == "change.plan" {
+        let (object, action) = (
+            parameters["object"].as_str().unwrap_or_default(),
+            parameters["action"].as_str().unwrap_or_default(),
+        );
+        let mine = |change: &&&str| change.split_once('.').is_some_and(|(o, _)| o == object);
+        if CHANGE_ACTIONS.iter().filter(mine).count() > 0 {
+            let Some((needed, optional)) = change_fields(&format!("{object}.{action}")) else {
+                let actions: Vec<_> = CHANGE_ACTIONS
+                    .iter()
+                    .filter(mine)
+                    .filter_map(|change| change.split_once('.').map(|(_, action)| action))
+                    .collect();
+                return told("invalid:parameters.action".into(), json!(actions));
+            };
+            let form = json!({"required": needed, "optional": optional});
+            if let Some(name) = needed.iter().find(|name| !parameters.contains_key(**name)) {
+                return told(format!("missing:parameters.{name}"), form);
+            }
+            if let Some(extra) = parameters.keys().find(|key| {
+                !["selected_tenant_id", "object", "action"].contains(&key.as_str())
+                    && !needed.contains(&key.as_str())
+                    && !optional.contains(&key.as_str())
+            }) {
+                return told(format!("unexpected:parameters.{extra}"), form);
+            }
+        }
+    }
+    // Every name is in place: a value has the wrong type, form or range. The first one that is wrong by itself is named.
+    let mut formats = serde_json::Map::new();
+    for (name, value) in parameters {
+        if let Some((words, ok)) = expected(operation, name) {
+            if !ok(value) {
+                return told(format!("invalid:parameters.{name}"), json!(words));
+            }
+            formats.insert(name.clone(), json!(words));
+        }
+    }
+    // Each is one by itself. They do not go together: a window that is too long or ends ahead, an index of another tenant.
+    if ["from_created_at", "to_created_at", "start", "end"]
+        .iter()
+        .any(|name| parameters.contains_key(*name))
+    {
+        return told(
+            "invalid:window".into(),
+            json!("start and end together, end after start and not ahead of now, at most 31 days"),
+        );
+    }
+    told("invalid_combination".into(), Value::Object(formats))
+}
+
+/// The arguments of `native_preview_query`: what to count and in which window, and for which tenant when one is named.
+fn preview_fault(args: &Value) -> Option<Value> {
+    let fault = |reason: String, expected: &str| {
+        Some(
+            json!({"status":"INVALID_INPUT","data":{"effect":"none","reason":reason,"expected":expected}}),
+        )
+    };
+    let Some(object) = args.as_object() else {
+        return fault("arguments_not_an_object".into(), "an object");
+    };
+    const FORM: &str =
+        "site_id, kind, id, start and end. selected_tenant_id names the tenant, page_id a page";
+    if let Some(extra) = object.keys().find(|key| {
+        !matches!(
+            key.as_str(),
+            "site_id" | "page_id" | "selected_tenant_id" | "kind" | "id" | "start" | "end"
+        )
+    }) {
+        return fault(format!("unexpected:{extra}"), FORM);
+    }
+    for name in ["kind", "id", "start", "end"] {
+        let Some(value) = object.get(name) else {
+            return fault(format!("missing:{name}"), FORM);
+        };
+        let (words, ok) = expected("native_preview_query", name)?;
+        if !ok(value) {
+            return fault(format!("invalid:{name}"), words);
+        }
+    }
+    if object
+        .get("selected_tenant_id")
+        .is_some_and(|tenant| !tenant.as_str().is_some_and(valid_selected_tenant))
+    {
+        return fault("invalid:selected_tenant_id".into(), "the ID of one tenant");
+    }
+    let (start, end) = (args["start"].as_u64()?, args["end"].as_u64()?);
+    if end <= start || end - start > lookup::PREVIEW_SPAN || end > crate::now() {
+        return fault(
+            "invalid:window".into(),
+            "end after start and not ahead of now, at most 7 days",
+        );
+    }
+    None
 }
 
 #[cfg(test)]
@@ -680,8 +908,78 @@ fn a_refused_operation_names_what_is_wrong_with_its_arguments() {
             "ath.detail",
             json!({"selected_tenant_id":"t","id":"not-24-hex"})
         )),
-        "invalid_value"
+        "invalid:parameters.id"
     );
+    // The value that is wrong is named, and what it should be is told with it.
+    let told = |operation: &str, parameters: Value| {
+        let fault = operation_fault(&call(operation, parameters));
+        (
+            fault["data"]["reason"].as_str().unwrap().to_owned(),
+            fault["data"]["expected"].clone(),
+        )
+    };
+    let conditions = json!({"modifier":"and","conditions":[{"field":"f","type":"string","op":"==","value":["x"],"caseSensitive":false}]});
+    for (operation, parameters, wanted) in [
+        (
+            "ath.create.plan",
+            json!({"name":"n","query_id":"q","interval_minutes":5,"minimum_hits":1,"alert":{"type":"a-b","fidelity":1,"severity":1}}),
+            "invalid:parameters.alert",
+        ),
+        (
+            "ath.create.plan",
+            json!({"name":"n","query_id":"q","interval_minutes":0,"minimum_hits":1,"alert":{"type":"a","fidelity":1,"severity":1}}),
+            "invalid:parameters.interval_minutes",
+        ),
+        (
+            "ath.create.plan",
+            json!({"name":"n","query_id":"q","interval_minutes":5,"minimum_hits":1,"alert":{"type":"a","fidelity":1,"severity":1},"data_source":["traffic"]}),
+            "invalid:parameters.data_source",
+        ),
+        (
+            "change.plan",
+            json!({"object":"rule","action":"edit"}),
+            "invalid:parameters.object",
+        ),
+        (
+            "change.plan",
+            json!({"object":"query","action":"run"}),
+            "invalid:parameters.action",
+        ),
+        (
+            "change.plan",
+            json!({"object":"query","action":"create","conditions":conditions}),
+            "missing:parameters.name",
+        ),
+        (
+            "change.plan",
+            json!({"object":"query","action":"create","name":"n","conditions":{"field":"f"}}),
+            "invalid:parameters.conditions",
+        ),
+        (
+            "change.plan",
+            json!({"object":"query","action":"create","name":"n","conditions":conditions,"index":"x"}),
+            "unexpected:parameters.index",
+        ),
+        (
+            "soc.case.list",
+            json!({"from_created_at":0,"to_created_at":40u64*86_400_000}),
+            "invalid:window",
+        ),
+        (
+            "soc.alert.list",
+            json!({"limit":51}),
+            "invalid:parameters.limit",
+        ),
+    ] {
+        let mut parameters = parameters;
+        parameters["selected_tenant_id"] = json!("t");
+        assert!(operation_input(&call(operation, parameters.clone())).is_none());
+        let (reason, expected) = told(operation, parameters);
+        assert_eq!(reason, wanted, "{operation}");
+        assert!(!expected.is_null(), "{operation}: {reason}");
+    }
+    let good = json!({"selected_tenant_id":"t","object":"query","action":"create","name":"n","conditions":conditions,"data_source":["aella-adr-*"]});
+    assert!(operation_input(&call("change.plan", good)).is_some());
     // The form the caller began is the one explained.
     assert_eq!(
         reason(&call(
@@ -709,11 +1007,15 @@ fn a_refused_operation_names_what_is_wrong_with_its_arguments() {
         "ath.lifecycle",
         "ath.create.plan",
         "ath.create",
+        "query.inventory",
+        "query.detail",
+        "alert_type.inventory",
         "change.plan",
         "change.apply",
         "soc.original_reference",
         "soc.case.list",
         "soc.case.inventory",
+        "soc.alert.list",
         "soc.alert.detail",
         "soc.case.evidence",
         "soc.analysis.admit",
@@ -814,28 +1116,31 @@ async fn public_answer(
     bounds: Bounds,
 ) -> BindingReply {
     let member = &scope.member;
-    let Some(object) = args.as_object() else {
+    let mut args = args;
+    let Some(object) = args.as_object_mut() else {
         return status("INVALID_INPUT");
     };
+    // The page is the one the site has, where nobody says which: a Work that starts with a read has none to name.
+    let unnamed = !object.contains_key("page_id");
+    if unnamed && name == "execute_operation" {
+        object.insert("page_id".into(), json!("page"));
+    }
     let Some(site_id) = args["site_id"]
         .as_str()
         .filter(|id| Uuid::parse_str(id).is_ok_and(|value| value.to_string() == *id))
+        .map(str::to_owned)
     else {
         return status("INVALID_INPUT");
     };
+    let site_id = site_id.as_str();
     let (input, preview) = if name == "execute_operation" {
         let Some(input) = operation_input(&args) else {
             return BindingReply::Status(operation_fault(&args));
         };
         (input, None)
     } else {
-        if object.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "site_id" | "page_id" | "kind" | "id" | "start" | "end"
-            )
-        }) {
-            return status("INVALID_INPUT");
+        if let Some(fault) = preview_fault(&args) {
+            return BindingReply::Status(fault);
         }
         let operation = match args["kind"].as_str() {
             Some("saved_query") => "query.saved.test",
@@ -848,22 +1153,15 @@ async fn public_answer(
         let (Some(start), Some(end)) = (args["start"].as_u64(), args["end"].as_u64()) else {
             return status("INVALID_INPUT");
         };
-        if end <= start
-            || end - start > 3_600_000
-            || end > crate::now()
-            || end > 9_007_199_254_740_991
-        {
-            return status("INVALID_INPUT");
-        }
         (
             json!({"operation":operation,"parameters":{"id":id,"start":start,"end":end}}),
-            Some((operation, id, start, end)),
+            Some((operation, id.to_owned(), start, end)),
         )
     };
-    let requested_page = match object.get("page_id") {
+    let mut requested_page = match args.get("page_id") {
         None => None,
         Some(value) => match value.as_str().filter(|page| valid_id(page)) {
-            Some(page) => Some(page),
+            Some(page) => Some(page.to_owned()),
             None => return status("INVALID_INPUT"),
         },
     };
@@ -880,15 +1178,61 @@ async fn public_answer(
     else {
         return status("ROUTE_UNAVAILABLE");
     };
-    if name == "execute_operation"
-        && args["operation_id"].as_str().is_some_and(|op| {
-            op.starts_with("soc.") && op != "soc.original_reference"
-                || matches!(
-                    op,
-                    "ath.create.plan" | "ath.create" | "change.plan" | "change.apply"
-                )
-        })
+    let mut input = input;
+    let mut operation = args["operation_id"]
+        .as_str()
+        .filter(|_| name == "execute_operation")
+        .map(str::to_owned);
+    if let Some((_, id, start, end)) = &preview {
+        // For a tenant: the one that is named, or the one this Work already reads. The first use of it checks it, as for
+        // every other read. Only without any tenant is the fixed account's own preview left, for an hour at most.
+        let tenant = match args["selected_tenant_id"].as_str() {
+            Some(tenant) => Some(tenant.to_owned()),
+            None => plane.native_tenant(scope, site_id).await,
+        };
+        if let Some(tenant) = tenant {
+            let parameters = json!({"selected_tenant_id":tenant,"kind":args["kind"],"id":id,"start":start,"end":end});
+            let Some(lookup) = lookup::input("preview", &parameters) else {
+                return BindingReply::Status(
+                    json!({"status":"INVALID_INPUT","data":{"effect":"none","reason":"invalid:id",
+                    "expected":"for an ath the 24 hex id ath.inventory lists, for a saved_query the id query.inventory lists"}}),
+                );
+            };
+            let page = args["page_id"].clone();
+            args = json!({"site_id":site_id,"page_id":page,"operation_id":lookup::PREVIEW,"parameters":parameters});
+            input = lookup;
+            operation = Some(lookup::PREVIEW.to_owned());
+        } else if end - start > 3_600_000 {
+            return BindingReply::Status(
+                json!({"status":"INVALID_INPUT","data":{"effect":"none","reason":"missing:selected_tenant_id",
+                "expected":"the tenant to count in, when the window is longer than an hour"}}),
+            );
+        }
+    }
+    if unnamed && operation.is_some() {
+        if let Err(answer) = pages::ready_site(plane, member, site).await {
+            return answer;
+        }
+        let known = plane.pages(member, site_id).await.unwrap_or_default();
+        let [page] = known.as_slice() else {
+            return BindingReply::Status(json!({"status":"INVALID_INPUT",
+                "data":{"effect":"none","reason":"name_page_id","pages":known}}));
+        };
+        requested_page = Some(page.clone());
+        args["page_id"] = json!(page);
+    }
+    // Every operation checks the tenant by itself on first use. `work.tenant.verify` is that check and nothing else.
+    if operation
+        .as_deref()
+        .is_some_and(|op| op != "work.tenant.verify")
     {
+        // A new Work starts without a browser: the saved sign-in opens it, or the person is asked, as for a page. What only
+        // looks up an earlier request needs neither.
+        if args["parameters"]["recover_only"] != true {
+            if let Err(answer) = pages::ready_site(plane, member, site).await {
+                return answer;
+            }
+        }
         return BindingReply::Status(plane.public_soc(scope, &args, input, bounds).await);
     }
     if let Err(answer) = pages::ready_site(plane, member, site).await {
@@ -898,7 +1242,7 @@ async fn public_answer(
         return status("ROUTE_UNAVAILABLE");
     };
     let page = match requested_page {
-        Some(page) if pages.iter().any(|known| known == page) => page.to_owned(),
+        Some(page) if pages.contains(&page) => page,
         None if pages.len() == 1 => pages[0].clone(),
         _ => return status("ROUTE_UNAVAILABLE"),
     };
@@ -939,17 +1283,17 @@ async fn public_answer(
                 {
                     return status("FORBIDDEN");
                 }
-                if input["operation"] == "internal.soc.selected_alert" {
-                    body["data"] = match soc::original_evidence(&input["parameters"], &body) {
-                        Ok(data) => data,
-                        Err(code) => return status(code),
-                    };
+                if input["operation"] == "internal.work.tenant.verify" {
+                    body["data"] = verified_tenant(&body["data"]);
                 }
-                if input["operation"] == "internal.ath.selected_lifecycle" {
-                    body["data"]["assessment"] = ath_observation::assessment(&body["data"]);
-                }
-                if preview.is_some_and(|(operation, id, start, end)| {
-                    !public_preview_result(&body, operation == "ath.query.preview", id, start, end)
+                if preview.as_ref().is_some_and(|(operation, id, start, end)| {
+                    !public_preview_result(
+                        &body,
+                        *operation == "ath.query.preview",
+                        id,
+                        *start,
+                        *end,
+                    )
                 }) {
                     return status("UPSTREAM_ERROR");
                 }
@@ -986,6 +1330,15 @@ async fn public_answer(
         PageOutcome::Busy => status("BROWSER_BUSY"),
         _ => status("ROUTE_UNAVAILABLE"),
     }
+}
+
+/// What a verified tenant means, in words that are not taken for more than they are. The role is the one the DP gives the signed-in
+/// account (`root` is the account over all tenants there, not an operating system's), and what that account may read or write in
+/// the tenant is decided by the DP with each request.
+fn verified_tenant(data: &Value) -> Value {
+    json!({"selected_tenant_id":data["selected_tenant_id"],"tenant_found":true,"dp_account_role":data["role"],
+        "source":data["source"],"access":"decided_by_the_dp_on_each_request","permissions":"not_verified",
+        "sign_in":"shared_with_the_browser_of_this_work"})
 }
 
 /// Scoped target of the private Traffic configuration revision read.
@@ -1173,6 +1526,9 @@ mod tests {
                 json!({"name":"Reach lab 1","query_id":"q","interval_minutes":60,"minimum_hits":2,
                     "alert":{"type":"custom_lab","fidelity":1,"severity":1}}),
             ),
+            ("query.inventory", json!({})),
+            ("query.detail", json!({"id":"query"})),
+            ("alert_type.inventory", json!({})),
             ("ath.create", json!({"plan":receipt})),
         ] {
             let mut valid = args(op, p);

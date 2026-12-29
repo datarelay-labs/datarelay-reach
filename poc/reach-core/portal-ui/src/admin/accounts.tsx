@@ -1,83 +1,14 @@
 import { useMemo, useState } from "react";
 import {
-  AuditExplorerPage, Button, DisplayTimezoneSettings, PasswordManagementPage, SessionManagementPage, SystemHealthPage, UserManagementPage,
-  type AuditExplorerAdapter, type DisplayTimezoneSettingsProps, type PasswordManagementAdapter, type SessionManagementAdapter,
-  type SystemHealthAdapter, type SystemHealthSummary, type UserDirectory, type UserManagementAdapter,
+  AuditExplorerPage, PasswordManagementPage, SystemHealthPage,
+  type AuditExplorerAdapter, type PasswordManagementAdapter, type SystemHealthAdapter, type SystemHealthSummary,
 } from "@datarelay-labs/foundation";
 import type { Admin } from "../model";
 import { read, write } from "./api";
-import { Choice, Panel, submitted, Sure, Text, Told, useArea, useWork } from "./parts";
-import { SignInFacts, type Seen } from "./mfa";
+import { Choice, Panel, Sure, Told, useArea, useWork } from "./parts";
+import type { Directory } from "./users";
 import { AlertSettings, SupportBundle, useAlerts } from "./operations";
 import { clock } from "./time";
-
-type Directory = Omit<UserDirectory, "accounts"> & { canManageTeams: boolean; accounts: (UserDirectory["accounts"][number] & Seen)[] };
-
-/** As the shared page knows it. */
-async function directory(): Promise<UserDirectory> {
-  const { accounts, ...rest } = await read<Directory>("users");
-  return { ...rest, accounts: accounts.map(({ createdAt, lastSignInAt, ...account }) => account) };
-}
-
-const users = (): UserManagementAdapter => ({
-  read: directory,
-  preview: (draft) => write("users/preview", { draft }),
-  apply: (request) => write("users/apply", request),
-});
-
-export function Users({ admin }: { admin: Admin }) {
-  // A new adapter makes the shared page read again, after the teams changed.
-  const [turn, setTurn] = useState(0);
-  const adapter = useMemo(users, [turn]);
-  const asked = new URLSearchParams(location.search).get("user");
-  return (
-    <>
-      <UserManagementPage adapter={adapter} canRead canManage {...(asked ? { openAccountId: asked } : {})} />
-      <Details key={turn} timezone={admin.timezone} />
-      <Teams changed={() => setTurn((n) => n + 1)} />
-    </>
-  );
-}
-
-function Details({ timezone }: { timezone?: string }) {
-  const { state, load } = useArea<Directory>("users");
-  return state && <SignInFacts accounts={state.accounts} timezone={timezone} changed={load} />;
-}
-
-function Teams({ changed }: { changed: () => void }) {
-  const { state, load } = useArea<Directory>("users");
-  const { busy, said, work } = useWork();
-  const [name, setName] = useState("");
-  if (!state?.canManageTeams) return null;
-  const change = (action: "create" | "delete", team: string) => work(async () => {
-    // The accounts above may have been changed since; the list of teams is what counts here.
-    const now = await read<Directory>("users");
-    await write(`teams/${action}`, { name: team, expectedRevision: now.revision });
-    if (action === "create") setName("");
-    changed();
-    await load();
-    return { tone: "success", text: action === "create" ? `The team ${team} exists now.` : `The team ${team} was deleted.` };
-  });
-  return (
-    <Panel title="Teams" intro="A Team Administrator manages the people of one team. A team can be deleted when nobody is in it.">
-      <Told said={said} />
-      <ul className="reach-list">
-        {(state.teams ?? []).map(({ ref, label }) => (
-          <li key={ref} className="reach-line">
-            <div className="reach-grow"><div className="reach-label">{label}</div></div>
-            <a href={`/native-login/member/portal/team?team=${encodeURIComponent(ref)}`}>Open team</a>
-            <Sure label="Delete team" question={`Delete the team ${label}?`} disabled={busy} run={() => void change("delete", ref)} />
-          </li>
-        ))}
-      </ul>
-      {!state.teams?.length && <p>There is no team yet.</p>}
-      <form className="reach-actions" onSubmit={submitted(() => void change("create", name.trim()))}>
-        <Text label="Name of a new team" value={name} set={setName} maxLength={64} required disabled={busy} />
-        <Button type="submit" disabled={busy || !name.trim()}>Create team</Button>
-      </form>
-    </Panel>
-  );
-}
 
 const own: PasswordManagementAdapter = {
   read: () => read("password"),
@@ -88,17 +19,15 @@ export function Password() {
   return <PasswordManagementPage adapter={own} canRead canChange />;
 }
 
-const sessions: SessionManagementAdapter = {
-  read: (subject) => read("sessions" + (subject ? `?subject=${encodeURIComponent(subject)}` : "")),
-  revoke: (request) => write("sessions/revoke", request),
-};
+type SignIn = { id: string; createdAt: string; lastSeenAt?: string; expiresAt?: string; deviceLabel?: string; source?: string; current?: boolean; revoked?: boolean; revocable?: boolean };
+type SignIns = { revision: string; subject: string; sessions: SignIn[] };
 
 export function Sessions({ admin }: { admin: Admin }) {
   const [person, setPerson] = useState("");
   return (
     <>
       {admin.authority !== "none" && <Whose value={person} set={setPerson} />}
-      <SessionManagementPage key={person} adapter={sessions} canRead canRevoke {...(person ? { subject: person } : {})} />
+      <SignInList key={person} person={person} timezone={admin.timezone} />
       <p className="reach-meta">
         These are browsers signed in to Reach. AI clients are connections of their own: <a href="/native-login/member/portal/clients">AI clients</a>.
         {" "}<a href="/native-login/member/portal/sign-ins">What ends what</a>
@@ -107,27 +36,46 @@ export function Sessions({ admin }: { admin: Admin }) {
   );
 }
 
+function SignInList({ person, timezone }: { person: string; timezone?: string }) {
+  const path = "sessions" + (person ? `?subject=${encodeURIComponent(person)}` : "");
+  const { state, error, load } = useArea<SignIns>(path);
+  const { busy, said, work } = useWork();
+  const time = clock(timezone);
+  const end = (id: string) => work(async () => {
+    // Other browsers signing in or out meanwhile do not matter to this one.
+    const now = await read<SignIns>(path);
+    await write("sessions/revoke", { subjectRef: now.subject, sessionId: id, expectedRevision: now.revision, confirm: true });
+    await load();
+    return { tone: "success", text: "That browser is signed out of Reach." };
+  });
+  return (
+    <Panel title="Signed-in browsers" intro={state ? `Browsers in which ${state.subject} is signed in to Reach.` : undefined}>
+      <Told said={said} />
+      {error && <p role="alert">{error}</p>}
+      {state && !state.sessions.length && <p>No browser is signed in.</p>}
+      <ul className="reach-list">
+        {state?.sessions.map((it) => (
+          <li key={it.id} className="reach-line">
+            <div className="reach-grow">
+              <div className="reach-label">{it.deviceLabel ?? "A browser"}</div>
+              <div className="reach-meta">
+                Signed in {time(it.createdAt)} · last used {it.lastSeenAt ? time(it.lastSeenAt) : "not recorded"}{it.expiresAt && ` · ends ${time(it.expiresAt)}`}{it.source && ` · ${it.source}`}
+              </div>
+            </div>
+            {it.current ? <span className="reach-meta">This browser</span> : it.revoked ? <span className="reach-meta">Signed out</span>
+              : it.revocable && <Sure label="Sign out" question="That browser has to sign in again. AI connections and Work go on." disabled={busy} run={() => void end(it.id)} />}
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  );
+}
+
 function Whose({ value, set }: { value: string; set: (id: string) => void }) {
   const { state } = useArea<Directory>("users");
   if (!state) return null;
   const others = state.accounts.filter((a) => a.id !== state.currentUserId).map((a): [string, string] => [a.id, a.username]);
   return <Choice label="Whose sessions" value={value} set={set} options={[["", `Mine (${state.currentUserId})`], ...others]} />;
-}
-
-type Zones = { resolvedTimezone: string; userTimezone: string | null; platformDefaultTimezone: string };
-const timezone: DisplayTimezoneSettingsProps["adapter"] = {
-  read: async () => {
-    const { revision, value } = await read<{ revision: string; value: Zones }>("timezone");
-    return { revision, effective: value };
-  },
-  configure: async (draft) => {
-    await write("timezone", draft);
-    return {};
-  },
-};
-
-export function Timezone({ admin }: { admin: Admin }) {
-  return <DisplayTimezoneSettings adapter={timezone} canEditPersonal canEditPlatform={admin.authority === "server"} />;
 }
 
 const audit: AuditExplorerAdapter = {
@@ -144,7 +92,7 @@ export function Audit({ admin }: { admin: Admin }) {
   const formatTimestamp = useMemo(() => clock(admin.timezone), [admin.timezone]);
   return (
     <>
-      {admin.authority === "team" && <p className="reach-meta">You see what concerns the team {admin.team}.</p>}
+      {admin.authority === "team" && <p className="reach-meta">You see what concerns the group {admin.team}.</p>}
       <AuditExplorerPage adapter={audit} canRead formatTimestamp={formatTimestamp} examples={{ action: "account_created", entityType: "account" }} />
     </>
   );

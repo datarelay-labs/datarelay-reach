@@ -45,10 +45,18 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
         let schema = &mut tool["inputSchema"];
         schema["properties"]["site_id"] = json!({"type":"string","maxLength":36,"description":"Registered DP site ID from site_list"});
         schema["properties"]["page_id"] = json!({"type":"string","maxLength":128,"description":"Page ID, required if more than one page is open"});
+        schema["properties"]["selected_tenant_id"] = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{1,128}$",
+            "description":"The tenant to count in. Without it, the one this Work already reads"});
+        schema["properties"]["id"]["description"] = json!("The id query.inventory lists for a saved_query, the 24 hex id ath.inventory lists for an ath");
+        schema["properties"]["start"]["description"] = json!("Milliseconds since 1970, UTC");
+        schema["properties"]["end"]["description"] =
+            json!("Milliseconds since 1970, UTC. At most 7 days after start and not ahead of now");
         schema["required"]
             .as_array_mut()
             .unwrap()
             .push(json!("site_id"));
+        // For a tenant it counts more than the fixed account's own preview, and says how it did.
+        tool["description"] = json!("Count the events a saved query matches in a window of up to 7 days, or what an ATH would have found, held against its minimum. It reads and changes nothing. The window is counted as a whole and again in parts: completeness is verified when both agree, counted_by_segments when the product cannot count the whole at once, differs when they do not agree, partial when something is missing. gaps names what was not counted. With next_start, call again from there and add the numbers. Counted by event time; an ATH runs by the time the product stored the event.");
         tools.push(tool);
         tools.push(rest["work_operation"].clone());
         listed.insert(name.to_owned(), json!(tools));
@@ -694,10 +702,12 @@ mod tests {
                 );
             }
             assert_eq!(schema["additionalProperties"], false);
+            // The page may be left out: a Work that starts with a read has none to name yet.
             assert_eq!(
                 schema["required"],
-                json!(["site_id", "page_id", "operation_id", "parameters"])
+                json!(["site_id", "operation_id", "parameters"])
             );
+            assert_eq!(schema["properties"]["page_id"]["type"], "string");
             assert_eq!(
                 schema["properties"]["parameters"],
                 json!({"type":"object","additionalProperties":true})
@@ -711,11 +721,15 @@ mod tests {
                     "ath.lifecycle",
                     "ath.create.plan",
                     "ath.create",
+                    "query.inventory",
+                    "query.detail",
+                    "alert_type.inventory",
                     "change.plan",
                     "change.apply",
                     "soc.original_reference",
                     "soc.case.list",
                     "soc.case.inventory",
+                    "soc.alert.list",
                     "soc.alert.detail",
                     "soc.case.evidence",
                     "soc.analysis.admit",
@@ -740,6 +754,14 @@ mod tests {
                 .get("work_session")
                 .is_some());
             assert_eq!(preview["name"], "native_preview_query");
+            assert_eq!(
+                preview["inputSchema"]["properties"]["selected_tenant_id"]["type"],
+                "string"
+            );
+            assert!(!preview["inputSchema"]["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("selected_tenant_id")));
             assert!(preview["inputSchema"]["required"]
                 .as_array()
                 .unwrap()

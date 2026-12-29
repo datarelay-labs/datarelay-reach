@@ -32,6 +32,12 @@ impl NativeTenantBinding {
             && self.page == page
             && self.tenant == tenant
     }
+    /// The same Work, browser and tenant. Another page of that browser is verified anew, and is no other binding.
+    fn same_tenant(&self, work_generation: u64, worker_generation: u64, tenant: &str) -> bool {
+        self.work_generation == work_generation
+            && self.worker_generation == worker_generation
+            && self.tenant == tenant
+    }
     pub(super) fn work_generation(&self) -> u64 {
         self.work_generation
     }
@@ -55,7 +61,7 @@ impl NativeTenantBinding {
             && self.same_target(work_generation, worker_generation, page, tenant)
     }
 }
-const TENANT_VERIFY: &str = "internal.work.tenant.verify";
+pub(super) const TENANT_VERIFY: &str = "internal.work.tenant.verify";
 
 /// An internal native effect transport never re-routes to a new browser.
 pub(super) struct PinnedNative<'a> {
@@ -86,6 +92,7 @@ fn reviewed_read(input: &Value) -> Option<&'static str> {
             Some("soc.alert.detail")
         }
         "internal.soc.selected_case_inventory" => Some("soc.case.inventory"),
+        "internal.soc.selected_alerts" => Some("soc.alert.list"),
         _ => None,
     }
 }
@@ -167,7 +174,7 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                     (None, Some(t), true) => crate::native::valid_selected_tenant(t),
                     (None, None, false) => true,
                     (Some(b), Some(t), true) => {
-                        b.same_target(self.scope.generation, self.generation, &call.page, t)
+                        b.same_tenant(self.scope.generation, self.generation, t)
                     }
                     (Some(b), Some(t), false) => {
                         b.matches(self.scope.generation, self.generation, epoch, &call.page, t)
@@ -212,9 +219,10 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                     .as_str()
                     .expect("validated selected tenant");
                 let mut state = self.control.native_tenant.lock().unwrap();
-                if state.as_ref().is_some_and(|b| {
-                    !b.same_target(self.scope.generation, self.generation, &page, t)
-                }) {
+                if state
+                    .as_ref()
+                    .is_some_and(|b| !b.same_tenant(self.scope.generation, self.generation, t))
+                {
                     return PageOutcome::Bare(crate::tools::status("FORBIDDEN"));
                 }
                 *state = Some(NativeTenantBinding {
@@ -255,6 +263,30 @@ impl PinnedNative<'_> {
                         tenant,
                     )
                 })
+    }
+    /// The Work is already bound to a tenant, and to another one than this.
+    pub(super) fn other_tenant(&self, tenant: &str) -> bool {
+        self.control
+            .native_tenant
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|b| {
+                b.work_generation == self.scope.generation
+                    && b.worker_generation == self.generation
+                    && b.tenant != tenant
+            })
+    }
+    pub(super) fn tenant(&self) -> Option<String> {
+        self.control
+            .native_tenant
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|b| {
+                b.work_generation == self.scope.generation && b.worker_generation == self.generation
+            })
+            .map(|b| b.tenant.clone())
     }
     pub(super) fn ledger(&self) -> reach_lease::NativeLedger<'_> {
         // pin_native validates the authenticated member and work ID before construction.
@@ -427,6 +459,15 @@ impl Workers {
         None
     }
 
+    /// The tenant the work session has at the site: a read that does not name one is about this one.
+    pub(crate) async fn native_tenant(
+        &self,
+        scope: &reach_lease::work::Scope,
+        site: &str,
+    ) -> Option<String> {
+        self.pin_native(scope, site).await?.tenant()
+    }
+
     /// A native read never falls through to the public context. The exact
     /// registered record, live worker allocation and lease must still agree.
     pub(super) async fn native_route(
@@ -578,6 +619,7 @@ impl Workers {
                     Some("DEADLINE_REACHED") => "DEADLINE_REACHED",
                     Some("BROWSER_BUSY") => "BROWSER_BUSY",
                     Some("ROUTE_UNAVAILABLE") => "ROUTE_UNAVAILABLE",
+                    Some("DEFINITION_UNSUPPORTED") => "DEFINITION_UNSUPPORTED",
                     _ => "UPSTREAM_ERROR",
                 })
             }
@@ -1888,8 +1930,27 @@ impl Workers {
         } else {
             "continuation_required"
         };
+        // What the files hold of the events the Alerts were made from, over all files of this call.
+        let mut originals =
+            json!({"read":0,"read_by_family":{},"not_read":0,"not_read_reasons":{}});
+        for file in &sources {
+            let part = &file["original_events"];
+            for total in ["read", "not_read"] {
+                originals[total] = json!(
+                    originals[total].as_u64().unwrap_or(0) + part[total].as_u64().unwrap_or(0)
+                );
+            }
+            for group in ["read_by_family", "not_read_reasons"] {
+                for (word, count) in part[group].as_object().into_iter().flatten() {
+                    originals[group][word] = json!(
+                        originals[group][word].as_u64().unwrap_or(0) + count.as_u64().unwrap_or(0)
+                    );
+                }
+            }
+        }
         let answer = crate::pages::annotate(
             json!({"status":"OK","data":{
+                "original_events":originals,
                 "case_id":id,"selected_tenant_id":tenant,"target_receipt":receipt,
                 "source_receipts":sources,"source_start_offset":start_offset,"reported_alert_count":reported,
                 "observed_alert_count":observed,"source_document_count":source_count,
@@ -2174,6 +2235,7 @@ impl Workers {
                             .as_array()
                             .map_or(0, Vec::len))
                         .sum::<usize>());
+                    data["original_events"] = crate::native::original_events_of(&evidence);
                 } else if evidence["operation"] == "internal.soc.selected_case_inventory" {
                     let inventory = &evidence["result"]["data"];
                     data["reported_alert_count"] = inventory["reported_alert_count"].clone();

@@ -13,7 +13,11 @@
       "label": "PoC APAC 72c8920",
       "origins": ["https://poc-apac.stellarcyber.cloud"],
       "stage": "approved",
-      "allow": ["alert.read", "ath.create", "case.comment", "case.tags", "alert.status", "alert.tag"]
+      "allow": ["alert.read", "ath.create", "case.comment", "case.tags", "alert.status", "alert.tag", "query.preview", "ath.history"],
+      "tenants": {
+        "query.preview": ["dc09bdfd277a49dea7307ed98b356eff"],
+        "ath.history": ["dc09bdfd277a49dea7307ed98b356eff"]
+      }
     }
   ]
 }

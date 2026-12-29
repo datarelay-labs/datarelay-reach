@@ -714,6 +714,36 @@ fn scoped_envelope(v: &Value, legacy_len: usize) -> bool {
 }
 // Validate a bundle independently of its producing worker. Every page
 // carries the original pinned relation revision and exact next offset.
+/// How many of the original events a bundle has, and by name why it does not have the others.
+pub(crate) fn original_events_of(v: &Value) -> Value {
+    let (mut read, mut missing) = (
+        std::collections::BTreeMap::<String, u64>::new(),
+        std::collections::BTreeMap::<String, u64>::new(),
+    );
+    for row in v["pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|page| {
+            page["result"]["data"]["associated_alerts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+    {
+        let event = &row["original_event"];
+        let (count, word) = if event["state"] == "read" {
+            (&mut read, event["record_family"].as_str())
+        } else {
+            (&mut missing, event["reason"].as_str())
+        };
+        *count
+            .entry(word.unwrap_or("not_asked_for").to_owned())
+            .or_default() += 1;
+    }
+    json!({"read":read.values().sum::<u64>(),"read_by_family":read,
+        "not_read":missing.values().sum::<u64>(),"not_read_reasons":missing})
+}
 pub(crate) fn valid_source_bundle(v: &Value) -> bool {
     if !scoped_envelope(v, 9)
         || v["operation"] != "internal.soc.selected_case_alerts"
@@ -937,7 +967,7 @@ pub(crate) fn original_evidence(p: &Value, body: &Value) -> Result<Value, &'stat
         return Err("FORBIDDEN");
     }
     Ok(
-        json!({"selected_tenant_id":tenant,"item":item,"source_sha256":digest(&row["source"]).ok_or("UPSTREAM_ERROR")?,
+        json!({"selected_tenant_id":tenant,"item":item,"original_event":row["original_event"],"source_sha256":digest(&row["source"]).ok_or("UPSTREAM_ERROR")?,
         "provenance":"selected_ser_read","original_event_coverage":"unverified","effect":"none",
         "writeback":writeback_capabilities(&[])}),
     )
@@ -1337,6 +1367,21 @@ fn original_locator(row: &Value, tenant: &str) -> Value {
     };
     if !super::super::valid_id(id) {
         return result("unsupported");
+    }
+    // A backing index names no tenant. The record that was read from it does, and was checked for it with the answer.
+    if let ("read", Some((family, false)), true) = (
+        row["original_event"]["state"].as_str().unwrap_or_default(),
+        super::original_family(index),
+        source["tenantid"] == tenant
+            && row["index"]
+                .as_str()
+                .and_then(|v| logical_index_scope(v, "aella-ser-"))
+                == Some(tenant),
+    ) {
+        let mut output = result("observed_locator");
+        output["original"] = json!({"id":id,"index":index,"record_family":super::record_family(family),
+            "logical_index":row["original_event"]["source"]["stellar_index_id"],"found":true,"tenantid":tenant});
+        return output;
     }
     let Some((family, prefix)) = original_index_family(index) else {
         return result("unsupported");

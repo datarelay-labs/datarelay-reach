@@ -148,7 +148,8 @@ const observeFields={
   compact:{since:opaque,cursor:opaque},interactive:{since:opaque,cursor:opaque},overview:{},
   text:{offset:index,revision:opaque,page_size:value=>index(value)&&value>=1&&value<=textDocumentLimits.max},
   content:{offset:index,revision:opaque,links:value=>typeof value==="boolean"},
-  rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max},
+  rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max,
+    table_name:value=>text(value)&&!!value.trim(),match:value=>exact(value,["column","value"])&&text(value.column)&&text(value.value)&&!!value.value.trim()},
   region:{revision:opaque,ref:opaque},
   target:{target:validBoundTarget}
 };
@@ -160,6 +161,9 @@ const validUniversalObserve=input=>{
   if(input.view==="interactive"||input.view==="compact")return supplied.length<2;
   if(input.view==="content"||input.view==="text")return !Object.hasOwn(input,"offset")||Object.hasOwn(input,"revision");
   if(input.view==="target")return supplied.length===1;
+  // A table is meant by its number or by its name, and a lookup by value has no pages.
+  if(input.view==="rows"&&(Object.hasOwn(input,"table_name")||Object.hasOwn(input,"match")))
+    return !Object.hasOwn(input,"row_cursor")&&!(Object.hasOwn(input,"table_name")&&Object.hasOwn(input,"table"));
   return input.view!=="region"||supplied.length===2;
 };
 // The longest single wait a caller can ask of `ready`; a page that computes for minutes is waited for with a few calls, not dozens.
@@ -677,6 +681,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   // An explicit Select All chord permits replacement only on its same observed target.
   let selectAllTarget=null;
+  // Whether the last thing done to the page put the caret somewhere: a key pressed in an editor, or a click at a point.
+  let caretPlaced=false;
   // Recheck focus after native focus events and between keystrokes. A handler may move focus
   // away from the pinned node or turn it into a protected field.
   const hasKeyboardFocus=element=>element.evaluate((node,selector)=>
@@ -704,10 +710,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(releaseError)throw releaseError;
     }
   }
-  async function typeAtCaret(input,element,stillCurrent,replaceSelection,expires=Infinity){
+  // Where a text goes in a rich-text editor. Its end is the rule, but a person who moves in it with a key or clicks into it has
+  // said where they are, and the next text belongs there: before a signature, between two paragraphs, in the middle of a line.
+  async function typeAtCaret(input,element,stillCurrent,replaceSelection,expires=Infinity,placed=false){
+    const holds=placed&&await element.evaluate(node=>{
+      const selection=node.ownerDocument.getSelection();
+      return node.isContentEditable&&node.getRootNode().activeElement===node&&selection.rangeCount>0&&
+        node.contains(selection.anchorNode)&&node.contains(selection.focusNode);
+    }).catch(()=>false)===true;
     await element.focus();
     if(!await stillCurrent())return null;
-    const before=await element.evaluate((node,{selector,replaceSelection})=>{
+    const before=await element.evaluate((node,{selector,replaceSelection,holds})=>{
       if(node.closest(selector)||node.getRootNode().activeElement!==node)return null;
       if(node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement){
         if(node.selectionStart===null)return null;
@@ -717,14 +730,19 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return value;
       }
       if(!node.isContentEditable)return null;
+      const selection=node.ownerDocument.getSelection();
+      if(holds&&selection.rangeCount>0){
+        // Typing never takes away what is marked: it goes on behind it.
+        if(!selection.isCollapsed)selection.collapseToEnd();
+        return false;
+      }
       const range=node.ownerDocument.createRange();
       range.selectNodeContents(node);
       range.collapse(false);
-      const selection=node.ownerDocument.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
       return false;
-    },{selector:credentialFields,replaceSelection});
+    },{selector:credentialFields,replaceSelection,holds});
     if(before===null)return null;
     // Every character is a key press of its own, and a page can move the focus with any of them (a code field that jumps to the
     // next box) or turn the field into a protected one. Asking before each one took longer than the typing, and a text of the
@@ -821,6 +839,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       };
       return leased(async()=>{
         selectAllTarget=null;
+        if(kind!=="hover")caretPlaced=kind==="click"||kind==="dblclick";
         let menus,frame,before=[];
         try{
           if(kind==="contextclick"){
@@ -1114,6 +1133,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const role=data.role,kind=input.kind;
     const replaceSelection=selectAllTarget?.revision===input.revision&&selectAllTarget.ref===input.ref;
     selectAllTarget=null;
+    const placed=caretPlaced;
+    if(!["hover","scroll","type"].includes(kind))caretPlaced=false;
     const applicable=["hover","scroll"].includes(kind)||(
       ["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||fillable.has(role)||data.clickable===true:
       kind==="slide"?role==="slider":kind==="fill"?fillable.has(role):
@@ -1143,7 +1164,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(selection&&await readSelection())
           return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED",
             outcome_facts:{selected_confirmed:true,...unobservedExpectation(input.expect)}}}:staleReference();
-        if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_editable"}};
+        if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_editable",
+          // A date or time that can only be picked is shown in a field that takes no typing.
+          ...(await element.evaluate(node=>node.readOnly===true&&node.disabled!==true).catch(()=>false)?
+            {read_only:true,hint:"This field takes no typing. Click it: it usually opens a picker (a calendar, sliders, a list). Set the value there, confirm it, and read the field again."}:{})}};
         const slider=kind==="slide"?await readSlider(element):null;
         if(kind==="slide"){
           if(!slider)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
@@ -1177,12 +1201,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         else if(kind==="scroll")await element.scrollIntoViewIfNeeded(whileCallLives({timeout:actionTimeout()}));
         else if(kind==="fill")await element.fill(input.text,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="type"){
-          typed=await typeAtCaret(input,element,stillCurrent,replaceSelection,reservation?.expires);
+          typed=await typeAtCaret(input,element,stillCurrent,replaceSelection,reservation?.expires,placed);
           if(!typed)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
         }else if(kind==="check")await element.setChecked(input.checked,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="choose")chosen=await element.selectOption({label:input.text},whileCallLives({timeout:actionTimeout()}));
         else if(kind==="press"&&input.modifiers?.length)await pressChord(input,element,stillCurrent,actionTimeout);
         else if(kind==="press")await element.press(input.key==="Space"?" ":input.key,whileCallLives({timeout:actionTimeout()}));
+        if(kind==="press")caretPlaced=true;
         dispatched=true;
         tracker?.dispatched(mark);
         let facts;
@@ -1409,7 +1434,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return leased(()=>settleExpected(input.expect,reservation,()=>
           transfer.attach(page,element,input.file_ids,stillCurrent,reservation?.expires,input.drop?locator:null)),data,reservation);
       }
-      if(data.capture_only||data.role==="file")return unsupportedAction();
+      // What is only read and captured can still be brought into view.
+      if((data.capture_only&&input.kind!=="scroll")||data.role==="file")return unsupportedAction();
       if(input.kind==="wait"){
         return settleExpected(input.expect,reservation,async()=>{
           try{await element.waitForElementState("stable",{timeout:actionTimeout()});}catch{return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_stable"}};}

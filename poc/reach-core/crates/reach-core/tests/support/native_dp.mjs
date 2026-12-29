@@ -147,6 +147,21 @@ const server=https.createServer({key,cert},async(req,res)=>{
  }
  if(selectedMode){
    if(reviewMode&&req.method!=="GET"){reviewPosts++;return json({},403);}
+   // The call behind the product's own search table, one body read once: of the Alerts here, of a query's events below.
+   let asked;
+   if(req.method==="POST"&&req.url==="/api/queries/_test"){
+     const chunks=[];for await(const chunk of req)chunks.push(chunk);
+     try{asked=JSON.parse(Buffer.concat(chunks));}catch{return json({},400);}
+   }
+   if(asked&&isDeepStrictEqual(asked.data_source,["aella-ser-*"])&&Object.hasOwn(asked,"sort")){
+     // The Alerts of one tenant in a window, newest first.
+     const q=asked,lte=Math.round(q.time_range?.to*1000);
+     if(!lte||q.cust_id!=="tenant-a"||q.sort!=="timestamp"||q.order!=="desc")return json({},400);
+     const row=(id,timestamp)=>({_id:id,_index:"stellar-index-v1-ser-000001",_source:{timestamp,tenantid:"tenant-a",stellar_index_id:labAlert._index,
+       event_name:"fixture_alert",event_score:80,event_status:"New",severity:60,fidelity:70,xdr_event:{display_name:"Fixture Alert"}}});
+     const rows=[row("lab-newer",lte-1000),row("lab-older",lte-2000)];
+     return json({data:{total:rows.length,results:rows.slice(q.skip,q.skip+q.limit)}});
+   }
    if(req.method==="POST"&&req.url==="/api/asset_events"){
      const chunks=[];for await(const chunk of req)chunks.push(chunk);
      let q;try{q=JSON.parse(Buffer.concat(chunks)).query;}catch{return json({},400);}
@@ -223,9 +238,21 @@ const server=https.createServer({key,cert},async(req,res)=>{
        ...(isAlert&&alertReadbackComments!==undefined?{comments:alertReadbackComments}:{})}};
      return json({data:{timed_out:false,_shards:{failed:0},hits:{hits:[row]}}});
    }
-   if(commentFixture&&req.method==="GET"&&req.url==="/api/queries/q-ath")
-     return json({data:{id:"q-ath",type:"query",name:"Lab query",cust_id:"tenant-a",conditions:{modifier:"and",conditions:[]},
-       in_use_ath:athRows.map(row=>({name:row.name})),in_use_chart:[],in_use_correlation:[],in_use_report:[]}});
+   // The query of the lab ATH looks at traffic. What it matches lies an hour apart over the last days.
+   const labQuery=()=>({id:"q-ath",type:"query",name:"Lab query",cust_id:"tenant-a",
+     conditions:{modifier:"and",conditions:[{field:"dstport",type:"number",op:"==",value:[22]}]},metadata:{lookups:[],data_source:["aella-adr-*"]},
+     in_use_ath:athRows.map(row=>({name:row.name})),in_use_chart:[],in_use_correlation:[],in_use_report:[]});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/queries/q-ath")return json({data:labQuery()});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/queries?cust_id=tenant-a")return json({data:[labQuery(),
+     {...labQuery(),id:"q-theirs",cust_id:"tenant-b"},{...labQuery(),id:"q-old",name:"Old query",metadata:{legacy:true}}]});
+   if(commentFixture&&req.method==="GET"&&req.url==="/api/custom_security_events?cust_id=tenant-a")
+     return json({data:[{name:"custom_lab",display_name:"Lab type",cust_id:"tenant-a",tenants:["tenant-a"]},{name:"built_in_type",built_in:true,cust_id:"all-tenants"}]});
+   if(commentFixture&&asked){
+     const b=asked,hour=3600000;
+     if(b.cust_id!=="tenant-a"||b.limit!==1||!isDeepStrictEqual(b.data_source,["aella-adr-*"])||!isDeepStrictEqual(b.conditions,labQuery().conditions))return json({},400);
+     const from=Math.ceil(Math.round(b.time_range.from*1000)/hour),to=Math.floor(Math.round(b.time_range.to*1000)/hour),total=Math.max(0,to-from+1);
+     return json({data:{total,results:total?[{_id:"hit",_index:"aella-adr-fixture",_source:{tenantid:"tenant-a",timestamp:to*hour}}]:[]}});
+   }
    if(commentFixture&&req.method==="GET"&&req.url==="/api/alert_watchers?cust_id=tenant-a")
      return json({data:[{id:"Shared ATH definition",name:"Shared ATH definition",cust_id:"all-tenants",tenants:["all-tenants"]},...athRows]});
    if(commentFixture&&req.method==="GET"&&["ath-created","ath-clone"].some(id=>req.url==="/api/alert_watchers/"+id)){
@@ -387,7 +414,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    }
    if(req.url==="/api/alert_watchers"){
      selectedWatcherPaths.push("list");
-     return json({data:[shared,own,grouped]});
+     return json({data:commentFixture&&athRows.length?[shared,own,...athRows]:[shared,own,grouped]});
    }
    if(req.url==="/api/alert_watchers/Shared%20ATH%20definition"){
      selectedWatcherPaths.push("logical");

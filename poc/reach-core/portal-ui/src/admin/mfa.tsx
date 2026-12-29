@@ -3,7 +3,7 @@ import { MfaEnrollmentPanel, RecoveryCodesPanel, Button } from "@datarelay-labs/
 import QRCode from "qrcode";
 import type { Admin } from "../model";
 import { read, write } from "./api";
-import { Facts, Field, Panel, submitted, Sure, Told, useArea, useWork } from "./parts";
+import { Facts, Field, Panel, submitted, Told, useArea, useWork } from "./parts";
 import { clock } from "./time";
 
 type Factor = { on: boolean; since: string | null; recoveryLeft: number; account: string };
@@ -67,38 +67,6 @@ export function Mfa({ admin }: { admin: Admin }) {
           <div><Button type="submit" disabled={busy || !password}>Set up an authenticator app</Button></div>
         </form>
       )}
-    </Panel>
-  );
-}
-
-export type Seen = { id: string; username: string; mfaRequired: boolean; createdAt: string | null; lastSignInAt: string | null };
-
-/** What the shared list of accounts has no place for: since when, last seen, and the second factor. */
-export function SignInFacts({ accounts, timezone, changed }: { accounts: Seen[]; timezone?: string; changed: () => Promise<unknown> }) {
-  const { busy, said, work } = useWork();
-  const time = clock(timezone);
-  return (
-    <Panel title="Sign-in details" intro="When each account was made and last signed in, and whether it uses an authenticator app.">
-      <Told said={said} />
-      <ul className="reach-list">
-        {accounts.map((a) => (
-          <li key={a.id} className="reach-line">
-            <div className="reach-grow">
-              <div className="reach-label">{a.username}</div>
-              <div className="reach-meta">Created {a.createdAt ? time(a.createdAt) : "before there were accounts"} · Last sign-in {a.lastSignInAt ? time(a.lastSignInAt) : "not recorded yet"} · Authenticator app {a.mfaRequired ? "on" : "off"}</div>
-            </div>
-            {a.mfaRequired && (
-              <Sure label="Reset authenticator" disabled={busy}
-                question={`${a.username} is signed out everywhere and signs in with the password alone until the app is set up again. The recovery codes stop working. AI connections and Work go on.`}
-                run={() => void work(async () => {
-                  await write("mfa/reset", { username: a.username });
-                  await changed();
-                  return { tone: "success", text: `The authenticator app of ${a.username} was removed.` };
-                })} />
-            )}
-          </li>
-        ))}
-      </ul>
     </Panel>
   );
 }

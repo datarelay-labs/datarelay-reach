@@ -1685,3 +1685,53 @@ test("C37 fill confirms trailing empty blocks and preserves other rendered line 
   }
  }finally{await browser.close();}
 });
+
+// Gmail, 2026-12-29: a text typed into the body of a mail came behind the signature, whatever key had moved the caret before.
+test("a text goes where a key or a click put the caret in a rich-text editor, and to its end otherwise",{timeout:60000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+  const page=await (await browser.newContext({serviceWorkers:"block"})).newPage();
+  const body=`<!doctype html><main><div role="textbox" aria-label="Body" contenteditable="true" style="font:16px monospace;padding:0"><div>Hello</div><div>-- signature</div></div>
+   <textarea aria-label="Notes">one</textarea></main>`;
+  await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html",body}));
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  const editor=page.getByRole("textbox",{name:"Body"}),lines=async()=>(await editor.innerText()).replaceAll("\u00a0"," ").split("\n").filter(Boolean);
+  const act=async(name,more)=>{
+   const seen=await ui.observe({view:"interactive"}),field=seen.data.items.find(item=>item.name===name);
+   const result=await ui.act_ref({revision:seen.data.revision,ref:field.ref,...more});
+   assert.equal(result.data?.outcome_facts?.dispatched??result.status==="OK",true,JSON.stringify(result));
+  };
+  const open=async()=>{await page.goto(origin+"/mail?"+Math.random());};
+  // Nothing was said about a place: behind everything, as before.
+  await open();
+  await act("Body",{kind:"type",text:"!"});
+  assert.deepEqual(await lines(),["Hello","-- signature!"]);
+  // Moved to the start and to the end of the first line.
+  await open();
+  await act("Body",{kind:"press",key:"Home",modifiers:["Control"]});
+  await act("Body",{kind:"type",text:"Oh. "});
+  await act("Body",{kind:"press",key:"End"});
+  await act("Body",{kind:"type",text:" Rick"});
+  await act("Body",{kind:"type",text:","});
+  await act("Body",{kind:"press",key:"Enter"});
+  await act("Body",{kind:"type",text:"the report is attached."});
+  assert.deepEqual(await lines(),["Oh. Hello Rick,","the report is attached.","-- signature"]);
+  // What is marked stays: the text goes on behind it.
+  await act("Body",{kind:"press",key:"Home",modifiers:["Shift"]});
+  await act("Body",{kind:"type",text:" Thanks."});
+  assert.deepEqual(await lines(),["Oh. Hello Rick,","the report is attached. Thanks.","-- signature"]);
+  // A click at a point says it too, and a click on the editor as a whole does not.
+  await open();
+  const box=await editor.boundingBox(),seen=await ui.observe({view:"interactive"});
+  assert.equal((await ui.act_point({revision:seen.data.revision,x:Math.round(box.x+box.width-20),y:Math.round(box.y+8),kind:"click"})).status,"OK");
+  await act("Body",{kind:"type",text:" there"});
+  assert.deepEqual(await lines(),["Hello there","-- signature"]);
+  await act("Body",{kind:"click"});
+  await act("Body",{kind:"type",text:"."});
+  assert.deepEqual(await lines(),["Hello there","-- signature."]);
+  // A plain field is still appended to.
+  await act("Notes",{kind:"press",key:"Home"});
+  await act("Notes",{kind:"type",text:" two"});
+  assert.equal(await page.getByRole("textbox",{name:"Notes"}).inputValue(),"one two");
+ }finally{await browser.close();}
+});

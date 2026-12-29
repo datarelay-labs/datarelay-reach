@@ -551,11 +551,11 @@ export function createReadProof(carrier,target,{allowDhcpUpdate=false,authorizeD
       return authorizeCustomGeoUpdate?authorizeCustomGeoUpdate(parameters,run):run();
     }}:{}),
     inspectInventory:async(id,expected,binding,parameters=null)=>{
-      const path=id==="traffic.application.list"?"/api/user_apps":id==="traffic.group.list"?"/api/traffic_filter_tags":["watchlist.list","watchlist.detail"].includes(id)?"/api/lookups":id==="case.detail"?"/api/cases":id==="tenant.rbac.inventory"?"/api/users":["query.saved.test","ath.query.preview","ingestion.syslog.verify","ingestion.syslog.errors"].includes(id)?"/api/queries/_test":id==="license.overview"?"/api/license":id==="tip.feed.status"?"/api/tips/feeds":id==="asset.tags.read"?"/api/assets":id==="ath.run.history"?"/api/watch_status":id==="dashboard.counter.render"?"/api/dashboard/chart-data":["dashboard.custom.detail","dashboard.custom.list"].includes(id)?"/api/custom_objects/dashboard":id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="alert.view_filter.list"?"/api/view_configs":id==="sensor.record"?"/api/get_sensor_record":id==="sensor.profile.assigned"?"/api/devices":["sensor.profile.list","sensor.ids.networks.read"].includes(id)?"/api/sifter_policies":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":["event.recent","event.search","event.count_by_minute","alert.detail"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
+      const path=id==="traffic.application.list"?"/api/user_apps":id==="traffic.group.list"?"/api/traffic_filter_tags":["watchlist.list","watchlist.detail"].includes(id)?"/api/lookups":id==="case.detail"?"/api/cases":id==="tenant.rbac.inventory"?"/api/users":["query.saved.test","ath.query.preview","ingestion.syslog.verify","ingestion.syslog.errors"].includes(id)?"/api/queries/_test":id==="license.overview"?"/api/license":id==="tip.feed.status"?"/api/tips/feeds":id==="asset.tags.read"?"/api/assets":id==="ath.run.history"?"/api/watch_status":id==="dashboard.counter.render"?"/api/dashboard/chart-data":["dashboard.custom.detail","dashboard.custom.list"].includes(id)?"/api/custom_objects/dashboard":id==="connector.list"?"/api/connectors":["receiver.list","receiver.detail"].includes(id)?"/api/receivers":id==="parser.list"?"/api/cust_log/parsers":id==="ingestion.port.list"?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail"].includes(id)?"/api/queries":["alert.watcher.list","alert.watcher.detail"].includes(id)?"/api/alert_watchers":id==="ids.custom.exists"?"/api/custom-rules/exists":id==="case.list"?"/api/cases?limit=50&include_details=false":id==="report.config.list"?"/api/report-configs":id==="detection.list"?"/api/dms/v2/detections?limit=50":id==="alert.view_filter.list"?"/api/view_configs":id==="sensor.record"?"/api/get_sensor_record":id==="sensor.profile.assigned"?"/api/devices":["sensor.profile.list","sensor.ids.networks.read"].includes(id)?"/api/sifter_policies":id==="system.cluster_health"?"/api/cluster_resources":id==="storage.external.list"?"/api/external_storages":id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":id==="system.notification.settings"?"/api/system-config/system_notification":id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":id==="user.preferences"?"/api/user-settings":id==="alert.list"?"/api/queries/_test":["event.recent","event.search","event.count_by_minute","alert.detail"].includes(id)?"/api/asset_events":id==="data.enrichment"?"/api/enrich":null;
       if(!path||typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Fixed candidate and existing identity required");
       if(new URL(page.url()).origin!==origin)throw Error("Wrong browser origin");
-      return page.evaluate(browserRead,{origin,op:{id,path,method:["event.recent","event.search","event.count_by_minute","alert.detail","query.saved.test","ath.query.preview","dashboard.counter.render","ingestion.syslog.verify","ingestion.syslog.errors"].includes(id)?"POST":"GET"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,strictAthInventory,strictSocInventory});
+      return page.evaluate(browserRead,{origin,op:{id,path,method:["alert.list","event.recent","event.search","event.count_by_minute","alert.detail","query.saved.test","ath.query.preview","dashboard.counter.render","ingestion.syslog.verify","ingestion.syslog.errors"].includes(id)?"POST":"GET"},field:"trusted_binding",expected,denial:false,approvedBuilds,binding,parameters,strictAthInventory,strictSocInventory});
     },
     ...(strictAthInventory?{inspectQueryRename:async(expected,binding,parameters,nativeQueryRename)=>{
       if(new URL(page.url()).origin!==origin||!["plan","reconcile"].includes(nativeQueryRename?.mode))throw Error("Invalid rename inspection");
@@ -587,7 +587,7 @@ export function createReadProof(carrier,target,{allowDhcpUpdate=false,authorizeD
 }
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
-export async function browserRead({origin,op,field,expected,denial,approvedBuilds,scopedAlertRead=null,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null,callWindow=null,unmarkedWrites=false}) {
+export async function browserRead({origin,op,field,expected,denial,approvedBuilds,scopedAlertRead=null,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null,callWindow=null,unmarkedWrites=false,originalEvents=false}) {
       // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
       const validSerReference=(id,index)=>{
         if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
@@ -606,8 +606,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         op?.id==="enrichment.log_source_metadata.upsert"?"/api/enrich/log_source_tags":op?.id==="connector.ad.test"?"/api/connectors/connection_test":["recipient.email.create","recipient.email.timezone.update"].includes(op?.id)?"/api/alert_recipients":op?.id==="tenant.list"?"/api/tenants?fields=cust_name,cust_id":
         op?.id==="detection.alert_suppression.update"?(parameters?.scope==="profile"?"/api/dms/profile_settings":"/api/dms/v2/detections/global-settings"):
         ["detection.profile.create","detection.profile.assign_tenants"].includes(op?.id)?"/api/dms/profile":["detection.preference.update","detection.profile.rename"].includes(op?.id)?"/api/dms/profile_settings":op?.id==="auto_triage.rename"?"/api/auto_triage_management":["system_action.cluster_health.create","system_action.rule.description.update"].includes(op?.id)?"/api/rules":["traffic.group.create","traffic.group.update","traffic.group.list"].includes(op?.id)?"/api/traffic_filter_tags":["traffic.application.create","traffic.application.update","traffic.application.list"].includes(op?.id)?"/api/user_apps":["log_filter.create","log_filter.rename"].includes(op?.id)?"/api/logfwd_filters":["connector.list","connector.filters.update","connector.ad.interval.update"].includes(op?.id)?"/api/connectors":op?.id==="connector.activate"?"/api/connectors/activate":["receiver.list","receiver.detail","receiver.create","receiver.endpoint.update"].includes(op?.id)?"/api/receivers":["parser.builtin.activate","parser.modular.draft.create","parser.modular.draft.finalize","parser.modular.activate"].includes(op?.id)?"/api/connector-dl/api/v1/parsers":op?.id==="parser.list"?"/api/cust_log/parsers":["ingestion.port.list","log_source.create","log_source.parser.update","log_source.addresses.add"].includes(op?.id)?"/api/logfwd_ingestion_ports":["query.saved.list","query.saved.detail","query.saved.rename","query.saved.create"].includes(op?.id)?"/api/queries":["alert.watcher.list","alert.watcher.detail","ath.definition.create","ath.definition.schedule"].includes(op?.id)?"/api/alert_watchers":op?.id==="ids.custom.exists"?"/api/custom-rules/exists":
-        op?.id==="case.detail"?"/api/cases":op?.id==="case.list"?"/api/cases?limit=50&include_details=false":["case.rename","case.status.update","case.comment.create","case.comment.update","case.create"].includes(op?.id)?"/api/cases":["report.config.list","report.schedule.create","report.schedule.reschedule","report.schedule.change_day"].includes(op?.id)?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="sensor.profile.assigned"?"/api/devices":op?.id==="sensor.profile.list"?"/api/sifter_policies":op?.id==="sensor.profile.assign"?"/api/devices/_assign_policy_to_engine":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":["system.notification.settings","system.notification.flag.update","system.notification.recipients.update"].includes(op?.id)?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":["event.recent","event.search","event.count_by_minute","alert.detail"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":op?.id==="enrichment.private_ip.add"?"/api/enrich/private_ip_ranges":op?.id==="enrichment.dns_tracking.add"?"/api/enrich/dns_tracking":["enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op?.id)?"/api/enrich/custom_geo":null;
-      if(!path||op.path!==path||op.method!==(["parser.modular.activate","parser.modular.draft.finalize","case.rename","case.status.update","case.comment.update","recipient.email.timezone.update","system_action.rule.description.update","organization.ai_setting.update","system.timezone.update","report.schedule.reschedule","report.schedule.change_day","tip.feed.enable","asset.tags.update","traffic.group.update","parser.builtin.activate","detection.alert_suppression.update","detection.profile.assign_tenants","detection.profile.rename","detection.preference.update","auto_triage.rename","sensor.ids.networks.update","sensor.profile.buffering.update","sensor.profile.network_tuning.update","sensor.profile.traffic_filter.update","sensor.profile.forwarding.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","dashboard.custom.rename","alert.view_filter.rename","ath.definition.schedule","sensor.profile.assign","watchlist.rename","watchlist.values.update","log_source.parser.update","log_source.addresses.add","enrichment.log_source_metadata.upsert","system.notification.flag.update","system.notification.recipients.update","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update","connector.activate","connector.filters.update","connector.ad.interval.update","receiver.endpoint.update","log_filter.rename","traffic.application.update"].includes(op.id)?"PUT":["parser.modular.draft.create","ath.run.manual","recipient.email.create","detection.profile.create","event.recent","event.search","event.count_by_minute","alert.detail","query.saved.test","ath.query.preview","ingestion.syslog.verify","ingestion.syslog.errors","report.schedule.create","log_filter.create","traffic.application.create","traffic.group.create","system_action.cluster_health.create","receiver.create","log_source.create","query.saved.create","case.comment.create","case.create","dashboard.custom.create","chart.text.create","chart.counter.create","dashboard.counter.render","alert.view_filter.clone","ath.definition.create","sensor.profile.create","sensor.profile.clone","watchlist.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
+        op?.id==="case.detail"?"/api/cases":op?.id==="case.list"?"/api/cases?limit=50&include_details=false":["case.rename","case.status.update","case.comment.create","case.comment.update","case.create"].includes(op?.id)?"/api/cases":["report.config.list","report.schedule.create","report.schedule.reschedule","report.schedule.change_day"].includes(op?.id)?"/api/report-configs":op?.id==="detection.list"?"/api/dms/v2/detections?limit=50":["alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename"].includes(op?.id)?"/api/view_configs":op?.id==="sensor.record"?"/api/get_sensor_record":op?.id==="sensor.profile.assigned"?"/api/devices":op?.id==="sensor.profile.list"?"/api/sifter_policies":op?.id==="sensor.profile.assign"?"/api/devices/_assign_policy_to_engine":op?.id==="system.cluster_health"?"/api/cluster_resources":op?.id==="storage.external.list"?"/api/external_storages":op?.id==="system.dhcp_lease_period"?"/api/system-config/dhcp_lease_period":op?.id==="system.dhcp_lease_period.update"?"/api/system-config/dhcp_lease_period":["system.notification.settings","system.notification.flag.update","system.notification.recipients.update"].includes(op?.id)?"/api/system-config/system_notification":op?.id==="sensor.profile.defaults"?"/api/sensor-profiles/_default_policy_value":op?.id==="sensor.profile.template.default"?"/api/sensor-profiles/_templates/default":op?.id==="license.phishing_usage"?"/api/license/usage/tenants?license_type=phishing_email_users":op?.id==="user.preferences"?"/api/user-settings":op?.id==="alert.list"?"/api/queries/_test":["event.recent","event.search","event.count_by_minute","alert.detail"].includes(op?.id)?"/api/asset_events":op?.id==="data.enrichment"?"/api/enrich":op?.id==="enrichment.private_ip.add"?"/api/enrich/private_ip_ranges":op?.id==="enrichment.dns_tracking.add"?"/api/enrich/dns_tracking":["enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op?.id)?"/api/enrich/custom_geo":null;
+      if(!path||op.path!==path||op.method!==(["parser.modular.activate","parser.modular.draft.finalize","case.rename","case.status.update","case.comment.update","recipient.email.timezone.update","system_action.rule.description.update","organization.ai_setting.update","system.timezone.update","report.schedule.reschedule","report.schedule.change_day","tip.feed.enable","asset.tags.update","traffic.group.update","parser.builtin.activate","detection.alert_suppression.update","detection.profile.assign_tenants","detection.profile.rename","detection.preference.update","auto_triage.rename","sensor.ids.networks.update","sensor.profile.buffering.update","sensor.profile.network_tuning.update","sensor.profile.traffic_filter.update","sensor.profile.forwarding.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","system.dhcp_lease_period.update","query.saved.rename","dashboard.custom.move_chart","dashboard.custom.rename","alert.view_filter.rename","ath.definition.schedule","sensor.profile.assign","watchlist.rename","watchlist.values.update","log_source.parser.update","log_source.addresses.add","enrichment.log_source_metadata.upsert","system.notification.flag.update","system.notification.recipients.update","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update","connector.activate","connector.filters.update","connector.ad.interval.update","receiver.endpoint.update","log_filter.rename","traffic.application.update"].includes(op.id)?"PUT":["parser.modular.draft.create","ath.run.manual","recipient.email.create","detection.profile.create","alert.list","event.recent","event.search","event.count_by_minute","alert.detail","query.saved.test","ath.query.preview","ingestion.syslog.verify","ingestion.syslog.errors","report.schedule.create","log_filter.create","traffic.application.create","traffic.group.create","system_action.cluster_health.create","receiver.create","log_source.create","query.saved.create","case.comment.create","case.create","dashboard.custom.create","chart.text.create","chart.counter.create","dashboard.counter.render","alert.view_filter.clone","ath.definition.create","sensor.profile.create","sensor.profile.clone","watchlist.create"].includes(op.id)?"POST":"GET")||Reflect.ownKeys(op).some(k=>!["id","path","method","requiresAuth"].includes(k))) throw new Error("Unsupported PoC operation");
       // The registered carrier may inspect a Case comment without enabling
       // the legacy create path. This mode always returns before any POST.
       if(nativeCaseCommentPlan!==null){
@@ -816,7 +816,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       // Structured search inputs are checked again inside the native evaluator.
       // A plain scalar contract only; never accept caller-supplied query DSL.
       let caseWindow=null,caseOffset=0;
-      let search=null,detailId=null,leaseUpdate=null,organizationSetting=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,dashboardRename=null,chartCreate=null,counterRender=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,receiverEndpoint=null,assetTags=null,tipFeed=null,logSource=null,logSourceParser=null,logSourceMetadata=null,notificationUpdate=null,enrichmentAdd=null,customGeo=null,expectedGeo=null,connectorAction=null,connectorFilters=null,adInterval=null,caseRename=null,caseStatus=null,caseComment=null,caseCreate=null,alertRef=null,rbacTenant=null,reportSchedule=null,reportReschedule=null,reportDay=null,sensorIdsNetworks=null,sensorLogForwarder=null,sensorNetworkTuning=null,sensorTrafficFilter=null,sensorForwarding=null,sensorBuffers=null,sensorLogFilters=null,logFilter=null,logFilterRename=null,clusterHealthRule=null,systemRuleDescription=null,triageRename=null,detectionProfile=null,alertSuppression=null,savedQueryTest=null,athRunHistory=null,athManual=null,syslogVerification=null,builtinParserActivation=null,parserDraft=null,approvedParserActivation=null,trafficApplication=null,trafficApplicationUpdate=null,trafficGroup=null,trafficInventory=null,emailRecipient=null,recipientTimezone=null;
+      let search=null,detailId=null,leaseUpdate=null,organizationSetting=null,queryRename=null,queryCreate=null,dashboardCreate=null,dashboardMove=null,dashboardRename=null,chartCreate=null,counterRender=null,viewClone=null,athCreate=null,sensorAssignment=null,sensorProfileCreate=null,watchlist=null,watchlistUpdate=null,receiverCreate=null,receiverEndpoint=null,assetTags=null,tipFeed=null,logSource=null,logSourceParser=null,logSourceMetadata=null,notificationUpdate=null,enrichmentAdd=null,customGeo=null,expectedGeo=null,connectorAction=null,connectorFilters=null,adInterval=null,caseRename=null,caseStatus=null,caseComment=null,caseCreate=null,alertRef=null,alertList=null,rbacTenant=null,reportSchedule=null,reportReschedule=null,reportDay=null,sensorIdsNetworks=null,sensorLogForwarder=null,sensorNetworkTuning=null,sensorTrafficFilter=null,sensorForwarding=null,sensorBuffers=null,sensorLogFilters=null,logFilter=null,logFilterRename=null,clusterHealthRule=null,systemRuleDescription=null,triageRename=null,detectionProfile=null,alertSuppression=null,savedQueryTest=null,athRunHistory=null,athManual=null,syslogVerification=null,builtinParserActivation=null,parserDraft=null,approvedParserActivation=null,trafficApplication=null,trafficApplicationUpdate=null,trafficGroup=null,trafficInventory=null,emailRecipient=null,recipientTimezone=null;
       const validRecipientZone=value=>{
         if(value===null)return true;
         if(typeof value!=="string"||!/^[A-Za-z][A-Za-z0-9_+\/-]*$/.test(value))return false;
@@ -1451,6 +1451,23 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            !Object.hasOwn(p,"cust_id")||typeof p.cust_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.cust_id))
           return {status:"INVALID_INPUT"};
         rbacTenant=p.cust_id;
+      }else if(op.id==="alert.list"){
+        // The Alerts of one tenant in one window, newest first, as the product's own screens search them.
+        const p=parameters,required=["selected_tenant_id","start","end","limit","offset"];
+        if(!strictSocInventory||!p||Object.getPrototypeOf(p)!==Object.prototype||
+           Reflect.ownKeys(p).some(k=>![...required,"min_score"].includes(k))||!required.every(k=>Object.hasOwn(p,k))||
+           typeof p.selected_tenant_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.selected_tenant_id)||
+           ["all","all-tenants","all_tenants","root","root_tenant"].includes(p.selected_tenant_id.toLowerCase())||
+           ![p.start,p.end,p.limit,p.offset].every(Number.isSafeInteger)||p.start<0||p.end<=p.start||
+           p.end-p.start>31*86400000||p.end>Date.now()+60000||p.limit<1||p.limit>50||p.offset<0||p.offset+p.limit>10000||
+           (Object.hasOwn(p,"min_score")&&(!Number.isFinite(p.min_score)||p.min_score<0||p.min_score>100)))return {status:"INVALID_INPUT"};
+        const asked=(...more)=>({limit:p.limit,skip:p.offset,sort:"timestamp",order:"desc",type:"query",cust_id:p.selected_tenant_id,
+          data_source:["aella-ser-*"],time_range:{type:"absolute",from:p.start/1000,to:p.end/1000},conditions:{modifier:"and",conditions:[
+            {field:"tenantid",type:"string",op:"exists"},
+            ...(Object.hasOwn(p,"min_score")?[{field:"event_score",type:"number",op:">=",value:[p.min_score]}]:[]),...more]}});
+        // An Alert that a verdict hides is not on the product's screens, and not here. A build that does not take that one
+        // condition is asked without it, and such an Alert is then marked.
+        alertList={parameters:{...p},bodies:[asked({field:"verdict_hide",type:"boolean",op:"!=",value:[true]}),asked()]};
       }else if(op.id==="alert.detail"){
         const p=parameters,selectedAlert=strictSocInventory&&Object.hasOwn(p??{},"selected_tenant_id");
         const includeSource=selectedAlert&&Object.hasOwn(p,"include_source");
@@ -1678,7 +1695,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         const clone=!update&&p&&Object.hasOwn(p,"clone_source")&&(nativeCreationInspection||nativeCreation!==null);
         // A Root-selected creation is private-only and always carries its one Custom Alert action.
         const chosen=!update&&!clone&&p&&Object.hasOwn(p,"selected_tenant_id")&&(nativeCreationInspection||nativeCreation!==null);
-        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?(nativeAthEdit?7:6):chosen?6:clone?5:4)||
+        if(!p||Object.getPrototypeOf(p)!==Object.prototype||Reflect.ownKeys(p).length!==(update?(nativeAthEdit?7:6):chosen?6+Number(Object.hasOwn(p,"data_source")):clone?5:4)||
            !["name","query_id","interval_minutes","minimum_hits"].every(k=>Object.hasOwn(p,k))||
            typeof p.name!=="string"||!p.name.trim()||new TextEncoder().encode(p.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(p.name)||
            typeof p.query_id!=="string"||!/^[A-Za-z0-9_-]{1,128}$/.test(p.query_id)||
@@ -1707,7 +1724,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            !/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/.test(p.name)||p.name!==p.name.trim()||p.interval_minutes>10080||
            !alert||Object.getPrototypeOf(alert)!==Object.prototype||Reflect.ownKeys(alert).length!==3||
            !["type","fidelity","severity"].every(k=>Object.hasOwn(alert,k))||
-           typeof alert.type!=="string"||!/^[A-Za-z0-9_]{1,128}$/.test(alert.type)||!score(alert.fidelity)||!score(alert.severity)))
+           typeof alert.type!=="string"||!/^[A-Za-z0-9_]{1,128}$/.test(alert.type)||!score(alert.fidelity)||!score(alert.severity)||
+           Object.hasOwn(p,"data_source")&&(!Array.isArray(p.data_source)||!p.data_source.length||p.data_source.length>8||
+             new Set(p.data_source).size!==p.data_source.length||!p.data_source.every(v=>typeof v==="string"&&/^aella-[a-z0-9_]{2,32}-\*$/.test(v)))))
           return {status:"INVALID_INPUT"};
         const source=clone?p.clone_source:null;
         if(clone&&(!source||Object.getPrototypeOf(source)!==Object.prototype||Reflect.ownKeys(source).length!==3||
@@ -1717,7 +1736,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            new TextEncoder().encode(source.name).length>256||/[\x00-\x1f\x7f-\x9f]/u.test(source.name)))return {status:"INVALID_INPUT"};
         athCreate={name:p.name.trim(),queryId:p.query_id,minutes:p.interval_minutes,hits:p.minimum_hits,
           id:update?p.id:null,expectedMinutes:update?p.expected_minutes:null,baseline,source,
-          selected:chosen?p.selected_tenant_id:null,alert:alert?{...alert}:null};
+          selected:chosen?p.selected_tenant_id:null,alert:alert?{...alert}:null,indices:chosen&&p.data_source?[...p.data_source]:["aella-ser-*"]};
       }else if(["alert.view_filter.clone","alert.view_filter.rename"].includes(op.id)){
         const p=parameters,rename=op.id==="alert.view_filter.rename";
         const name=x=>typeof x==="string"&&x.trim().length>0&&new TextEncoder().encode(x).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(x);
@@ -1880,12 +1899,31 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         return index.startsWith(prefix)&&/^\d{4}\.\d{2}\.\d{2}-/.test(index.slice(prefix.length))&&
           index.slice(prefix.length+11)===parameters.selected_tenant_id;
       };
+      // Where the original event of an Alert is. The dated name says whose it is. A backing index of the product names no
+      // tenant: there the record itself has to say it, and nothing of a record that does not is handed on.
+      const originalPlace=index=>{
+        if(typeof index!=="string"||index.length>256)return null;
+        const dated=/^aella-(syslog|adr|maltrace|wineventlog|ade)-/.exec(index);
+        if(dated)return {family:dated[1],backing:false};
+        const backing=/^stellar-index-v1-(syslog|adr|maltrace|wineventlog|ade)-[A-Za-z0-9_-]{1,160}-\d{4}\.\d{2}\.\d{2}-\d{1,9}$/.exec(index);
+        return backing?{family:backing[1],backing:true}:null;
+      };
+      const originalRef=ref=>originalEvents&&["soc.case.evidence","soc.alert.detail"].includes(scopedAlertRead)&&parameters.include_source===true&&
+        typeof ref.id==="string"&&/^[A-Za-z0-9_=-]{1,230}$/.test(ref.id)&&originalPlace(ref.index)?.family===ref.family&&
+        (originalPlace(ref.index).backing||recordRef(ref.id,ref.index,ref.family));
       const fetch=(url,options,ref,expectedPath)=>{
         // Only a call that was planned and carries its mark changes anything, whichever branch below would send it. These
         // POSTs only search.
         if(options.method!=="GET"&&nativeEffect===null&&!unmarkedWrites&&
-           !["/api/asset_events","/api/queries/_test","/api/dashboard/chart-data"].includes(url))
+           !["/api/asset_events","/api/queries/_test","/api/dashboard/chart-data",...(alertList?[op.path]:[])].includes(url))
           throw Error("Native write unavailable");
+        // The search for the Alert list is one of two bodies to this one path, whatever else is asked.
+        if(alertList&&options.method!=="GET"){
+          if(url!==op.path||options.method!=="POST"||!alertList.bodies.some(body=>options.body===JSON.stringify(body))||restrictedBuild&&!allowScopedAlert||
+             Object.keys(options.headers??{}).join()!=="Content-Type"||location.origin!==origin||options.redirect!=="error"||options.credentials!=="same-origin")
+            throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
+          return globalThis.fetch(url,options);
+        }
         if(restrictedBuild&&allowScopedAth){
           const tenant=parameters.selected_tenant_id,write=options.method==="POST";
           const allowed=write?nativeCreation?.mode==="effect"&&url==="/api/alert_watchers"&&
@@ -1914,8 +1952,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           const tenant=parameters?.selected_tenant_id;
           const detail="/api/cases/"+parameters?.id;
           const allowed=ref?
-            (ref.family==="ser"||["syslog","adr","maltrace"].includes(ref.family)&&scopedAlertRead==="soc.case.evidence"&&parameters.include_source===true)&&
-            recordRef(ref.id,ref.index,ref.family)&&url==="/api/getRecord/"+ref.index+"/"+ref.id:
+            ((ref.family==="ser"||["syslog","adr","maltrace"].includes(ref.family)&&scopedAlertRead==="soc.case.evidence"&&parameters.include_source===true)&&
+            recordRef(ref.id,ref.index,ref.family)||originalRef(ref))&&url==="/api/getRecord/"+ref.index+"/"+ref.id:
             ["/auth/is_authenticated","/auth/getcurrentuser","/auth/build_hash","/api/tenants?fields=cust_name,cust_id",
              "/api/tenants/"+tenant].includes(url)||op.id==="case.detail"&&(url===detail||url===detail+"/alerts");
           if(!allowScopedAlert||!allowed||url!==expectedPath||location.origin!==origin||
@@ -1956,10 +1994,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         const parserBulk=builtinParserActivation!==null&&body!==null&&
           path.startsWith("/api/connector-dl/api/v1/parsers/bulk?");
         const createObject=draftWrite||body!==null&&((caseCreate!==null&&path==="/api/cases")||(caseComment!==null&&path==="/api/cases/"+encodeURIComponent(caseComment.id)+"/comments")||(emailRecipient!==null&&path==="/api/alert_recipients")||(op.id==="traffic.group.create"&&trafficGroup!==null&&path==="/api/traffic_filter_tags")||(trafficApplication!==null&&path==="/api/user_apps")||(op.id==="detection.profile.create"&&detectionProfile!==null&&path==="/api/dms/profile")||(clusterHealthRule!==null&&path==="/api/rules?cust_id=all-tenants")||(logFilter!==null&&path==="/api/logfwd_filters")||(reportSchedule!==null&&path==="/api/report-configs")||(queryCreate!==null&&path==="/api/queries")||(dashboardCreate!==null&&path==="/api/custom_objects/dashboard")||(chartCreate!==null&&path==="/api/custom_objects/chart")||(viewClone!==null&&!viewClone.rename&&path==="/api/view_configs")||(athCreate!==null&&athCreate.id===null&&path==="/api/alert_watchers")||(sensorProfileCreate!==null&&path==="/api/sifter_policies")||(watchlist!==null&&path==="/api/lookups")||(receiverCreate!==null&&path==="/api/receivers")||(logSource!==null&&path==="/api/logfwd_ingestion_ports"));
-        if(body!==null&&path!=="/api/asset_events"&&!((savedQueryTest!==null||syslogVerification!==null)&&path==="/api/queries/_test")&&!createObject&&!parserBulk&&!manualRun&&!draftPreview&&!draftFinalize&&!customActivation&&
+        if(body!==null&&path!=="/api/asset_events"&&!(alertList!==null&&path===op.path)&&!((savedQueryTest!==null||syslogVerification!==null)&&path==="/api/queries/_test")&&!createObject&&!parserBulk&&!manualRun&&!draftPreview&&!draftFinalize&&!customActivation&&
            !(counterRender!==null&&path==="/api/dashboard/chart-data"))throw Error("Unsupported request body");
         const controller=new AbortController();
-        const timer=setTimeout(()=>controller.abort(),manualRun||draftPreview?65000:8000);
+        const timer=setTimeout(()=>controller.abort(),manualRun||draftPreview?65000:alertList&&body!==null?25000:8000);
         try {
           const r=await fetch(path,{method:body===null?"GET":parserBulk||draftFinalize||customActivation?"PUT":"POST",credentials:"same-origin",redirect:probe?"manual":"error",cache:"no-store",signal:controller.signal,...(body===null?{}:{headers:{"Content-Type":"application/json",...(nativeEffect&&((dashboardCreate!==null&&path==="/api/custom_objects/dashboard")||
             (chartCreate!==null&&path==="/api/custom_objects/chart")||
@@ -1988,7 +2026,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             return {status:r.status,refusal:[...new Set(said.map(v=>typeof v==="string"?v:JSON.stringify(v)))].join("; ")
               .replace(/[\x00-\x1f\x7f-\x9f]+/gu," ").slice(0,300)};
           }
-          if(r.status!==200&&!(createObject&&r.status===201)){
+          if(r.status!==200&&!((createObject||alertList!==null&&body!==null)&&r.status===201)){
             // Once a status is known, a broken response body cannot change that verdict.
             try{await r.body?.cancel();}catch(error){if(!probe)throw error;}
             return {status:r.status};
@@ -2035,6 +2073,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         policy.paths[1]==="/api/getRecord/{index}/{id}"&&
         policy.operations.includes(scopedAlertRead)&&(
           (scopedAlertRead==="soc.alert.detail"&&op.id==="alert.detail"&&op.method==="POST")||
+          (scopedAlertRead==="soc.alert.list"&&op.id==="alert.list"&&op.method==="POST"&&policy.search===op.path)||
           (["soc.case.inventory","soc.case.evidence"].includes(scopedAlertRead)&&op.id==="case.detail"&&
            op.method==="GET"&&parameters.include_alerts===true&&
            (scopedAlertRead==="soc.case.evidence"||parameters.include_source!==true)));
@@ -2055,14 +2094,18 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         field==="trusted_binding"&&nativeCaseCommentPlan!==null&&/^[0-9a-f]{24}$/.test(parameters?.id)&&
         Object.keys(parameters).length===2&&Object.hasOwn(parameters,"comment")&&
         !nativePlan&&!nativeCreationInspection&&!nativeCreation&&!nativeManualInspection&&!nativeManualEffect&&!nativeAthReconcile;
+      // What an ATH did in its last runs is read with GETs alone, for the tenants it is approved for.
+      // The sign-in checks around it name no tenant and tell nothing of one.
+      const history=scoped?.scoped_ath_history,historyOffered=approvedReadBuild&&history?.path==="/api/watch_status"&&history.method==="GET";
+      const historyApproved=historyOffered&&typeof parameters?.selected_tenant_id==="string"&&(history.tenants===null||history.tenants.includes(parameters.selected_tenant_id));
       const readOnly=approvedReadBuild&&
-        (!requiresAllEffects||requiresAllEffects==="case.comment"&&commentApproved)&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
-        !Object.hasOwn(parameters??{},"desired_active")&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
+        (!requiresAllEffects||requiresAllEffects==="case.comment"&&commentApproved||requiresAllEffects==="ath.history"&&(historyApproved||historyOffered&&!Object.hasOwn(parameters??{},"selected_tenant_id")))&&(op.method==="GET"||allowScopedAlert)&&op.id!=="connector.ad.test"&&
+        (!Object.hasOwn(parameters??{},"desired_active")||historyApproved&&op.id==="alert.watcher.detail"&&nativeDefinitionRead)&&!nativePlan&&!nativeEffect&&!nativeCreationInspection&&
         !nativeManualInspection&&!nativeManualEffect&&!nativeCaseCommentPlan&&!nativeAthReconcile;
       if(!unrestricted&&!approvedReadBuild)throw new Error("Unsupported product build");
       if(approvedReadBuild&&!readOnly&&!allowScopedAth&&!allowScopedComment)throw new Error("OPERATION_UNAVAILABLE_ON_BUILD");
       restrictedBuild=readOnly||allowScopedAth||allowScopedComment;
-      if(restrictedBuild&&allowScopedAlert&&(op.id==="case.detail"?
+      if(restrictedBuild&&allowScopedAlert&&op.id!=="alert.list"&&(op.id==="case.detail"?
         !/^[0-9a-f]{24}$/.test(parameters.id):!recordRef(parameters.id,parameters.index,"ser")))
         return {status:"INVALID_INPUT"};
       // The reads of one Alert or Case page begin with the session and the person side by side.
@@ -2072,7 +2115,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       if(auth.status>=500) throw new Error("Native upstream unavailable");
       if(auth.status!==200||typeof auth.body?.isAuthenticated!=="boolean") throw new Error("Invalid native auth state");
       const authenticated=auth.body.isAuthenticated;
-      if(["system.version","system.info","tenant.list","tenant.rbac.inventory","organization.ai_setting.update","system.timezone.update","asset.tags.read","asset.tags.update","tip.feed.enable","tip.feed.status","recipient.email.create","recipient.email.timezone.update","log_filter.create","log_filter.rename","traffic.application.create","traffic.application.update","traffic.group.create","traffic.group.update","traffic.application.list","traffic.group.list","detection.profile.create","detection.profile.assign_tenants","detection.alert_suppression.update","detection.profile.rename","detection.preference.update","auto_triage.rename","system_action.cluster_health.create","system_action.rule.description.update","connector.list","connector.activate","connector.ad.test","connector.filters.update","connector.ad.interval.update","receiver.list","receiver.detail","receiver.create","receiver.endpoint.update","parser.list","parser.builtin.activate","parser.modular.draft.create","parser.modular.draft.finalize","parser.modular.activate","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","log_source.create","log_source.parser.update","log_source.addresses.add","enrichment.log_source_metadata.upsert","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.list","dashboard.custom.list","dashboard.custom.rename","dashboard.custom.move_chart","chart.text.create","chart.counter.create","dashboard.counter.render","alert.watcher.list","alert.watcher.detail","ath.run.history","ath.run.manual","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","case.detail","case.rename","case.status.update","case.comment.create","case.comment.update","case.create","report.config.list","report.schedule.create","report.schedule.reschedule","report.schedule.change_day","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","sensor.profile.list","sensor.profile.assign","sensor.profile.create","sensor.profile.clone","sensor.profile.buffering.update","sensor.profile.network_tuning.update","sensor.profile.traffic_filter.update","sensor.profile.forwarding.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","sensor.ids.networks.update","sensor.ids.networks.read","watchlist.create","watchlist.rename","watchlist.values.update","watchlist.list","watchlist.detail","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","system.notification.flag.update","system.notification.recipients.update","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op.id)){
+      if(["system.version","system.info","tenant.list","tenant.rbac.inventory","organization.ai_setting.update","system.timezone.update","asset.tags.read","asset.tags.update","tip.feed.enable","tip.feed.status","recipient.email.create","recipient.email.timezone.update","log_filter.create","log_filter.rename","traffic.application.create","traffic.application.update","traffic.group.create","traffic.group.update","traffic.application.list","traffic.group.list","detection.profile.create","detection.profile.assign_tenants","detection.alert_suppression.update","detection.profile.rename","detection.preference.update","auto_triage.rename","system_action.cluster_health.create","system_action.rule.description.update","connector.list","connector.activate","connector.ad.test","connector.filters.update","connector.ad.interval.update","receiver.list","receiver.detail","receiver.create","receiver.endpoint.update","parser.list","parser.builtin.activate","parser.modular.draft.create","parser.modular.draft.finalize","parser.modular.activate","ingestion.port.list","ingestion.syslog.verify","ingestion.syslog.errors","log_source.create","log_source.parser.update","log_source.addresses.add","enrichment.log_source_metadata.upsert","query.saved.list","query.saved.detail","query.saved.test","ath.query.preview","query.saved.rename","query.saved.create","dashboard.custom.create","dashboard.custom.detail","dashboard.custom.list","dashboard.custom.list","dashboard.custom.rename","dashboard.custom.move_chart","chart.text.create","chart.counter.create","dashboard.counter.render","alert.watcher.list","alert.watcher.detail","ath.run.history","ath.run.manual","ath.definition.create","ath.definition.schedule","ids.custom.exists","case.list","case.detail","case.rename","case.status.update","case.comment.create","case.comment.update","case.create","report.config.list","report.schedule.create","report.schedule.reschedule","report.schedule.change_day","detection.list","alert.view_filter.list","alert.view_filter.clone","alert.view_filter.rename","sensor.record","sensor.profile.assigned","sensor.profile.list","sensor.profile.assign","sensor.profile.create","sensor.profile.clone","sensor.profile.buffering.update","sensor.profile.network_tuning.update","sensor.profile.traffic_filter.update","sensor.profile.forwarding.update","sensor.profile.log_forwarder.update","sensor.profile.log_filters.update","sensor.ids.networks.update","sensor.ids.networks.read","watchlist.create","watchlist.rename","watchlist.values.update","watchlist.list","watchlist.detail","system.cluster_health","storage.external.list","system.dhcp_lease_period","system.dhcp_lease_period.update","system.notification.settings","system.notification.flag.update","system.notification.recipients.update","sensor.profile.defaults","sensor.profile.template.default","license.phishing_usage","license.overview","user.preferences","alert.list","event.recent","event.search","event.count_by_minute","alert.detail","data.enrichment","enrichment.private_ip.add","enrichment.dns_tracking.add","enrichment.custom_geo.create","enrichment.custom_geo.coordinates.update"].includes(op.id)){
         if(denial||field!=="trusted_binding"||typeof expected!=="string"||!expected||expected.length>256||
            /[\s/\x00-\x1f\x7f]/u.test(expected)||typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))
           throw Error("Existing native identity required");
@@ -2111,7 +2154,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         const selectedQuery=strictAthInventory&&["query.saved.list","query.saved.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selectedCase=strictSocInventory&&["case.list","case.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selectedWatcher=strictAthInventory&&["alert.watcher.list","alert.watcher.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
-        const selectedEvent=strictSocInventory&&["event.search","alert.detail"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
+        const selectedEvent=strictSocInventory&&["event.search","alert.detail","alert.list"].includes(op.id)&&Object.hasOwn(parameters??{},"selected_tenant_id");
         const selected=selectedQuery||selectedCase||selectedWatcher||selectedEvent?parameters.selected_tenant_id:null;
         const parseRoster=r=>{
           if(r.status===401)return {status:"AUTH_REQUIRED"};
@@ -2437,7 +2480,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                   completeness:"unverified",execution_authority:"unverified"}};
               }
               const queryInventory=async()=>{
-                const result=await read("/api/queries?cust_id="+encodeURIComponent(selected),262144);
+                const result=await read("/api/queries?cust_id="+encodeURIComponent(selected),8388608);
                 const verified=await check(result);
                 if(verified.status!=="OK")return verified;
                 const projection=await projectSelectedQueries(result.body?.data);
@@ -4118,7 +4161,51 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             return {status:"INVALID_INPUT"};
           const tenant=selectedRead?selected:scopedTenant;
           if(!tenant)return {status:"FORBIDDEN"};
-          let row,original_record;
+          let row,original_record,original_event;
+          let nodes=0;
+          const bounded=(v,depth=0)=>{
+            if(++nodes>16384||depth>32)return false;
+            if(v===null||typeof v==="string"||typeof v==="boolean")return true;
+            if(typeof v==="number")return Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
+            if(Array.isArray(v))return v.every(x=>bounded(x,depth+1));
+            return v&&Object.getPrototypeOf(v)===Object.prototype&&Object.values(v).every(x=>bounded(x,depth+1));
+          };
+          const fits=v=>{
+            nodes=0;
+            return v&&Object.getPrototypeOf(v)===Object.prototype&&bounded(v)&&new TextEncoder().encode(JSON.stringify(v)).length<=131072;
+          };
+          const kinds={adr:"traffic",maltrace:"idps",syslog:"syslog",wineventlog:"windows_event",ade:"sensor"};
+          const eventOf=(index,id,family,source)=>fits(source)?
+            {state:"read",index,id,record_family:kinds[family],tenantid:tenant,source}:{state:"not_read",reason:"larger_than_one_record_may_be",index,id};
+          // The event an Alert was made from. What keeps it from being read is told by name and never refuses the Alert.
+          const readOriginalEvent=async alert=>{
+            const index=alert.orig_index,id=alert.orig_id,none=reason=>({state:"not_read",reason});
+            if(index===undefined&&id===undefined)
+              return none(Array.isArray(alert.correlation_info)&&alert.correlation_info.length?"alert_joins_several_events":"alert_names_no_original");
+            if(typeof index!=="string"||typeof id!=="string"||!index||!id)return none("alert_names_half_of_the_place");
+            const place=originalPlace(index),known=/^[A-Za-z0-9_=-]{1,230}$/.test(id);
+            if(!known||index.length>256||/[\x00-\x1f\x7f-\x9f]/u.test(index))return none("place_in_an_unknown_form");
+            const at=reason=>({state:"not_read",reason,index,id});
+            if(!place)return at("index_family_not_supported");
+            if(!place.backing&&!recordRef(id,index,place.family))return at("place_names_another_tenant");
+            let answer;
+            try{answer=await read("/api/getRecord/"+index+"/"+id,262144,null,false,{id,index,family:place.family});}
+            catch(error){
+              if(error?.message==="Response too large")return at("larger_than_one_record_may_be");
+              if(error?.name==="AbortError")return at("the_product_did_not_answer_in_time");
+              throw error;
+            }
+            if(answer.status===403)return at("the_product_refused_the_record");
+            if(answer.status===404)return at("the_product_no_longer_has_the_record");
+            const hit=answer.body?.data,source=hit?._source;
+            if(answer.status===200&&hit?.found===false)return at("the_product_no_longer_has_the_record");
+            if(answer.status!==200||hit?.found!==true||hit._id!==id||!source)return at("the_product_answered_in_another_form");
+            const logical=source.stellar_index_id;
+            if(source.tenantid!==tenant)return at("record_belongs_to_another_tenant");
+            // A backing index has the dated name inside the record. A dated name has to be the one that was asked for.
+            if(place.backing?hit._index!==index||!recordRef(id,logical,place.family):logical!==index)return at("the_product_answered_in_another_form");
+            return eventOf(index,id,place.family,source);
+          };
           if(restrictedBuild){
             if(!allowScopedAlert||!selectedRead)throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
             const getRecord=async(id,index,family)=>{
@@ -4147,8 +4234,12 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               // An original the product no longer serves (retention, access) is missing evidence for one Alert, not a reason
               // to refuse the Alerts of the page: the Alert keeps its locator and carries no proof. An original that was
               // read and belongs elsewhere, or does not match, still refuses the page.
-              if(original.status==="OK")original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
-              else if(original.unreadable!==true)return {status:original.status};
+              if(original.status==="OK"){
+                original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
+                if(originalEvents)original_event=eventOf(row.orig_index,row.orig_id,family,original.source);
+              }else if(original.unreadable!==true)return {status:original.status};
+              else if(originalEvents)original_event={state:"not_read",index:row.orig_index,id:row.orig_id,
+                reason:original.status==="FORBIDDEN"?"the_product_refused_the_record":"the_product_no_longer_has_the_record"};
             }
           }else{
             const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],
@@ -4167,6 +4258,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                !Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
             if(row.tenantid!==tenant)return {status:"FORBIDDEN"};
           }
+          if(originalEvents&&include_source&&selectedRead&&!original_event)original_event=await readOriginalEvent(row);
           // A Case page asks for session, build, roster and owner once, after its last Alert and before it answers.
           if(selectedRead&&!(selectedCase&&parameters.include_alerts===true)){
             const after=await read("/auth/is_authenticated",65536);
@@ -4184,17 +4276,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             projected[field]=n;
           }
           if(include_source){
-            let nodes=0;
-            const bounded=(v,depth=0)=>{
-              if(++nodes>16384||depth>32)return false;
-              if(v===null||typeof v==="string"||typeof v==="boolean")return true;
-              if(typeof v==="number")return Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
-              if(Array.isArray(v))return v.every(x=>bounded(x,depth+1));
-              return v&&Object.getPrototypeOf(v)===Object.prototype&&Object.values(v).every(x=>bounded(x,depth+1));
-            };
-            if(Object.getPrototypeOf(row)!==Object.prototype||!bounded(row)||
-              new TextEncoder().encode(JSON.stringify(row)).length>131072)return {status:"LIMIT_EXCEEDED"};
+            if(!fits(row))return {status:"LIMIT_EXCEEDED"};
             if(original_record)projected.original_record=original_record;
+            if(original_event)projected.original_event=original_event;
             projected.source=row;
             projected.source_fidelity="native_json";
           }
@@ -5810,7 +5894,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           };
         }
         if(athCreate?.selected){
-          const {name,queryId,minutes,hits,selected:tenant,alert}=athCreate,org=scopedOrganization;
+          const {name,queryId,minutes,hits,selected:tenant,alert,indices}=athCreate,org=scopedOrganization;
           if(nativeRole!=="root"||!explicitOrganization)return {status:"FORBIDDEN"};
           const description="Created by DataRelay Reach. Inactive until a person enables it.";
           const confirmed=async()=>{
@@ -5853,7 +5937,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               interval:{type:"m",value:minutes},query_id:queryId},
             trigger:{schedule:{interval},timezone:"UTC"},
             input:{search:{reference:queryId,time_range:{range:{write_time:{gte:scheduled+"||-"+interval,lte:scheduled}}},
-              indices:["aella-ser-*"],aggs:{}}},
+              indices,aggs:{}}},
             condition:{always:{}},
             actions:{[actionId]:{condition:{compare:{"ctx.payload.hits.total.value":{gte:hits}}},
               event:{name:alert.type,event_combine:false,event_fidelity:alert.fidelity,event_severity:alert.severity,event_source:"playbook"},
@@ -6801,6 +6885,56 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           return {status:"OK",data:{items,completeness:"unverified"}};
         }
 
+        if(alertList){
+          const {start,end,limit,offset}=alertList.parameters;
+          const before=await selectedRoster();
+          if(before.status!=="OK")return before;
+          let r=await read(op.path,4194304,alertList.bodies[0]);
+          const filtered=![400,422,500].includes(r.status);
+          if(!filtered)r=await read(op.path,4194304,alertList.bodies[1]);
+          const d=r.body?.data;
+          const after=await read("/auth/is_authenticated",65536);
+          if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity()||r.status===401)return {status:"AUTH_REQUIRED"};
+          if(r.status===403)return {status:"FORBIDDEN"};
+          const membership=await selectedRoster();
+          if(membership.status!=="OK")return membership;
+          if([408,502,503,504].includes(r.status))return {status:"DEADLINE_REACHED"};
+          const told=d?.total,hits=d?.results,value=typeof told==="object"&&told!==null?told.value:told;
+          if(![200,201].includes(r.status)||!Array.isArray(hits)||!Number.isSafeInteger(value)||value<0)return {status:"UPSTREAM_ERROR"};
+          // The product stops counting at ten thousand, and says that number then.
+          const found={value,relation:value===10000||told?.relation==="gte"?"gte":"eq"};
+          if(hits.length>limit)return {status:"LIMIT_EXCEEDED"};
+          const text=v=>typeof v==="string"&&v.trim()&&new TextEncoder().encode(v).length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          const items=[];
+          let previous=end;
+          for(const hit of hits){
+            const row=hit?._source;
+            if(!row||!Number.isSafeInteger(row.timestamp)||row.timestamp<start||row.timestamp>previous)return {status:"UPSTREAM_ERROR"};
+            if(row.tenantid!==selected)return {status:"FORBIDDEN"};
+            previous=row.timestamp;
+            const out={timestamp:row.timestamp,tenantid:row.tenantid};
+            // A search answers with the name of the index behind; the Alert itself is addressed by the dated one it carries.
+            const index=[hit._index,row.stellar_index_id].find(name=>validSerReference(hit._id,name));
+            if(index)out.alert={id:hit._id,index};
+            const name=row.xdr_event?.display_name;
+            if(text(name))out.name=name;
+            if(text(row.event_name))out.event_name=row.event_name;
+            if(text(row.event_status))out.status=row.event_status;
+            for(const [key,value] of [["score",row.event_score],["severity",row.severity],["fidelity",row.fidelity]])
+              if(Number.isFinite(value)&&Math.abs(value)<=Number.MAX_SAFE_INTEGER)out[key]=value;
+            if(row.verdict_hide===true){
+              if(filtered)return {status:"UPSTREAM_ERROR"};
+              out.hidden_by_verdict=true;
+            }
+            items.push(out);
+          }
+          const next=offset+items.length;
+          if(!items.length&&found.value>offset||next>found.value)return {status:"UPSTREAM_ERROR"};
+          const more=next<found.value;
+          return {status:"OK",data:{selected_tenant_id:selected,items,window:{start,end},offset,limit,total:found.value,
+            total_is_exact:found.relation==="eq",has_more:more,...(more?{next_offset:next}:{}),order:"timestamp_desc",
+            pagination:"unstable_snapshot",completeness:"unverified",execution_authority:"unverified"}};
+        }
         // One fixed query template with bounded time, offset and optional score.
         // No caller-supplied DSL, arbitrary index, sort, script or aggregation.
         // A private root-selected ID has passed the same authenticated roster fence.
@@ -7264,7 +7398,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 !["Low","Medium","High","Critical"].includes(row.severity)||!Number.isFinite(row.score)||
                 Math.abs(row.score)>Number.MAX_SAFE_INTEGER||!Number.isSafeInteger(row.created_at)||row.created_at<0)return {status:"UPSTREAM_ERROR"};
               seen.add(row._id);
-              items.push({_id:row._id,name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at,
+              // The number the product shows for a Case. One it does not give is said to be missing, never made up.
+              const number=Number.isSafeInteger(row.ticket_id)&&row.ticket_id>=0?row.ticket_id:null;
+              items.push({_id:row._id,...(selectedCase?{case_number:number}:{}),name:row.name,status:row.status,severity:row.severity,score:row.score,created_at:row.created_at,
                 ...(selectedCase?{cust_id:row.cust_id,organization_evidence:row.org_id===undefined?"not_returned":"matched"}:{})});
             }else{
               const out={name:row.name};

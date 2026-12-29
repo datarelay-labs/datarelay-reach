@@ -162,8 +162,6 @@ test("A1-2c a worker page answers the same actions as an in-process page",{skip,
  assert.equal(ipc.invalid.status,"INVALID_INPUT");
  const staleRef=await remote.ui.act_ref({kind:"click",revision:"00000000-0000-0000-0000-000000000000",ref:"00000000-0000-0000-0000-000000000000"});
  assert.notEqual(staleRef.status,"OK");
- const unknown=await remote.ui.capture?.({kind:"viewport"});
- assert.ok(unknown===undefined||unknown.status!=="OK","a public worker page cannot capture");
  await remote.dispose();
  await local.dispose();
  await assertReaped(before,owned);

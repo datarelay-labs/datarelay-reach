@@ -24,7 +24,7 @@ const CHUNK_MIN: u64 = 1024;
 /// A picture a model can look at: larger ones are fetched as bytes and looked at elsewhere.
 const PREVIEW_LIMIT: u64 = 3 * 1024 * 1024;
 const MAX_PNG: u64 = 8 * 1024 * 1024;
-const MAX_OFFSET: i64 = 67_108_863;
+const MAX_OFFSET: i64 = 335_544_319;
 
 pub(crate) fn is_artifact_tool(name: &str) -> bool {
     matches!(
@@ -668,6 +668,10 @@ async fn open_site(
         .collect();
     let wanted = match site_id {
         None => lives.first().map(|live| live.site.clone()),
+        // The public Web context has artifacts of its own.
+        Some(site_id) if plane.public_context(member).await.as_deref() == Some(site_id) => {
+            return Ok(Some(site_id.to_owned()));
+        }
         Some(site_id) => {
             let sites = plane.sites(member).map_err(status)?;
             Some(select(&sites, Some(site_id))?.site_id.to_string())
@@ -676,25 +680,110 @@ async fn open_site(
     Ok(wanted.filter(|wanted| lives.iter().any(|live| &live.site == wanted)))
 }
 
+/// The places this work session has artifacts in: its open registered sites, then its public Web context.
+async fn open_places(plane: &dyn Plane, member: &str) -> Vec<String> {
+    let mut places: Vec<_> = plane
+        .lives(member)
+        .await
+        .into_iter()
+        .filter(|live| !live.elsewhere)
+        .map(|live| live.site)
+        .collect();
+    places.extend(plane.public_context(member).await);
+    places
+}
+
 /// The site an artifact tool is about, open or not: what the member kept of a site is there to ask for after the site closed.
-/// `None` when no site was named and none is open.
+/// A public Web context is named by the identifier its results carry, also when it has ended. An artifact asked for without
+/// a site is looked for in every place this work session has. `None` when no site was named and none is open.
 async fn named_site(
     plane: &dyn Plane,
     member: &str,
     site_id: Option<&str>,
+    id: Option<&str>,
 ) -> Result<Option<String>, Value> {
-    match site_id {
-        None => Ok(plane
-            .lives(member)
-            .await
-            .into_iter()
-            .find(|live| !live.elsewhere)
-            .map(|live| live.site)),
-        Some(site_id) => {
-            let sites = plane.sites(member).map_err(status)?;
-            Ok(Some(select(&sites, Some(site_id))?.site_id.to_string()))
+    let Some(site_id) = site_id else {
+        let mut places = open_places(plane, member).await;
+        if places.len() > 1 {
+            for place in &places {
+                let listed = plane.artifact(member, place, ArtifactOp::List).await;
+                let Some(ArtifactAnswer::Reply(list)) = listed else {
+                    continue;
+                };
+                let held = list.data.is_some_and(|data| {
+                    let mut items = data["artifacts"].as_array().into_iter().flatten();
+                    items.any(|item| item["id"].as_str().is_some_and(|own| Some(own) == id))
+                });
+                if held {
+                    return Ok(Some(place.clone()));
+                }
+            }
+        }
+        return Ok((!places.is_empty()).then(|| places.swap_remove(0)));
+    };
+    let sites = plane.sites(member).map_err(status)?;
+    match select(&sites, Some(site_id)) {
+        Ok(site) => Ok(Some(site.site_id.to_string())),
+        Err(_) if plane.public_context(member).await.as_deref() == Some(site_id) => {
+            Ok(Some(site_id.to_owned()))
+        }
+        // The context of an ended Work: what was kept of it is there under its own identifier, and nothing else is.
+        Err(refusal)
+            if refusal["status"] == "SITE_UNAVAILABLE" && id.is_some() && is_file_id(site_id) =>
+        {
+            Ok(Some(site_id.to_owned()))
+        }
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// What every place of this work session holds, in one list: each artifact is named inside its own place.
+async fn list_everything(plane: &dyn Plane, member: &str, places: Vec<String>) -> Value {
+    let mut all = Map::new();
+    let mut seen = std::collections::HashSet::new();
+    for place in places {
+        let answer = serve(plane, member, Some(place), "artifact_list", Map::new()).await;
+        let (BindingReply::Status(answer) | BindingReply::Result(answer)) = answer;
+        if answer["status"] != "OK" {
+            return answer;
+        }
+        for (key, value) in answer["data"].as_object().into_iter().flatten() {
+            match value {
+                Value::Array(items) => {
+                    let into = all.entry(key.clone()).or_insert_with(|| json!([]));
+                    let into = into.as_array_mut().expect("a list");
+                    into.extend(
+                        items
+                            .iter()
+                            .filter(|item| {
+                                item["id"]
+                                    .as_str()
+                                    .is_none_or(|id| seen.insert(id.to_owned()))
+                            })
+                            .cloned(),
+                    );
+                }
+                Value::Number(count) => {
+                    let sum = all.get(key).and_then(Value::as_u64).unwrap_or(0);
+                    all.insert(key.clone(), json!(sum + count.as_u64().unwrap_or(0)));
+                }
+                other => {
+                    all.insert(key.clone(), other.clone());
+                }
+            }
         }
     }
+    json!({"status": "OK", "data": all})
+}
+
+/// A file a Work that has ended left the member, by the link its answer carried.
+pub(crate) async fn left_resource(
+    plane: &dyn Plane,
+    member: &str,
+    wanted: &ResourceUri,
+    uri: &str,
+) -> Option<Value> {
+    resource(plane, member, wanted.site.as_deref()?, wanted, uri).await
 }
 
 /// Keeps a picture the member's browser took, beyond the browser's own session: the answer says where it is kept.
@@ -714,7 +803,7 @@ async fn artifact_retain(plane: &dyn Plane, member: &str, arguments: Value) -> V
     if !input.is_empty() {
         return invalid();
     }
-    let site = match named_site(plane, member, site_id.as_deref()).await {
+    let site = match named_site(plane, member, site_id.as_deref(), Some(&id)).await {
         Ok(site) => site.unwrap_or_default(),
         Err(refusal) => return refusal,
     };
@@ -807,7 +896,14 @@ pub(crate) async fn artifact_tool(
         Some(Value::String(id)) if !id.is_empty() && alias_length(&id) <= ALIAS_LIMIT => Some(id),
         Some(_) => return reply(invalid()),
     };
-    let site = match named_site(plane, member, site_id.as_deref()).await {
+    if list && site_id.is_none() && input.is_empty() {
+        let places = open_places(plane, member).await;
+        if places.len() > 1 {
+            return reply(list_everything(plane, member, places).await);
+        }
+    }
+    let id = input.get("id").and_then(Value::as_str);
+    let site = match named_site(plane, member, site_id.as_deref(), id).await {
         Ok(site) => site,
         Err(refusal) => return reply(refusal),
     };
@@ -940,6 +1036,29 @@ pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
         ],
         "structuredContent": info,
     }))
+}
+
+/// An artifact a Work that has ended left, as a list of another Work names it: under its own Work and site.
+pub(crate) fn left_item(item: &Value) -> Value {
+    let mut row = Map::new();
+    for key in [
+        "id",
+        "work_session",
+        "site_id",
+        "kind",
+        "name",
+        "mime_type",
+        "bytes",
+        "sha256",
+        "source",
+        "captured_at",
+        "expires_at",
+    ] {
+        if let Some(value) = item.get(key) {
+            row.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(row)
 }
 
 /// Allowlist only display and retrieval metadata. Coverage is unknown unless independently supplied.

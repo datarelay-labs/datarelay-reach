@@ -92,7 +92,7 @@ A: the three report workflows in TEST_PLAN: Docs search/read/source/illustration
 
 | ID | Requirement | Observable behavior |
 |---|---|---|
-| RDP-FR-01 | Native target access | Select an owner-defined Windows RDP endpoint using `desktop_list` and `desktop_login`; approved transport including DataRelay Link where applicable; no Chromium or other RDP engine in RDP execution; IronRDP is the only supported Native RDP engine. |
+| RDP-FR-01 | Native target access | Select a Windows RDP endpoint that the operator or a Platform Administrator defined and gave to the person, using `desktop_list` and `desktop_login`; approved transport including DataRelay Link where applicable; no Chromium or other RDP engine in RDP execution; IronRDP is the only supported Native RDP engine. |
 | RDP-FR-02 | Authentication | Human-only NLA/native credentials; Windows native permissions; no secret export to AI/logs. |
 | RDP-FR-03 | Control | Same-session explicit hand-back, human takeover and stop/revoke; exclusive input ownership; no local-device takeover. |
 | RDP-FR-04 | Interaction | Mouse/click/double-click/drag/scroll, keyboard/chords, Unicode and supported IME; truthful result, no uncertain-write replay. |

@@ -26,6 +26,9 @@ pub(super) fn end(data: &Summary, w: &Work) -> String {
 #[derive(Serialize, Clone)]
 pub(super) struct State {
     pub status: &'static str,
+    /// What the person reads for it. A sign-in, a remote desktop and a set of functions are not in the same states.
+    #[serde(skip)]
+    pub label: &'static str,
     pub reason: String,
     pub next_action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +50,7 @@ pub(super) struct Auth {
 pub(super) struct Row {
     pub id: String,
     pub label: String,
+    pub state_label: &'static str,
     #[serde(serialize_with = "serialize_generation")]
     pub generation: u64,
     #[serde(flatten)]
@@ -67,6 +71,7 @@ struct Registration {
 #[derive(Serialize)]
 pub(super) struct Connection {
     kind: &'static str,
+    label: &'static str,
     registration: Registration,
     ai_access: String,
     #[serde(flatten)]
@@ -76,6 +81,8 @@ pub(super) struct Connection {
 }
 const REQUIRED: &str = "action_required";
 const CONNECTED: &str = "connected";
+/// Usable as it is, with nothing for the person to do.
+const READY: &str = "ready";
 const UNAVAILABLE: &str = "unavailable";
 const CHECK: &str = "Check status";
 const AGAIN: &str = "Sign in again";
@@ -84,6 +91,13 @@ const VIEW: &str = "Open trusted viewer";
 fn state(status: &'static str, reason: &str, next_action: &'static str) -> State {
     State {
         status,
+        label: match status {
+            CONNECTED => "Connected",
+            READY => "Ready",
+            REQUIRED => "Action required",
+            "expired" => "Session expired",
+            _ => "Unavailable",
+        },
         reason: reason.into(),
         next_action,
         progress: None,
@@ -102,13 +116,12 @@ impl State {
         self.progress = Some(p);
         self
     }
+    fn called(mut self, label: &'static str) -> Self {
+        self.label = label;
+        self
+    }
     pub fn label(&self) -> &'static str {
-        match self.status {
-            CONNECTED => "Connected",
-            REQUIRED => "Action required",
-            "expired" => "Expired",
-            _ => "Unavailable",
-        }
+        self.label
     }
     pub fn login(&self) -> bool {
         matches!(self.next_action, START | AGAIN)
@@ -182,8 +195,21 @@ fn browser(phase: &'static str, viewer: Option<String>) -> State {
         "unreadable" | "empty" | "corrupt" => {
             state(UNAVAILABLE, "Saved sign-in cannot be used", AGAIN)
         }
-        "none" => state(REQUIRED, "No saved sign-in", START),
+        // Nothing is known to be missing: the site says so itself when it wants a sign-in.
+        "open" => state(
+            READY,
+            "Opens without a sign-in. You are asked only if the site shows its sign-in page or your AI client needs your account",
+            START,
+        ),
+        "none" => state(REQUIRED, "Not signed in yet", START),
         _ => state(UNAVAILABLE, "Status unavailable right now", "Refresh"),
+    };
+    s.label = match phase {
+        "ready" | "saved_live" | "saving" | "restored" => "Signed in",
+        "saved" => "Sign-in saved",
+        "human" => "You have control",
+        "incomplete" | "login_required" | "none" => "Sign-in required",
+        _ => s.label,
     };
     s.browser_phase = Some(phase);
     if matches!(
@@ -208,28 +234,64 @@ fn browser(phase: &'static str, viewer: Option<String>) -> State {
         "saving" => "SavePending",
         "incomplete" => "SaveIncomplete",
         "restored" => "Restored",
+        "open" | "none" => "Not applicable",
         _ => "Unknown",
     };
     s
 }
+/// Browser and Native API use one sign-in to the DP. What can differ is told apart: a sign-in that is missing or was refused,
+/// a DP version or a registration Native API does not serve, a function that is off, and one that nobody has used yet.
 fn native(value: &str) -> State {
+    const BROWSER: &str = "Sign in under Browser. One sign-in serves both";
     match value {
-        "tenant verified" => state(CONNECTED, "Tenant verified for this Work only", CHECK),
+        "tenant verified" => state(
+            CONNECTED,
+            "The DP answered for the tenant of this Work",
+            CHECK,
+        )
+        .called("Verified"),
         "candidate" => state(
-            REQUIRED,
-            "Candidate. Reach does not yet report why",
-            "Ask your AI client to verify the tenant",
+            READY,
+            "Signed in. The DP and the tenant are checked with the first question your AI client asks",
+            CHECK,
         ),
+        "idle" => state(
+            READY,
+            "Uses the sign-in of the browser. The DP and the tenant are checked with the first question your AI client asks",
+            CHECK,
+        ),
+        "sign_in" => state(REQUIRED, "Waits for the sign-in to the DP", BROWSER)
+            .called("Sign-in required"),
+        "refused" => state(
+            "expired",
+            "The DP did not accept this sign-in for the last question",
+            BROWSER,
+        )
+        .called("Sign-in refused"),
+        "unverified_build" => state(
+            UNAVAILABLE,
+            "This DP version is not verified for Native API yet. The browser works as usual",
+            "Contact your Reach administrator",
+        )
+        .called("Version not verified"),
+        "unsupported" => state(
+            UNAVAILABLE,
+            "No DP account is registered for this application. The browser works as usual",
+            "Add the DP account under Registration",
+        )
+        .called("Not set up"),
         "off" => state(
             UNAVAILABLE,
-            "Native API is off",
+            "Native API is off on this Reach",
             "Contact your Reach administrator",
-        ),
+        )
+        .called("Off"),
         _ => state(
             UNAVAILABLE,
-            "Native API unavailable. Reach does not yet report why",
+            "The state cannot be read right now. This says nothing about the sign-in",
             "Refresh",
-        ),
+        )
+        .called("Try again"),
     }
 }
 fn desktop(d: &Desktop) -> State {
@@ -261,8 +323,9 @@ fn desktop(d: &Desktop) -> State {
                 ),
                 Some(code) if code.starts_with("CONNECT_") => state(
                     REQUIRED,
-                    "Desktop could not be reached",
-                    "Ask your administrator to check desktop connectivity",
+                    // It may have been off, or its network not allowed yet, so the way in stays open.
+                    "The last try did not reach the desktop. If it happens again, test the desktop below or ask your administrator",
+                    "Sign in",
                 ),
                 _ => state(REQUIRED, "Windows sign-in required", "Sign in"),
             };
@@ -300,6 +363,7 @@ fn row(data: &Summary, w: &Work, mut state: State) -> Row {
     Row {
         id: w.id.clone(),
         label,
+        state_label: state.label,
         generation: w.generation,
         state,
     }
@@ -316,6 +380,7 @@ impl Connection {
     ) -> Self {
         Self {
             kind,
+            label: state.label,
             registration: Registration {
                 id: id.into(),
                 alias: alias.into(),
@@ -419,7 +484,6 @@ impl Console {
         let mut rows = vec![];
         let mut natives = vec![];
         let mut live = vec![];
-        let mut portal_native = "unavailable";
         let project = |b: &Browser| {
             browser(
                 if b.phase == "saved" {
@@ -433,16 +497,18 @@ impl Console {
         if let Some(d) = data {
             for w in &d.works {
                 if let Some(b) = w.browsers.iter().find(|b| b.site == id) {
-                    rows.push(row(d, w, project(b)));
+                    let mut state = project(b);
+                    // Without a sign-in to do, an open browser is the AI's from the start.
+                    if b.phase == "open" {
+                        state.target_auth.control_owner = "AI".into();
+                    }
+                    rows.push(row(d, w, state));
                     natives.push(row(d, w, native(b.native)));
                 }
             }
             for b in d.console_browsers.iter().filter(|b| b.site == id) {
                 let mut s = project(b);
                 s.target_auth.scope = "Portal".into();
-                if matches!(b.native, "candidate" | "off") {
-                    portal_native = b.native;
-                }
                 live.push(s);
             }
         }
@@ -456,6 +522,7 @@ impl Console {
                     ("ready", Some("saved_live" | "saving" | "incomplete"))
                         | ("saved", Some("restored"))
                         | ("human", Some("human"))
+                        | ("open", Some("open"))
                         | ("login_required", Some("login_required"))
                 )
             })
@@ -497,7 +564,21 @@ impl Console {
                     CONNECTED => 1,
                     _ => 2,
                 })
-                .map_or_else(|| native(portal_native), |r| r.state.clone());
+                .map_or_else(
+                    || {
+                        native(match (data, c.state.browser_phase) {
+                            (None, _) => "unavailable",
+                            (Some(d), _) if !d.native_deployed => "off",
+                            _ if site.account.as_deref().is_none_or(str::is_empty) => "unsupported",
+                            (_, Some("ready" | "saved_live" | "saving" | "restored" | "saved")) => {
+                                "idle"
+                            }
+                            (_, Some("unavailable")) => "unavailable",
+                            _ => "sign_in",
+                        })
+                    },
+                    |r| r.state.clone(),
+                );
             if s.status == CONNECTED {
                 s.reason = format!("{} · {}", s.reason, s.target_auth.scope);
             }
@@ -556,7 +637,7 @@ mod tests {
     unreadable:"unreadable",UNAVAILABLE,AGAIN,"Unknown";
     corrupt:"corrupt",UNAVAILABLE,AGAIN,"Unknown";
     empty:"empty",UNAVAILABLE,AGAIN,"Unknown";
-    absent:"none",REQUIRED,START,"Unknown";
+    absent:"none",REQUIRED,START,"Not applicable";
     unknown:"future",UNAVAILABLE,"Refresh","Unknown";
     busy:"unavailable",UNAVAILABLE,"Refresh","Unknown";
     }
@@ -573,11 +654,7 @@ mod tests {
                     "You returned control; Reach has not verified the account on the site"
                 ));
                 let positive = text.to_lowercase().replace("has not verified", "");
-                assert!(
-                    !positive.contains("verified")
-                        && !positive.contains("login complete")
-                        && !positive.contains("signed in")
-                );
+                assert!(!positive.contains("verified") && !positive.contains("login complete"));
             }
         }
         assert_eq!(
@@ -655,8 +732,8 @@ mod tests {
             ("ACCOUNT_RESTRICTED", "Windows administrator"),
             ("CERTIFICATE_MISMATCH", "pin"),
             ("PROTOCOL_REJECTED", "protocol"),
-            ("CONNECT_TIMEOUT", "could not be reached"),
-            ("CONNECT_FAILED", "could not be reached"),
+            ("CONNECT_TIMEOUT", "did not reach the desktop"),
+            ("CONNECT_FAILED", "did not reach the desktop"),
             ("private-remote-text", "Windows sign-in required"),
         ] {
             d.result = Some(code);
@@ -690,32 +767,31 @@ mod tests {
         assert!(impact.contains("Other Works, registrations and grants stay"));
     }
     #[test]
-    fn native_candidate() {
-        let s = native("candidate");
-        assert_eq!(s.status, REQUIRED);
-        assert!(s.reason.contains("Reach does not yet report why"));
-        assert_eq!(s.next_action, "Ask your AI client to verify the tenant");
-        assert_parity(&s);
+    fn native_states_say_what_is_the_matter_and_never_the_same_for_two_things() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (value, status, label) in [
+            ("tenant verified", CONNECTED, "Verified"),
+            ("candidate", READY, "Ready"),
+            ("idle", READY, "Ready"),
+            ("sign_in", REQUIRED, "Sign-in required"),
+            ("refused", "expired", "Sign-in refused"),
+            ("unverified_build", UNAVAILABLE, "Version not verified"),
+            ("unsupported", UNAVAILABLE, "Not set up"),
+            ("off", UNAVAILABLE, "Off"),
+            ("unavailable", UNAVAILABLE, "Try again"),
+        ] {
+            let s = native(value);
+            assert_eq!((s.status, s.label), (status, label), "{value}");
+            assert!(seen.insert(s.reason.clone()), "{value}");
+            assert_parity(&s);
+        }
     }
     #[test]
-    fn native_verified() {
-        let s = native("tenant verified");
-        assert_eq!(s.status, CONNECTED);
-        assert!(s.reason.contains("this Work only"));
-        assert_parity(&s);
-    }
-    #[test]
-    fn native_off() {
-        let s = native("off");
-        assert_eq!(s.status, UNAVAILABLE);
-        assert!(s.reason.contains("off"));
-        assert_parity(&s);
-    }
-    #[test]
-    fn native_unavailable() {
-        let s = native("unavailable");
-        assert_eq!(s.status, UNAVAILABLE);
-        assert!(s.reason.contains("Reach does not yet report why"));
+    fn a_site_that_opens_without_a_sign_in_asks_for_nothing() {
+        let s = browser("open", None);
+        assert_eq!((s.status, s.label), (READY, "Ready"));
+        assert_eq!(s.target_auth.save_phase, "Not applicable");
+        assert!(s.login(), "the person may still sign in");
         assert_parity(&s);
     }
 }

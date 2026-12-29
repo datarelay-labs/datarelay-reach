@@ -361,7 +361,7 @@ struct Live {
     worker: Arc<WorkerHandle>,
     control: Arc<Control>,
     /// Shared so that a transfer holds the session's own store, not the map of all sessions.
-    artifacts: Arc<reach_sync::Mutex<ArtifactStore<ArtifactSession>>>,
+    artifacts: Artifacts,
     spool: PathBuf,
     viewer_url: String,
     // Independent of both the Work id and the viewer address. Rotated on each takeover.
@@ -376,6 +376,10 @@ type MadeRoom = HashMap<(String, String), Vec<(String, bool)>>;
 
 /// What a connector may learn about a member's open site.
 pub(crate) struct LiveState {
+    /// Open without a sign-in.
+    pub anonymous: bool,
+    /// The site shows its sign-in, or one was asked for.
+    pub wanted: bool,
     pub(crate) handoff_scope: Option<Uuid>,
     pub(crate) site: String,
     pub(crate) ready: bool,
@@ -403,7 +407,94 @@ pub(crate) enum Takeover {
     Required,
 }
 
+type Artifacts = Arc<reach_sync::Mutex<ArtifactStore<ArtifactSession>>>;
 struct ArtifactSession(Arc<Control>);
+
+/// Whose browser it is and in which Work, for the files it downloads.
+#[derive(Clone)]
+struct Place {
+    evidence: Arc<EvidenceVault>,
+    member: String,
+    work: String,
+    site: String,
+}
+
+impl Place {
+    /// Takes a worker's artifact over into the session's store. A download is kept for the member at once.
+    fn adopt(
+        &self,
+        worker: &WorkerHandle,
+        store: &mut ArtifactStore<ArtifactSession>,
+        worker_artifact: &str,
+    ) -> reach_artifact::Reply {
+        let mut reply = adopt_artifact(worker, store, worker_artifact).reply;
+        let Some(Value::Object(data)) = reply.data.as_mut().filter(|_| reply.status == "OK") else {
+            return reply;
+        };
+        let id = data["id"].as_str().unwrap_or_default().to_owned();
+        if data.get("kind").is_some_and(|kind| kind == "download") {
+            let kept =
+                self.evidence
+                    .keep_download(store, &self.member, &self.site, &self.work, &id);
+            match kept.data {
+                Some(kept_as) if kept.status == "OK" => {
+                    data.insert("expires_at".into(), kept_as["expires_at"].clone());
+                    data.insert("preserved".into(), json!("member"));
+                }
+                // The session still has it: it can be fetched until the Work ends.
+                _ => crate::observe::event(
+                    "download_not_kept",
+                    &[("site", &self.site), ("result", &kept.status)],
+                ),
+            }
+        }
+        reply
+    }
+
+    /// The browser said something about a download. A finished one is taken over here, whether or not a call is waiting for
+    /// it, beside the session's other events.
+    fn download_event(
+        &self,
+        worker: &Arc<WorkerHandle>,
+        artifacts: &Artifacts,
+        control: &Arc<Control>,
+        said: &Value,
+    ) {
+        let Some(sequence) = said["sequence"].as_u64() else {
+            return;
+        };
+        control.touch();
+        match said["phase"].as_str() {
+            Some("started") => {
+                control.downloads.lock().unwrap().running.insert(sequence);
+            }
+            Some("ready") => {
+                let (place, worker) = (self.clone(), worker.clone());
+                let (artifacts, control) = (artifacts.clone(), control.clone());
+                let id = said["id"].as_str().unwrap_or_default().to_owned();
+                tokio::task::spawn_blocking(move || {
+                    let reply = place.adopt(&worker, &mut artifacts.lock().unwrap(), &id);
+                    control
+                        .downloads
+                        .lock()
+                        .unwrap()
+                        .finish(sequence, reply.status);
+                    control.touch();
+                    place.note(reply.status);
+                });
+            }
+            _ => {
+                let status = reach_artifact::download_failure(&said["status"]);
+                control.downloads.lock().unwrap().finish(sequence, status);
+                self.note(status);
+            }
+        }
+    }
+
+    fn note(&self, result: &str) {
+        crate::observe::event("download", &[("site", &self.site), ("result", &result)]);
+    }
+}
 
 impl Env for ArtifactSession {
     fn now_ms(&self) -> i64 {
@@ -426,6 +517,12 @@ struct Control {
     /// The site refused this sign-in for the last product operation, while the browser itself still counts as signed
     /// in. The next accepted operation or a person's return of control clears it.
     refused: AtomicBool,
+    /// The site opened without a sign-in and nobody has signed in since. There is nothing of a sign-in in it to save, to
+    /// lose or to end; a site that shows its sign-in page says so when it does (`wanted`).
+    anonymous: AtomicBool,
+    /// The page shows the site's sign-in, or the caller asked for one: the next time the person opens the site's link,
+    /// this very browser is given to them.
+    wanted: AtomicBool,
     closed: AtomicBool,
     /// The person has the browser by the AI's asking (`take_control`), not for a first sign-in: handing it back
     /// proves no new sign-in, so a restored session stays unconfirmed.
@@ -456,10 +553,33 @@ struct Control {
     native_tenant: Mutex<Option<native_worker::NativeTenantBinding>>,
     /// The build the site runs, when it is not approved or only a candidate: its digest, and whether it is a candidate.
     native_build: Mutex<Option<(String, bool)>>,
+    /// The site runs a build that no operator has approved: Native API answers nothing there.
+    native_unapproved: AtomicBool,
     native_scope_gate: tokio::sync::Mutex<()>,
     native_epoch: AtomicU64,
     #[cfg(test)]
     native_dispatches: AtomicUsize,
+    downloads: Mutex<Downloads>,
+}
+
+/// What the browser is fetching now, by the number the worker gave it, and why the last ones did not arrive. A site can
+/// take minutes to make a file: the call that asked for it is long answered when it comes, or fails to.
+#[derive(Default)]
+struct Downloads {
+    running: std::collections::BTreeSet<u64>,
+    failed: std::collections::VecDeque<String>,
+}
+
+impl Downloads {
+    fn finish(&mut self, sequence: u64, status: &str) {
+        self.running.remove(&sequence);
+        if status != "OK" {
+            self.failed.push_back(status.to_owned());
+            if self.failed.len() > 8 {
+                self.failed.pop_front();
+            }
+        }
+    }
 }
 
 impl Control {
@@ -468,6 +588,8 @@ impl Control {
             ready: AtomicBool::new(ready),
             restored: AtomicBool::new(ready),
             refused: AtomicBool::new(false),
+            anonymous: AtomicBool::new(false),
+            wanted: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             handoff: AtomicBool::new(false),
             engaged: AtomicBool::new(false),
@@ -485,11 +607,18 @@ impl Control {
             running: AtomicUsize::new(0),
             native_tenant: Mutex::new(None),
             native_build: Mutex::new(None),
+            native_unapproved: AtomicBool::new(false),
             native_scope_gate: tokio::sync::Mutex::new(()),
             native_epoch: AtomicU64::new(0),
             #[cfg(test)]
             native_dispatches: AtomicUsize::new(0),
+            downloads: Default::default(),
         }
+    }
+
+    /// The browser is fetching a file: it is not idle, whoever is looking.
+    fn downloading(&self) -> bool {
+        !self.downloads.lock().unwrap().running.is_empty()
     }
 
     fn running(&self) -> bool {
@@ -500,6 +629,30 @@ impl Control {
     /// and the next use restores the session.
     fn saved_sign_in(&self) -> bool {
         self.ready.load(Ordering::Acquire) && *self.save_note.lock().unwrap() == "saved"
+    }
+
+    /// The AI's browser of a site nobody has signed in to.
+    fn anonymous(&self) -> bool {
+        self.ready.load(Ordering::Acquire) && self.anonymous.load(Ordering::Acquire)
+    }
+
+    /// The person is to sign in here, or is doing so: a browser that was opened for the sign-in, or one that was open
+    /// without a sign-in and was asked for one. One handed over for any other reason is not meant.
+    fn awaits_sign_in(&self) -> bool {
+        !self.closed.load(Ordering::Acquire)
+            && (!self.ready.load(Ordering::Acquire) && !self.handoff.load(Ordering::Acquire)
+                || self.anonymous.load(Ordering::Acquire) && self.wanted.load(Ordering::Acquire))
+    }
+
+    /// Nothing is lost when this browser goes: the next use brings back all there was.
+    fn replaceable(&self) -> bool {
+        self.saved_sign_in() || self.anonymous()
+    }
+
+    /// The person who opens the site's sign-in link is to have this browser, although the AI has it now.
+    fn sign_in_due(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+            && (self.anonymous.load(Ordering::Acquire) || self.wanted.load(Ordering::Acquire))
     }
 
     fn touch(&self) {
@@ -524,6 +677,8 @@ impl Control {
             } else {
                 Phase::LoginWait
             }
+        } else if self.anonymous.load(Ordering::Acquire) {
+            Phase::Open
         } else {
             match *self.save_note.lock().unwrap() {
                 "saved" => Phase::Saved,
@@ -558,7 +713,9 @@ impl Control {
     /// The person returned control and the Core approved it. A browser the AI handed over proves no new sign-in, so a
     /// restored session stays unconfirmed; a person who signed in replaces it.
     fn returned_to_ai(&self) {
-        if !self.handoff.swap(false, Ordering::AcqRel) {
+        let asked = self.wanted.swap(false, Ordering::AcqRel)
+            | self.anonymous.swap(false, Ordering::AcqRel);
+        if !self.handoff.swap(false, Ordering::AcqRel) || asked {
             self.restored.store(false, Ordering::Release);
         }
         self.refused.store(false, Ordering::Release);
@@ -659,6 +816,17 @@ impl ViewerDriver for Driver {
             self.socket.call(call).await
         })
     }
+}
+
+/// Who opens a site, and for what.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// The AI goes to work in it.
+    Assistant,
+    /// The person wants to sign in to it.
+    Person,
+    /// The caller asked for a new sign-in: what was saved is forgotten.
+    Fresh,
 }
 
 /// The name of an opening's outcome, and nothing it carries (a sign-in link is not for the journal).
@@ -846,7 +1014,86 @@ impl Workers {
         }
         let current = || self.current_member(member);
         let work = self.console_work(member, id).await;
-        self.open_while(member, &work, id, false, &current).await
+        // The AI is in the site without a sign-in, or stands before its sign-in page: the person signs in right there.
+        if current() && self.sign_in_due(member, &work, id).await {
+            match self.take_control(member, &work, id).await {
+                Takeover::Taken => {
+                    let live = self.live.lock().await;
+                    return live
+                        .get(&(member.to_owned(), work.clone(), id.to_owned()))
+                        .filter(|entry| !entry.viewer_url.is_empty())
+                        .map_or(SiteActivation::SiteBusy, |entry| {
+                            SiteActivation::Login(entry.viewer_url.clone())
+                        });
+                }
+                Takeover::Busy => return SiteActivation::SiteBusy,
+                // That browser is gone or going: a new one is opened below.
+                Takeover::Unavailable | Takeover::Required => {}
+            }
+        }
+        self.open_while(member, &work, id, Opening::Person, &current)
+            .await
+    }
+
+    async fn sign_in_due(&self, member: &str, work: &str, id: &str) -> bool {
+        self.live
+            .lock()
+            .await
+            .get(&(member.to_owned(), work.to_owned(), id.to_owned()))
+            .is_some_and(|entry| {
+                !entry.control.closed.load(Ordering::Acquire) && entry.control.sign_in_due()
+            })
+    }
+
+    /// The caller wants the person's own account on the site. A browser that is signed in stays as it is.
+    pub(crate) async fn want_sign_in(&self, member: &str, work: &str, id: &str) {
+        let live = self.live.lock().await;
+        let anonymous = live
+            .get(&(member.to_owned(), work.to_owned(), id.to_owned()))
+            .filter(|entry| entry.control.anonymous());
+        if let Some(entry) = anonymous {
+            entry.control.wanted.store(true, Ordering::Release);
+            // Where another Work waits for this site's sign-in already, the person signs in there, and once.
+            if !Self::sign_in_awaited(&live, member, work, id) {
+                drop(live);
+                self.attend(member, work, id);
+            }
+        }
+    }
+
+    /// Whether another Work of the member waits for the person to sign in to the site.
+    fn sign_in_awaited(
+        live: &HashMap<LiveKey, Live>,
+        member: &str,
+        work: &str,
+        site: &str,
+    ) -> bool {
+        live.iter().any(|((owner, other, id), entry)| {
+            owner == member && id == site && other != work && entry.control.awaits_sign_in()
+        })
+    }
+
+    /// The same for this Work: it waits with the others, and needs no browser of its own for that. One it has is left as it
+    /// is, unless it is to be replaced. A sign-in that somebody forced is that Work's own, and is not joined.
+    pub(crate) async fn sign_in_wanted_elsewhere(
+        &self,
+        member: &str,
+        work: &str,
+        id: &str,
+        replace: bool,
+    ) -> bool {
+        let own = {
+            let live = self.live.lock().await;
+            if !Self::sign_in_awaited(&live, member, work, id)
+                || live.iter().any(|((owner, _, site), entry)| {
+                    owner == member && site == id && entry.forced_login
+                })
+            {
+                return false;
+            }
+            live.contains_key(&(member.to_owned(), work.to_owned(), id.to_owned()))
+        };
+        !own || replace && self.end_work_site(member, work, id, false).await
     }
 
     /// Opens a site in a work session for a connector call: the connection's grant names the member, who must still exist.
@@ -857,7 +1104,8 @@ impl Workers {
         id: &str,
     ) -> SiteActivation {
         let current = || self.connection_current(member) && self.work_open(member, work);
-        self.open_while(member, work, id, false, &current).await
+        self.open_while(member, work, id, Opening::Assistant, &current)
+            .await
     }
 
     /// The work session whose browser a person's console request about (member, site) is for.
@@ -875,10 +1123,8 @@ impl Workers {
         if let Some(((_, work, _), _)) = live.iter().find(|((owner, _, id), entry)| {
             owner == member
                 && id == site
-                && matches!(
-                    entry.control.phase(),
-                    Phase::LoginWait | Phase::Authenticating
-                )
+                && !entry.control.ready.load(Ordering::Acquire)
+                && entry.control.awaits_sign_in()
         }) {
             return work.clone();
         }
@@ -961,7 +1207,8 @@ impl Workers {
 
     pub(crate) async fn fresh_login(&self, member: &str, work: &str, id: &str) -> SiteActivation {
         let current = || self.connection_current(member) && self.work_open(member, work);
-        self.open_while(member, work, id, true, &current).await
+        self.open_while(member, work, id, Opening::Fresh, &current)
+            .await
     }
 
     async fn open_while(
@@ -969,9 +1216,10 @@ impl Workers {
         member: &str,
         work: &str,
         id: &str,
-        fresh: bool,
+        opening: Opening,
         current: &(dyn Fn() -> bool + Sync),
     ) -> SiteActivation {
+        let fresh = opening == Opening::Fresh;
         if !current() {
             return SiteActivation::SiteUnavailable;
         }
@@ -979,6 +1227,22 @@ impl Workers {
         let _opening = Gate::enter(&self.opening, key.clone()).await;
         if !current() {
             return SiteActivation::SiteUnavailable;
+        }
+        // This Work asked for the person's account on a browser that was opened without a sign-in, and the person has signed
+        // in to the site in another Work since: it goes on with that sign-in instead of asking again.
+        if opening == Opening::Assistant {
+            let asked = {
+                let live = self.live.lock().await;
+                live.get(&key).is_some_and(|entry| {
+                    entry.control.anonymous() && entry.control.awaits_sign_in()
+                })
+            };
+            if asked
+                && self.sign_in_to_restore(member, work, id).await
+                && !self.end_work_site(member, work, id, false).await
+            {
+                return SiteActivation::OutcomeUnknown;
+            }
         }
         // Force replaces only this Work's browser. If another Work is already
         // signing in, join its pending viewer instead of invalidating it.
@@ -1062,7 +1326,10 @@ impl Workers {
             let _ = settings.leases.close_session(&session);
             return SiteActivation::SiteBusy;
         };
-        match self.launch(lease.clone(), work, site, target).await {
+        match self
+            .launch(lease.clone(), work, site, target, opening)
+            .await
+        {
             Ok(mut entry) => {
                 entry.forced_login = fresh;
                 let mut live = self.live.lock().await;
@@ -1228,7 +1495,7 @@ impl Workers {
                     continue;
                 }
                 Phase::SaveIncomplete => "sign_in_not_saved",
-                Phase::LoginWait | Phase::Saved | Phase::Ended => continue,
+                Phase::LoginWait | Phase::Saved | Phase::Open | Phase::Ended => continue,
             };
             losses.push(crate::restart::Loss {
                 member: member.clone(),
@@ -1285,14 +1552,19 @@ impl Workers {
         else {
             return Saved::Absent;
         };
-        saved_standing(
+        let standing = saved_standing(
             &self.settings.store,
             &self.settings.state_key,
             member,
             site,
             self.settings.session_max_age_ms,
         )
-        .unwrap_or(Saved::Ended("unreadable"))
+        .unwrap_or(Saved::Ended("unreadable"));
+        // Control given back on a site that keeps nothing leaves an empty record: no sign-in that could have ended.
+        if standing == Saved::Ended("empty") && site.kind == reach_gateway::sites::Kind::Generic {
+            return Saved::Absent;
+        }
+        standing
     }
 
     /// Whether a site the member had open was closed to make room for another, and kept its sign-in.
@@ -1319,6 +1591,7 @@ impl Workers {
         work: &str,
         site: Site,
         target: reach_netproxy::Target,
+        opening: Opening,
     ) -> Result<Live, SiteActivation> {
         let settings = &self.settings;
         let supervisor = Arc::clone(&settings.supervisor);
@@ -1344,6 +1617,15 @@ impl Workers {
         #[cfg(test)]
         let native_dormant = settings.native_dormant;
         let offered = saved.is_some();
+        // A web application that no sign-in is known for is simply opened. Whether it asks for one is for the site to say:
+        // where its sign-in page comes up, the person gets it as before. A sign-in that was there and has ended is not
+        // passed over: the person is asked for it again.
+        let without = opening == Opening::Assistant
+            && site.kind == reach_gateway::sites::Kind::Generic
+            && !offered
+            && matches!(discarded, None | Some("empty"));
+        let discarded = discarded.filter(|reason| !(without && *reason == "empty"));
+        let saved = saved.or_else(|| without.then(|| json!({"cookies": [], "origins": []})));
         // The browser reaches the network only through this proxy: it decides every address, pins the site's
         // certificate and relays every byte. It exists before the worker and ends with it.
         let connect_address = target
@@ -1421,6 +1703,20 @@ impl Workers {
             ..Control::new(ready)
         });
         *control.settings.lock().unwrap() = browser;
+        if without {
+            control.anonymous.store(ready, Ordering::Release);
+            control.restored.store(false, Ordering::Release);
+            let word = restore_report["reason"].as_str().unwrap_or("none");
+            crate::observe::event(
+                "site_opened_without_sign_in",
+                &[
+                    ("site", &site.site_id),
+                    ("session", &lease.session),
+                    ("ready", &ready),
+                    ("reason", &reason_token(&json!(word)).unwrap_or_default()),
+                ],
+            );
+        }
         if offered {
             let verdict = restore_verdict(&restore_report);
             let (word, reason) = match &verdict {
@@ -1498,24 +1794,12 @@ impl Workers {
                 .map_err(|_| SiteActivation::ViewerUnavailable)?;
             viewer_url = format!("{}/native-login/{}/", settings.auth.origin(), view.id);
         }
-        let spool = settings.artifact_root.join(&lease.id);
-        private_dir(&spool).map_err(|_| SiteActivation::OutcomeUnknown)?;
-        let usage = self.artifact_usage();
-        let artifacts = Arc::new(reach_sync::Mutex::new(
-            ArtifactStore::new(
-                ArtifactSession(control.clone()),
-                StoreConfig {
-                    origin: site.origin.clone(),
-                    evict_delivered: true,
-                    spool: Some(Spool::new(spool.clone(), usage.clone())),
-                    limits: Default::default(),
-                    shared: usage,
-                },
-            )
-            .with_owner(lease.member.clone()),
-        ));
+        let (artifacts, spool) = self
+            .artifact_store(&lease.id, &site.origin, &lease.member, &control)
+            .map_err(|_| SiteActivation::OutcomeUnknown)?;
         self.events(
             worker.clone(),
+            artifacts.clone(),
             control.clone(),
             lease.clone(),
             work.to_owned(),
@@ -1536,9 +1820,35 @@ impl Workers {
         })
     }
 
+    /// A browser's own artifact store, with its files in a directory `name` of its own.
+    fn artifact_store(
+        &self,
+        name: &str,
+        origin: &str,
+        member: &str,
+        control: &Arc<Control>,
+    ) -> io::Result<(Artifacts, PathBuf)> {
+        let spool = self.settings.artifact_root.join(name);
+        private_dir(&spool)?;
+        let usage = self.artifact_usage();
+        let store = ArtifactStore::new(
+            ArtifactSession(control.clone()),
+            StoreConfig {
+                origin: origin.to_owned(),
+                evict_delivered: true,
+                spool: Some(Spool::new(spool.clone(), usage.clone())),
+                limits: Default::default(),
+                shared: usage,
+            },
+        )
+        .with_owner(member);
+        Ok((Arc::new(reach_sync::Mutex::new(store)), spool))
+    }
+
     fn events(
         &self,
         worker: Arc<WorkerHandle>,
+        artifacts: Artifacts,
         control: Arc<Control>,
         lease: Lease,
         work: String,
@@ -1550,6 +1860,12 @@ impl Workers {
         let stopping = self.stopping.clone();
         let store = self.settings.store.clone();
         let key = self.settings.state_key.clone();
+        let place = Place {
+            evidence: self.evidence.clone(),
+            member: lease.member.clone(),
+            work: work.clone(),
+            site: site.site_id.to_string(),
+        };
         tokio::task::spawn_blocking(move || {
             while worker.ended().is_none() && !control.closed.load(Ordering::Acquire) {
                 let Some(event) = worker.next_event(Duration::from_millis(200)) else {
@@ -1560,12 +1876,16 @@ impl Workers {
                         *control.end_reason.lock().unwrap() = reason_token(&event.data["reason"]);
                         control.closed.store(true, Ordering::Release);
                     }
+                    "download" => place.download_event(&worker, &artifacts, &control, &event.data),
                     // What the operator needs to know to approve the build of a site.
                     "native_build" => {
                         let build = event.data["build_sha256"].as_str().unwrap_or_default();
                         let standing = event.data["standing"].as_str().unwrap_or_default();
                         *control.native_build.lock().unwrap() =
                             Some((build.to_owned(), standing == "candidate"));
+                        control
+                            .native_unapproved
+                            .store(standing == "unapproved", Ordering::Release);
                         crate::observe::event(
                             "native_build",
                             &[
@@ -1788,6 +2108,14 @@ impl Workers {
             }
         }
         control.touch();
+        // The page the call met is the site's sign-in, or is not any more.
+        if let PageOutcome::Done { body, .. } | PageOutcome::Bare(body) = &outcome {
+            let shown = body["status"] == "AUTH_REQUIRED";
+            control.wanted.store(shown, Ordering::Release);
+            if shown {
+                self.attend(member, work, site);
+            }
+        }
         outcome
     }
 
@@ -1935,6 +2263,8 @@ impl Workers {
                 (
                     *entry.control.last_activity.lock().unwrap(),
                     LiveState {
+                        anonymous: entry.control.anonymous(),
+                        wanted: entry.control.wanted.load(Ordering::Acquire),
                         site: entry.site.site_id.to_string(),
                         // A scoped link only resumes a running handoff; after hand-back the plain link applies.
                         handoff_scope: entry
@@ -1966,6 +2296,8 @@ impl Workers {
                 (
                     *entry.control.last_activity.lock().unwrap(),
                     LiveState {
+                        anonymous: false,
+                        wanted: false,
                         site: entry.site.site_id.to_string(),
                         handoff_scope: None,
                         ready: false,
@@ -2161,8 +2493,9 @@ impl Workers {
                     >= idle_limit(
                         self.settings.idle,
                         Duration::from_millis(self.settings.session_max_age_ms),
-                        entry.control.saved_sign_in(),
+                        entry.control.replaceable(),
                     )
+                    && !entry.control.downloading()
                     && entry.control.return_attempt.lock().unwrap().is_none()
                 {
                     Some("idle".to_owned())
@@ -2192,6 +2525,7 @@ impl Workers {
         let periodic = Duration::from_millis(self.settings.session_periodic_ms);
         for entry in live.values() {
             if entry.control.ready.load(Ordering::Acquire)
+                && !entry.control.anonymous()
                 && !entry.control.closed.load(Ordering::Acquire)
                 && (entry.control.last_save.lock().unwrap().elapsed() >= periodic
                     // A restart is coming: what has never been saved does not wait for its minute.
@@ -2256,7 +2590,8 @@ impl Workers {
         let manager = self.settings.leases.clone();
         let native = self.settings.native_reads && crate::native::eligible(&entry.site);
         tokio::task::spawn_blocking(move || {
-            let eligible = save && entry.control.ready.load(Ordering::Acquire);
+            let eligible =
+                save && entry.control.ready.load(Ordering::Acquire) && !entry.control.anonymous();
             let saved = if eligible {
                 let _saving = entry.control.save_lock.lock().unwrap();
                 let saved = save_state(
@@ -2361,9 +2696,30 @@ impl Workers {
         site: &str,
         operation: ArtifactOp,
     ) -> Option<ArtifactAnswer> {
+        // What an ended Work of the member left is read where it was made; nothing of an open one is reached from here.
+        if let ArtifactOp::Read { id, .. } | ArtifactOp::Retain { id } = &operation {
+            let left = self
+                .evidence
+                .left_by_an_ended_work(member, site, id, |own| {
+                    own != work && !self.work_open(member, own)
+                });
+            if let Some((work, site)) = left {
+                return self
+                    .evidence
+                    .serve_work::<ArtifactSession>(None, member, &site, &work, operation)
+                    .unwrap_or(None);
+            }
+        }
         if !matches!(&operation, ArtifactOp::Return { .. }) && !self.work_open(member, work) {
             return None;
         }
+        let listing = matches!(&operation, ArtifactOp::List);
+        let place = Place {
+            evidence: self.evidence.clone(),
+            member: member.to_owned(),
+            work: work.to_owned(),
+            site: site.to_owned(),
+        };
         // The map is only asked which session this is; the transfer holds that session's own store, so one member's download
         // (bounded by the worker's 60 s take deadline) never holds up another member's call or the health check.
         let session = {
@@ -2375,30 +2731,43 @@ impl Workers {
                     (
                         entry.worker.clone(),
                         entry.artifacts.clone(),
+                        entry.control.clone(),
                         Operation::begin(&entry.control),
                     )
                 })
         };
-        let Some((worker, artifacts, _running)) = session else {
-            return self
+        let session = match session {
+            None => self.public_artifacts(member, work, site).await,
+            open => open,
+        };
+        let Some((worker, artifacts, control, _running)) = session else {
+            let answer = self
                 .evidence
                 .serve_work::<ArtifactSession>(None, member, site, work, operation)
                 .unwrap_or(None);
+            return match (answer, listing) {
+                (Some(ArtifactAnswer::Reply(list)), true) => {
+                    Some(self.listed(member, work, site, None, list))
+                }
+                (answer, _) => answer,
+            };
         };
         let mut store = artifacts.lock().unwrap();
         match self
             .evidence
             .serve_work(Some(&mut *store), member, site, work, operation)
         {
+            Ok(Some(ArtifactAnswer::Reply(list))) if listing => {
+                Some(self.listed(member, work, site, Some(&control), list))
+            }
             Ok(answer) => answer,
             // A transfer into or out of the browser is the session's own.
             Err(operation) => Some(match operation {
-                ArtifactOp::Adopt { worker_artifact } => ArtifactAnswer::Reply(
-                    tokio::task::block_in_place(|| {
-                        adopt_artifact(&*worker, &mut store, &worker_artifact)
-                    })
-                    .reply,
-                ),
+                ArtifactOp::Adopt { worker_artifact } => {
+                    ArtifactAnswer::Reply(tokio::task::block_in_place(|| {
+                        place.adopt(&worker, &mut store, &worker_artifact)
+                    }))
+                }
                 ArtifactOp::Put { input } => ArtifactAnswer::Reply(store.put(&input)),
                 ArtifactOp::Lend { ids } => {
                     ArtifactAnswer::Lending(tokio::task::block_in_place(|| {
@@ -2413,6 +2782,49 @@ impl Workers {
                 _ => return None,
             }),
         }
+    }
+
+    /// A list of artifacts with what a caller needs to know beside it: downloads that are still on their way or did not
+    /// arrive, and what the member's ended Works left, each under the Work and the site it was made in.
+    fn listed(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+        control: Option<&Control>,
+        mut list: reach_artifact::Reply,
+    ) -> ArtifactAnswer {
+        if let Some(Value::Object(data)) = list.data.as_mut() {
+            if let Some(control) = control {
+                let downloads = control.downloads.lock().unwrap();
+                if !downloads.running.is_empty() {
+                    data.insert(
+                        "downloads_in_progress".into(),
+                        json!(downloads.running.len()),
+                    );
+                }
+                if !downloads.failed.is_empty() {
+                    data.insert("downloads_failed".into(), json!(downloads.failed));
+                }
+            }
+            let mut left: Vec<_> = self
+                .evidence
+                .items(member, site)
+                .iter()
+                .filter(|item| {
+                    item["work_session"]
+                        .as_str()
+                        .is_some_and(|own| own != work && !self.work_open(member, own))
+                })
+                .map(crate::artifacts::left_item)
+                .collect();
+            left.reverse();
+            left.truncate(10);
+            if !left.is_empty() {
+                data.insert("from_ended_work".into(), json!(left));
+            }
+        }
+        ArtifactAnswer::Reply(list)
     }
 
     /// What the artifact stores hold, for the health check: counts and bytes by kind, never an artifact or a member's name.
@@ -2783,6 +3195,14 @@ impl Workspace for Workers {
                 continue;
             }
             if entry.control.ready.load(Ordering::Acquire) {
+                if entry.control.wanted.load(Ordering::Acquire) {
+                    found = Some("login_required");
+                    continue;
+                }
+                if entry.control.anonymous() {
+                    found.get_or_insert("open");
+                    continue;
+                }
                 if !entry.control.restored.load(Ordering::Acquire) {
                     return Some("ready");
                 }
@@ -2797,7 +3217,17 @@ impl Workspace for Workers {
         found.or_else(|| match self.saved_standing(member, site) {
             Saved::Usable => Some("saved"),
             Saved::Ended(reason) => Some(reason),
-            Saved::Absent => None,
+            Saved::Absent => self
+                .settings
+                .registry
+                .list(member)
+                .is_ok_and(|sites| {
+                    sites.iter().any(|stored| {
+                        stored.site_id.to_string() == site
+                            && stored.kind == reach_gateway::sites::Kind::Generic
+                    })
+                })
+                .then_some("open"),
         })
     }
 }
@@ -2901,6 +3331,8 @@ enum Phase {
     SavePending,
     /// Signed in, and the last save did not write all of it (it failed, was refused or is partial).
     SaveIncomplete,
+    /// Open without a sign-in: a restart opens it again the same way.
+    Open,
     Ended,
 }
 
@@ -2928,7 +3360,7 @@ fn tally<'a>(controls: impl IntoIterator<Item = &'a Control>, grace: Duration) -
     let mut counts = SessionCounts::default();
     for control in controls {
         match control.phase() {
-            Phase::Ended => (),
+            Phase::Ended | Phase::Open => (),
             Phase::LoginWait => {
                 counts.login_wait += 1;
                 if control.last_activity.lock().unwrap().elapsed() < grace {
@@ -3522,7 +3954,7 @@ impl Workers {
     /// tenant the provider confirmed for this Work generation, worker and control epoch does.
     fn native_status(&self, entry: &Live, work_generation: u64) -> &'static str {
         if !crate::native::eligible(&entry.site) {
-            return "unavailable";
+            return "unsupported";
         }
         if !self.settings.native_reads {
             return "off";
@@ -3543,8 +3975,15 @@ impl Workers {
                         entry.control.native_epoch.load(Ordering::Acquire),
                     )
                 });
+        let control = &entry.control;
         if current {
             "tenant verified"
+        } else if !control.ready.load(Ordering::Acquire) || control.wanted.load(Ordering::Acquire) {
+            "sign_in"
+        } else if control.refused.load(Ordering::Acquire) {
+            "refused"
+        } else if control.native_unapproved.load(Ordering::Acquire) {
+            "unverified_build"
         } else {
             "candidate"
         }
@@ -3576,9 +4015,10 @@ impl Workers {
             let current = generation != 0 && self.settings.works.is_current(work, generation);
             let state = self.native_status(entry, if current { generation } else { 0 });
             let rank = |s: &str| match s {
-                "tenant verified" => 3,
-                "candidate" => 2,
-                "off" => 1,
+                "tenant verified" => 4,
+                "candidate" => 3,
+                "refused" | "sign_in" => 2,
+                "off" | "unverified_build" | "unsupported" => 1,
                 _ => 0,
             };
             if rank(state) > rank(best) {
@@ -3604,6 +4044,12 @@ impl Workers {
             .map(|((_, _, site), entry)| {
                 let c = &entry.control;
                 let (phase, control, ready) = match c.phase() {
+                    _ if c.ready.load(Ordering::Acquire) && c.wanted.load(Ordering::Acquire) => (
+                        "login_required",
+                        "AI \u{b7} the site asks for a sign-in",
+                        false,
+                    ),
+                    Phase::Open => ("open", "AI \u{b7} no sign-in used", true),
                     Phase::Saved | Phase::SavePending | Phase::SaveIncomplete
                         if c.restored.load(Ordering::Acquire) =>
                     {

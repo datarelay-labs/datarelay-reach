@@ -72,7 +72,10 @@
                 "type": "string",
                 "enum": [
                   "member",
-                  "password", "current", "new", "again",
+                  "password",
+                  "current",
+                  "new",
+                  "again",
                   "origin",
                   "alias",
                   "address",
@@ -276,13 +279,14 @@
             "source",
             "work",
             "expires",
-            "retention"
+            "retention",
+            "at"
           ],
           "properties": {
             "filename": {
               "type": "string",
-              "maxLength": 2048,
-              "pattern": "^reach-(artifact\\.bin|(capture|download|upload|artifact)-[a-fA-F0-9]{12}\\.(bin|png))$"
+              "minLength": 1,
+              "maxLength": 512
             },
             "kind": {
               "type": "string",
@@ -316,6 +320,10 @@
                 "Kept",
                 "Temporary"
               ]
+            },
+            "at": {
+              "type": "string",
+              "maxLength": 64
             }
           }
         },
@@ -615,6 +623,11 @@
         },
         "detail": {
           "type": "string"
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       }
     },
@@ -655,6 +668,7 @@
         "kind",
         "registration",
         "ai_access",
+        "label",
         "status",
         "reason",
         "next_action",
@@ -698,6 +712,7 @@
           "type": "string",
           "enum": [
             "connected",
+            "ready",
             "action_required",
             "expired",
             "unavailable"
@@ -735,7 +750,8 @@
               "status",
               "reason",
               "next_action",
-              "target_auth"
+              "target_auth",
+              "state_label"
             ],
             "properties": {
               "id": {
@@ -752,6 +768,7 @@
                 "type": "string",
                 "enum": [
                   "connected",
+                  "ready",
                   "action_required",
                   "expired",
                   "unavailable"
@@ -776,6 +793,11 @@
               },
               "target_auth": {
                 "$ref": "#/definitions/targetAuth"
+              },
+              "state_label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
               }
             }
           }
@@ -801,6 +823,11 @@
               "type": "string"
             }
           }
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       }
     }
@@ -1046,8 +1073,7 @@
           "type": "string",
           "enum": [
             "sessions",
-            "sign-ins",
-            "team"
+            "sign-ins"
           ]
         },
         "principal": {
@@ -1411,11 +1437,13 @@
                 "hub",
                 "https",
                 "users",
+                "groups",
                 "password",
                 "mfa",
                 "sessions",
                 "timezone",
                 "network",
+                "desktop-networks",
                 "retention",
                 "backup",
                 "audit",
@@ -1449,7 +1477,8 @@
                   "backup",
                   "health",
                   "support",
-                  "alerts"
+                  "alerts",
+                  "desktops"
                 ]
               }
             }

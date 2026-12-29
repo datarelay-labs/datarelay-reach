@@ -155,7 +155,8 @@
       "id": "query-2",
       "name": "Q query-2"
      },
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -304,7 +305,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -456,7 +458,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -608,7 +611,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -747,7 +751,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -996,7 +1001,8 @@
       "name": "Q query-1"
      },
      "run": null,
-     "tenant_name": "Lab"
+     "tenant_name": "Lab",
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1069,7 +1075,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1172,7 +1179,8 @@
     "context": {
      "in_use": true,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1259,7 +1267,8 @@
     "context": {
      "in_use": true,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1314,7 +1323,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1360,7 +1370,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1407,7 +1418,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1455,7 +1467,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1521,7 +1534,8 @@
       "scope": "",
       "framework_version": "v8",
       "xdr_killchain_version": "v1"
-     }
+     },
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1566,7 +1580,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",
@@ -1614,7 +1629,8 @@
     "context": {
      "in_use": false,
      "query": null,
-     "run": null
+     "run": null,
+     "build_admits_change": true
     },
     "build_revision": "13005981173e2ed93fcca24a82df67ffb6670fb27a5e908dcd9dcfc912f2ed72",
     "tenant_id": "11111111111111111111111111111111",

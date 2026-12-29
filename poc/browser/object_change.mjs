@@ -27,23 +27,28 @@ const alertReference=(id,index,tenant)=>{
 const canonical=v=>Array.isArray(v)?v.map(canonical):plain(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
 export const changeDigest=v=>createHash("sha256").update(JSON.stringify(canonical(v))).digest("hex");
 
-// Operators the product's own query builder offers for a value list. Presence, range and watchlist tests are left out:
-// how they store their value has not been witnessed.
+// Operators the product's own query builder offers for a value list, and those that ask whether a field is there at all: the
+// product keeps the latter as {field,type,op} alone (read back on PoC APAC, 2026-12-28). Range and watchlist tests are left
+// out: how they store their value has not been witnessed.
 const operators=Object.freeze({string:["==","!=","contains","does not contain","matches","does not match","starts with","ends with"],
  number:["==","!=",">",">=","<","<="],ip:["matches","does not match"],boolean:["==","!="]});
+const presence=new Set(["exists","does not exist"]),present=new Set(["string","number","ip"]);
 export function changeConditions(root){
  let leaves=0;
  const value=(type,v)=>type==="number"?Number.isSafeInteger(v):type==="boolean"?typeof v==="boolean":text(v,256)&&v.trim().length>0;
  const visit=(node,depth)=>{
   if(only(node,["modifier","conditions"]))return depth<3&&["and","or"].includes(node.modifier)&&Array.isArray(node.conditions)&&
    node.conditions.length>0&&node.conditions.length<=16&&node.conditions.every(n=>visit(n,depth+1));
-  return depth>0&&++leaves<=16&&only(node,["field","type","op","value","caseSensitive"])&&
-   typeof node.field==="string"&&/^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u.test(node.field)&&Object.hasOwn(operators,node.type)&&operators[node.type].includes(node.op)&&
+  const field=()=>typeof node.field==="string"&&/^[A-Za-z_][A-Za-z0-9_.-]{0,127}$/u.test(node.field);
+  if(plain(node)&&presence.has(node.op))return depth>0&&++leaves<=16&&only(node,["field","type","op"])&&field()&&present.has(node.type);
+  return depth>0&&++leaves<=16&&only(node,["field","type","op","value","caseSensitive"])&&field()&&Object.hasOwn(operators,node.type)&&operators[node.type].includes(node.op)&&
    typeof node.caseSensitive==="boolean"&&Array.isArray(node.value)&&node.value.length>0&&node.value.length<=16&&node.value.every(v=>value(node.type,v))&&
    new Set(node.value).size===node.value.length;
  };
  return visit(root,0);
 }
+// The indexes a query looks in, by the names the product has for them: Alerts, traffic, IDS and so on.
+const sources=v=>v===undefined||Array.isArray(v)&&v.length>0&&v.length<=8&&v.every(s=>typeof s==="string"&&/^aella-[a-z0-9_]{2,32}-\*$/u.test(s))&&new Set(v).size===v.length;
 const tagList=v=>Array.isArray(v)&&v.length>0&&v.length<=16&&v.every(t=>text(t,64)&&t.length>0&&t===t.trim())&&new Set(v).size===v.length;
 export function changeInput(p){
  if(!plain(p)||!tenantId(p.selected_tenant_id)||!Object.hasOwn(changeActions,p.object)||!changeActions[p.object].includes(p.action))return null;
@@ -57,7 +62,7 @@ export function changeInput(p){
  else if(p.object==="alert_type")valid=p.action==="delete"?only(p,[...base,"id"])&&typeof p.id==="string"&&/^custom_[A-Za-z0-9_-]{1,121}$/u.test(p.id):
   only(p,[...base,"name","stage","tactic","technique"],["description"])&&typeof p.name==="string"&&/^[A-Za-z0-9][A-Za-z0-9 ]{0,74}$/u.test(p.name)&&p.name===p.name.trim()&&
   [p.stage,p.tactic,p.technique].every(v=>text(v,128)&&v&&v===v.trim())&&(p.description===undefined||text(p.description,250));
- else if(p.action==="create")valid=only(p,[...base,"name","conditions"],["description"])&&name(p.name)&&changeConditions(p.conditions)&&
+ else if(p.action==="create")valid=only(p,[...base,"name","conditions"],["description","data_source"])&&name(p.name)&&changeConditions(p.conditions)&&sources(p.data_source)&&
   (p.description===undefined||text(p.description,512));
  else{
   const id=p.object==="ath"?storageId(p.id):identifier(p.id);
@@ -70,7 +75,7 @@ export function changeInput(p){
     (s.minimum_hits===undefined||count(s.minimum_hits))&&(s.query_id===undefined||identifier(s.query_id))&&
     (s.alert===undefined||only(s.alert,["type","fidelity","severity"])&&typeof s.alert.type==="string"&&/^[A-Za-z0-9_]{1,128}$/u.test(s.alert.type)&&
      count(s.alert.fidelity,100)&&count(s.alert.severity,100)):
-    only(s,[],["name","description","conditions"])&&(s.description===undefined||text(s.description,512))&&(s.conditions===undefined||changeConditions(s.conditions)))&&
+    only(s,[],["name","description","conditions","data_source"])&&sources(s.data_source)&&(s.description===undefined||text(s.description,512))&&(s.conditions===undefined||changeConditions(s.conditions)))&&
     Object.values(s).every(v=>v!==undefined);
   }else valid=id&&only(p,[...base,"id"]);
  }
@@ -78,8 +83,8 @@ export function changeInput(p){
 }
 
 // ---- Derivation. Every refusal is a status, so an unsupported definition never turns into a guessed request.
-class Refused extends Error{constructor(status){super(status);this.status=status;}}
-const refuse=status=>{throw new Refused(status);};
+class Refused extends Error{constructor(status,reason){super(status);this.status=status;this.reason=reason;}}
+const refuse=(status,reason)=>{throw new Refused(status,reason);};
 const single=v=>plain(v)&&Object.keys(v).length===1?Object.keys(v)[0]:refuse("DEFINITION_UNSUPPORTED");
 const scheduled="{{ctx.trigger.scheduled_time}}",hitsPath="ctx.payload.hits.total.value";
 // Only Create Alert actions. An ATH that mails, blocks or calls out is never enabled, copied or run from here.
@@ -141,7 +146,9 @@ export function deriveChange(p,snapshot,account){
   const own=before&&before.cust_id===tenant&&(!ath||isDeepStrictEqual(before.tenants,[tenant])&&!before.tenant_grps.length);
   if(p.action!=="create"&&!before)refuse("NOT_OBSERVED");
   // A shared definition can be copied into the tenant. Every other change needs the tenant's own object.
-  if(before&&!own&&!(p.action==="clone"&&before.cust_id==="all-tenants"))refuse("FORBIDDEN");
+  if(before&&!own&&!(p.action==="clone"&&before.cust_id==="all-tenants"))refuse("FORBIDDEN",before.cust_id==="all-tenants"?
+   changeActions[p.object].includes("clone")?"shared_by_all_tenants_clone_it_to_change_a_copy":"shared_by_all_tenants":
+   before.cust_id===tenant?"runs_for_more_than_this_tenant":"belongs_to_another_tenant");
   const id=ath?aux?.logical_id:p.id,route=root+"/"+encodeURIComponent(id),scoped=route+"?cust_id="+encodeURIComponent(tenant);
   const revision=p.action==="create"?changeDigest({absent:p.name}):changeDigest(before);
   let method="PUT",path=route,body=null,desired;
@@ -177,7 +184,7 @@ export function deriveChange(p,snapshot,account){
   }else if(p.object==="query"){
    if(p.action==="create"){
     method="POST";path=root;
-    desired={name:p.name,cust_id:tenant,conditions:p.conditions,description:p.description??"",data_source:["aella-ser-*"],lookups:[],is_expensive:false,
+    desired={name:p.name,cust_id:tenant,conditions:p.conditions,description:p.description??"",data_source:p.data_source??["aella-ser-*"],lookups:[],is_expensive:false,
      time_range:{type:"relative",period:"24h"}};
     body=queryBody(desired,tenant);
    }else if(p.action==="clone"){method="POST";path=root;desired={...before,name:p.name,cust_id:tenant};body=queryBody(desired,tenant);}
@@ -221,7 +228,7 @@ export function deriveChange(p,snapshot,account){
    desired={run_after:context.run};
   }
   return {status:"OK",method,path,body,definition_revision:revision,desired_revision:changeDigest(desired)};
- }catch(error){if(error instanceof Refused)return {status:error.status};throw error;}
+ }catch(error){if(error instanceof Refused)return error.reason===undefined?{status:error.status}:{status:error.status,data:{reason:error.reason}};throw error;}
 }
 // What the page has to look up besides the object itself.
 export const changeNeeds=p=>({name:p.object==="alert_type"?null:p.name??p.set?.name??null,query_id:p.set?.query_id??null,run:p.action==="run",
@@ -280,8 +287,10 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const approval=(Array.isArray(approvedBuilds)?approvedBuilds:[]).find(entry=>entry?.build_sha256===revision&&
   Array.isArray(entry.origins)&&(entry.origins.length===0||entry.origins.includes(origin)));
  if(!approval)deny("Unsupported product build");
- if(approval.effects!=="all"&&!(Array.isArray(approval.scoped_object_change)&&approval.scoped_object_change.includes(change.object+"."+change.action)))
-  deny("OPERATION_UNAVAILABLE_ON_BUILD");
+ // A plan and a look at what became of one only read, which every approved build allows. Sending needs the change to be
+ // admitted. A candidate is there to be tried by the reads of its trial and plans nothing.
+ const admitted=approval.effects==="all"||Array.isArray(approval.scoped_object_change)&&approval.scoped_object_change.includes(change.object+"."+change.action);
+ if(!admitted&&(effect!==null||approval.stage==="candidate"||!(Array.isArray(approval.effects)&&approval.effects.includes("read"))))deny("OPERATION_UNAVAILABLE_ON_BUILD");
  let organization=null,tenantName=null;
  const identity=async()=>{
   const signed=await request("/auth/is_authenticated"),r=await request("/auth/getcurrentuser"),d=r.body?.data;
@@ -312,9 +321,10 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const queryView=q=>{
   const m=q.metadata,ok=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
   if(q.type!=="query"||typeof q.name!=="string"||!ok(q.conditions)||!ok(m)||m.legacy===true||m.expressions!=null||q.expressions!=null||q.aggregations!=null&&Object.keys(q.aggregations).length||
-     !strings(m.data_source)||!Array.isArray(m.lookups)||typeof m.is_expensive!=="boolean"||!ok(m.time_range))return null;
+     !strings(m.data_source)||!Array.isArray(m.lookups)||m.is_expensive!==undefined&&typeof m.is_expensive!=="boolean"||m.time_range!==undefined&&!ok(m.time_range))return null;
   return {name:q.name,cust_id:q.cust_id,conditions:q.conditions,description:typeof q.data?.description==="string"?q.data.description:"",data_source:m.data_source,lookups:m.lookups,
-   is_expensive:m.is_expensive,time_range:m.time_range};
+   // The product leaves both out of older queries, and writes these when it saves one again.
+   is_expensive:m.is_expensive??false,time_range:m.time_range??{type:"relative",period:"24h"}};
  };
  const athView=w=>{
   let conf;
@@ -387,7 +397,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   const path=root+"/"+encodeURIComponent(lookup.id),r=await request(path),d=r.body?.data;
   if(r.status===404||r.status===200&&d===null){context.absent=true;return {status:"OK",before:null};}
   if(r.status!==200||d?.name!==lookup.id)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
-  if(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN"};
+  if(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN",reason:"belongs_to_another_tenant"};
   const before=typeView(d);
   if(!before)return {status:"DEFINITION_UNSUPPORTED"};
   if(change.action==="delete"){
@@ -414,12 +424,12 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
     if(r.status!==200||!d)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
     if(kase){
      if(d._id!==lookup.id)return {status:"UPSTREAM_ERROR"};
-     if(d.cust_id!==tenant||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN"};
+     if(d.cust_id!==tenant||d.org_id!==undefined&&d.org_id!==organization)return {status:"FORBIDDEN",reason:"belongs_to_another_tenant"};
      if(!strings(d.tags??[])||typeof d.name!=="string")return {status:"DEFINITION_UNSUPPORTED"};
      before={cust_id:d.cust_id,name:d.name,tags:d.tags??[]};
     }else{
      if(d.id!==row.id||d.name!==row.name)return {status:"UPSTREAM_ERROR"};
-     if(!own(d))return {status:"FORBIDDEN"};
+     if(!own(d))return {status:"FORBIDDEN",reason:"belongs_to_another_tenant"};
      before=ath?athView(d):queryView(d);
      if(before===null)return {status:"DEFINITION_UNSUPPORTED"};
      if(ath)aux={logical_id:d.id,conf:d.conf,last_modified_user:typeof d.last_modified_user==="string"?d.last_modified_user:null};
@@ -432,7 +442,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    const r=await request("/api/queries/"+encodeURIComponent(queryId)),q=r.body?.data;
    if(r.status===404)return {status:"NOT_OBSERVED"};
    if(r.status!==200||q?.id!==queryId||q.type!=="query"||typeof q.name!=="string")return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
-   if(!own(q))return {status:"FORBIDDEN"};
+   if(!own(q))return {status:"FORBIDDEN",reason:"query_belongs_to_another_tenant"};
    context.query={id:q.id,name:q.name};
   }
   // An ATH may only raise a type that exists for this tenant. The one it raises already needs no second look.
@@ -440,7 +450,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
    const r=await request("/api/custom_security_events/"+encodeURIComponent(needs.alert_type)),d=r.body?.data;
    if(r.status===404||r.status===200&&d===null)return {status:"NOT_OBSERVED"};
    if(r.status!==200||d?.name!==needs.alert_type)return {status:r.status===200?"UPSTREAM_ERROR":failed(r)};
-   if(d.built_in!==true&&(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization))return {status:"FORBIDDEN"};
+   if(d.built_in!==true&&(![tenant,"all-tenants"].includes(d.cust_id)||d.org_id!==undefined&&d.org_id!==organization))return {status:"FORBIDDEN",reason:"alert_type_belongs_to_another_tenant"};
   }
   if(needs.run&&aux){const r=await latestRun(aux.logical_id,before.name);if(r.status!=="OK")return r;context.run=r.run;
    if(typeof tenantName!=="string"||!tenantName)return {status:"UPSTREAM_ERROR"};
@@ -450,7 +460,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
  const start=await identity();
  if(start!=="OK")return answer(start);
  let seen=await observe();
- if(seen.status!=="OK")return answer(seen.status);
+ if(seen.status!=="OK")return seen.reason?answer(seen.status,{reason:seen.reason}):answer(seen.status);
  if(effect===null){
   // A manual run is recorded, and a changed Alert becomes searchable, shortly after it is accepted.
   // Look again for a few seconds, never send again.
@@ -461,7 +471,7 @@ export async function objectChangePage({origin,expected,binding,approvedBuilds,c
   }
   const end=await identity();
   if(end!=="OK")return answer(end);
-  return answer("OK",{before:seen.before,aux:seen.aux,context:seen.context,build_revision:revision,tenant_id:tenant,organization_id:organization});
+  return answer("OK",{before:seen.before,aux:seen.aux,context:{...seen.context,build_admits_change:admitted},build_revision:revision,tenant_id:tenant,organization_id:organization});
  }
  // The exact object of the plan, checked again immediately before the one request.
  const {scope}=effect;

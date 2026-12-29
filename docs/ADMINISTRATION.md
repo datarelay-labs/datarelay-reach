@@ -7,16 +7,49 @@ accounts of before are carried over, and how it compares with DataRelay Control.
 
 ## Who may do what
 
-| Role | Accounts | Teams | Server (address, certificate, backup, retention, health) | Own password, sign-ins, timezone |
-|---|---|---|---|---|
-| Member | - | - | - | yes |
-| Team Administrator | the members of the own team, never an administrator of the server and nobody who is in two teams | what the team may use, open Work and AI connections of its people | - | yes |
-| Platform Administrator | everybody | all; makes and deletes teams | yes | yes |
+Four things are kept apart, on the pages as well as in the server:
 
-The server decides at every call (`member/accounts.rs`, `member/console/api.rs`); the pages only leave out what would be
-refused. Role, team and what a person may use are three settings: Browser, RDP and Native API are allowed one by one for each
-person, and each desktop too. What a team may not use, nobody in it may use. The last active Platform Administrator and the
-last Team Administrator of a team stay, whoever asks, and nobody changes the own role.
+- **Role:** whom somebody may manage.
+- **Function:** what somebody may work with: Browser, Native API and RDP. A function works when it is on for the user *and* for
+  the group. A group can only take away.
+- **Target:** which desktops RDP may reach. RDP without a desktop is on and reaches nothing. A desktop is registered by a
+  Platform Administrator and given to each user, see [Remote desktops](#remote-desktops). Which web applications and DPs
+  somebody works in is their own registration, inside what the server allows.
+- **Session:** what is open now: a browser signed in to Reach, the connection of an AI client, a Work, the sign-in to a target.
+  Each ends by itself; none of them is a role or gives one.
+
+| Role | Accounts | Groups | Server (address, certificate, backup, retention, health) | Own applications, AI clients, Work, files, password, sign-ins, timezone |
+|---|---|---|---|---|
+| User | - | - | - | yes |
+| Group Administrator | the users of the own group, never an administrator of the server and nobody who is in two groups | the own group: what it may use, what each user has registered and open | - | yes |
+| Platform Administrator | everybody | all; makes and deletes groups | yes | yes |
+
+| Action (`/native-login/member/api/…`) | User | Group Administrator | Platform Administrator |
+|---|---|---|---|
+| `applications/add`, `change`, `test` | own | own | own |
+| `desktops` (read), `desktops/test` | the desktops one was given | the desktops one was given | all |
+| `desktops/check`, `add`, `change`, `delete` | refused | refused | yes |
+| `desktop-networks` (read, add, change, remove, and the look before) | refused | refused | yes, a change with the password again |
+| `password`, `timezone` (personal), `mfa`, `sessions` | own | own; `sessions` and `mfa/reset` of the group's users | own; of every user |
+| `users`, `users/preview`, `users/apply` | refused | the group's users, not a Platform Administrator | all |
+| `groups?group=`, `groups/capability`, `groups/end-work`, `groups/disconnect` | refused | the own group | all |
+| `groups/create`, `groups/delete` | refused | refused | yes |
+| `audit` | refused | what concerns the own group | all |
+| `timezone` (server), `network`, `retention`, `backup`, `health`, `alerts`, `support` | refused | refused | yes, with the password again where it changes something |
+
+No role shows somebody else's password, saved sign-in, screen or file. Whoever administers a group sees that an application is
+registered and that a Work is open, and can end it.
+
+The server decides at every call (`member/accounts.rs`, `member/console/api.rs`, `groups.rs`); the pages only leave out what
+would be refused. The last active Platform Administrator and the last Group Administrator of a group stay, whoever asks, and
+nobody changes the own role. On the disk, in the journal and in the names of calls a group is still called `team` and a user
+`member`; only what people read was renamed on 2026-12-28.
+
+**Two administrators at once.** A change says which state of the accounts it was made from. Signing in, choosing a timezone and
+one's own earlier change do not count as somebody else's. When the accounts did move on, the page reads them again, keeps what
+was typed and asks the server anew: at once if another account was changed, and after telling which setting changed if it was
+this one. Between the review and the last click it shows the review once more. Nothing is applied that was not looked at, and
+nothing is repeated without being seen (`portal-ui/src/admin/users.tsx`).
 
 What an administrator changes holds at once for what is open: a part that is taken away is refused in the next call and not
 offered any more; an account that is disabled loses its browsers, AI connections, Work and desktops.
@@ -26,7 +59,7 @@ offered any more; an account that is disabled loses its browsers, AI connections
 | Own password | the others end, this one stays | stay | stay | stay |
 | Password reset by an administrator | end; the new password is replaced at the first sign-in | stay (the review says so) | stay | stay |
 | Disabled | end | end; clients connect again after it is enabled | stay | stay |
-| Other team | end | end | those of the former team stay with it | those of the former team stay with it |
+| Other group | end | end | those of the former group stay with it | those of the former group stay with it |
 | Deleted | end | end | a later account of the same name has none of them | deleted |
 
 Whoever changes the server (address, certificate, backups, retention) or gives or takes its administration types the own
@@ -45,20 +78,20 @@ digits, 30 seconds) within five minutes and enters a code; eight recovery codes 
 opens nothing but a page that asks for the code, for three minutes and in that browser. A code and a recovery code are good
 once, also over a restart; eight wrong ones pause the factor for five minutes. Turning it on signs the person's other browsers
 out; AI connections and Work go on. The key is sealed under a key derived from the key of the state; of the recovery codes only
-digests are kept. Whoever lost the app is reset by an administrator (*Sign-in details* in User Management, with the own password
+digests are kept. Whoever lost the app is reset by an administrator (*Reset authenticator* at the user in User Management, with the own password
 again) or on the server with `reach-core account reset-mfa`. A release from before this one does not ask for the code: going
 back to it turns the second factor off until the next upgrade.
 
-*Sign-in details* also shows when each account was made and last signed in.
+The same place shows when the account was made and last signed in.
 
-The invitation codes are not used for new people, and there is no page to join a team with a code. A person of before
+The invitation codes are not used for new people, and there is no page to join a group with a code. A person of before
 becomes an account at the start of the new version, with the same ID and the same key everything is stored under. So nothing
 has to be moved, and nobody is signed out:
 
 - Browsers that are signed in, AI connections, open Work, registered applications and saved sign-ins go on.
 - At the next sign-in the person types the code once in the field *Password*, and chooses a password. From then on the code
   is refused. The list of accounts says who has not done that yet. An administrator can also set a password for them.
-- A Team Admin of before is a Team Administrator. Nobody becomes a Platform Administrator by an upgrade: the operator names
+- A Team Admin of before is a Group Administrator. Nobody becomes a Platform Administrator by an upgrade: the operator names
   the first one on the server (`reach-core account grant-admin`).
 - The roster file (`members_file`) is read for the people it names. A new server has an empty one: `[]`.
 
@@ -67,6 +100,45 @@ nothing of accounts: the invitation codes of before are good again, accounts mad
 signs in once more. Nothing is lost by it; after the next upgrade the accounts, their passwords and their applications
 are there as they were. Give the address of before back first (Administration > Network), and take the address service
 away with `edge.sh remove`: the release before reads its address from its own configuration.
+
+## Remote desktops
+
+*Add application* offers three types: a web application, a Stellar Cyber DP and a Remote Desktop (RDP). The first two are each
+person's own registration. A desktop is an address inside the network of this server, so it is different (since 2026-12-29):
+
+- **A Platform Administrator registers it** with a name, a host name or IP address and a port (3389 unless changed). Reach first
+  looks at the desktop and shows the certificate it answers with; it is registered with the certificate that was accepted, and
+  connects only while the desktop shows that one. It is given to whoever registered it, and holds at once, without a restart.
+- **Everybody else chooses** among the desktops they were given; nobody else can enter an address, and nobody else is shown one.
+  Who may use a desktop is chosen for each user under *Users*, as before, and needs the function RDP.
+- **Where it may lie** is set under *Administration, Remote Desktop networks*, see below. A name must lead into these networks with
+  every address it has, and is looked up again at each connection. This server itself, link-local and multicast addresses are
+  never allowed. A server without an `rdp` section says that Remote Desktop is not set up.
+- **Under the same entry of Applications** a person signs in to Windows, sees whether it is connected and who is in control, and
+  tests whether it answers with the accepted certificate. An administrator changes it, accepts a new certificate (Windows makes a
+  new one every six months) or deletes it there. A change or a deletion ends what is open on it. Sessions lists the open Work.
+- Desktops named in the members file stay as they are: the same people have them, and they are changed in that file. Those
+  registered in the portal are kept in the state (`desktops/registered.json`) and are part of its backups. An earlier version of
+  Reach ignores them.
+
+### Remote Desktop networks
+
+A Platform Administrator sees, adds, changes and removes the networks Reach may open desktops in, one address (`10.20.30.5`) or a
+network (`10.20.30.0/24`) at a time. A change needs the password again like everything that administers the server, holds at once,
+and restarts nothing.
+
+- **They begin as what the members file allows** (`rdp.allowCidrs`). The first change takes these over into the state, where they
+  survive a restart, an upgrade and a restore. What the operator adds to the file or takes out of it later is added or taken out
+  here too, at the next start or with SIGHUP; what was removed here does not come back because it is still in the file.
+- **Adding ends nothing.** Desktops, browsers, Native API and the connections of AI clients go on.
+- **Changing or removing says first** which desktops go out of reach and how many sessions are open there. Then it ends these
+  sessions, judged by the address each was really connected to, and no other. The desktops stay registered and given to their
+  people, and Reach does not connect to them until their address is allowed again.
+- **What cannot be allowed:** something that is no address or network, a network written from an address inside it (the page says
+  which network that is), every address at once, and this server itself. Nothing is changed by a refused entry.
+- **On the way:** a desktop whose address is not allowed yet is refused with a button that leads here with the address, and back
+  to the registration with what was entered.
+- The audit log has every change with who made it and what went out of reach, how many sessions ended, and attempts of others.
 
 ## Address, ports and certificate
 
@@ -98,7 +170,7 @@ themselves.
 ## Backup, retention, records and health
 
 - **Backup & Restore** writes a checked copy of the state on the server. A restore brings registered applications and settings
-  back. Accounts, teams, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back.
+  back. Accounts, groups, passwords, AI connections and the audit stay as they are now, so nobody who was removed comes back.
   The present state is copied first, and Reach starts again. Captured files, the key of the state, the address and its
   certificates are not in a backup ([REACH_OPERATIONS](REACH_OPERATIONS.md#7-artifact-backup-and-recovery)).
 - **Backup files.** A backup can be downloaded as one file and brought in again. The file is sealed with a passphrase of 12 to
@@ -109,7 +181,7 @@ themselves.
   [REACH_OPERATIONS](REACH_OPERATIONS.md) says.
 - **Retention** deletes audit entries and backups after a number of days. Both are off until somebody turns them on.
   Files of Work have fixed times of their own.
-- **Audit** can be searched by action, kind and result. A Team Administrator sees what concerns the own team.
+- **Audit** can be searched by action, kind and result. A Group Administrator sees what concerns the own group.
 - **System Health** shows the engines, room on the disk and for browsers, the certificate, the newest backup and the address.
 - **Alerts** (on the page System Health; `alerts.rs`). Every minute Reach looks at free space, the public address, the
   certificate, the record of product changes and the age of the newest backup, and sends a message to one webhook, with three
@@ -119,7 +191,8 @@ themselves.
   `text` field that chat services show.
 - **Support bundle** (same page; `support.rs`). A ZIP file with health, address, retention, accounts, alerts and the last 100
   audit entries. It holds no password, key, token or webhook address, no registered application and nothing of Work.
-- **Display timezone** is a default of the server and a choice of each person. Records are kept in UTC.
+- **Display timezone** is a default of the server and a choice of each person. Every page shows its times in it, with the offset;
+  a time that was not recorded is shown as *Unknown* or *Not yet*. Records, the API and what AI clients get stay in UTC.
 
 ## Compared with Control and the Foundation
 
@@ -131,12 +204,12 @@ component of the Foundation, with an adapter to Reach's own server.
 |---|---|---|---|
 | Login page | `DataRelayLoginPage` | an older layout, member name and invitation code | shared page, username and password |
 | First password, own password (`POST /password`) | `PasswordChangeForm`, `PasswordManagementPage` | none | shared page; the first sign-in opens nothing else |
-| Sidebar with groups | `ProductShell` | shared shell | shared shell, Administration and Teams under *System* |
+| Sidebar with groups | `ProductShell` | shared shell | shared shell, Administration and Groups under *System* |
 | Administration hub, four groups | `AdministrationHub`, standard tasks | five cards that could only be read | shared hub with the ten tasks below, and *Reach* for what only this product has |
-| Users (`/users`: list, create, change, delete) | `UserManagementPage` | a Team Admin sent codes | shared page. Added in the Foundation: team, allowed parts, generated password, what a change ends, and refusals in the product's words |
+| Users (`/users`: list, create, change, delete) | `UserManagementPage` | a Team Admin sent codes | Reach's page since 2026-12-28: the shared one cannot keep what was typed when the accounts moved on, nor tell functions from desktops |
 | HTTPS (`/https-settings`) | `HttpsSettingsPage` | none | Reach's page: Control writes a self-signed certificate for a list of names, Reach also imports, issues and renews |
 | Network (`/network-settings`, `/apply`) | `NetworkSettingsPage` | none | Reach's page: Control saves and applies two ports, Reach also the name, and a trial that is confirmed at the new address |
-| Display timezone | `DisplayTimezoneSettings` | none | shared page |
+| Display timezone | `DisplayTimezoneSettings` | none | Reach's page since 2026-12-28: found by city, country (also in Korean) or ID, with the choice apart from the results |
 | Retention (`/retention-policy`, `/run`) | `RetentionSettingsPage`, bound to Control's categories of delivery data | none | Reach's page with audit entries and backups |
 | Backup & Import: workspace as JSON | `BackupImportPage`, bound to connectors and streams | on the server only | Reach's page: copies of the state on the server, downloaded and brought in as sealed files |
 | Audit log | `AuditExplorerPage` | a list per team | shared page |

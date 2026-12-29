@@ -27,7 +27,7 @@ const event=obj({timestamp:time,event_name:name,event_type:name,score:number,sev
 const caseRow=obj({_id:id,name,status:state,severity,score:number,created_at:time});
 const caseDetail=obj({id,cust_id:id,status:state,severity,alert_count:time,related_alert:ref},["id","cust_id","status","severity","alert_count"]);
 const selectedOrganization={enum:["matched","not_returned"]};
-const selectedCaseRow=obj({...caseRow.properties,cust_id:id,organization_evidence:selectedOrganization});
+const selectedCaseRow=obj({...caseRow.properties,case_number:{type:["integer","null"],minimum:0,maximum:Number.MAX_SAFE_INTEGER},cust_id:id,organization_evidence:selectedOrganization});
 const selectedCaseDetail=obj({id,cust_id:id,status:state,severity,alert_count:time,
  selected_tenant_id:id,organization_evidence:selectedOrganization,execution_authority:unknown,related_alert:ref},
  ["id","cust_id","status","severity","alert_count","selected_tenant_id","organization_evidence","execution_authority"]);
@@ -55,6 +55,15 @@ const caseListFields={selected_tenant_id:id,items:{type:"array",maxItems:50,item
  has_more:{type:"boolean"},coverage:{const:"tenant_filtered_window"},completeness:unknown,
  pagination:{const:"unstable_snapshot"},snapshot:{const:"non_atomic"},execution_authority:unknown};
 const selectedCaseList=obj({...caseListFields,next_offset:time},Object.keys(caseListFields));
+// One page of a tenant's Alerts, newest first.
+export const alertSpan=31*86400000;
+const alertRow=obj({timestamp:time,tenantid:id,alert:ref,name,event_name:name,status:name,score:number,severity:number,fidelity:number,hidden_by_verdict:{const:true}},["timestamp","tenantid"]);
+const alertListInput=obj({selected_tenant_id:id,start:time,end:time,limit:page.limit,offset:{type:"integer",minimum:0,maximum:9999},min_score:window.min_score},
+ ["selected_tenant_id","start","end","limit","offset"]);
+const alertListFields={selected_tenant_id:id,items:{type:"array",maxItems:50,items:alertRow},window:obj({start:time,end:time}),
+ offset:alertListInput.properties.offset,limit:page.limit,total:time,total_is_exact:{type:"boolean"},has_more:{type:"boolean"},order:{const:"timestamp_desc"},
+ pagination:{const:"unstable_snapshot"},completeness:unknown,execution_authority:unknown};
+const alertList=obj({...alertListFields,next_offset:time},Object.keys(alertListFields));
 const alertDetail=obj({id:serId,index,timestamp:time,score:number,severity:number},["id","index","timestamp"]);
 // Explicit private, bounded relationship snapshot. Count agreement is not
 // proof of atomic or exhaustive upstream pagination.
@@ -66,7 +75,16 @@ const selectedEventPage=obj({...eventPage.properties,items:{type:"array",maxItem
 const selectedAlertDetail=obj({...alertDetail.properties,selected_tenant_id:id,tenantid:id,execution_authority:unknown,
  source:{type:"object"},source_fidelity:{const:"native_json"}},
  ["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"]);
-const caseAlert=obj({...selectedAlertDetail.properties,original_record:obj({
+// The event an Alert was made from: its body as the product has it, or by name what kept it from being read.
+const originalPlace={index:{type:"string",minLength:1,maxLength:256},id:{type:"string",pattern:"^[A-Za-z0-9_=-]{1,230}$"}};
+export const originalReasons=Object.freeze(["alert_names_no_original","alert_joins_several_events","alert_names_half_of_the_place","place_in_an_unknown_form",
+ "index_family_not_supported","place_names_another_tenant","the_product_refused_the_record","the_product_no_longer_has_the_record",
+ "the_product_did_not_answer_in_time","the_product_answered_in_another_form","record_belongs_to_another_tenant","larger_than_one_record_may_be"]);
+const originalEvent={oneOf:[
+ obj({state:{const:"read"},...originalPlace,record_family:{enum:["traffic","idps","syslog","windows_event","sensor"]},tenantid:id,source:{type:"object"}}),
+ obj({state:{const:"not_read"},reason:{enum:originalReasons},...originalPlace},["state","reason"])]};
+const alertWithOriginal=obj({...selectedAlertDetail.properties,original_event:originalEvent},selectedAlertDetail.required);
+const caseAlert=obj({...alertWithOriginal.properties,original_record:obj({
  orig_id:{type:"string",pattern:"^[A-Za-z0-9_=-]{1,230}$"},
  orig_index:{type:"string",pattern:"^aella-(syslog|adr|maltrace)-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[A-Za-z0-9_-]{1,128}$"},
  found:{const:true},tenantid:id})},selectedAlertDetail.required);
@@ -124,7 +142,8 @@ export const socReadRegistry=createNativeRegistry([
  spec("internal.soc.selected_case_inventory","Collect all bounded observed case association pages with one pinned relation revision",obj({selected_tenant_id:id,id}),selectedCaseInventory),
  spec("internal.soc.selected_case_alerts","Collect bounded verified associated alerts from an exact selected case",caseAlertsInput,selectedCaseAlerts),
  spec("internal.soc.selected_events","Read bounded events using explicit roster selection and row scope",obj({...page,selected_tenant_id:id},["start","end","limit","offset","selected_tenant_id"]),selectedEventPage),
- spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant, optionally including its bounded native JSON source",obj({id:serId,index,selected_tenant_id:id,include_source:{const:true}},["id","index","selected_tenant_id"]),selectedAlertDetail),
+ spec("internal.soc.selected_alerts","List the Alerts of an explicit selected tenant in a bounded window, newest first",alertListInput,alertList),
+ spec("internal.soc.selected_alert","Read exact SER reference in an explicit selected tenant, optionally including its bounded native JSON source",obj({id:serId,index,selected_tenant_id:id,include_source:{const:true}},["id","index","selected_tenant_id"]),alertWithOriginal),
  // The sources an analysis cites are read again before anything is written about them. Six exact references per read.
  spec("internal.soc.selected_alert_sources","Read a few exact SER references with their bounded native JSON source in an explicit selected tenant",
    obj({selected_tenant_id:id,alerts:{type:"array",minItems:1,maxItems:6,items:ref}}),
@@ -257,7 +276,16 @@ function sourceValid(a,d){
  };
  return bounded(s)&&Buffer.byteLength(JSON.stringify(s))<=131072;
 }
-const selectedAlertValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.tenantid===a.selected_tenant_id&&alert(a,d)&&sourceValid(a,d);
+const originalEventValid=(a,d)=>{
+ if(!Object.hasOwn(d,"original_event"))return true;
+ const e=d.original_event,s=d.source;
+ if(a.include_source!==true||!s)return false;
+ // A place is only ever the one the Alert itself names, and a body is only ever of the tenant that was asked for.
+ if(Object.hasOwn(e,"index")!==Object.hasOwn(e,"id")||Object.hasOwn(e,"index")&&(e.index!==s.orig_index||e.id!==s.orig_id))return false;
+ return e.state!=="read"||e.source.tenantid===a.selected_tenant_id&&e.tenantid===a.selected_tenant_id&&
+  Buffer.byteLength(JSON.stringify(e.source))<=131072;
+};
+const selectedAlertValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.tenantid===a.selected_tenant_id&&alert(a,d)&&sourceValid(a,d)&&originalEventValid(a,d);
 export function selectedCaseAlertsValid(a,d){
  const exact=(value,required,optional=[])=>value&&typeof value==="object"&&!Array.isArray(value)&&
    required.every(k=>Object.hasOwn(value,k))&&Object.keys(value).every(k=>required.includes(k)||optional.includes(k));
@@ -277,7 +305,7 @@ export function selectedCaseAlertsValid(a,d){
     d.association_coverage!==(d.alert_count===d.associated_alerts.length?"count_matched":"partial"))return false;
  let prior="";
  return d.associated_alerts.every(r=>{
-  if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity",...(a.include_source===true?["source","source_fidelity","original_record"]:[])])||
+  if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity",...(a.include_source===true?["source","source_fidelity","original_record","original_event"]:[])])||
      !validSerReference(r.id,r.index)||!Number.isSafeInteger(r.timestamp)||r.timestamp<0||
      r.execution_authority!=="unverified"||["score","severity"].some(k=>Object.hasOwn(r,k)&&
        (!Number.isFinite(r[k])||Math.abs(r[k])>Number.MAX_SAFE_INTEGER)))return false;
@@ -341,6 +369,20 @@ export const socReadHandlers=Object.freeze({
     (a.include_source===true?Object.hasOwn(a,"offset"):a.offset===undefined||a.offset>=1)),
  "internal.soc.selected_events":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&events(a,d)&&d.items.every(r=>r.tenantid===a.selected_tenant_id),
    a=>validSelection(a)&&validWindow(a)&&a.offset+a.limit<=500),
+ "internal.soc.selected_alerts":rule((a,d)=>{
+   let previous=a.end;
+   const next=d.offset+d.items.length,more=next<d.total,seen=new Set();
+   return d.selected_tenant_id===a.selected_tenant_id&&d.window.start===a.start&&d.window.end===a.end&&d.offset===a.offset&&d.limit===a.limit&&
+     d.items.length<=a.limit&&next<=Math.max(d.total,d.offset)&&d.has_more===more&&(more?d.items.length>0&&d.next_offset===next:!Object.hasOwn(d,"next_offset"))&&
+     d.items.every(row=>{
+       const ordered=row.timestamp>=a.start&&row.timestamp<=previous,key=row.alert&&row.alert.index+"/"+row.alert.id;
+       previous=row.timestamp;
+       if(key&&seen.has(key))return false;
+       if(key)seen.add(key);
+       return ordered&&row.tenantid===a.selected_tenant_id&&(!row.alert||validSerReference(row.alert.id,row.alert.index))&&
+         (a.min_score===undefined||row.score>=a.min_score);
+     });
+  },a=>validSelection(a)&&a.end>a.start&&a.end-a.start<=alertSpan&&a.end<=Date.now()+60000&&a.offset+a.limit<=10000),
  "internal.soc.selected_alert":rule(selectedAlertValid,a=>validSelection(a)&&validSerReference(a.id,a.index)),
  "internal.soc.selected_alert_sources":rule((a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.items.length===a.alerts.length&&
    d.items.every((row,i)=>selectedAlertValid({...a.alerts[i],selected_tenant_id:a.selected_tenant_id,include_source:true},row)),

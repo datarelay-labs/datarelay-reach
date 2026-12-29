@@ -1765,7 +1765,12 @@ impl ScheduleExecution<'_> {
         };
         match body["status"].as_str() {
             Some("NATIVE_PLAN") => json!({"status":"OK","data":body["data"]}),
-            Some(code) if code != "OK" => tools::status(code),
+            Some(code) if code != "OK" => match super::lookup::told(&body) {
+                Some(reason) => {
+                    json!({"status": code, "data": {"reason": reason, "effect": "none"}})
+                }
+                None => tools::status(code),
+            },
             _ => tools::status("UPSTREAM_ERROR"),
         }
     }
@@ -1893,6 +1898,11 @@ impl ScheduleExecution<'_> {
         let Ok(plan) = WritePlan::parse(kind, self.site, &self.parameters, &body) else {
             return status("UPSTREAM_ERROR");
         };
+        // A change can be planned where the product build does not admit it. It ends here, before anything is recorded.
+        if kind == WriteKind::ObjectChange && body["data"]["context"]["build_admits_change"] != true
+        {
+            return status("OPERATION_UNAVAILABLE_ON_BUILD");
+        }
         if !self.current(transport).await {
             return status("ROUTE_UNAVAILABLE");
         }
@@ -2404,6 +2414,8 @@ struct CreateAth {
     clone_source: Option<CloneSource>,
     selected_tenant_id: Option<String>,
     alert: Option<AthAlert>,
+    /// Where a playbook for a tenant looks. Without it, in the Alerts.
+    data_source: Option<Value>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2595,7 +2607,11 @@ impl CreateAth {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && score.contains(&alert.fidelity)
-            && score.contains(&alert.severity))
+            && score.contains(&alert.severity)
+            && self
+                .data_source
+                .as_ref()
+                .is_none_or(super::lookup::data_source))
         .then_some((tenant, alert))
     }
 }
@@ -2627,7 +2643,7 @@ fn selected_ath_body(p: &CreateAth, owner: &str, conf: &str) -> Option<Value> {
             "actions":{action:label},"firewall":"[]","slack":"[]",
             "interval":{"type":"m","value":p.interval_minutes},"query_id":p.query_id},
         "trigger":{"schedule":{"interval":interval},"timezone":"UTC"},
-        "input":{"search":{"reference":p.query_id,"indices":["aella-ser-*"],"aggs":{},
+        "input":{"search":{"reference":p.query_id,"indices":p.data_source.clone().unwrap_or(json!(["aella-ser-*"])),"aggs":{},
             "time_range":{"range":{"write_time":{"gte":format!("{scheduled}||-{interval}"),"lte":scheduled}}}}},
         "condition":{"always":{}},
         "actions":{action:{"condition":{"compare":{"ctx.payload.hits.total.value":{"gte":p.minimum_hits}}},
@@ -2644,7 +2660,13 @@ fn selected_ath_body(p: &CreateAth, owner: &str, conf: &str) -> Option<Value> {
 
 /// Public `ath.create.plan` parameters are the private creation input itself.
 pub(super) fn valid_selected_ath(value: &Value) -> bool {
-    value.as_object().is_some_and(|o| o.len() == 6) && valid_creation_input(CREATE_ATH_PLAN, value)
+    value
+        .as_object()
+        .is_some_and(|o| match o.get("data_source") {
+            None => o.len() == 6,
+            Some(names) => o.len() == 7 && super::lookup::data_source(names),
+        })
+        && valid_creation_input(CREATE_ATH_PLAN, value)
 }
 
 pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
@@ -2664,7 +2686,9 @@ pub(super) fn valid_creation_input(operation: &str, value: &Value) -> bool {
                 && (1..=MAX_SAFE).contains(&p.interval_minutes)
                 && (1..=MAX_SAFE).contains(&p.minimum_hits)
                 && (!value.as_object().is_some_and(|o| {
-                    o.contains_key("selected_tenant_id") || o.contains_key("alert")
+                    ["selected_tenant_id", "alert", "data_source"]
+                        .iter()
+                        .any(|key| o.contains_key(*key))
                 }) || p.selected().is_some())
                 && (!value
                     .as_object()
@@ -4690,9 +4714,11 @@ pub(crate) fn validate_inspection(
                 | "internal.ath.selected_detail"
                 | "internal.soc.selected_cases"
                 | "internal.soc.selected_case_inventory"
+                | "internal.soc.selected_alerts"
                 | "internal.soc.selected_alert"
                 | "internal.soc.selected_alert_sources"
                 | "internal.ath.selected_lifecycle"
+                | super::lookup::OPERATION
         )
     ) && body["status"] == "OK"
         && body["data"]["selected_tenant_id"].is_string()
@@ -5286,6 +5312,12 @@ pub(crate) fn validate_inspection(
             exact_page() && eligible(site) && valid_query_dependencies(&input["parameters"], body)
         }
         (Some("internal.query.dependencies"), Some("UNCHANGED")) => false,
+        (Some(super::lookup::OPERATION), Some("OK")) => {
+            exact_page()
+                && eligible(site)
+                && super::lookup::valid_result(&input["parameters"], body)
+        }
+        (Some(super::lookup::OPERATION), Some("UNCHANGED")) => false,
         (Some(op), Some("OK")) if super::soc::operation(op) => {
             exact_page()
                 && eligible(site)

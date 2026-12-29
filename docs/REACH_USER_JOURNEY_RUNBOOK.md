@@ -17,7 +17,7 @@
 ## 2. 실행 전에 알아야 할 사실 (2026-12-25 확인)
 
 - 후보가 회원에게 제공하는 프로필은 4개, 도구는 35개다. 계약 파일의 나머지 프로필 10개와 도구 6개(`search_operations`, `describe_operation`, `native_inspect_object`, `native_search_events`, `native_count_events`, `native_post_install_audit`)는 예전 게이트웨이의 고정 기록이라 실사용 시험을 할 수 없다. 회귀 시험만 한다.
-- Native API로 할 수 있는 일은 `execute_operation`의 16개 작업과 `native_preview_query`뿐이다. 고정된 66개 작업은 배포된 worker가 실행하지 않는다. 필드 찾기, 이벤트 검색(F-07), 설치 후 점검은 화면으로 하고 화면 작업으로 기록한다.
+- Native API로 할 수 있는 일은 `execute_operation`의 20개 작업과 `native_preview_query`뿐이다. 고정된 66개 작업은 배포된 worker가 실행하지 않는다. 필드 찾기, 이벤트 검색(F-07), 설치 후 점검은 화면으로 하고 화면 작업으로 기록한다.
 - 쓰기는 쓰기 이력이 준비된 Core에서, 설정(`native_write_tenants`, `native_change_actions`)에 상시로 있거나 한 Work에만 열어 준 것(`reach-core native-writes open`: 회원, 연결, Work, 테넌트, 작업, 대상, 시간)일 때만 나간다. dev에는 둘 다 없다. 시험은 뒤의 방법으로 한다. 재시작이 필요 없고 다른 Work에는 열리지 않는다. 단계 J04.02부터 J04.05, J05.04, J05.05는 승인이 먼저다. [REACH_OPERATIONS](REACH_OPERATIONS.md)의 "Writes to a product"를 따른다.
 - dev의 한도는 브라우저 10개, Windows 세션 전체 2개와 회원당 1개, 등록 회원 3명이다. 5명, 10명, 24시간 혼합 시험은 사람과 자원이 정해져야 한다.
 - Windows 세션은 그것을 연 Work의 것이다. 자동 재연결은 없다.

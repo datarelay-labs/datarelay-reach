@@ -422,11 +422,18 @@ impl BindingRuntime for CoreRuntime {
                 return None;
             }
             let scope = match &self.works {
-                Some(works) => Some(
-                    works
-                        .scope(member, &identity.connection, wanted.work.as_deref())
-                        .ok()?,
-                ),
+                Some(works) => {
+                    match works.scope(member, &identity.connection, wanted.work.as_deref()) {
+                        Ok(scope) => Some(scope),
+                        // The Work has ended: what it left the member is still read by its own link.
+                        Err(_) if wanted.work.is_some() => {
+                            let _place = self.whole_reads.enter(member)?;
+                            let plane = self.plane.as_deref()?;
+                            return artifacts::left_resource(plane, member, &wanted, uri).await;
+                        }
+                        Err(_) => return None,
+                    }
+                }
                 None => None,
             };
             // A whole read copies and encodes up to 8 MiB, so a member has only a few under way at once.
@@ -1255,6 +1262,8 @@ mod tests {
         let site = plane.world.lock().unwrap().sites[0].site_id.to_string();
         // Only the first work session's browser is open.
         plane.scope(&reach).world.lock().unwrap().live = Some(crate::workers::LiveState {
+            anonymous: false,
+            wanted: false,
             handoff_scope: None,
             site: site.clone(),
             ready: true,

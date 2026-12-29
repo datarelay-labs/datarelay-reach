@@ -1,12 +1,13 @@
-type Status = { label: string; reason: string; tone?: "success" | "warning" | "critical" };
+type Status = { label: string; reason: string; tone?: "success" | "info" | "warning" | "critical" };
 const states = new Map<string, Status>([
-  ["ready", { label: "Connected", reason: "Browser control returned", tone: "success" }],
-  ["login_required", { label: "Waiting for sign-in", reason: "Waiting for you to sign in", tone: "warning" }],
-  ["expired", { label: "Sign-in expired", reason: "Saved sign-in expired", tone: "critical" }],
-  ["none", { label: "Not signed in", reason: "No saved sign-in" }],
-  ["saved", { label: "Saved sign-in", reason: "Saved sign-in, account not verified" }],
-  ["human", { label: "Human control", reason: "You hold control in the trusted viewer" }],
-  ["unavailable", { label: "Unavailable", reason: "Status unavailable right now" }],
+  ["ready", { label: "Signed in", reason: "Browser control returned", tone: "success" }],
+  ["open", { label: "Ready", reason: "Opens without a sign-in", tone: "info" }],
+  ["login_required", { label: "Sign-in required", reason: "Waiting for you to sign in", tone: "warning" }],
+  ["expired", { label: "Session expired", reason: "The saved sign-in has expired", tone: "critical" }],
+  ["none", { label: "Sign-in required", reason: "Not signed in yet" }],
+  ["saved", { label: "Sign-in saved", reason: "Used when your AI client opens the application", tone: "success" }],
+  ["human", { label: "You have control", reason: "Return control in the trusted viewer", tone: "warning" }],
+  ["unavailable", { label: "Unavailable", reason: "The state cannot be read right now" }],
 ]);
 
 export function authStatus(state: string): Status {

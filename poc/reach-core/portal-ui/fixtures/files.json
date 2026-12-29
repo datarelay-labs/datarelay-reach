@@ -61,7 +61,8 @@
     }
   ],
   "principal": {
-    "displayName": "Example member"
+    "displayName": "Example member",
+    "timezone": "Asia/Seoul"
   },
   "logout": {
     "method": "post",
@@ -184,8 +185,9 @@
             "bytes": "45236",
             "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
             "work": "Original Work w1",
-            "expires": "2027-01-01",
-            "retention": "Temporary"
+            "expires": "2027-01-01T03:38:00.000Z",
+            "retention": "Temporary",
+            "at": "2026-12-28T03:38:00.000Z"
           }
         }
       ]
@@ -235,8 +237,9 @@
             "bytes": "45236",
             "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
             "work": "Original Work w1",
-            "expires": "2027-01-01",
-            "retention": "Kept"
+            "expires": "2027-01-01T03:38:00.000Z",
+            "retention": "Kept",
+            "at": "2026-12-28T03:38:00.000Z"
           }
         }
       ]
@@ -351,8 +354,9 @@
             "bytes": "45236",
             "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
             "work": "Original Work w1",
-            "expires": "2027-01-01",
-            "retention": "Temporary"
+            "expires": "2027-01-01T03:38:00.000Z",
+            "retention": "Temporary",
+            "at": "2026-12-28T03:38:00.000Z"
           }
         }
       ]
@@ -402,8 +406,9 @@
             "bytes": "45236",
             "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
             "work": "Original Work w1",
-            "expires": "2027-01-01",
-            "retention": "Kept"
+            "expires": "2027-01-01T03:38:00.000Z",
+            "retention": "Kept",
+            "at": "2026-12-28T03:38:00.000Z"
           }
         }
       ]

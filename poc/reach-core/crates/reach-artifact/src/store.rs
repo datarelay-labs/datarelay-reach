@@ -33,8 +33,8 @@ const MAX_EXPIRED_RECORDS: usize = 64;
 pub const MAX_PINNED_ITEMS: usize = 4;
 /// What a member's evidence store holds: evidence kept on request outlives the session it was taken in, so that it needs
 /// a bound of its own over all of the member's sessions.
-pub const MAX_EVIDENCE_ITEMS: usize = 16;
-pub const MAX_EVIDENCE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_EVIDENCE_ITEMS: usize = 32;
+pub const MAX_EVIDENCE_BYTES: u64 = 512 * 1024 * 1024;
 /// The name of the sealed record that is written beside a kept artifact.
 pub const EVIDENCE_RECORD: &str = "record.rcev";
 /// How many of the newest unread observation batches are given up last when room is needed.
@@ -63,15 +63,15 @@ impl Default for Limits {
     fn default() -> Limits {
         const MIB: u64 = 1024 * 1024;
         Limits {
-            file: 64 * MIB,
-            binding: 128 * MIB,
-            global: 1024 * MIB,
+            file: 320 * MIB,
+            binding: 384 * MIB,
+            global: 1536 * MIB,
             items: 16,
             ttl: 3_600_000,
             max_lifetime: 3_600_000,
-            relay: 512 * MIB,
+            relay: 1024 * MIB,
             redelivery: 600_000,
-            member: 256 * MIB,
+            member: 640 * MIB,
             pinned_lifetime: 86_400_000,
         }
     }
@@ -508,6 +508,20 @@ fn private_directory(path: &Path) -> std::io::Result<()> {
 /// Largest description (in JSON bytes) a worker may attach to an artifact it hands over.
 const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
 /// Fields the store always issues itself; whatever a worker says about them is dropped.
+/// Why a download did not arrive, in the store's own vocabulary whatever the browser said.
+pub fn download_failure(said: &Value) -> &'static str {
+    let said = said.as_str().unwrap_or_default();
+    [
+        "DOWNLOAD_CANCELED",
+        "FILE_TOO_LARGE",
+        "FILE_QUOTA",
+        "ARTIFACT_LIMIT",
+    ]
+    .into_iter()
+    .find(|known| *known == said)
+    .unwrap_or("DOWNLOAD_FAILED")
+}
+
 const STORE_FIELDS: &[&str] = &[
     "id",
     "uri",
@@ -561,11 +575,20 @@ fn storage_error(error: &std::io::Error, fallback: &'static str) -> &'static str
 }
 
 /// A picture that was asked to be kept, on its way from the session it was taken in to the member's evidence store.
+#[derive(Clone)]
 pub struct Evidence {
     entry: Entry,
 }
 
 impl Evidence {
+    /// The same evidence with a fact of the caller's about why it is kept.
+    pub fn noted(mut self, name: &str, value: Value) -> Evidence {
+        if let Some(meta) = self.entry.metadata.as_mut() {
+            meta.insert(name.to_owned(), value);
+        }
+        self
+    }
+
     /// How many bytes the artifact has.
     pub fn size(&self) -> u64 {
         self.entry
@@ -623,6 +646,9 @@ pub struct ArtifactStore<E: Env> {
     entries: Vec<Entry>,
     orphans: Vec<Entry>,
     expired: Vec<(String, Value)>,
+    /// What was taken over from a worker, by the worker's own name for it: the same file is announced when it is finished
+    /// and named again by the call that waited for it, and is taken over once.
+    taken: Vec<(String, String)>,
     releases: HashMap<u64, Release>,
     next_release: u64,
     access_order: u64,
@@ -656,6 +682,7 @@ impl<E: Env> ArtifactStore<E> {
             entries: Vec::new(),
             orphans: Vec::new(),
             expired: Vec::new(),
+            taken: Vec::new(),
             releases: HashMap::new(),
             next_release: 1,
             access_order: 0,
@@ -1137,10 +1164,29 @@ impl<E: Env> ArtifactStore<E> {
     }
 
     fn scope(&self, surface: Option<&str>) -> Value {
+        // The public Web context is of no one origin: its artifacts say so, as the browser's own do.
+        let origin = (!self.origin.is_empty()).then_some(self.origin.as_str());
         match surface {
-            Some(surface) => json!({"origin": self.origin, "surface": surface}),
-            None => json!({"origin": self.origin}),
+            Some(surface) => json!({"origin": origin, "surface": surface}),
+            None => json!({"origin": origin}),
         }
+    }
+
+    /// The answer the take-over of a worker's artifact came to, while the store still holds what it was.
+    pub fn taken_over(&self, worker_artifact: &str) -> Option<Reply> {
+        let (_, id) = self
+            .taken
+            .iter()
+            .find(|(worker, _)| worker == worker_artifact)?;
+        let metadata = self.entries[self.position(id)?].metadata.clone()?;
+        Some(Reply::ok(Value::Object(metadata)))
+    }
+
+    /// Remembers under which identity a worker's artifact was taken over.
+    pub fn note_taken(&mut self, worker_artifact: &str, id: &str) {
+        self.taken
+            .retain(|(_, held)| self.entries.iter().any(|entry| &entry.id == held));
+        self.taken.push((worker_artifact.to_owned(), id.to_owned()));
     }
 
     // ---- memory captures ----------------------------------------------------------------------
@@ -1718,7 +1764,7 @@ impl<E: Env> ArtifactStore<E> {
             .filter(|surface| !surface.is_empty() && surface.len() <= 256);
         if scope
             .and_then(|scope| scope.get("origin"))
-            .and_then(Value::as_str)
+            .map(|origin| origin.as_str().unwrap_or_default())
             != Some(self.origin.as_str())
             || serde_json::to_vec(described).map_or(true, |text| text.len() > MAX_DESCRIPTION_BYTES)
             || sha256.len() != 64

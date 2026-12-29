@@ -97,9 +97,26 @@ Owner-approved PR #92 (ace0597) incorporation into PR #98 now connects the share
 
 The opt-in Core profiles serve one Work-scoped `execute_operation`. Set
 `native_reads` to true only for approved DP use. With it off the operation is
-unavailable. Browser and IronRDP remain independent. First run
-`work.tenant.verify` with `selected_tenant_id` on the same Work, site and page.
-A saved browser sign-in supplies no proof. Pass that tenant on every call.
+unavailable. Browser and IronRDP remain independent. Pass `selected_tenant_id` on
+every call. The first read of a Work verifies that tenant by itself, with the same
+`work.tenant.verify` a client may also call; it is no longer refused as `FORBIDDEN`
+because the client did not ask first (UAT-13, 2026-12-28). A Work keeps to one tenant:
+another one is refused with `reason: "work_has_another_tenant"`, and one the account does
+not have with `tenant_not_available_to_this_dp_account`. A refusal of the DP itself is
+passed on and never retried another way. A saved browser sign-in supplies no proof.
+
+`work.tenant.verify` answers `dp_account_role`: the role the DP gives this *DP account*. It
+is no role on the server and none in Reach. `access` says what that proves: the tenant is in
+the list the DP gave this account. Whether the account may read one kind of object is
+decided by the DP at each read.
+
+**Browser and Native API have boundaries of their own.** What Native API offers is this
+closed list, and its writes are closed until an operator opens them (below). That says
+nothing about the browser: on the pages of the DP an AI client may do what the signed-in DP
+account may do and the person asked for, with the DP's own rights and the checks of the
+browser actions (exact target, one submit, an uncertain outcome is read back and not
+repeated). A closed Native write is therefore no answer to "may I write", and an open
+browser is no way around a closed Native write without the person asking for it there.
 The closed parameter shapes live in `poc/mcp/contract/work_operation.json`.
 ATH inventory, detail and lifecycle and `soc.original_reference` remain available.
 
@@ -107,9 +124,10 @@ ATH inventory, detail and lifecycle and `soc.original_reference` remain availabl
 |---|---|
 | `ath.create.plan` | `name`, `query_id`, `interval_minutes`, `minimum_hits` and `alert` (`type`, `fidelity`, `severity`). Returns a plan receipt and preview. No POST |
 | `ath.create` | A `plan` receipt creates one inactive ATH playbook at most once and reads it back. `recover_only: true` only reads, see [Unknown outcomes](#unknown-outcomes) |
-| `change.plan` | `object` (`ath`, `query`, `case`, `alert`, `alert_type`), `action` and their fields. Returns a plan receipt with the object before and after. No write |
+| `change.plan` | `object` (`ath`, `query`, `case`, `alert`, `alert_type`), `action` and their fields. Returns a plan receipt with the object before and after. No write. A refusal says why in `data.reason`, such as `shared_by_all_tenants_clone_it_to_change_a_copy`. A condition that asks whether a field is there is `{field, type, op}` with `exists` or `does not exist` and no value |
 | `change.apply` | A `plan` receipt sends that one request at most once and reads the object back. `recover_only: true` only reads, see [Unknown outcomes](#unknown-outcomes) |
-| `soc.case.list` | Bounded selected Case list |
+| `soc.case.list` | Bounded selected Case list, newest `created_at` first |
+| `soc.alert.list` | The Alerts of the tenant by the call behind the DP's own search table (`POST /api/queries/_test` on `aella-ser-*`; the search index itself answers 403 on PoC APAC), newest `timestamp` first, in pages. Alerts a verdict hid are left out; where the DP refuses that condition they are listed with `hidden_by_verdict`. Without a window it is the last 24 hours, and the answer says so in `window.defaulted`. Each row has the `index` and `id` `soc.alert.detail` takes. `total` is what the DP counted and `total_is_exact` whether it counted all; none is answered as 0 |
 | `soc.case.inventory` | Case `id`, associated Alerts and relation revision |
 | `soc.alert.detail` | Exact SER `index` and `id`. Optional `include_source: true` stores bounded native JSON |
 | `soc.case.evidence` | Case `id` returns inventory and ordered source bundle receipts. For a retained prefix supply `target`, ordered `sources` and `resume: false`. Use `resume: true` to collect the next segment and append its source receipts. Caller offsets have no authority |

@@ -79,7 +79,7 @@ test("CANCEL before a request and after its committed reply has no wire effect",
  assert.deepEqual(terminals,[[1n,{status:"OK",result:{status:"ROUTE_UNAVAILABLE"}}]]);
 });
 
-test("a public worker has no artifacts to hand over or take: export, import and drop are not routed",async t=>{
+test("a public worker hands its artifacts over like a site's once it has a browser, and takes none",async t=>{
  const worker=fileURLToPath(new URL("./worker_main.mjs",import.meta.url));
  const child=spawn(process.execPath,[worker],{stdio:["pipe","pipe","ignore"]});
  t.after(()=>{if(child.exitCode===null)child.kill("SIGKILL");});
@@ -105,7 +105,8 @@ test("a public worker has no artifacts to hand over or take: export, import and 
  child.stdin.end(frame(Kind.GOODBYE,{}));
  await exit;
  for(let index=1;index<=operations.length;index+=1)
-   assert.deepEqual(terminals.get(BigInt(index)),{status:"OK",result:{status:"ROUTE_UNAVAILABLE"}},operations[index-1][0]);
+   assert.deepEqual(terminals.get(BigInt(index)),{status:"OK",result:{status:
+     ["artifact_export","artifact_drop"].includes(operations[index-1][0])?"AUTH_REQUIRED":"ROUTE_UNAVAILABLE"}},operations[index-1][0]);
 });
 
 test("out-of-line projected results are verified, consumed and discarded by generation",async t=>{

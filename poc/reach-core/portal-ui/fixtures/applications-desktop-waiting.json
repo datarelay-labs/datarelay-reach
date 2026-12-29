@@ -61,7 +61,8 @@
     }
   ],
   "principal": {
-    "displayName": "Example member"
+    "displayName": "Example member",
+    "timezone": "Asia/Seoul"
   },
   "logout": {
     "method": "post",
@@ -135,7 +136,47 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "rdp",
+            "label": "Action required",
+            "registration": {
+              "id": "office",
+              "alias": "Office",
+              "reference": "office"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "action_required",
+            "reason": "Windows sign-in required",
+            "next_action": "Sign in",
+            "target_auth": {
+              "evidence": "Windows sign-in required",
+              "control_owner": "No one",
+              "save_phase": "Not applicable",
+              "scope": "Registration"
+            },
+            "works": [
+              {
+                "id": "ws_11111111111111111111111111111111",
+                "label": "Report",
+                "generation": "7",
+                "status": "action_required",
+                "state_label": "Action required",
+                "reason": "Windows sign-in required",
+                "next_action": "Sign in",
+                "target_auth": {
+                  "evidence": "Windows sign-in required",
+                  "control_owner": "No one",
+                  "save_phase": "Not applicable",
+                  "scope": "Report"
+                }
+              }
+            ],
+            "impacts": {
+              "login": "Sign in replaces any earlier link for this target in this Work.",
+              "desktop": "Ends one desktop."
+            }
+          }
         },
         {
           "title": "Work",

@@ -81,6 +81,22 @@ fn conditions(node: &Value, depth: usize, leaves: &mut usize) -> bool {
     }
     *leaves += 1;
     let kind = node["type"].as_str().unwrap_or_default();
+    let field = || {
+        node["field"].as_str().is_some_and(|s| {
+            (1..=128).contains(&s.len())
+                && s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        })
+    };
+    // Whether a field is there at all. The product keeps no value and no case for it.
+    if matches!(node["op"].as_str(), Some("exists" | "does not exist")) {
+        return depth > 0
+            && *leaves <= 16
+            && only(node, &["field", "type", "op"], &[])
+            && matches!(kind, "string" | "number" | "ip")
+            && field();
+    }
     let operators: &[&str] = match kind {
         "string" => &[
             "==",
@@ -104,12 +120,7 @@ fn conditions(node: &Value, depth: usize, leaves: &mut usize) -> bool {
             &["field", "type", "op", "value", "caseSensitive"],
             &[],
         )
-        && node["field"].as_str().is_some_and(|s| {
-            (1..=128).contains(&s.len())
-                && s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        })
+        && field()
         && node["op"]
             .as_str()
             .is_some_and(|op| operators.contains(&op))
@@ -124,7 +135,7 @@ fn conditions(node: &Value, depth: usize, leaves: &mut usize) -> bool {
                 })
         })
 }
-fn valid_conditions(v: &Value) -> bool {
+pub(crate) fn valid_conditions(v: &Value) -> bool {
     v.get("modifier").is_some() && conditions(v, 0, &mut 0)
 }
 fn tags(v: Option<&Value>) -> bool {
@@ -220,8 +231,12 @@ pub(crate) fn valid_input(p: &Value) -> bool {
                 && each(p.get("description"), |v| text(v, 250))
         }
         (Some("query"), Some("create")) => {
-            only(p, &with(&["name", "conditions"]), &["description"])
-                && name(&p["name"])
+            only(
+                p,
+                &with(&["name", "conditions"]),
+                &["description", "data_source"],
+            ) && name(&p["name"])
+                && each(p.get("data_source"), super::super::lookup::data_source)
                 && valid_conditions(&p["conditions"])
                 && each(p.get("description"), |v| text(v, 512))
         }
@@ -258,7 +273,11 @@ pub(crate) fn valid_input(p: &Value) -> bool {
                                         })
                                 })
                         } else {
-                            only(s, &[], &["name", "description", "conditions"])
+                            only(
+                                s,
+                                &[],
+                                &["name", "description", "conditions", "data_source"],
+                            ) && each(s.get("data_source"), super::super::lookup::data_source)
                                 && each(s.get("description"), |v| text(v, 512))
                                 && each(s.get("conditions"), valid_conditions)
                         }
@@ -485,7 +504,7 @@ fn derive(p: &Value, d: &Value, account: &str) -> Option<Derived> {
             });
         }
         let desired = json!({"name":p["name"],"cust_id":tenant,"conditions":p["conditions"],"description":p.get("description").cloned().unwrap_or(json!("")),
-            "data_source":["aella-ser-*"],"lookups":[],"is_expensive":false,"time_range":{"type":"relative","period":"24h"}});
+            "data_source":p.get("data_source").cloned().unwrap_or(json!(["aella-ser-*"])),"lookups":[],"is_expensive":false,"time_range":{"type":"relative","period":"24h"}});
         return Some(Derived {
             method: "POST",
             path: root.into(),
@@ -727,7 +746,8 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         || !only(d, &keys, &[])
         || !valid_scope(d, &p["selected_tenant_id"])
         || !valid_chain(p, d["context"].get("chain"))
-        || !only(&d["context"], &["in_use", "query", "run"], &["chain", "tenant_name"])
+        || !only(&d["context"], &["in_use", "query", "run", "build_admits_change"], &["chain", "tenant_name"])
+        || !d["context"]["build_admits_change"].is_boolean()
         // Only a run repeats the tenant's display name, as the product's list does.
         || (p["action"] == "run")
             != d["context"]
@@ -986,12 +1006,18 @@ mod tests {
         };
         for good in [
             json!({"object":"ath","action":"disable","id":id}),
+            json!({"object":"query","action":"create","name":"q","conditions":{"modifier":"and","conditions":[
+                {"field":"a","type":"string","op":"exists"},{"field":"b","type":"number","op":"does not exist"},
+                {"field":"c","type":"ip","op":"exists"}]}}),
             json!({"object":"alert","action":"status","id":"a","index":"aella-ser-2026.12.22-tenant-a","status":"In Progress"}),
             json!({"object":"alert","action":"tag","id":"a","index":"aella-ser-2026.12.22-tenant-a","remove":"x"}),
         ] {
             assert!(valid_input(&base(good.clone())), "{good}");
         }
         for bad in [
+            json!({"object":"query","action":"create","name":"q","conditions":{"modifier":"and","conditions":[{"field":"a","type":"boolean","op":"exists"}]}}),
+            json!({"object":"query","action":"create","name":"q","conditions":{"modifier":"and","conditions":[{"field":"a","type":"string","op":"exists","value":["x"],"caseSensitive":false}]}}),
+            json!({"object":"query","action":"create","name":"q","conditions":{"field":"a","type":"string","op":"exists"}}),
             json!({"object":"ath","action":"enable","id":"logical"}),
             json!({"object":"ath","action":"enable","id":id,"extra":1}),
             json!({"object":"ath","action":"create","name":"x"}),

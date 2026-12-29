@@ -235,3 +235,56 @@ No row touches another member.
   states on every request. Without it the former address comes back by itself, so nobody is locked out by a typing error.
 - **A restore does not bring back who was removed.** Accounts, teams and connections stay as they are now, as before.
 - **A password reset does not end AI connections.** The review says so, and disabling the account ends them.
+
+## Detection rules and original events over the Native API — 2026-12-28 (owner instruction after the PoC APAC check)
+
+- **A plan reads, a change writes, and the two are approved apart.** Every approved product build can plan every change. Whether
+  it admits sending one is said with the plan (`build_admits_change`), and a change it does not admit ends before anything is
+  recorded. A candidate build plans nothing.
+- **Counting and run history have words of their own** (`query.preview`, `ath.history`) and can be for named tenants. On PoC
+  APAC they are for Rick Test alone.
+- **A preview goes up to seven days and proves its number.** The window is counted as a whole and again in parts that lie side
+  by side. Only when both agree is it `verified`. A part that is too much for one count is halved; one that could not be
+  counted is a named gap and never a zero.
+- **The tenant is part of the question.** A preview is for the tenant that is named or the one the Work reads. Without either,
+  only the fixed account's own preview of up to an hour is left, as before.
+- **The original comes with the Alert.** `original_event` is the record itself, or the reason it could not be read. It is taken
+  only when it names the same tenant.
+- **A new rule looks where its query looks,** and an Alert Type that is not there ends the plan instead of making a rule that
+  raises nothing.
+- **What an ATH would have found is counted by event time,** while the product runs it by the time it stored the event. The
+  answer says so (`time_basis`), because the two can differ for events that arrive late.
+
+## Remote desktops are registered in the portal (2026-12-29)
+
+- **What was missing.** *Add application* offered a web application and a DP only. A desktop could be registered by nobody but the
+  operator, in a file, with a restart, although RDP is one of the three things Reach does.
+- **One kind of desktop.** A desktop registered in the portal is the same `Row` as one of the members file: the same address policy,
+  pin, choice of people in the accounts, sign-in, sessions and limits. Only the place it is written in differs, because the file is
+  the operator's and the service does not write it.
+- **Who.** Registering opens a way into the network of the server, so it takes a Platform Administrator, inside the networks that are
+  allowed. Everybody else chooses among what they were given and is never shown an address.
+- **The certificate is looked at by the worker** that makes the connection later (`--certificate`), so what is accepted is exactly
+  what is held against the desktop at every sign-in. Nothing is trusted silently: a new certificate is accepted by an administrator.
+- **An id of its own.** A desktop of the file has the digest of its name for an id. One of the portal has a random one, so that it can
+  be renamed, and a new desktop under the name of a deleted one is not anybody's by accident.
+
+## The networks of Remote Desktop change while the server runs (2026-12-29)
+
+- **Why a restart was needed.** The networks were a list made once at the start and held by everything that opens a desktop. A reload
+  of the file could not put another list in its place, so it refused every file with another desktop section. The way to allow one
+  more address was to restart the Core, which ends the desktops of everybody and interrupts all other work.
+- **What it is now.** The list is one value that is replaced as a whole. Every connection asks the one of that moment, and a session
+  remembers the address it was connected to. So a new network ends nothing, and one that is taken away ends what is open there: a
+  connection that is just being made either sees the new list or is found by its address.
+- **The file is where it begins, not a second truth.** Taking the file over once and ignoring it afterwards would make an edit of the
+  operator do nothing, silently. Keeping both would make a network that was removed in the portal come back. So the state keeps what
+  the file said, and only a difference to that is taken over.
+- **SIGHUP takes the desktops of the file as well**, by the same means. What did not change stays the very row a session holds on to.
+- **Who.** Only a Platform Administrator, with the password again, because it decides what this server connects to. That is the rule of
+  the other pages that administer the server, and no new one.
+- **Not done for web applications and DPs.** Their addresses and certificates (`dp.allowCidrs`, `dp.allowHosts`, `dp.approvedPins`) are
+  still read at the start, once for each of the three places that ask them: the registration, the decision about an address a browser
+  wants to open, and the proxy of the browsers. One value that is replaced as a whole would serve all three. What differs is what a
+  change means: an approved certificate is trust for the sign-ins of people, and taking a network away has to end the connections
+  browsers have open there. That needs a decision of its own.

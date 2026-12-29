@@ -1,7 +1,7 @@
 //! Public Work operations. Only validated SocRead inputs cross the Worker boundary.
-use super::*;
+use super::{native_worker::TENANT_VERIFY, *};
 use crate::{
-    native::{source, NativeScheduleTransport},
+    native::{lookup, source, NativeScheduleTransport},
     native_writes::{self, Gate},
     pages::Bounds,
     tools::status,
@@ -86,6 +86,17 @@ impl Workers {
             op,
             "ath.create.plan" | "ath.create" | "change.plan" | "change.apply"
         );
+        // What the tenant's rules are and what they would find. Nothing of it is about a Case or an Alert to write to.
+        let rules = matches!(
+            op,
+            "ath.inventory"
+                | "ath.detail"
+                | "ath.lifecycle"
+                | "query.inventory"
+                | "query.detail"
+                | "alert_type.inventory"
+                | lookup::PREVIEW
+        );
         let write = matches!(op, "soc.case.comment.write" | "ath.create" | "change.apply");
         // Learning what became of a request only reads the product. It needs no permission to write.
         let recover = write && p["recover_only"] == true;
@@ -147,13 +158,19 @@ impl Workers {
             return self.finish_native_scope(scope, status("ROUTE_UNAVAILABLE"));
         };
         pin.scoped_alert_read = match op {
+            "soc.alert.list" => Some("soc.alert.list"),
             "soc.alert.detail" => Some("soc.alert.detail"),
             "soc.case.inventory" => Some("soc.case.inventory"),
             _ => None,
         };
         let current = || pin.tenant_current(page, tenant);
         if !current() {
-            return status("FORBIDDEN");
+            if let Some(refusal) = Self::bind_tenant(&pin, page, tenant, &bounds).await {
+                return self.finish_native_scope(scope, refusal);
+            }
+            if !current() {
+                return self.finish_native_scope(scope, status("ROUTE_UNAVAILABLE"));
+            }
         }
         let check = || {
             if bounds.cancellation.is_cancelled() || Instant::now() >= bounds.deadline {
@@ -167,6 +184,8 @@ impl Workers {
         let request = Mutex::new(None);
         let result = if recover && p.get("request_id").is_some() {
             Box::pin(self.recover_request(&pin, op, p, page, tenant, &bounds, &request)).await
+        } else if rules || op == "soc.original_reference" {
+            Box::pin(Self::dispatch_rules(&pin, args, input, &bounds)).await
         } else if ath {
             Box::pin(self.dispatch_ath(&pin, args, &bounds, check, &wanted, &request)).await
         } else {
@@ -233,6 +252,9 @@ impl Workers {
                 }
             }
         }
+        if answer["status"] == "OK" && op == "soc.alert.list" {
+            answer["data"]["window"]["defaulted"] = json!(p.get("start").is_none());
+        }
         if answer["status"] == "OK" {
             // What a plan would write, and whether it is open here. The operator opens exactly this when it is not.
             let target = match op {
@@ -250,11 +272,14 @@ impl Workers {
                 _ => None,
             };
             if let Some(target) = &target {
-                let open = enabled && policy.decide(&self.settings.store, target).is_ok();
+                // What the product build does not admit is closed whatever the tenant's setting is.
+                let admitted = answer["data"]["build_admits_change"] != false;
+                let open =
+                    admitted && enabled && policy.decide(&self.settings.store, target).is_ok();
                 answer["data"]["write_enabled"] = json!(open);
                 answer["data"]["write_target"] = native_writes::target(target);
             }
-            if !ath {
+            if !ath && !rules && op != "soc.original_reference" {
                 let about = match op {
                     "soc.case.inventory" | "soc.case.evidence" => {
                         native_writes::object(native_writes::COMMENT, p)
@@ -282,6 +307,32 @@ impl Workers {
             answer["page_id"] = json!(page);
         }
         self.finish_native_artifact(scope, answer)
+    }
+
+    /// Binds the Work and the page to the tenant that was asked for, as `work.tenant.verify` does, before the first read: the DP
+    /// is asked whether this account has that tenant. What it says no to stays refused, and a Work keeps the one tenant it has.
+    async fn bind_tenant(
+        pin: &PinnedNative<'_>,
+        page: &str,
+        tenant: &str,
+        bounds: &Bounds,
+    ) -> Option<Value> {
+        let refused = |reason: &str, next: &str| json!({"status":"FORBIDDEN","data":{"reason":reason,"effect":"none","next":next}});
+        if pin.other_tenant(tenant) {
+            return Some(refused(
+                "work_has_another_tenant",
+                "open_another_work_for_this_tenant",
+            ));
+        }
+        let verify = json!({"operation":TENANT_VERIFY,"parameters":{"selected_tenant_id":tenant}});
+        match Self::read_pinned_native_observation(pin, page, None, verify, bounds).await {
+            Ok(_) => None,
+            Err("FORBIDDEN" | "NOT_OBSERVED") => Some(refused(
+                "tenant_not_available_to_this_dp_account",
+                "check_the_tenant_id_or_sign_in_with_another_dp_account",
+            )),
+            Err(code) => Some(status(code)),
+        }
     }
 
     /// Settle a request of this member by its ID, from the Work that sent it or, once that one has ended, from another.
@@ -485,6 +536,138 @@ impl Workers {
         }
     }
 
+    /// One read of the tenant's rules, or what an ATH is with everything that belongs to it.
+    async fn dispatch_rules(
+        pin: &PinnedNative<'_>,
+        args: &Value,
+        input: Value,
+        bounds: &Bounds,
+    ) -> Result<Value, &'static str> {
+        let page = args["page_id"].as_str().ok_or("INVALID_INPUT")?;
+        let tenant = args["parameters"]["selected_tenant_id"].as_str();
+        let op = args["operation_id"].as_str().unwrap_or_default();
+        if input["operation"] == lookup::OPERATION {
+            let mut body = Self::look_up(pin, page, input, bounds).await?;
+            if let Some(data) = body["data"].as_object_mut() {
+                data.remove("view");
+            }
+            return Ok(body);
+        }
+        let parameters = input["parameters"].clone();
+        let mut body =
+            Self::read_pinned_native_observation(pin, page, tenant, input, bounds).await?;
+        match op {
+            "ath.lifecycle" => {
+                body["data"]["assessment"] = crate::native::ath_assessment(&body["data"]);
+            }
+            "soc.original_reference" => {
+                body["data"] = crate::native::original_evidence(&parameters, &body)?;
+            }
+            "ath.detail" => {
+                let more = lookup::input("ath", &parameters).ok_or("INVALID_INPUT")?;
+                let more = Self::look_up(pin, page, more, bounds).await?;
+                if more["status"] != "OK" {
+                    return Ok(more);
+                }
+                let (row, mut definition) = (
+                    &body["data"]["items"][0],
+                    more["data"]["definition"].clone(),
+                );
+                if ["logical_id", "active"]
+                    .iter()
+                    .any(|key| row[*key] != definition[*key])
+                {
+                    return Err("REVISION_CHANGED");
+                }
+                // One revision is told, the one `ath.lifecycle` takes.
+                if let Some(object) = definition.as_object_mut() {
+                    object.remove("definition_revision");
+                }
+                body["data"]["definition"] = definition;
+                body["data"]["queries"] = more["data"]["queries"].clone();
+                body["data"]["history"] = more["data"]["history"].clone();
+            }
+            _ => {}
+        }
+        Ok(body)
+    }
+
+    /// A lookup in the page. What it says no to comes with its reason.
+    async fn look_up(
+        pin: &PinnedNative<'_>,
+        page: &str,
+        input: Value,
+        bounds: &Bounds,
+    ) -> Result<Value, &'static str> {
+        if !pin.current().await {
+            return Err("ROUTE_UNAVAILABLE");
+        }
+        let left = bounds
+            .deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if left <= 1100 || bounds.cancellation.is_cancelled() {
+            return Err("DEADLINE_REACHED");
+        }
+        let outcome = pin
+            .call(PageCall {
+                operation: "native_read".into(),
+                page: page.into(),
+                input: input.clone(),
+                deadline_ms: left - 1100,
+                cancellation: bounds.cancellation.clone(),
+            })
+            .await;
+        if !pin.current().await {
+            return Err("ROUTE_UNAVAILABLE");
+        }
+        match crate::native::validate_inspection(&pin.record, page, &input, outcome) {
+            PageOutcome::Done { body, .. } if body["status"] == "OK" => Ok(body),
+            PageOutcome::Done { body, .. } | PageOutcome::Bare(body) => Ok(lookup::refusal(&body)),
+            PageOutcome::Timeout | PageOutcome::Cancelled => Err("DEADLINE_REACHED"),
+            PageOutcome::Busy => Err("BROWSER_BUSY"),
+            _ => Err("ROUTE_UNAVAILABLE"),
+        }
+    }
+
+    /// The rule a plan would create, against what is there: its Alert Type has to exist, and it looks where its query looks
+    /// unless the caller says otherwise. `Err` is the answer that ends the plan.
+    async fn grounded_ath(
+        pin: &PinnedNative<'_>,
+        page: &str,
+        p: &Value,
+        bounds: &Bounds,
+    ) -> Result<(Value, Value), Value> {
+        let refused = |code: &str, reason: &str| json!({"status":code,"data":{"reason":reason,"effect":"none"}});
+        let asked = json!({"selected_tenant_id":p["selected_tenant_id"],"query_id":p["query_id"],"alert_type":p["alert"]["type"]});
+        let input = lookup::input("plan", &asked).ok_or_else(|| status("INVALID_INPUT"))?;
+        let found = Self::look_up(pin, page, input, bounds)
+            .await
+            .map_err(status)?;
+        if found["status"] != "OK" {
+            return Err(found);
+        }
+        let (query, alert_type) = (&found["data"]["query"], &found["data"]["alert_type"]);
+        if alert_type["state"] == "not_found" {
+            return Err(refused(
+                "NOT_OBSERVED",
+                "alert_type_not_found_in_this_tenant",
+            ));
+        }
+        let mut parameters = p.clone();
+        let sources = &query["data_source"];
+        if p.get("data_source").is_none() && *sources != json!(["aella-ser-*"]) {
+            if !lookup::data_source(sources) {
+                return Err(refused(
+                    "DEFINITION_UNSUPPORTED",
+                    "query_data_source_unknown_name_data_source",
+                ));
+            }
+            parameters["data_source"] = sources.clone();
+        }
+        Ok((parameters, found["data"].clone()))
+    }
+
     /// Plan first, then at most one request from that exact plan.
     #[allow(clippy::too_many_arguments)]
     async fn dispatch_ath(
@@ -525,6 +708,20 @@ impl Workers {
             Some("ath.create.plan" | "change.plan")
         ) {
             let request = Uuid::new_v4();
+            let mut grounds = Value::Null;
+            let grounded;
+            let p = if change {
+                p
+            } else {
+                match Self::grounded_ath(pin, page, p, bounds).await {
+                    Ok((parameters, found)) => {
+                        (grounded, grounds) = (parameters, found);
+                        &grounded
+                    }
+                    Err(answer) => return Ok(answer),
+                }
+            };
+            check()?;
             let planner = execution(request, p.clone());
             let plan = if change {
                 planner.plan_change(pin).await
@@ -550,6 +747,7 @@ impl Workers {
             if change {
                 return Ok(
                     json!({"status":"OK","data":{"plan":receipt,"request_id":request,"effect":"none",
+                    "build_admits_change":plan["data"]["context"]["build_admits_change"],
                     "preview":crate::native::change_preview(p,&plan["data"])}}),
                 );
             }
@@ -557,6 +755,8 @@ impl Workers {
                 json!({"status":"OK","data":{"plan":receipt,"request_id":request,"effect":"none",
                 "preview":{"name":p["name"],"query_id":p["query_id"],"query_revision":plan["data"]["query_revision"],
                     "interval_minutes":p["interval_minutes"],"minimum_hits":p["minimum_hits"],"alert":p["alert"],
+                    "data_source":p.get("data_source").cloned().unwrap_or(json!(["aella-ser-*"])),
+                    "query":grounds["query"],"alert_type":grounds["alert_type"],
                     "tenants":[tenant],"active":false}}}),
             );
         }
@@ -689,7 +889,7 @@ impl Workers {
         check()?;
 
         let value = match op {
-            "soc.case.list" | "soc.case.inventory" | "soc.alert.detail" => {
+            "soc.case.list" | "soc.alert.list" | "soc.case.inventory" | "soc.alert.detail" => {
                 self.collect_soc(
                     pin,
                     page,

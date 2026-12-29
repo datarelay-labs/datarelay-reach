@@ -18,8 +18,8 @@ use crate::{
     tools::{ArtifactAnswer, ArtifactOp},
 };
 use reach_artifact::{
-    seal_aad, storage_status, ArtifactStore, Env, Reply, Sealer, SharedUsage, Spool, StoreConfig,
-    StoreUsage,
+    seal_aad, storage_status, ArtifactStore, Env, Evidence, Reply, Sealer, SharedUsage, Spool,
+    StoreConfig, StoreUsage,
 };
 use reach_seal::ChunkSealer;
 use reach_sync::Mutex;
@@ -35,6 +35,8 @@ use uuid::Uuid;
 
 /// How much sealed evidence the Core keeps on disk for all members together.
 pub(crate) const VAULT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Why an artifact is kept that nobody asked to keep: the browser downloaded it.
+const DOWNLOAD: &str = "download";
 /// The sealed record that commits a kept artifact: it is the last thing written for it.
 const RECORD: &str = reach_artifact::EVIDENCE_RECORD;
 
@@ -226,31 +228,97 @@ impl EvidenceVault {
         work: &str,
         id: &str,
     ) -> Reply {
+        let kept = match live.preserve(id) {
+            Err(status) => return Reply::refused(status),
+            Ok(picture) => self.take_in(picture, member, site, work, id),
+        };
+        if kept.status == "OK" {
+            live.release_preserved(id);
+        }
+        kept
+    }
+
+    /// A file the browser downloaded is what somebody asked for: it is kept for the member as soon as the Core has it, so that
+    /// it can still be fetched when the Work that asked for it has ended. The session keeps its own copy for the browser (an
+    /// upload of it elsewhere). It is the first to go when the member asks to keep something and there is no room.
+    pub(crate) fn keep_download<E: Env>(
+        &self,
+        live: &mut ArtifactStore<E>,
+        member: &str,
+        site: &str,
+        work: &str,
+        id: &str,
+    ) -> Reply {
         match live.preserve(id) {
             Err(status) => Reply::refused(status),
-            Ok(picture) => {
-                let _one_at_a_time = self.gate.lock().unwrap();
-                if let Some(durable) = &self.durable {
-                    if self.held_bytes() + picture.size() > durable.cap {
-                        return Reply::refused("FILE_QUOTA");
-                    }
-                }
-                let store = self.store(member);
-                let mut vault = store.lock().unwrap();
-                let mut reply = vault.accept_work_evidence(picture, site, work);
-                if reply.status == "OK" {
-                    if let Err(status) = self.commit(&vault, member, id) {
-                        vault.discard(id);
-                        return Reply::refused(status);
-                    }
-                    live.release_preserved(id);
-                    if let Some(Value::Object(data)) = reply.data.as_mut() {
-                        data.insert("preserved".into(), json!("member"));
-                    }
-                }
-                reply
-            }
+            Ok(file) => self.take_in(file.noted("kept", json!(DOWNLOAD)), member, site, work, id),
         }
+    }
+
+    fn take_in(&self, evidence: Evidence, member: &str, site: &str, work: &str, id: &str) -> Reply {
+        let _one_at_a_time = self.gate.lock().unwrap();
+        let store = self.store(member);
+        loop {
+            let room = self
+                .durable
+                .as_ref()
+                .is_none_or(|durable| self.held_bytes() + evidence.size() <= durable.cap);
+            let mut vault = store.lock().unwrap();
+            let mut reply = if room {
+                vault.accept_work_evidence(evidence.clone(), site, work)
+            } else {
+                Reply::refused("FILE_QUOTA")
+            };
+            if matches!(reply.status, "ARTIFACT_LIMIT" | "FILE_QUOTA") {
+                // The oldest download kept without being asked for makes room.
+                let oldest = vault.list().data.and_then(|data| {
+                    data["artifacts"]
+                        .as_array()?
+                        .iter()
+                        .find(|item| item["kept"] == DOWNLOAD && item["id"] != id)
+                        .and_then(|item| item["id"].as_str().map(str::to_owned))
+                });
+                let Some(oldest) = oldest else {
+                    return reply;
+                };
+                let forgotten = self.directory(member).is_none_or(|directory| {
+                    fs::remove_file(directory.join(&oldest).join(RECORD)).is_ok()
+                });
+                if !forgotten {
+                    return reply;
+                }
+                vault.discard(&oldest);
+                continue;
+            }
+            if reply.status == "OK" {
+                if let Err(status) = self.commit(&vault, member, id) {
+                    vault.discard(id);
+                    return Reply::refused(status);
+                }
+                if let Some(Value::Object(data)) = reply.data.as_mut() {
+                    data.insert("preserved".into(), json!("member"));
+                }
+            }
+            return reply;
+        }
+    }
+
+    /// Where the member kept an artifact, when the Work it was made in has ended: its file belongs to the member and is
+    /// there for the member's next Work. What a Work that is still open made stays that Work's own.
+    pub(crate) fn left_by_an_ended_work(
+        &self,
+        member: &str,
+        site: &str,
+        id: &str,
+        ended: impl Fn(&str) -> bool,
+    ) -> Option<(String, String)> {
+        self.items(member, site).iter().find_map(|item| {
+            let work = item["work_session"].as_str()?;
+            (item["id"] == id && ended(work)).then(|| {
+                let site = item["site_id"].as_str().unwrap_or_default();
+                (work.to_owned(), site.to_owned())
+            })
+        })
     }
 
     /// Takes back what a previous run of the Core kept (see the top of this file), and removes the rest. Nothing is served
@@ -441,6 +509,8 @@ impl EvidenceVault {
                     .as_mut()
                     .and_then(|data| data.get_mut("artifacts"))
                 {
+                    // A download is in both: what is kept of it says how long it can be fetched.
+                    items.retain(|item| !kept.iter().any(|own| own["id"] == item["id"]));
                     items.extend(kept);
                 }
                 Ok(Some(ArtifactAnswer::Reply(reply)))
@@ -823,5 +893,134 @@ pub(crate) mod tests {
         let store = vault.store("alice");
         let read = store.lock().unwrap().read(&ib, &ReadOptions::default());
         assert!(matches!(read, ReadOutcome::Status(_)));
+    }
+
+    fn download(store: &mut ArtifactStore<VaultEnv>, mark: u8, size: usize) -> String {
+        let bytes = vec![mark; size];
+        let worker = Uuid::new_v4().to_string();
+        let described = json!({"id": worker, "uri": format!("isoc-artifact://download/{worker}"), "kind": "download",
+            "name": "report.csv", "mime_type": "text/csv", "scope": {"origin": "https://site.example", "surface": "page"}});
+        let sha: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let reply = store.adopt(&described, &mut bytes.as_slice(), size as u64, &sha);
+        assert_eq!(reply.status, "OK");
+        reply.data.unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    fn spooled(root: &std::path::Path, usage: &Arc<SharedUsage>) -> ArtifactStore<VaultEnv> {
+        fs::create_dir_all(root).unwrap();
+        ArtifactStore::new(
+            VaultEnv,
+            StoreConfig {
+                origin: "https://site.example".to_owned(),
+                evict_delivered: true,
+                spool: Some(Spool::new(root.to_owned(), usage.clone())),
+                limits: Default::default(),
+                shared: usage.clone(),
+            },
+        )
+        .with_owner("alice")
+    }
+
+    #[test]
+    fn a_download_is_the_members_after_its_work_has_ended_and_nobody_elses_before() {
+        let root = tempfile::tempdir().unwrap();
+        let usage = Arc::new(SharedUsage::default());
+        let vault = EvidenceVault::new(
+            usage.clone(),
+            Some(Durable::new(root.path().join("evidence"), &[7; 32])),
+        );
+        let mut live = spooled(&root.path().join("session"), &usage);
+        let id = download(&mut live, 5, 300_000);
+        let kept = vault.keep_download(&mut live, "alice", "site-a", "ws_one", &id);
+        assert_eq!(kept.status, "OK");
+        assert_eq!(kept.data.unwrap()["preserved"], "member");
+        // The browser still has its own copy, and a list names the file once.
+        assert!(live.holds(&id));
+        let listed = vault.serve_work(
+            Some(&mut live),
+            "alice",
+            "site-a",
+            "ws_one",
+            ArtifactOp::List,
+        );
+        let Ok(Some(ArtifactAnswer::Reply(list))) = listed else {
+            panic!("a list")
+        };
+        assert_eq!(list.data.unwrap()["artifacts"].as_array().unwrap().len(), 1);
+        live.close();
+        let ended = |work: &str| work == "ws_one";
+        let open = |_: &str| false;
+        let found = Some(("ws_one".to_owned(), "site-a".to_owned()));
+        assert_eq!(
+            vault.left_by_an_ended_work("alice", "site-a", &id, ended),
+            found
+        );
+        assert_eq!(vault.left_by_an_ended_work("alice", "", &id, ended), found);
+        // Not while the Work is open, not under another site, and never for another member.
+        assert_eq!(
+            vault.left_by_an_ended_work("alice", "site-a", &id, open),
+            None
+        );
+        assert_eq!(
+            vault.left_by_an_ended_work("alice", "site-b", &id, ended),
+            None
+        );
+        assert_eq!(
+            vault.left_by_an_ended_work("bob", "site-a", &id, ended),
+            None
+        );
+        let read = vault.serve_work::<VaultEnv>(
+            None,
+            "alice",
+            "site-a",
+            "ws_one",
+            ArtifactOp::Read {
+                id: id.clone(),
+                options: ReadOptions {
+                    offset: Some(299_990),
+                    limit: Some(4096),
+                    ..Default::default()
+                },
+            },
+        );
+        let Ok(Some(ArtifactAnswer::Read(ReadOutcome::Data { bytes, .. }))) = read else {
+            panic!("the file")
+        };
+        assert_eq!(&bytes[..], [5; 10]);
+    }
+
+    #[test]
+    fn what_was_asked_to_be_kept_takes_the_place_of_the_oldest_download() {
+        let root = tempfile::tempdir().unwrap();
+        let usage = Arc::new(SharedUsage::default());
+        let vault = EvidenceVault::new(
+            usage.clone(),
+            Some(Durable::new(root.path().join("evidence"), &[7; 32])),
+        );
+        let mut first = String::new();
+        for n in 0..reach_artifact::MAX_EVIDENCE_ITEMS {
+            let mut live = spooled(&root.path().join(format!("session-{n}")), &usage);
+            let id = download(&mut live, n as u8, 1000);
+            assert_eq!(
+                vault
+                    .keep_download(&mut live, "alice", "s", "w", &id)
+                    .status,
+                "OK"
+            );
+            if n == 0 {
+                first = id;
+            }
+            live.close();
+        }
+        let mut live = session(&usage, "alice");
+        let wanted = take(&mut live, 9);
+        assert_eq!(vault.keep(&mut live, "alice", "s", &wanted).status, "OK");
+        let held = vault.items("alice", "");
+        assert_eq!(held.len(), reach_artifact::MAX_EVIDENCE_ITEMS);
+        assert!(held.iter().any(|item| item["id"] == wanted.as_str()));
+        assert!(!held.iter().any(|item| item["id"] == first.as_str()));
     }
 }

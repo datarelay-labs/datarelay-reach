@@ -61,7 +61,8 @@
     }
   ],
   "principal": {
-    "displayName": "Example member"
+    "displayName": "Example member",
+    "timezone": "Asia/Seoul"
   },
   "logout": {
     "method": "post",
@@ -174,24 +175,6 @@
                 },
                 {
                   "name": "action",
-                  "value": "login"
-                }
-              ],
-              "submit": {
-                "label": "Start or redo sign-in",
-                "variant": "primary"
-              }
-            },
-            {
-              "method": "post",
-              "action": "/native-login/member/sites",
-              "fields": [
-                {
-                  "name": "site_id",
-                  "value": "site2"
-                },
-                {
-                  "name": "action",
                   "value": "disconnect"
                 }
               ],
@@ -200,7 +183,48 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "browser",
+            "label": "Signed in",
+            "registration": {
+              "id": "site2",
+              "alias": "Sales analytics",
+              "reference": "https://sales.example.invalid"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "connected",
+            "reason": "Browser control returned",
+            "next_action": "Check status",
+            "target_auth": {
+              "evidence": "Browser control returned",
+              "control_owner": "AI",
+              "save_phase": "Saved",
+              "scope": "Registration"
+            },
+            "works": [
+              {
+                "id": "work-111111",
+                "label": "Report",
+                "generation": "7",
+                "status": "connected",
+                "state_label": "Signed in",
+                "reason": "Browser control returned",
+                "next_action": "Check status",
+                "target_auth": {
+                  "evidence": "Browser control returned",
+                  "control_owner": "AI",
+                  "save_phase": "Saved",
+                  "scope": "Report"
+                }
+              }
+            ],
+            "impacts": {
+              "remove": "Deleting closes what is open.",
+              "disconnect": "Forgets the saved sign-in.",
+              "close": "Closes the browsers of this app."
+            }
+          }
         },
         {
           "title": "Work",
@@ -319,7 +343,7 @@
           "lines": [],
           "auth": "login_required",
           "badge": {
-            "label": "Sign-in in progress. Open the trusted login below, or start again.",
+            "label": "Sign-in required",
             "tone": "warning"
           },
           "forms": [
@@ -337,7 +361,7 @@
                 }
               ],
               "submit": {
-                "label": "Start or redo sign-in",
+                "label": "Start sign-in",
                 "variant": "primary"
               }
             },
@@ -360,12 +384,47 @@
               }
             }
           ],
-          "links": [
-            {
-              "label": "Pending trusted logins",
-              "path": "/native-login/member/#pending-logins"
+          "connection": {
+            "kind": "browser",
+            "label": "Sign-in required",
+            "registration": {
+              "id": "site1",
+              "alias": "Incident reports",
+              "reference": "https://reports.example.invalid"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "action_required",
+            "reason": "Finish signing in",
+            "next_action": "Start sign-in",
+            "target_auth": {
+              "evidence": "Finish signing in",
+              "control_owner": "Human",
+              "save_phase": "Unknown",
+              "scope": "Registration"
+            },
+            "works": [
+              {
+                "id": "work-111111",
+                "label": "Report",
+                "generation": "7",
+                "status": "action_required",
+                "state_label": "Sign-in required",
+                "reason": "Finish signing in",
+                "next_action": "Start sign-in",
+                "target_auth": {
+                  "evidence": "Finish signing in",
+                  "control_owner": "Human",
+                  "save_phase": "Unknown",
+                  "scope": "Report"
+                }
+              }
+            ],
+            "impacts": {
+              "remove": "Deleting closes what is open.",
+              "disconnect": "Forgets the saved sign-in.",
+              "close": "Closes the browsers of this app."
             }
-          ]
+          }
         },
         {
           "title": "Work",
@@ -391,7 +450,28 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "native_api",
+            "label": "Sign-in required",
+            "registration": {
+              "id": "site1",
+              "alias": "Incident reports",
+              "reference": "https://reports.example.invalid"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "action_required",
+            "reason": "Waits for the sign-in to the DP",
+            "next_action": "Sign in under Browser. One sign-in serves both",
+            "target_auth": {
+              "evidence": "Waits for the sign-in to the DP",
+              "control_owner": "No one",
+              "save_phase": "Not applicable",
+              "scope": "Registration"
+            },
+            "works": [],
+            "impacts": {}
+          }
         }
       ],
       "id": "site-site1"
@@ -482,7 +562,7 @@
           "lines": [],
           "auth": "expired",
           "badge": {
-            "label": "Session expired. Use Start or redo sign-in.",
+            "label": "Session expired",
             "tone": "warning"
           },
           "forms": [
@@ -500,7 +580,7 @@
                 }
               ],
               "submit": {
-                "label": "Start or redo sign-in",
+                "label": "Sign in again",
                 "variant": "primary"
               }
             },
@@ -522,7 +602,32 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "browser",
+            "label": "Session expired",
+            "registration": {
+              "id": "site3",
+              "alias": "Regional archive AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "reference": "https://regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.regionalarchive.example.invalid"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "expired",
+            "reason": "Sign-in expired (expired)",
+            "next_action": "Sign in again",
+            "target_auth": {
+              "evidence": "Sign-in expired (expired)",
+              "control_owner": "No one",
+              "save_phase": "Unknown",
+              "scope": "Registration"
+            },
+            "works": [],
+            "impacts": {
+              "remove": "Deleting closes what is open.",
+              "disconnect": "Forgets the saved sign-in.",
+              "close": "Closes the browsers of this app."
+            }
+          }
         },
         {
           "title": "Work",
@@ -637,7 +742,7 @@
         {
           "title": "Authentication",
           "lines": [],
-          "auth": "none",
+          "auth": "open",
           "forms": [
             {
               "method": "post",
@@ -653,7 +758,7 @@
                 }
               ],
               "submit": {
-                "label": "Start or redo sign-in",
+                "label": "Start sign-in",
                 "variant": "primary"
               }
             },
@@ -675,7 +780,36 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "browser",
+            "label": "Ready",
+            "registration": {
+              "id": "site4",
+              "alias": "Library",
+              "reference": "https://library.example.invalid"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "ready",
+            "reason": "Opens without a sign-in. You are asked only if the site shows its sign-in page or your AI client needs your account",
+            "next_action": "Start sign-in",
+            "target_auth": {
+              "evidence": "Opens without a sign-in. You are asked only if the site shows its sign-in page or your AI client needs your account",
+              "control_owner": "No one",
+              "save_phase": "Not applicable",
+              "scope": "Registration"
+            },
+            "works": [],
+            "impacts": {
+              "remove": "Deleting closes what is open.",
+              "disconnect": "Forgets the saved sign-in.",
+              "close": "Closes the browsers of this app."
+            }
+          },
+          "badge": {
+            "label": "Ready",
+            "tone": "warning"
+          }
         },
         {
           "title": "Work",
@@ -802,24 +936,6 @@
                 },
                 {
                   "name": "action",
-                  "value": "login"
-                }
-              ],
-              "submit": {
-                "label": "Start or redo sign-in",
-                "variant": "primary"
-              }
-            },
-            {
-              "method": "post",
-              "action": "/native-login/member/sites",
-              "fields": [
-                {
-                  "name": "site_id",
-                  "value": "site5"
-                },
-                {
-                  "name": "action",
                   "value": "disconnect"
                 }
               ],
@@ -828,7 +944,36 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "browser",
+            "label": "Sign-in saved",
+            "registration": {
+              "id": "site5",
+              "alias": "Finance",
+              "reference": "https://finance.example.invalid"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "connected",
+            "reason": "Reach restores it when your AI client opens the app",
+            "next_action": "Check status",
+            "target_auth": {
+              "evidence": "Reach restores it when your AI client opens the app",
+              "control_owner": "No one",
+              "save_phase": "Saved",
+              "scope": "Registration"
+            },
+            "works": [],
+            "impacts": {
+              "remove": "Deleting closes what is open.",
+              "disconnect": "Forgets the saved sign-in.",
+              "close": "Closes the browsers of this app."
+            }
+          },
+          "badge": {
+            "label": "Sign-in saved",
+            "tone": "success"
+          }
         },
         {
           "title": "Work",
@@ -955,24 +1100,6 @@
                 },
                 {
                   "name": "action",
-                  "value": "login"
-                }
-              ],
-              "submit": {
-                "label": "Start or redo sign-in",
-                "variant": "primary"
-              }
-            },
-            {
-              "method": "post",
-              "action": "/native-login/member/sites",
-              "fields": [
-                {
-                  "name": "site_id",
-                  "value": "site6"
-                },
-                {
-                  "name": "action",
                   "value": "disconnect"
                 }
               ],
@@ -981,7 +1108,52 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "browser",
+            "label": "You have control",
+            "registration": {
+              "id": "site6",
+              "alias": "Research",
+              "reference": "https://research.example.invalid"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "action_required",
+            "reason": "Return control in the viewer",
+            "next_action": "Return control in the viewer",
+            "target_auth": {
+              "evidence": "Return control in the viewer",
+              "control_owner": "Human",
+              "save_phase": "Unknown",
+              "scope": "Registration"
+            },
+            "works": [
+              {
+                "id": "work-111111",
+                "label": "Report",
+                "generation": "7",
+                "status": "action_required",
+                "state_label": "You have control",
+                "reason": "Return control in the viewer",
+                "next_action": "Return control in the viewer",
+                "target_auth": {
+                  "evidence": "Return control in the viewer",
+                  "control_owner": "Human",
+                  "save_phase": "Unknown",
+                  "scope": "Report"
+                }
+              }
+            ],
+            "impacts": {
+              "remove": "Deleting closes what is open.",
+              "disconnect": "Forgets the saved sign-in.",
+              "close": "Closes the browsers of this app."
+            }
+          },
+          "badge": {
+            "label": "You have control",
+            "tone": "warning"
+          }
         },
         {
           "title": "Work",
@@ -1108,24 +1280,6 @@
                 },
                 {
                   "name": "action",
-                  "value": "login"
-                }
-              ],
-              "submit": {
-                "label": "Start or redo sign-in",
-                "variant": "primary"
-              }
-            },
-            {
-              "method": "post",
-              "action": "/native-login/member/sites",
-              "fields": [
-                {
-                  "name": "site_id",
-                  "value": "site7"
-                },
-                {
-                  "name": "action",
                   "value": "disconnect"
                 }
               ],
@@ -1134,7 +1288,36 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "browser",
+            "label": "Unavailable",
+            "registration": {
+              "id": "site7",
+              "alias": "Archive",
+              "reference": "https://archive.example.invalid"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "unavailable",
+            "reason": "Status unavailable right now",
+            "next_action": "Refresh",
+            "target_auth": {
+              "evidence": "Status unavailable right now",
+              "control_owner": "No one",
+              "save_phase": "Unknown",
+              "scope": "Registration"
+            },
+            "works": [],
+            "impacts": {
+              "remove": "Deleting closes what is open.",
+              "disconnect": "Forgets the saved sign-in.",
+              "close": "Closes the browsers of this app."
+            }
+          },
+          "badge": {
+            "label": "Unavailable",
+            "tone": "warning"
+          }
         },
         {
           "title": "Work",
@@ -1226,7 +1409,47 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "rdp",
+            "label": "Action required",
+            "registration": {
+              "id": "studio",
+              "alias": "Studio",
+              "reference": "studio"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "action_required",
+            "reason": "Windows sign-in required",
+            "next_action": "Sign in",
+            "target_auth": {
+              "evidence": "Windows sign-in required",
+              "control_owner": "No one",
+              "save_phase": "Not applicable",
+              "scope": "Registration"
+            },
+            "works": [
+              {
+                "id": "abcd1234-1234-4321-9876-123456789abc",
+                "label": "Report",
+                "generation": "7",
+                "status": "action_required",
+                "state_label": "Action required",
+                "reason": "Windows sign-in required",
+                "next_action": "Sign in",
+                "target_auth": {
+                  "evidence": "Windows sign-in required",
+                  "control_owner": "No one",
+                  "save_phase": "Not applicable",
+                  "scope": "Report"
+                }
+              }
+            ],
+            "impacts": {
+              "login": "Sign in replaces any earlier link for this target in this Work.",
+              "desktop": "Ends one desktop."
+            }
+          }
         },
         {
           "title": "Work",
@@ -1299,7 +1522,47 @@
                 "variant": "primary"
               }
             }
-          ]
+          ],
+          "connection": {
+            "kind": "rdp",
+            "label": "Action required",
+            "registration": {
+              "id": "office",
+              "alias": "Office",
+              "reference": "office"
+            },
+            "ai_access": "1 active grants across your account",
+            "status": "action_required",
+            "reason": "Windows sign-in required",
+            "next_action": "Sign in",
+            "target_auth": {
+              "evidence": "Windows sign-in required",
+              "control_owner": "No one",
+              "save_phase": "Not applicable",
+              "scope": "Registration"
+            },
+            "works": [
+              {
+                "id": "abcd1234-1234-4321-9876-123456789abc",
+                "label": "Report",
+                "generation": "7",
+                "status": "action_required",
+                "state_label": "Action required",
+                "reason": "Windows sign-in required",
+                "next_action": "Sign in",
+                "target_auth": {
+                  "evidence": "Windows sign-in required",
+                  "control_owner": "No one",
+                  "save_phase": "Not applicable",
+                  "scope": "Report"
+                }
+              }
+            ],
+            "impacts": {
+              "login": "Sign in replaces any earlier link for this target in this Work.",
+              "desktop": "Ends one desktop."
+            }
+          }
         },
         {
           "title": "Work",
@@ -1313,33 +1576,6 @@
     {
       "title": "Register applications",
       "sections": [
-        {
-          "title": "New sites",
-          "lines": [],
-          "forms": [
-            {
-              "method": "post",
-              "action": "/native-login/member/batch",
-              "fields": [],
-              "submit": {
-                "label": "Add sites",
-                "variant": "primary"
-              },
-              "inputs": [
-                {
-                  "name": "origins",
-                  "label": "HTTPS origins",
-                  "required": false
-                },
-                {
-                  "name": "dp",
-                  "label": "DP address and account pairs",
-                  "required": false
-                }
-              ]
-            }
-          ]
-        },
         {
           "title": "DP",
           "lines": [],
@@ -1387,6 +1623,12 @@
                 }
               ]
             }
+          ]
+        },
+        {
+          "title": "Remote Desktop",
+          "lines": [
+            "A Platform Administrator registers a desktop and gives it to you. What you were given is listed here."
           ]
         }
       ]

@@ -111,6 +111,44 @@ impl Cidr {
         Cidr::new(Ip::parse(address)?, prefix.parse().ok()?)
     }
 
+    /// The same block written from its first address: `10.0.0.5/24` is `10.0.0.0/24`.
+    pub fn masked(&self) -> Cidr {
+        let network = match self.network {
+            Ip::V4(n) => {
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                Ip::V4((u32::from_be_bytes(n) & mask).to_be_bytes())
+            }
+            Ip::V6(n) => {
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                let bytes = (bits(&n) & mask).to_be_bytes();
+                Ip::V6(std::array::from_fn(|i| {
+                    u16::from_be_bytes([bytes[2 * i], bytes[2 * i + 1]])
+                }))
+            }
+        };
+        Cidr {
+            network,
+            prefix: self.prefix,
+        }
+    }
+
+    pub fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
+    pub fn canonical(&self) -> String {
+        format!("{}/{}", self.network.canonical(), self.prefix)
+    }
+
+    /// Whether every address of `other` is one of this block.
+    pub fn covers(&self, other: &Cidr) -> bool {
+        other.prefix >= self.prefix && self.contains(&other.network)
+    }
+
     pub fn contains(&self, ip: &Ip) -> bool {
         match (self.network, ip) {
             (Ip::V4(n), Ip::V4(a)) => {
@@ -147,6 +185,25 @@ pub fn any_contains(blocks: &[Cidr], ip: &Ip) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_is_written_from_its_first_address_and_covers_what_lies_in_it() {
+        let block = |text: &str| Cidr::parse(text).unwrap();
+        for (text, masked) in [
+            ("10.0.0.5/24", "10.0.0.0/24"),
+            ("10.0.0.5/32", "10.0.0.5/32"),
+            ("10.0.0.5/0", "0.0.0.0/0"),
+            ("fd00:1::5/64", "fd00:1::/64"),
+            ("fd00:1::5/128", "fd00:1::5/128"),
+            ("fd00:1::5/0", "::/0"),
+        ] {
+            assert_eq!(block(text).masked().canonical(), masked);
+        }
+        assert!(block("10.0.0.0/8").covers(&block("10.1.0.0/16")));
+        assert!(block("10.0.0.0/8").covers(&block("10.0.0.0/8")));
+        assert!(!block("10.1.0.0/16").covers(&block("10.0.0.0/8")));
+        assert!(!block("0.0.0.0/0").covers(&block("::/64")));
+    }
 
     fn canon(text: &str) -> String {
         Ip::parse(text).expect("ip").canonical()

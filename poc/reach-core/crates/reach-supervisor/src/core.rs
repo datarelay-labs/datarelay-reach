@@ -1360,6 +1360,30 @@ impl Core {
                     });
                 }
             }
+            // A download of the browser: that it began, that its file is there, or why there is none. It can end long after the
+            // call that asked for it, so nothing but this tells the Core. The file's name is not part of it.
+            "download" => {
+                let sequence = data["sequence"].as_u64();
+                let phase = ["started", "ready", "failed"]
+                    .into_iter()
+                    .find(|word| data["phase"] == *word);
+                let id = data["id"].as_str().filter(|id| {
+                    (1..=64).contains(&id.len())
+                        && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+                });
+                let status = data["status"].as_str().filter(|word| {
+                    (1..=64).contains(&word.len())
+                        && word.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+                });
+                if let (Some(sequence), Some(phase)) = (sequence, phase) {
+                    if phase != "ready" || id.is_some() {
+                        self.push_event(Event {
+                            name: name.to_owned(),
+                            data: json!({"sequence": sequence, "phase": phase, "id": id, "status": status}),
+                        });
+                    }
+                }
+            }
             // Advisory only. Only a fixed vocabulary leaves the worker: a few short lowercase words (what was refused, why,
             // at which stage) and counters. Nothing else it sends is forwarded.
             "diagnostic" => self.push_event(Event {

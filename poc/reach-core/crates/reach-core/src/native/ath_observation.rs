@@ -510,7 +510,7 @@ pub(crate) fn ath_threshold_study(
 
 /// Only validated selected lifecycle projections enter this classifier.
 /// Stage success and emitted event counts cannot identify a published alert.
-pub(super) fn assessment(d: &Value) -> Value {
+pub(crate) fn assessment(d: &Value) -> Value {
     let w = &d["definition"];
     let state = if w["definition_kind"] != "single_query_threshold_actionless" {
         "unsupported_definition"

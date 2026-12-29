@@ -1,11 +1,11 @@
 //! Registered-site browser entry points and legacy direct-link form posts.
 use crate::{
     member::{
-        console::{escape, html, set_cookie},
+        console::{escape, set_cookie, shown},
         MemberAuth,
     },
     sites::{Registry, Site},
-    viewer::{allow_favicon, brand, site_reason, status, warning},
+    viewer::{site_reason, status, warning},
 };
 use axum::{
     body::to_bytes,
@@ -205,7 +205,7 @@ fn query_selection(query: &HashMap<String, Option<String>>) -> Option<Selection>
 }
 
 fn link_page(code: StatusCode, body: String) -> Response {
-    allow_favicon(html(code, format!("{}{body}", brand()), false))
+    shown(code, &body)
 }
 
 fn bounce(auth: &MemberAuth, selection: Selection, bounced: bool) -> Response {
@@ -217,7 +217,7 @@ fn bounce(auth: &MemberAuth, selection: Selection, bounced: bool) -> Response {
     }
     let target = escape(&selection.path());
     let body = if bounced {
-        format!("<h1>Sign in to continue</h1><p>Sign in with your own member name and invitation code.</p><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{target}\"><label>Member <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter the target site's password on this page.</p>")
+        format!("<h1>Sign in to continue</h1><p>Sign in to Reach with your own account.</p><form method=\"post\" action=\"/native-login/member/session\"><input type=\"hidden\" name=\"next\" value=\"{target}\"><label>Username <input name=\"member\" autocomplete=\"username\" required></label> <label>Invitation code <input name=\"code\" type=\"password\" autocomplete=\"off\" required></label> <button>Sign in</button></form><p>Use your own invitation code here. Never enter the target site's password on this page.</p>")
     } else {
         format!("<meta http-equiv=\"refresh\" content=\"0;url={target}&amp;b=1\"><h1>Opening the sign-in</h1><p><a href=\"{target}&amp;b=1\">Continue</a></p>")
     };
@@ -261,7 +261,7 @@ async fn handle(State(tickets): State<SiteTickets>, request: Request) -> Respons
             HashMap::new()
         };
         let Some(session) = tickets.auth.browser_session(&parts.headers) else {
-            return link_page(StatusCode::UNAUTHORIZED, format!("<h1>Member sign-in required</h1><p><a href=\"/native-login/member/\">Sign in</a>, then reopen the site request.</p>{}", warning(tickets.auth.origin())));
+            return link_page(StatusCode::UNAUTHORIZED, format!("<h1>Sign in to Reach first</h1><p><a href=\"/native-login/member/\">Sign in</a>, then reopen the site request.</p>{}", warning(tickets.auth.origin())));
         };
         let selection = match fields.get("action").and_then(Option::as_deref) {
             Some("activate") => fields
@@ -534,10 +534,26 @@ fn render(
     fallback: &str,
 ) -> Response {
     match outcome {
-        Open::Viewer(id) => crate::browser_redirect::see_other(headers, &format!("{origin}/native-login/{id}/")),
-        Open::Ready => link_page(StatusCode::OK, format!("<h1>{} is already signed in</h1><p>{}</p><p>Your assistant can continue now. You can close this tab.</p>", escape(&site.alias), escape(&site.origin))),
+        Open::Viewer(id) => {
+            crate::browser_redirect::see_other(headers, &format!("{origin}/native-login/{id}/"))
+        }
+        Open::Ready => link_page(
+            StatusCode::OK,
+            format!(
+                "<h1>{} is ready</h1>{}{}<p class=\"quiet\">You can close this tab.</p>",
+                escape(&site.alias),
+                crate::shell::facts(&[
+                    ("Application", &site.origin),
+                    ("State", "Signed in or open without a sign-in"),
+                    ("Who has control", "Your AI client")
+                ]),
+                crate::shell::next("go back to your AI client and go on.")
+            ),
+        ),
         Open::Failed(cause) => failed(origin, cause, retry),
-        Open::Refused("OK") | Open::Ticket(_) => unavailable(origin, "VIEWER_UNAVAILABLE", fallback),
+        Open::Refused("OK") | Open::Ticket(_) => {
+            unavailable(origin, "VIEWER_UNAVAILABLE", fallback)
+        }
         Open::Refused(reason) => unavailable(origin, reason, fallback),
     }
 }
@@ -561,7 +577,7 @@ mod tests {
             assert!(response.headers()["content-security-policy"]
                 .to_str()
                 .unwrap()
-                .ends_with("; img-src 'self'"));
+                .ends_with(crate::shell::LOOK));
             let body = String::from_utf8(
                 to_bytes(response.into_body(), 16384)
                     .await
@@ -569,7 +585,7 @@ mod tests {
                     .to_vec(),
             )
             .unwrap();
-            assert!(body.contains(brand()));
+            assert!(body.contains("DataRelay Reach logo") && body.contains(crate::shell::CSS_PATH));
             assert!(body.contains("DataRelay Reach 주소(reach.example:8443)"));
             assert!(body.contains("로고만으로는"));
             assert!(!body.contains("try again shortly"));
@@ -593,8 +609,8 @@ mod tests {
         );
         let body =
             String::from_utf8(to_bytes(ready.into_body(), 16384).await.unwrap().to_vec()).unwrap();
-        assert!(body.contains(brand()));
-        assert!(body.contains("Example &lt;app&gt; is already signed in"));
+        assert!(body.contains("DataRelay Reach logo") && body.contains(crate::shell::CSS_PATH));
+        assert!(body.contains("Example &lt;app&gt; is ready"));
         assert!(warning("https://a<b").contains("a&lt;b"));
     }
 }

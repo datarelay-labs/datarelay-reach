@@ -40,7 +40,7 @@ try {
     await page.mouse.click(box.x + 5, box.y + 5);
     await new Promise(resolve => setTimeout(resolve, wait));
   }
-  await page.getByRole("heading",{name:"ACTIVE"}).waitFor({timeout:10000});
+  await page.getByRole("heading",{name:"Connected"}).waitFor({timeout:10000});
   assert.equal(sent.length, 2);
   assert.equal((await sent[0].allHeaders()).origin,"null");
   // The browser that sent the form is told its answer again, with nothing to send; another person's is refused.

@@ -557,7 +557,7 @@ fn restore_names(value: &mut Value, pairs: &[(String, String)]) {
     }
 }
 
-/// A call in the member's public Web context: no sign-in, no artifacts, no hand-over of control.
+/// A call in the member's public Web context: no sign-in, no hand-over of control.
 #[allow(clippy::too_many_arguments)]
 async fn public_call(
     plane: &dyn Plane,
@@ -630,7 +630,16 @@ async fn public_call(
             }
             match body["registered_site_id"].as_str() {
                 Some(site) => registered_redirect(plane, member, site, &body, expect, bounds).await,
-                None => scoped(body),
+                None => {
+                    let mut body = body;
+                    if let Err(code) = adopt(plane, member, &context, &mut body).await {
+                        return scoped(json!({"status": code}));
+                    }
+                    if operation == "preview" {
+                        return preview(body, &context, &page);
+                    }
+                    scoped(body)
+                }
             }
         }
     }

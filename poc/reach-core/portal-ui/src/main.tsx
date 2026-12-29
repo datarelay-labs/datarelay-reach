@@ -12,6 +12,7 @@ import "./portal.css";
 import { valid, type Admin, type Model } from "./model";
 import { Status } from "./pages/administration";
 import { Administration } from "./admin";
+import { setZone } from "./admin/time";
 
 import { Continuations, Form, type Continuation } from "./ui/forms";
 import { ContentWidth } from "./ui";
@@ -19,7 +20,6 @@ import { Applications } from "./pages/applications";
 import { Overview } from "./pages/overview";
 
 import { Activity } from "./pages/activity";
-import { Team } from "./pages/team";
 import { ChoosePassword, SecondFactor, SignIn } from "./ui/entry";
 import { ReachMark } from "./brand";
 
@@ -31,19 +31,20 @@ const descriptions = {
   files: "Files captured during your Work.",
   administration: "Which parts of Reach work for you right now.",
   target: "Sign in to a target and return control in the trusted viewer.",
-  team: "Who is in your team, what it may use, and what was changed.",
   "sign-ins": "Browsers signed in to Reach as you, and what ends what.",
 };
 
 const purposes: Record<Admin["task"], string> = {
   hub: "Accounts, address, recovery and records of this Reach.",
   https: "Which certificate Reach uses, and what plain HTTP does.",
-  users: "Who may use Reach, in which team, and what each person may use.",
+  users: "Who may use Reach, in which group and role, and what each user may use.",
+  groups: "The users of a group, what they may use, and what each has registered and open.",
   password: "Your own password.",
   mfa: "A code from your phone besides the password.",
   sessions: "Browsers that are signed in to Reach.",
   timezone: "In which timezone times are shown.",
   network: "Where people and AI clients reach this Reach.",
+  "desktop-networks": "Where the desktops are that Reach may connect to.",
   retention: "How long records are kept.",
   backup: "Copies of this Reach to go back to.",
   audit: "Who did what, and what was refused.",
@@ -113,8 +114,6 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
           <Applications viewers={viewers} cards={m.cards} pending={pending} empty={m.empty} />
         ) : m.page === "overview" ? (
           <Overview model={m} />
-        ) : m.page === "team" ? (
-          <Team cards={m.cards} />
         ) : (
           <Activity model={m} pending={pending} />
         )}
@@ -138,6 +137,7 @@ function mount() {
   } catch {
     return keepFallback();
   }
+  setZone(model.principal?.timezone);
   // Keep opaque continuation values and trusted viewer URLs out of JSON.
   // Move the original region so pending.js retains its live DOM reference.
   const pending = root.querySelector<HTMLElement>("#pending-logins");

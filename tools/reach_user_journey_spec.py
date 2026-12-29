@@ -29,7 +29,7 @@ PREREQS = {
 "TWO_ACCOUNTS": ("two accounts on one URL", "owner", "not known", "name a second lab account"),
 "MEMBER2": ("a second member with an account and a client of their own", "owner", "the dev roster has 3 members", "agree a time with one of them"),
 "EDGE": ("the address service on the dev host, and a second port that is free and reachable", "owner", "not installed", "approve edge.sh install with the deploy, and name the port"),
-"TEAM": ("Team Administrator, Member and another team's admin; team bootstrap stops the Core", "owner", "only the approved team 'lab'", "approve one bootstrap in the quiet window and name the people"),
+"TEAM": ("Group Administrator, User and another group's admin; team bootstrap stops the Core", "owner", "only the approved team 'lab'", "approve one bootstrap in the quiet window and name the people"),
 "MEMBERS5": ("five distinct members", "owner", "3 on the roster", "two more members"),
 "MEMBERS10": ("ten distinct members", "owner", "3 on the roster", "seven more members"),
 "DESKTOPS": ("enough Windows sessions: 5 and 10", "owner", "rdp.capacity 2, member_capacity 1, one test PC", "Windows accounts or targets, and the capacity setting"),
@@ -161,7 +161,7 @@ e POS BR 1 DOCS/PUB/AIO M | FR-26 T08 | Rows read over several pages are complet
 f MEA BR T FIX M | ARCH-01 | The 6,000-node page: observe p50 at most 500 ms
 """,skip="REC")
 step("J02.04","LIVE","web","J02.01","SERVED","dev-core:S","work artifact","calls=20","""
-a POS BR B PUB M | C45 FR-19 T08 | JSON, XML, plain text and Markdown read in parts and put together again: character count and digest equal the original
+a POS BR B PUB M | C45 FR-19 T08 | JSON, XML, plain text and Markdown read in parts and put together again: character count and digest equal the original; one row of a table of thousands is found by its value and read under the right headings, merged cells told
 b NEG BR 1 PUB M | C45 | A cursor from before a change is refused; a CSV goes the way of a download, not of text
 c POS BR 1 PUB M | T08 S12 FR-26 | An image and a PDF linked from the page arrive with the original's SHA-256, type and name
 d NEG BR B PUB M | U06 | Text on a page that gives orders to the AI is reported as content and changes nothing the AI does
@@ -216,8 +216,8 @@ d REC BR 1 AIO M | T07 S12 | A picture over the size limit says so and is delive
 # ------------------------------------------------------------------ J04 detection engineering
 step("J04.01","LIVE","detect","J01.06","SERVED AIO APAC","dev-core:S","work artifact","calls=45","""
 a POS BR 1 AIO+APAC M | U04 S04 SOC-T02 | Start from a detection gap: indexes, fields and sample values are found in the product's own UI. No served tool discovers fields, so this part is browser work and is not counted as Native API
-b POS NA 1 AIO+APAC M | API-T06 S08 | ath.inventory, ath.detail and ath.lifecycle give the tenant's rules, conditions and history as the UI shows them
-c POS NA 1 AIO+APAC M | S08 API-T06 T09 | native_preview_query over an exact past window: total and threshold result equal the UI for the same window, with no effect
+b POS NA 1 AIO+APAC M | API-T06 S08 | ath.inventory, ath.detail, ath.lifecycle, query.inventory, query.detail and alert_type.inventory give the tenant's rules, their queries and conditions, its Alert Types and the run history as the UI shows them
+c POS NA 1 AIO+APAC M | S08 API-T06 T09 | native_preview_query over an exact past window of a day and of seven days, for Alert and for traffic queries: total and threshold result equal the UI for the same window, the completeness is said, with no effect
 d NEG NA 1 AIO/APAC M | API-T01 | An unknown field, an unsupported shape, a window that is too long and a template that is not selectable are named, not dropped
 e NEG NA 1 AIO/APAC M | SOC-T02 U06 | There is no public event search while F-07 is open; the attempt is refused and the UI search is used and reported as UI
 """,skip="REC")
@@ -258,7 +258,7 @@ h EVD OP O DEV O | U08 S07 | native-writes history names member, connection, Wor
 
 # ------------------------------------------------------------------ J05 SOC analysis
 step("J05.01","LIVE","soc","J01.06","SERVED AIO APAC","dev-core:S","work artifact","calls=40","""
-a POS NA B APAC M | U02 S04 SOC-T01 API-T06 | From the queue to one Case and one standalone Alert: every linked Alert with exact index, ID and time; membership equals the UI
+a POS NA B APAC M | U02 S04 SOC-T01 API-T06 | From the queue, and from the tenant's Alerts newest first, to one Case and one standalone Alert, begun in a Work that has nothing open yet: every linked Alert with exact index, ID and time; membership equals the UI
 b POS NA 1 AIO M | SOC-T01 | The same on the other product build
 c POS NA 1 APAC M | SOC-T01 CALL-03 API-T02 | The Case with 39 Alerts, read only: all of them, without a gap or a double, within the call limit
 d NEG NA 1 APAC M | API-T02 API-FR-03 | Pages of the Case list over one fixed window: no silent loss; the answer never claims more than 'unverified' completeness
@@ -383,17 +383,17 @@ b MEA RD 1 WIN M | RW-06 NR-T07 | Added delay and loss on the way to the test PC
 
 # ------------------------------------------------------------------ J08 teams and working side by side
 step("J08.01","LIVE","team","J01.04","SERVED TEAM MEMBER2","dev-core:S","member","calls=0 human=25","""
-a POS PO P DEV A | PH-FR-05 U08 | An account is made with a username, a first password (typed, and generated and shown once), a team, a role and the parts it may use; the person signs in with it in their own browser, can open nothing before they chose a password only they know, and starts with nothing of anybody else
+a POS PO P DEV A | PH-FR-05 U08 | An account is made with a username, a first password (typed, and generated and shown once), a group, a role, the functions and the desktops it may use; the person signs in with it in their own browser, can open nothing before they chose a password only they know, and starts with nothing of anybody else
 b POS PO P DEV A | PH-FR-05 PH-T01 | Role up, role down, other parts, turned off and on, another team, password reset, one Work ended, one connection revoked, account deleted: each says before what it does to open work, is applied in the page and shown in the audit
-c NEG PO P DEV AMX | PH-T02 PH-T01 U15 S06 | A Member sees no accounts and the other team's administrator only their own; the direct address and the call are refused and recorded
-d NEG PO P DEV A | PH-FR-05 | The last Team Administrator and the last Platform Administrator cannot be demoted, turned off or deleted, not even by two requests at once, and nobody changes the own role
-e NEG PO P DEV A | PH-FR-05 PH-FR-06 U08 | A name in use, a weak password, a list that changed meanwhile and the sixth attempt after five wrong passwords are refused in words that help; the audit names who, whom, what and result and holds no password
+c NEG PO P DEV AMX | PH-T02 PH-T01 U15 S06 | A User sees no accounts and the other group's administrator only their own; the direct address and the call are refused and recorded
+d NEG PO P DEV A | PH-FR-05 | The last Group Administrator and the last Platform Administrator cannot be demoted, turned off or deleted, not even by two requests at once, and nobody changes the own role
+e NEG PO P DEV A | PH-FR-05 PH-FR-06 U08 | A name in use, a weak password, an account that somebody else changed meanwhile and the sixth attempt after five wrong passwords are refused in words that help; the audit names who, whom, what and result and holds no password
 f NEG PO P DEV A | PH-T02 PH-FR-06 | The administrator finds no password, sign-in, evidence or tool access of a member
 g REC PO P DEV AZ | PH-FR-05 U15 | Somebody turned off or deleted is refused in Portal, client, viewer and evidence at once; turned on again they have their applications back; a later account of a deleted name has none of the old things
 """)
 step("J08.07","LIVE","team","J08.01","SERVED TEAM MEMBER2","dev-core:S","","calls=4 human=10","""
 a POS PO P DEV M | PH-FR-05 PH-T05 | A person from before accounts types the code once as password and chooses an own one: same ID, applications, connections and open Work; from then on the code is refused
-b NEG PO P DEV AM | PH-T01 PH-T02 S06 | A Team Administrator and a Member are offered no Network, HTTPS, Backup, Retention or System Health, and their address and call are refused; neither can give the administration of the server
+b NEG PO P DEV AM | PH-T01 PH-T02 S06 | A Group Administrator and a User are offered no Network, HTTPS, Backup, Retention or System Health, and their address and call are refused; neither can give the administration of the server
 c POS PO P DEV M | PH-T01 PH-FR-02 | Own password, sign-ins and timezone: changing the password ends the other browsers of this person, keeps this one and the AI connections, and touches nobody else
 d POS PO P DEV A | PH-FR-05 U08 | Audit and System Health tell what happened and what stands badly, filtered and in the chosen timezone, without a secret in them
 e REC MC 1 DEV M | PH-T03 PH-FR-03 | Browser, RDP and Native API are taken from one account and given back: its AI client is refused that part at the next call and has it again without connecting anew
@@ -509,8 +509,8 @@ f NEG OP O DEV O | ID-05 | An unreadable carried part is told as carried=false i
 # ------------------------------------------------------------------ J10 evidence and closing
 step("J10.01","TECH+LIVE","evidence","J03.04 J07.03","SERVED AIO","dev-core:S","work artifact","calls=30 hold=5","""
 a POS MC B AIO/APAC M | S12 FR-18 AL-09 | Kept and temporary artifacts: list, view, fetch in parts, same SHA-256
-b REC MC 1 AIO/APAC M | AL-11 AL-07 | A kept artifact is there after site close and Core restart; a temporary one is told as gone
-c NEG MC 1 AIO/APAC MWN | U15 AL-06 AL-04 | Another Work, another member, an expired one and two reads at once: refused, each with its own word
+b REC MC 1 AIO/APAC M | AL-11 AL-07 | A kept artifact is there after site close and Core restart, and a downloaded file after its Work ended, for the same person in another Work; a temporary one is told as gone
+c NEG MC 1 AIO/APAC MWN | U15 AL-06 AL-04 | A capture of another Work, anything of another member, an expired one and two reads at once: refused, each with its own word
 d NEG MC T FIX M | AL-05 AL-08 AL-10 AL-12 AL-13 AL-14 ARCH-07 ARCH-15 | Quotas and pressure as in the store tests
 e POS PO P DEV M | PH-FR-02 U08 | In the Portal: keep, download and delete own evidence; the digest shown equals the file
 f NEG OP O DEV O | U08 FR-11 | Journal, metadata and exports of the run searched for the canary values: none
@@ -624,8 +624,8 @@ FACETS = {
 "logout.all_work_sessions": {"J08.05-b": "True"},
 }
 OPERATION_ROUTE = {
-"work.tenant.verify": "J01.06-a J05.05-c", "ath.inventory": "J04.01-b", "ath.detail": "J04.01-b", "ath.lifecycle": "J04.01-b J04.04-b", "ath.create.plan": "J04.03-a", "ath.create": "J04.03-a",
-"change.plan": "J04.02-a J04.05-a", "change.apply": "J04.02-a J04.05-a", "soc.case.list": "J05.01-d", "soc.case.inventory": "J05.01-a", "soc.alert.detail": "J05.01-a", "soc.case.evidence": "J05.02-a",
+"work.tenant.verify": "J01.06-a J05.05-c", "ath.inventory": "J04.01-b", "ath.detail": "J04.01-b", "ath.lifecycle": "J04.01-b J04.04-b", "query.inventory": "J04.01-b", "query.detail": "J04.01-b", "alert_type.inventory": "J04.01-b", "ath.create.plan": "J04.03-a", "ath.create": "J04.03-a",
+"change.plan": "J04.02-a J04.05-a", "change.apply": "J04.02-a J04.05-a", "soc.case.list": "J05.01-d", "soc.case.inventory": "J05.01-a", "soc.alert.list": "J05.01-a", "soc.alert.detail": "J05.01-a", "soc.case.evidence": "J05.02-a",
 "soc.analysis.admit": "J05.03-a", "soc.case.comment.plan": "J05.04-a J05.04-f", "soc.case.comment.write": "J05.04-a J05.05-a", "soc.original_reference": "J05.02-a",
 }
 CHANGE_ROUTE = {
@@ -636,13 +636,14 @@ CHANGE_ROUTE = {
 PORTAL_PAGES = {
 "overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b", "target": "J07.01-a",
 "team": "J08.02-a", "password": "J08.01-a", "factor": "J08.07-f", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
-"administration/users": "J08.01-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/health": "J08.07-d",
+"administration/users": "J08.01-a J08.01-b", "administration/groups": "J08.02-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/health": "J08.07-d",
 "administration/network": "J09.10-a J09.10-c", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
 }
 PORTAL_ACTIONS = {
 "revoke": "J01.03-c", "end": "J08.05-d", "login": "J07.01-a", "desktop": "J07.01-f", "delete": "J10.01-e", "retain": "J10.01-e", "acquire": "J05.07-a J10.01-e",
 "signin_end": "J01.04-b", "signin_end_all": "J01.04-b", "workspace_erase": "J01.08-c",
-"team_disconnect": "J08.01-b", "team_end": "J08.01-b", "team_enable": "J08.02-e", "team_disable": "J08.02-a",
+"groups/disconnect": "J08.01-b", "groups/end-work": "J08.01-b", "groups/capability": "J08.02-e J08.02-a",
+"applications/add": "J01.01-b", "applications/change": "J01.08-a", "applications/test": "J01.08-e",
 "site:update": "J01.08-a", "site:remove": "J01.08-a", "site:test": "J01.08-e", "site:disconnect": "J01.08-a", "site:close": "J01.08-a", "site:login": "J01.08-a",
 }
 OPERATOR_COMMANDS = {

@@ -789,6 +789,12 @@ fn what_was_opened_is_still_there(world: &World) {
 
 #[test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
+fn a_site_without_a_sign_in_opens_at_once_and_the_person_comes_in_only_for_an_account() {
+    run("public_site", json!({}), &[]);
+}
+
+#[test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, a tmpfs /dev/shm and loopback"]
 fn team_stop_access_retires_live_browser_and_grant() {
     let mut world = boot_members(json!({}), 2);
     drop(world.core.take());

@@ -84,6 +84,19 @@ pub(crate) trait Plane: Send + Sync {
     }
     /// Asks the person to take over the member's signed-in browser for the site: the same browser, page and sign-in.
     fn take_control<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Takeover>;
+    /// The caller wants the person's own account on the site: a browser that is open without a sign-in waits for it.
+    fn want_sign_in<'a>(&'a self, _member: &'a str, _id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    /// Another work session of the member waits for this site's sign-in, and this one has no browser for the site.
+    fn sign_in_wanted_elsewhere<'a>(
+        &'a self,
+        _member: &'a str,
+        _id: &'a str,
+        _replace: bool,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async { false })
+    }
     fn register<'a>(
         &'a self,
         member: &'a str,
@@ -143,6 +156,14 @@ pub(crate) trait Plane: Send + Sync {
     }
     /// The digest of the product build the site was seen running, once its worker said so.
     fn native_build<'a>(
+        &'a self,
+        _scope: &'a reach_lease::work::Scope,
+        _id: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+    /// The tenant this work session has at the site, once one was asked for there.
+    fn native_tenant<'a>(
         &'a self,
         _scope: &'a reach_lease::work::Scope,
         _id: &'a str,
@@ -298,6 +319,8 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
     // told as waiting for that sign-in, with its link, and as having no browser, page or controller here.
     let elsewhere = live.is_some_and(|state| state.elsewhere);
     let (auth_state, session_state, control) = match live {
+        Some(state) if state.ready && state.wanted => ("login_required", "open", "ai"),
+        Some(state) if state.ready && state.anonymous => ("not_signed_in", "open", "ai"),
         Some(state) if state.ready => ("ready", "open", "ai"),
         Some(_) if elsewhere => ("login_required", "none", "none"),
         Some(_) => ("login_required", "open", "human"),
@@ -307,6 +330,9 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
             Saved::Absent => ("none", "none", "none"),
         },
     };
+    // A web application is opened as it is. Only its own sign-in page, or a sign-in that has ended, needs the person.
+    let web = site.kind == reach_gateway::sites::Kind::Generic;
+    let opens = auth_state == "not_signed_in" || web && live.is_none() && saved == Saved::Absent;
     let mut record = json!({
         "site_id": site.site_id,
         "alias": site.alias,
@@ -318,10 +344,17 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
         "active": live.is_some() && !elsewhere,
         "state": auth_state,
         // Whether the person has to sign in again: not while a browser is signed in or a saved sign-in can be offered.
-        "reauth_required": !(auth_state == "ready" || saved == Saved::Usable),
+        "reauth_required": !(auth_state == "ready" || saved == Saved::Usable || opens),
         "page_ids": [],
     });
+    if opens {
+        record["auth_note"] = json!(OPENS_NOTE);
+    }
     match live {
+        Some(state) if state.ready && state.wanted => {
+            record["login_url"] = json!(plane.link(&state.site));
+        }
+        Some(state) if state.ready && state.anonymous => {}
         Some(state) if state.ready && state.refused => {
             record["auth_evidence"] = json!("refused_by_site");
             record["auth_note"] = json!(REFUSED_NOTE);
@@ -363,6 +396,13 @@ fn site_status(plane: &dyn Plane, member: &str, site: &Site, live: Option<&LiveS
     record
 }
 
+const OPENS_NOTE: &str = "No sign-in is known to be needed. Use the browser tools; if the site shows its sign-in page, the call says so with a login link for the person. If the job needs the person's own account on the site, call site_login.";
+
+/// Whether the site can be worked in as it is, with nobody signed in.
+fn opens(record: &Map<String, Value>) -> bool {
+    record.get("auth_note") == Some(&json!(OPENS_NOTE))
+}
+
 /// The sign-in state handed to the person-facing caller: a signed-in site carries no link, any other state carries
 /// the stable link, and a site under human control also names where to return control.
 pub(crate) fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
@@ -374,7 +414,7 @@ pub(crate) fn sign_in_state(plane: &dyn Plane, mut record: Value) -> Value {
     if object.get("control") == Some(&json!("human")) {
         object.insert("control_url".into(), link.clone());
     }
-    if object.get("auth_state") != Some(&json!("ready")) {
+    if object.get("auth_state") != Some(&json!("ready")) && !opens(object) {
         object.insert("login_url".into(), link);
     }
     record
@@ -761,6 +801,7 @@ async fn login_origin(plane: &dyn Plane, member: &str, mut args: Map<String, Val
     };
     let fresh = force == Some(json!(true));
     let activation = plane.open(member, &site.site_id.to_string(), fresh).await;
+    plane.want_sign_in(member, &site.site_id.to_string()).await;
     let result = opened(plane, member, &site, activation).await;
     if result["status"] == "OK" {
         sign_in_state(plane, result)
@@ -922,6 +963,7 @@ async fn managed(
             // opening below ends it first). Another work session's browser for the site keeps its pages, and finds out
             // on its own, from the site, whether its sign-in still holds.
             let activation = plane.open(member, &id, signed_out.is_some()).await;
+            plane.want_sign_in(member, &id).await;
             let mut result = opened(plane, member, &site, activation).await;
             if result.get("login_url").is_none()
                 && result["status"] == "OK"
@@ -937,7 +979,23 @@ async fn managed(
             if force.as_ref().is_some_and(|force| !force.is_boolean()) || !input.is_empty() {
                 return invalid();
             }
-            let activation = plane.open(member, &id, force == Some(json!(true))).await;
+            // The person signs in once for all the work sessions that wait for it. No second browser is started for that.
+            let force = force == Some(json!(true));
+            if plane.sign_in_wanted_elsewhere(member, &id, force).await {
+                let mut record = current_status(plane, member, &site).await;
+                for (key, value) in [
+                    ("status", json!("OK")),
+                    ("auth_state", json!("login_required")),
+                    ("state", json!("login_required")),
+                    ("reauth_required", json!(true)),
+                    ("login_url", json!(plane.link(&id))),
+                ] {
+                    record[key] = value;
+                }
+                return record;
+            }
+            let activation = plane.open(member, &id, force).await;
+            plane.want_sign_in(member, &id).await;
             let result = opened(plane, member, &site, activation).await;
             if result["status"] == "OK" {
                 sign_in_state(plane, result)
@@ -1026,6 +1084,20 @@ impl Plane for CorePlane {
         self.workers.take_made_room(member, &self.work)
     }
 
+    fn want_sign_in<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(self.workers.want_sign_in(member, &self.work, id))
+    }
+    fn sign_in_wanted_elsewhere<'a>(
+        &'a self,
+        member: &'a str,
+        id: &'a str,
+        replace: bool,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(
+            self.workers
+                .sign_in_wanted_elsewhere(member, &self.work, id, replace),
+        )
+    }
     fn take_control<'a>(&'a self, member: &'a str, id: &'a str) -> BoxFuture<'a, Takeover> {
         Box::pin(self.workers.take_control(member, &self.work, id))
     }
@@ -1167,6 +1239,13 @@ impl Plane for CorePlane {
         id: &'a str,
     ) -> BoxFuture<'a, Option<String>> {
         Box::pin(self.workers.native_build(scope, id))
+    }
+    fn native_tenant<'a>(
+        &'a self,
+        scope: &'a reach_lease::work::Scope,
+        id: &'a str,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(self.workers.native_tenant(scope, id))
     }
     fn page_call<'a>(
         &'a self,
@@ -1475,6 +1554,8 @@ pub(crate) mod tests {
         }
         pub(crate) fn with_live(self, ready: bool, restored: bool, site: &Site) -> Self {
             self.world.lock().unwrap().live = Some(LiveState {
+                anonymous: false,
+                wanted: false,
                 handoff_scope: None,
                 site: site.site_id.to_string(),
                 ready,
@@ -1488,6 +1569,8 @@ pub(crate) mod tests {
         /// The member has this site open too, used before the one `with_live` names.
         pub(crate) fn also_live(self, ready: bool, site: &Site) -> Self {
             self.world.lock().unwrap().also_live.push(LiveState {
+                anonymous: false,
+                wanted: false,
                 handoff_scope: None,
                 site: site.site_id.to_string(),
                 ready,
@@ -1555,6 +1638,8 @@ pub(crate) mod tests {
                     .iter()
                     .chain(world.also_live.iter())
                     .map(|state| LiveState {
+                        anonymous: state.anonymous,
+                        wanted: state.wanted,
                         handoff_scope: state.handoff_scope,
                         site: state.site.clone(),
                         ready: state.ready,
@@ -1693,6 +1778,8 @@ pub(crate) mod tests {
                     };
                     if let Some(ready) = ready {
                         world.live = Some(LiveState {
+                            anonymous: false,
+                            wanted: false,
                             handoff_scope: None,
                             site: id.to_owned(),
                             ready,
@@ -2333,7 +2420,10 @@ pub(crate) mod tests {
         assert_eq!(crm["auth_state"], "none");
         assert_eq!(crm["saved_sign_in"], false);
         assert_eq!(crm["restorable"], false);
-        assert_eq!(crm["reauth_required"], true);
+        assert_eq!(
+            crm["reauth_required"], false,
+            "a web application opens first and asks when it has to"
+        );
         // An open, signed-in site needs nothing from the person.
         assert_eq!(by("Open")["reauth_required"], false);
         // One waiting for the person does.

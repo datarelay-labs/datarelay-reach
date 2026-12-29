@@ -104,12 +104,77 @@ pub async fn verify_endpoint(
     verify_endpoint_with_timeout(host, port, certificate_sha256, STEP_TIMEOUT).await
 }
 
+/// What an endpoint shows before anybody trusts it: the leaf certificate of the very handshake a sign-in begins with. It
+/// is only looked at. Whether it is the right one is for the administrator who registers the desktop to say, and from then
+/// on it is the pin.
+pub struct Shown {
+    pub sha256: String,
+    pub subject: String,
+    pub not_after_ms: u64,
+}
+
+pub async fn show_certificate(
+    host: &str,
+    port: u16,
+    step_timeout: Duration,
+) -> Result<Shown, Failure> {
+    let (stream, address) = negotiated(host, port, step_timeout).await?;
+    let name = address.to_string();
+    // Every certificate is let through here, and nothing but the handshake is sent.
+    let any: ironrdp_tls::CertificateValidationCallback =
+        Arc::new(|_: &[u8], _: &str, _: &str| true);
+    let handshake = ironrdp_tls::upgrade_with_certificate_validation_callback(stream, &name, any);
+    let (_tls, certificate) = timeout(step_timeout, handshake)
+        .await
+        .map_err(|_| Failure::ConnectTimeout)?
+        .map_err(|_| Failure::ProtocolRejected)?;
+    let leaf = certificate
+        .to_der()
+        .map_err(|_| Failure::ProtocolRejected)?;
+    let facts = certificate.tbs_certificate();
+    Ok(Shown {
+        sha256: sha256_hex(&leaf),
+        subject: facts.subject().to_string(),
+        not_after_ms: u64::try_from(facts.validity().not_after.to_unix_duration().as_millis())
+            .unwrap_or_default(),
+    })
+}
+
+impl Failure {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::AddressRequired => "ADDRESS_REQUIRED",
+            Self::ConnectFailed => "CONNECT_FAILED",
+            Self::ConnectTimeout => "CONNECT_TIMEOUT",
+            Self::ProtocolRejected => "PROTOCOL_REJECTED",
+            Self::CertificateMismatch => "CERTIFICATE_MISMATCH",
+        }
+    }
+}
+
 async fn verify_endpoint_with_timeout(
     host: &str,
     port: u16,
     certificate_sha256: &str,
     step_timeout: Duration,
 ) -> Result<(), Failure> {
+    let (stream, address) = negotiated(host, port, step_timeout).await?;
+    pinned_tls(
+        stream,
+        &address.to_string(),
+        certificate_sha256,
+        step_timeout,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A connection on which the endpoint agreed to go on with TLS.
+async fn negotiated(
+    host: &str,
+    port: u16,
+    step_timeout: Duration,
+) -> Result<(TcpStream, IpAddr), Failure> {
     let address: IpAddr = host.parse().map_err(|_| Failure::AddressRequired)?;
     let mut stream = match timeout(
         step_timeout,
@@ -131,15 +196,7 @@ async fn verify_endpoint_with_timeout(
     timeout(step_timeout, negotiation)
         .await
         .map_err(|_| Failure::ConnectTimeout)??;
-
-    pinned_tls(
-        stream,
-        &address.to_string(),
-        certificate_sha256,
-        step_timeout,
-    )
-    .await?;
-    Ok(())
+    Ok((stream, address))
 }
 
 /// Lets the kernel notice an endpoint that is gone without a word (a cable, a host that lost power, a dropped NAT entry):
@@ -347,6 +404,56 @@ mod tests {
     #[test]
     fn tls_leaf_mismatching_the_pin_is_rejected() {
         check_tls_pin(false);
+    }
+
+    #[test]
+    fn the_certificate_of_a_desktop_nobody_trusts_yet_is_shown_and_is_the_pin_that_then_holds() {
+        test_runtime().block_on(async {
+            let (acceptor, pin) = tls_fixture();
+            for _ in 0..2 {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let acceptor = acceptor.clone();
+                let server = tokio::spawn(async move {
+                    let mut stream = accept_request(listener).await;
+                    stream
+                        .write_all(&confirm(SecurityProtocol::HYBRID))
+                        .await
+                        .unwrap();
+                    acceptor.accept(stream).await.is_ok()
+                });
+                let shown = show_certificate("127.0.0.1", port, STEP_TIMEOUT)
+                    .await
+                    .ok()
+                    .unwrap();
+                assert_eq!(shown.sha256, pin);
+                assert_eq!(shown.subject, "CN=rdp-fixture");
+                assert!(shown.not_after_ms > 1_700_000_000_000);
+                assert!(timeout(STEP_TIMEOUT, server).await.unwrap().unwrap());
+            }
+            // What is no address, no listener or no RDP server says which of them it is.
+            let refused = |host: &'static str, port| async move {
+                show_certificate(host, port, STEP_TIMEOUT)
+                    .await
+                    .err()
+                    .unwrap()
+                    .code()
+            };
+            assert_eq!(refused("desk.lab", 1).await, "ADDRESS_REQUIRED");
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut stream = accept_request(listener).await;
+                stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await
+            });
+            assert_eq!(refused("127.0.0.1", port).await, "PROTOCOL_REJECTED");
+            timeout(STEP_TIMEOUT, server)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(refused("127.0.0.1", port).await, "CONNECT_FAILED");
+        });
     }
 
     #[test]

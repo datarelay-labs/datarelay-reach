@@ -83,6 +83,11 @@ impl Policies {
         }
     }
 
+    /// Whether every desktop with limits of its own is one of these.
+    pub(crate) fn fit(&self, aliases: &HashSet<String>) -> bool {
+        self.targets.keys().all(|name| aliases.contains(name))
+    }
+
     /// The limits the configuration asks for. With the desktops' aliases, an override for a desktop that does
     /// not exist is refused (a misspelt alias would otherwise silently leave a desktop on the default).
     pub(crate) fn from_config(

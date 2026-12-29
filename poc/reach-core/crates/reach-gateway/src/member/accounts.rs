@@ -263,8 +263,8 @@ pub enum Grade {
 impl Grade {
     pub fn label(self) -> &'static str {
         match self {
-            Grade::Member => "Member",
-            Grade::TeamAdmin => "Team Administrator",
+            Grade::Member => "User",
+            Grade::TeamAdmin => "Group Administrator",
             Grade::ServerAdmin => "Platform Administrator",
         }
     }
@@ -500,7 +500,7 @@ fn plan(
                 return Err(Refusal::Taken);
             }
             directory.create_team(team, now);
-            format!("Team {team} created")
+            format!("Group {team} created")
         }
         Change::DeleteTeam(team) => {
             if asker.authority != Authority::Server {
@@ -517,7 +517,7 @@ fn plan(
                 return Err(Refusal::NotEmpty);
             }
             directory.close_team(team, now)?;
-            format!("Team {team} deleted")
+            format!("Group {team} deleted")
         }
         Change::Create(draft) => {
             if !team::valid(&draft.id) || matches!(draft.id.as_str(), "operator" | "unknown") {
@@ -687,11 +687,13 @@ fn engines(list: &[Engine]) -> Vec<Engine> {
 }
 
 /// Names the accounts, teams and permissions as they are, so that a change is made to what the person looked at. That
-/// somebody signed in meanwhile is no change.
+/// somebody signed in or chose a time zone meanwhile is no change.
 fn revision(directory: &Directory, book: &Book, files: &[MemberRecord]) -> String {
     let mut book = book.clone();
+    book.timezone = None;
     for account in book.accounts.values_mut() {
         account.signed_in = None;
+        account.timezone = None;
         if let Some(factor) = &mut account.mfa {
             factor.last = 0;
             factor.recovery.clear();

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Alert, Button, Card } from "@datarelay-labs/foundation";
 import { PageSection } from "../ui";
-import { read, whenPasswordNeeded, words } from "./api";
+import { Lost, read, whenPasswordNeeded, words } from "./api";
 
 /** One question for the password, in front of whatever needs it. */
 export function PasswordAgain() {
@@ -81,7 +81,7 @@ export function useWork() {
     try {
       setSaid((await action()) ?? null);
     } catch (cause) {
-      setSaid({ tone: "critical", text: words(cause) });
+      setSaid({ tone: cause instanceof Lost ? "warning" : "critical", text: words(cause) });
     } finally {
       running.current = false;
       setBusy(false);
@@ -90,7 +90,7 @@ export function useWork() {
   return { busy, said, setSaid, work };
 }
 
-const TITLES = { success: "Done", critical: "This did not happen", warning: "Look at this", info: "Under way" };
+const TITLES = { success: "Done", critical: "Not done", warning: "Look at this", info: "Under way" };
 export function Told({ said }: { said: Said }) {
   // The alert itself says to assistive technology how urgent it is.
   return said && <Alert tone={said.tone} title={TITLES[said.tone]}>{said.text}</Alert>;

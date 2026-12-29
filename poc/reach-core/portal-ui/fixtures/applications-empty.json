@@ -61,7 +61,8 @@
     }
   ],
   "principal": {
-    "displayName": "Example member"
+    "displayName": "Example member",
+    "timezone": "Asia/Seoul"
   },
   "logout": {
     "method": "post",
@@ -77,33 +78,6 @@
     {
       "title": "Register applications",
       "sections": [
-        {
-          "title": "New sites",
-          "lines": [],
-          "forms": [
-            {
-              "method": "post",
-              "action": "/native-login/member/batch",
-              "fields": [],
-              "submit": {
-                "label": "Add sites",
-                "variant": "primary"
-              },
-              "inputs": [
-                {
-                  "name": "origins",
-                  "label": "HTTPS origins",
-                  "required": false
-                },
-                {
-                  "name": "dp",
-                  "label": "DP address and account pairs",
-                  "required": false
-                }
-              ]
-            }
-          ]
-        },
         {
           "title": "DP",
           "lines": [],
@@ -151,6 +125,12 @@
                 }
               ]
             }
+          ]
+        },
+        {
+          "title": "Remote Desktop",
+          "lines": [
+            "A Platform Administrator registers a desktop and gives it to you. What you were given is listed here."
           ]
         }
       ]

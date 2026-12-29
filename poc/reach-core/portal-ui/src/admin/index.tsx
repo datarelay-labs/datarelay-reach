@@ -3,7 +3,11 @@ import {
   AdministrationHub, createStandardAdministrationTasks, type AdministrationCoreTask, type AdministrationExtensionGroup, type StandardAdministrationTaskBindings,
 } from "@datarelay-labs/foundation";
 import type { Admin } from "../model";
-import { Audit, HealthPage, Password, Sessions, Timezone, Users } from "./accounts";
+import { Audit, HealthPage, Password, Sessions } from "./accounts";
+import { DesktopNetworks } from "./desktopNetworks";
+import { Groups } from "./groups";
+import { Timezone } from "./timezone";
+import { Users } from "./users";
 import { Https, Network, TrialNotice } from "./address";
 import { Backup, Retention } from "./keeping";
 import { Mfa } from "./mfa";
@@ -15,7 +19,7 @@ const PORTAL = "/native-login/member/portal/";
 /** Reach's own words where the shared description names something Reach does differently. */
 const WORDS: Record<string, Partial<Pick<AdministrationCoreTask, "label" | "description">>> = {
   "core.https": { description: "Certificate in use, issue, import and renew, and what plain HTTP does." },
-  "core.users": { description: "Accounts, roles, teams, and whether a person may use Browser, RDP and Native API." },
+  "core.users": { description: "Accounts, roles, and what each user may use: Browser, Native API, RDP and its desktops." },
   "core.password": { description: "Change your own password." },
   "core.mfa": { description: "A code from an authenticator app when you sign in, and recovery codes." },
   "core.sessions": { description: "Browsers that are signed in to Reach, and signing them out." },
@@ -52,9 +56,13 @@ export function tasksOf(admin: Admin): readonly AdministrationCoreTask[] {
 }
 
 function more(admin: Admin): AdministrationExtensionGroup[] {
-  const teams = {
-    id: "reach.teams", label: "Teams", description: "What the people of a team have open, and what the team may use.",
-    availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: PORTAL + "team" },
+  const groups = {
+    id: "reach.groups", label: "Groups", description: "The users of a group, what they may use, and what each has registered and open.",
+    availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/groups" },
+  };
+  const networks = {
+    id: "reach.desktop-networks", label: "Remote Desktop networks", description: "The addresses Reach may open desktops at. A change holds at once, without a restart.",
+    availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/desktop-networks" },
   };
   const status = {
     id: "reach.status", label: "Workspace status", description: "Which parts of Reach work for you right now.",
@@ -62,12 +70,12 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
   };
   return [{
     id: "reach.own", title: "Reach", description: "What only this product has.",
-    tasks: admin.authority === "none" ? [status] : [teams, status],
+    tasks: admin.authority === "none" ? [status] : admin.authority === "server" && admin.offers.includes("desktops") ? [groups, networks, status] : [groups, status],
   }];
 }
 
 const PAGES: Record<Exclude<Admin["task"], "hub">, (props: { admin: Admin }) => ReactNode> = {
-  https: Https, network: Network, users: Users, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
+  https: Https, network: Network, "desktop-networks": DesktopNetworks, users: Users, groups: Groups, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
   retention: Retention, backup: Backup, audit: Audit, health: HealthPage,
 };
 

@@ -61,7 +61,8 @@
     }
   ],
   "principal": {
-    "displayName": "Example member"
+    "displayName": "Example member",
+    "timezone": "Asia/Seoul"
   },
   "logout": {
     "method": "post",
@@ -93,12 +94,13 @@
           "sessions": [],
           "connection": {
             "kind": "rdp",
+            "label": "Action required",
             "registration": {
               "id": "office",
               "alias": "Office",
               "reference": "office"
             },
-            "ai_access": "0 active grants across your account",
+            "ai_access": "1 active grants across your account",
             "status": "action_required",
             "reason": "No open Work",
             "next_action": "Ask your AI client to open Work",
@@ -110,7 +112,8 @@
             },
             "works": [],
             "impacts": {
-              "login": "Sign in replaces any earlier link for this target in this Work."
+              "login": "Sign in replaces any earlier link for this target in this Work.",
+              "desktop": "Ends one desktop."
             }
           }
         },

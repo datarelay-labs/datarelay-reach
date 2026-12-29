@@ -1,6 +1,7 @@
 import { authReason, needsSignIn } from "../ui/status";
 import { Card } from "@datarelay-labs/foundation";
 import type { Model } from "../model";
+import { DESKTOP_KIND } from "./desktops";
 import {
   Grid,
   ItemList,
@@ -59,7 +60,7 @@ export function Overview({
             [
               apps.length + " registered",
               desktops +
-                (desktops === 1 ? " desktop target" : " desktop targets"),
+                (desktops === 1 ? " remote desktop" : " remote desktops"),
               m.stats[1].value +
                 (m.stats[1].value === "1" ? " active grant" : " active grants"),
             ].join(" · ")
@@ -77,7 +78,7 @@ export function Overview({
                 <ListRow
                   key={i}
                   title={link ? <a href={link.path}>{row.title}</a> : row.title}
-                  meta={row.kind}
+                  meta={row.kind === "Desktop target" ? DESKTOP_KIND : row.kind}
                   status={row.auth && <StatusPill state={row.auth} />}
                 />
               );

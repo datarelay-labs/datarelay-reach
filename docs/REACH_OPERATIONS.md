@@ -109,6 +109,17 @@ program.
 
 `core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `max_grants_per_member`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity, and optionally `idle_ms` and `lifetime_ms`: how long a signed-in desktop may go unused and may last, 5 and 60 minutes when absent). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
 
+**Where a desktop may lie (`rdp.allowCidrs` in the members file).** The networks a Remote Desktop may be in to begin with. A
+Platform Administrator changes them in the portal without a restart ([Remote Desktop networks](ADMINISTRATION.md#remote-desktop-networks));
+from the first change on the state holds them, and the file is compared with what it said before: only what was added to it or taken
+out of it since is taken over. `{"rdp": {"allowCidrs": ["10.20.30.0/24"], "targets": []}}` offers the registration without naming a
+desktop.
+
+**The desktop section and SIGHUP.** `systemctl kill -s HUP --kill-whom=main reach-core-dev` reads the members file again without ending
+anything that did not change: networks, desktops and who has them hold at once, a desktop that moved, went away or is not somebody's any
+more is closed for them, and a file with a mistake in it is refused as a whole (`roster_reload_failed`). Only adding the `rdp` section to
+a server without one, or taking it away, needs a restart. The journal says `desktops_reloaded` with what changed and what ended.
+
 **OAuth grants (`max_grants`, `max_grants_per_member`).** A grant is one AI client connection (one ChatGPT, Claude or other
 connector a member approved); it is not a member, a browser or a work session. The Core serves at most `max_grants` of them at
 once (1 to 200, 40 when the key is absent) and counts pending approvals and code exchanges against the same number. One member
@@ -183,7 +194,8 @@ reach-core native-builds /etc/reach-core/core.json candidate BUILD_SHA256 https:
 systemctl reload reach-core-dev        # native_builds_reloaded; a browser opened from now on knows it
 # 2. In a Work on that product: soc.case.list, soc.case.inventory, soc.case.evidence, soc.alert.detail. Every answer is
 #    checked field by field; `list` shows which of them the build has answered.
-# 3. Name what may be done there: alert.read, ath.create, case.comment, case.tags, alert.status, alert.tag.
+# 3. Name what may be done there: alert.read, ath.create, case.comment, case.tags, alert.status, alert.tag,
+#    query.preview, ath.history. The last two only read; in the file, "tenants" can narrow each to named tenants.
 reach-core native-builds /etc/reach-core/core.json approve BUILD_SHA256 https://product.example alert.read case.comment
 systemctl reload reach-core-dev
 ```
@@ -192,7 +204,22 @@ systemctl reload reach-core-dev
 test tenant before anybody relies on it. `withdraw` takes a build out again, one that a release approved too. No command
 lifts the fixed list of requests a build may receive, and no approval can.
 
+A change can be planned on every approved build, because a plan only reads. Whether the build admits the change itself is
+said with the plan (`build_admits_change`), and a change it does not admit ends before anything is recorded or sent.
+
+`query.preview` and `ath.history` can be for some tenants alone. In the approvals of a release and in the file of the
+operator an entry then names them, and a word that is not named there is for every tenant of the account:
+
+```json
+"allow": ["alert.read", "query.preview"], "tenants": {"query.preview": ["TENANT_ID"]}
+```
+
+Another tenant is refused as `OPERATION_UNAVAILABLE_ON_BUILD` with the reason `not_approved_for_this_tenant`.
+
 ### Writes to a product
+
+This is about Native API only. What an AI client does on the DP's own pages in the browser follows the rights of the signed-in
+DP account and what the person asked for; no setting here opens or closes it.
 
 A write goes on when the configuration opens its tenant: `native_write_tenants` for Case comments and new ATHs, and
 `native_change_actions` beside it for each object change. That is the everyday setting. It holds for everybody who may sign

@@ -14,17 +14,22 @@ const fixtures = readdirSync("fixtures").map((name) => [
 ]);
 const applications = json("fixtures/applications.json");
 const reasons = {
-  login_required: "Waiting for you to sign in", expired: "Saved sign-in expired",
-  none: "No saved sign-in", saved: "Saved sign-in, account not verified",
-  human: "You hold control in the trusted viewer", unavailable: "Status unavailable right now",
+  login_required: "Waiting for you to sign in", expired: "The saved sign-in has expired",
+  none: "Not signed in yet", saved: "Used when your AI client opens the application", open: "Opens without a sign-in",
+  human: "Return control in the trusted viewer", unavailable: "The state cannot be read right now",
   ready: "Browser control returned",
 };
-const pills = {ready:"Connected", login_required:"Waiting for sign-in", expired:"Sign-in expired",
-  none:"Not signed in", saved:"Saved sign-in", human:"Human control", unavailable:"Unavailable"};
+const pills = {ready:"Signed in", login_required:"Sign-in required", expired:"Session expired", open:"Ready",
+  none:"Sign-in required", saved:"Sign-in saved", human:"You have control", unavailable:"Unavailable"};
+async function module(file) {
+  const {buildSync} = await import("esbuild");
+  const {outputFiles} = buildSync({entryPoints:[file],bundle:true,write:false,format:"esm"});
+  return import("data:text/javascript," + encodeURIComponent(outputFiles[0].text));
+}
+/** The way every page shows a time. */
+const shown = (at) => new Intl.DateTimeFormat("sv-SE", {timeZone:"Asia/Seoul",dateStyle:"short",timeStyle:"medium"}).format(new Date(at)) + " GMT+9";
 test("Work identity uses local calendar days and distinct Work IDs", async () => {
-  const {transformSync} = await import("esbuild");
-  const {code} = transformSync(read("src/ui/work.ts"), {loader:"ts",format:"esm"});
-  const {workIdentity} = await import("data:text/javascript," + encodeURIComponent(code));
+  const {workIdentity} = await module("src/ui/work.ts");
   const now = Date.UTC(2026,11,20,15,0);
   const a = {label:"Same",id:"ws_abcdef011234",created_ms:now};
   const b = {...a,id:"ws_12345678abcd",created_ms:now+1000};
@@ -38,13 +43,11 @@ test("Work identity uses local calendar days and distinct Work IDs", async () =>
   assert.equal(identify({...a,created_ms:now-1,client:"Claude"}).line,"Started 20 Dec 2026, 23:59 · Claude");
 });
 test("status translations preserve unknown values and separate control from sign-in", async () => {
-  const { transformSync } = await import("esbuild");
-  const { code } = transformSync(read("src/ui/status.ts"), {loader:"ts",format:"esm"});
-  const status = await import("data:text/javascript," + encodeURIComponent(code));
+  const status = await module("src/ui/status.ts");
   for (const [state,label] of Object.entries({...pills,future:"future"})) {
     const result = status.authStatus(state);
     assert.equal(result.label,label);
-    assert.equal(result.tone,({ready:"success",login_required:"warning",expired:"critical"})[state]);
+    assert.equal(result.tone,({ready:"success",saved:"success",open:"info",human:"warning",login_required:"warning",expired:"critical"})[state]);
   }
   for (const [fn, labels] of [
     [status.authReason,reasons],
@@ -58,6 +61,19 @@ test("status translations preserve unknown values and separate control from sign
   assert.equal(status.desktopLogin(),undefined);
   for (const state of [...Object.keys(reasons),"unknown"])
     assert.equal(status.needsSignIn(state),["expired","login_required"].includes(state));
+});
+test("a time that was not recorded is not the first of January 1970", async () => {
+  const {clock,setZone} = await module("src/admin/time.ts");
+  for (const missing of [null, undefined, 0, ""]) assert.equal(clock("Asia/Seoul")(missing), "Unknown");
+  const at = Date.UTC(2026,11,28,3,38);
+  assert.equal(clock("Asia/Seoul")(at), "2026-12-28 12:38:00 GMT+9");
+  assert.equal(clock("Asia/Seoul")(at), shown(at));
+  // A zone with summer time has two offsets in one year.
+  assert.equal(clock("America/New_York")(at), "2026-12-27 22:38:00 EST");
+  assert.equal(clock("America/New_York")(Date.UTC(2026,6,1,12)), "2026-07-01 08:00:00 EDT");
+  assert.match(clock("Not/AZone")(at), /^2026-12-28 03:38:00 UTC$/);
+  setZone("Asia/Tokyo");
+  assert.equal(clock()(at), "2026-12-28 12:38:00 GMT+9");
 });
 const login = json("fixtures/login.json");
 const invalid = [
@@ -87,7 +103,7 @@ for (const change of [{kind:"unknown"}, {engines:""}, {engines:"a".repeat(257)},
 for (const [page,key,change] of [["clients","grant",{client:"x".repeat(2049)}],
   ["clients","grant",{created:null}], ["clients","grant",{last_used:"undefined"}],
   ["clients","grant",{unknown:true}], ["files","evidence",{retention:"Permanent"}],
-  ["files","evidence",{filename:"../unsafe"}], ["files","evidence",{sha:"x".repeat(257)}]]) {
+  ["files","evidence",{filename:""}], ["files","evidence",{at:null}], ["files","evidence",{sha:"x".repeat(257)}]]) {
   const model=json("fixtures/"+page+".json");
   Object.assign(model.cards[0].sections[0][key],change);
   invalid.push(model);
@@ -105,7 +121,7 @@ for (const change of [{account:""},{account:"x".repeat(257)},{sessions:[{}]},
   invalid.push({...overview,readiness:[{...overview.readiness[0],...change}]});
 test("schema", () => {
   const validate = new Ajv().compile(json("model.schema.json"));
-  assert.equal(fixtures.length, 41);
+  assert.equal(fixtures.length, 39);
   for (const [name, m] of fixtures)
     assert.ok(validate(m), name + JSON.stringify(validate.errors));
   for (const m of invalid) assert.equal(validate(m), false);
@@ -243,7 +259,7 @@ async function checkIdentities(p,items,page) {
     assert.doesNotMatch(visible,/Generation|Last used|\d{4}-\d\d-\d\dT/);
     assert.equal(await row.locator("details:not(.reach-menu) code").textContent(),id);
     if (page === "target") {
-      assert.equal(await row.getByText("Human control",{exact:true}).count(),0);
+      assert.equal(await row.getByText("You have control",{exact:true}).count(),0);
       const data = await row.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
       assert.deepEqual([data.work,data.id,data.generation],[id,c.title.endsWith("Office")?"office":"studio",id[3]]);
     } else if (page === "sessions" && d && !b.work) {
@@ -253,7 +269,7 @@ async function checkIdentities(p,items,page) {
       assert.deepEqual((await diagnostics.locator("dd").allTextContents()).slice(1), [d.state,d.control]);
     } else if (b.work) {
       const human = id[3] === "1" || id[3] === "3";
-      assert.equal(await row.getByText("Human control",{exact:true}).count(),Number(human));
+      assert.equal(await row.getByText("You have control",{exact:true}).count(),Number(human));
       if (human) assert.ok(visible.includes("You have control") && visible.includes(id[3]==="1"?"Office":"Example"));
       assert.ok((await row.locator("details:not(.reach-menu)").textContent()).includes(b.browsers[0].control));
     }
@@ -274,163 +290,99 @@ async function checkIdentities(p,items,page) {
   assert.ok(await p.getByText("Press Ctrl+C",{exact:true}).isVisible());
   await p.locator(".reach-list details[open] > summary").click();
 }
-async function checkAuthentication(detail) {
-  const header = detail.locator(".reach-panel > header > .reach-line + div");
-  const section = detail.locator("section").filter({has: detail.page().getByRole("heading", {name:"Authentication", exact:true})});
-  const body = section.locator(":scope > div");
-  assert.ok(await body.isVisible());
-  assert.equal(await body.innerText(), await header.innerText());
-  const note = detail.getByText("Disconnecting forgets the saved sign-in and keeps the registration.",{exact:true});
-  assert.equal(await note.count(),1);
-  assert.ok(await note.evaluate(el => el.closest(".reach-menu form")?.getAttribute("aria-describedby") === el.id &&
-    el.nextElementSibling.matches("button,label.reach-confirm") && el.closest("form").querySelector('input[value="disconnect"]')));
-  assert.equal(await note.isVisible(),false);
-  return note;
-}
-
-async function checkDesktopDetail(detail, app) {
-  const {sessions, forms = []} = app.sections[1];
-  const panel = detail.locator(".reach-panel");
-  if (app.sections[1].connection) {
-    assert.equal(sessions.length,0);
-    assert.equal(await panel.locator("form").count(),0);
-    assert.equal(await panel.locator("header .reach-pill").count(),1);
-    assert.deepEqual(await panel.locator("h3").allTextContents(),["Registration","Target sign-in","AI client access","Work"]);
-    assert.equal(await panel.locator("[aria-current=step]").count(),1);
-    assert.match(await panel.innerText(),/Ask your AI client to open Work/);
-    assert.doesNotMatch(await panel.innerText(),/Disconnected/);
-    return [];
-  }
-  assert.equal(await panel.locator(":scope > *").count(), 2);
-  assert.equal(await panel.locator("header .reach-pill").count(), 1);
-  assert.equal(await panel.locator("details,h3").count(), 0);
-  assert.doesNotMatch(await panel.innerText(), /Work ID|State|Control: none|Alias|Registration|Authentication|Requested account|Engines|Origin|[a-f0-9]{32}/i);
-  const body = panel.locator("section");
-  const rows = body.locator(":scope > div");
-  assert.equal(await rows.count(), sessions.length);
-  if (!sessions.length) assert.equal(await body.innerText(), "연결된 세션 없음");
-  const names = new Set();
-  const expected = [];
-  for (const [i, session] of sessions.entries()) {
-    const row = rows.nth(i);
-    const name = await row.locator(":scope > span").first().innerText();
-    if (sessions.filter(x => x.work_label === session.work_label).length > 1) {
-      assert.ok(name.startsWith(session.work_label + " · started "));
-      const time = await row.evaluate((_, ms) => new Intl.DateTimeFormat("en-GB", {
-        hourCycle:"h23", timeStyle:"medium"
-      }).format(ms), session.created_ms);
-      assert.ok(name.includes(time));
-    } else assert.equal(name, session.work_label);
-    assert.ok(!names.has(name));
-    names.add(name);
-    const waiting = ["none","disconnected"].includes(session.state);
-    const holder = {human:"Human has control", ai:"AI has control"}[session.control];
-    const words = [name, waiting ? "Sign in" : holder].filter(Boolean);
-    assert.equal((await row.innerText()).replace(/\s+/g," "), words.join(" "));
-    assert.equal(await row.locator("form").count(), Number(waiting));
-    if (!waiting) continue;
-    assert.equal(await row.locator("button").innerText(), "Sign in");
-    const post = await row.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
-    assert.deepEqual(post, {id:app.id.slice(8), generation:session.login_generation,
-      work:session.work_id, site:"", action:"login", surface:"desktop"});
-    expected.push(forms.find(f => f.fields.some(x => x.name === "work" && x.value === session.work_id)));
-  }
-  assert.equal(expected.length, forms.length);
-  return expected;
-}
-
 async function checkApplications(p, m, width) {
-  const apps = m.cards.filter(c => c.sections[0]?.title === "Registration");
+  const apps = m.cards.filter(c => c.sections[1]?.connection);
   const list = p.locator(".reach-master"), detail = p.locator(".reach-detail");
-  const links = list.locator("li a");
+  const links = list.locator("li a"), add = list.getByRole("button", {name:"Add application"});
+  const kinds = m.cards.find(c => c.title === "Register applications")?.sections.length ?? 0;
   assert.equal(await links.count(), apps.length);
-  assert.equal(await list.locator("li form").count(), 0);
-  assert.equal(await list.locator("form:visible").count(), 0);
-  const shared = forms({...m, cards:m.cards.filter(c => !apps.includes(c))});
+  // One way to add, in sight and not in a menu, and no field before somebody asks for it.
+  assert.equal(await add.count(), Number(kinds > 0));
+  assert.equal(await list.locator("form,input,textarea,details").count(), 0);
+  if (kinds) {
+    assert.ok(await add.isVisible());
+    await add.click();
+    assert.ok(await detail.getByRole("form", {name:"Add application"}).isVisible());
+    assert.equal(await detail.getByRole("radio").count(), kinds);
+    await geometry(p);
+    await detail.getByRole("button", {name:"Cancel"}).click();
+  }
   if (!apps.length) {
     assert.equal(await detail.count(), 0);
-    assert.ok((await list.innerText()).includes(shared.length > 1 ? "No registered applications." : m.empty));
-    return checkForms(p,m,shared);
+    assert.ok((await list.innerText()).includes(kinds ? "No registered applications." : m.empty));
+    return;
   }
   assert.equal(await detail.isVisible(), width >= 768);
-  if (apps.length === 1 && apps[0].sections[0].kind === "Desktop target") {
-    await links.first().click();
-    assert.equal(await detail.locator("h2").innerText(), "Office");
-    const posts = await checkDesktopDetail(detail, apps[0]);
-    await geometry(p);
-    return checkForms(p, m, [...shared, ...posts]);
-  }
   if (width >= 768) {
-    assert.equal(await detail.locator("h2").innerText(), apps[1].title);
     const left = await list.boundingBox(), right = await detail.boundingBox();
     assert.ok(left.x + left.width <= right.x);
   }
-  await list.locator("summary").click();
-  await geometry(p);
-  await list.locator("summary").click();
   for (const [i,app] of apps.entries()) {
     await links.nth(i).click();
-    const id = app.id.replace(/^site-/, "");
-    assert.equal(new URL(p.url()).searchParams.get("app"), id);
+    // Selecting moves the focus to the detail in the next frame. What is pressed before that would lose its focus to it.
+    await p.waitForFunction(() => document.activeElement?.matches(".reach-detail"));
+    const [r,a,w] = app.sections, c = a.connection, native = w.connection;
+    const desktop = r.kind === "Desktop target";
+    assert.equal(new URL(p.url()).searchParams.get("app"), app.id.replace(/^site-/, ""));
     assert.equal(await list.isVisible(), width >= 768);
     assert.equal(await detail.locator("h2").innerText(), app.title.replace(/^IronRDP · /,""));
-    assert.deepEqual(await detail.locator("h3").allTextContents(), app.sections[0].kind === "Desktop target" ? [] : app.sections.map(s => s.title));
+    assert.deepEqual(await detail.locator("h3").allTextContents(), ["How things stand","Work","Registration"]);
     assert.equal(await detail.locator("input:visible,textarea:visible,.dr-button--danger:visible").count(), 0);
-    const [r,a,w] = app.sections;
-    assert.equal(await p.locator("h1").count(),1);
-    assert.equal(await detail.locator("form:has(input[name=action][value=login])").count(),r.kind === "Desktop target" ? (a.forms ?? []).length : 1);
-    const expected = [...shared];
-    if (r.forms) {
-      assert.equal(await p.locator("#"+app.id+" [data-auth]").getAttribute("data-auth"), a.auth);
-      assert.equal(await p.locator("#"+app.id+" [data-auth]").textContent(),pills[a.auth]);
-      const primary = ["none","saved","expired","login_required"].includes(a.auth);
-      assert.equal(await detail.locator("header .dr-button--primary").count(), Number(primary));
-      const login = detail.locator('form:has(input[name=action][value=login])');
-      assert.equal(await detail.locator(".reach-panel > header form").count(),1);
-      assert.ok(await login.isVisible());
-      assert.equal(await login.locator("button").innerText(),a.auth === "expired" ? "Sign in again" : primary ? "Start sign-in" : "Open trusted viewer");
-      assert.equal(await detail.locator(".reach-panel > header > div:not(.reach-line)").filter({hasText:reasons[a.auth]}).count(),1);
-      assert.ok(await detail.locator(".reach-panel > header .reach-line").getByText(pills[a.auth],{exact:true}).isVisible());
-      if (r.account) for (const label of ["Requested account ", "Requested DP account "])
-        assert.ok((await detail.innerText()).includes(label + r.account + " (not verified)"));
-      const note = await checkAuthentication(detail);
-      if (a.links) assert.equal(await detail.locator("header a").getAttribute("href"),"#pending-logins");
-      expected.push(a.forms[0],r.forms[0],r.forms[2],r.forms[1],a.forms[1],...w.forms);
+    const header = detail.locator(".reach-panel > header"), text = await detail.innerText();
+    // The state is called the same in the list, at the top and among the facts.
+    assert.equal(await header.locator(".dr-badge").first().innerText(), c.label);
+    assert.ok(text.includes(c.reason));
+    if (width >= 768) assert.ok((await p.locator("#" + app.id).innerText()).includes(c.label));
+    if (native) assert.match(text, new RegExp("Native API\\s+" + native.label));
+    for (const part of [desktop ? "Windows sign-in" : "Sign-in to the application", "In control", "AI clients", "three separate things"]) assert.ok(text.includes(part), part);
+    const start = !desktop && ["Start sign-in","Sign in again"].includes(c.next_action);
+    const login = header.locator('form:has(input[name=action][value=login])');
+    if (start) {
+      // What needs nothing does not ask for anything: the sign-in to a public site is there, and does not stand out.
+      const optional = c.status === "ready";
+      assert.equal(await login.locator("button").innerText(), optional ? "Sign in to this site" : c.next_action);
+      assert.equal(await login.locator(".dr-button--primary").count(), Number(!optional));
+      assert.equal(await login.getAttribute("target"), "_blank");
+    } else if (!desktop) assert.equal(await login.count(), 0);
+    if (desktop) {
+      const waiting = c.works.filter(x => x.next_action === "Sign in");
+      const forms = detail.locator('form:has(input[name=action][value=login])');
+      assert.equal(await forms.count(), waiting.length);
+      for (const [n,row] of waiting.entries())
+        assert.deepEqual(await forms.nth(n).evaluate(f => Object.fromEntries(new FormData(f))),
+          {id:app.id.slice(8), generation:row.generation, work:row.id, site:"", action:"login", surface:"desktop"});
+    } else {
+      const danger = [...(c.status === "ready" ? [] : ["disconnect"]), ...(c.works.length ? ["close"] : []), "remove"];
       const summaries = await detail.locator(".reach-menu > summary").all();
-      assert.equal(summaries.length, 3);
-      for (const summary of summaries) {
+      assert.equal(summaries.length, danger.length);
+      for (const [n,summary] of summaries.entries()) {
         await summary.focus();
         await p.keyboard.press("Enter");
-        assert.ok(await summary.evaluate(el => el.parentElement.open));
-        if (await summary.locator("..").locator('input[value="disconnect"]').count()) assert.ok(await note.isVisible());
-        // The keys come from a person, who sees the menu before going on: its content is laid out by then.
-        await summary.locator("..").locator(".dr-button--danger").waitFor();
-        await p.keyboard.press("Tab");
-        assert.ok(await summary.evaluate(el => el.parentElement.contains(document.activeElement)));
-        assert.equal(await summary.locator("..").locator(".dr-button--danger:visible").count(), 1);
+        const menu = summary.locator("..");
+        await menu.locator(".dr-button--danger").waitFor();
+        assert.equal(await menu.locator('input[name="action"]').getAttribute("value"), danger[n]);
         assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), 1);
         await geometry(p);
         await p.keyboard.press("Escape");
         assert.ok(await summary.evaluate(el => !el.parentElement.open && el === document.activeElement));
       }
-      assert.equal(await detail.locator(".reach-menu .dr-button--danger").count(), 3);
     }
-    if (r.kind === "Desktop target") expected.push(...await checkDesktopDetail(detail, app));
     await hygiene(p);
     await geometry(p);
-    await checkForms(p,m,expected);
     if (width < 768) {
-      await p.locator(".reach-back").click();
+      await p.locator(".reach-back").first().click();
       assert.ok(await list.isVisible());
       assert.ok(!await detail.isVisible());
     }
   }
+  const last = apps.at(-1).title.replace(/^IronRDP · /,"");
+  if (apps.length < 2) return;
   await p.goBack();
-  await p.waitForFunction(() => document.querySelector(".reach-detail h2").textContent ===
-    (innerWidth < 768 ? "Office" : [...document.querySelectorAll(".reach-master li a")].at(-2).textContent));
+  await p.waitForFunction((last) => innerWidth < 768 ? document.querySelector(".reach-detail").offsetWidth :
+    document.querySelector(".reach-detail h2").textContent !== last, last);
   await p.goForward();
-  await p.waitForFunction(() => innerWidth < 768 ? !document.querySelector(".reach-detail").offsetWidth :
-    document.querySelector(".reach-detail h2").textContent === "Office");
+  await p.waitForFunction((last) => innerWidth < 768 ? !document.querySelector(".reach-detail").offsetWidth :
+    document.querySelector(".reach-detail h2").textContent === last, last);
 }
 async function geometry(p) {
   const failures = await p.evaluate(() => {
@@ -560,7 +512,13 @@ test("Chromium", async (t) => {
       res.setHeader("Content-Type", "text/html");
       return res.end(`<!doctype html><meta charset="utf-8"><div id="reach-root"><div id="pending-logins">Original pending link</div><script defer src="/native-login/member/pending.js"></script></div><script type="application/json" id="reach-model">${read("fixtures/target.json")}</script><script defer src="/assets/portal.js"></script>`);
     }
-    res.setHeader("Content-Security-Policy", policy);
+    if (req.url === "/native-login/member/api/desktops") {
+      res.setHeader("Content-Type", "application/json");
+      return res.end(JSON.stringify({offered:true,allowed:true,mine:[],mayRegister:false}));
+    }
+    const responseModel = req.url.startsWith("/native-login/member/?app=") ? applications : model;
+    // The Core lets the page of the applications, and that one, ask the server.
+    res.setHeader("Content-Security-Policy", responseModel?.page === "applications" ? policy.replace("connect-src 'none'", "connect-src 'self'") : policy);
     if (req.url === "/favicon.ico") {
       res.writeHead(204);
       return res.end();
@@ -573,7 +531,6 @@ test("Chromium", async (t) => {
       return res.end(read("dist/" + req.url.split("/").pop()));
     }
     res.setHeader("Content-Type", "text/html; charset=utf-8");
-    const responseModel = req.url.startsWith("/native-login/member/?app=") ? applications : model;
     res.end(
       `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/assets/portal.css"><div id="reach-root"><p id="fallback">Fallback</p>${pendingRegion()}</div><script type="application/json" id="reach-model">${JSON.stringify(responseModel).replaceAll("<", "\\u003c")}</script><script type="module" src="/assets/portal.js"></script>`,
     );
@@ -601,56 +558,45 @@ test("Chromium", async (t) => {
   const url = "http://127.0.0.1:" + server.address().port;
   for (const width of [360, 390, 430, 768, 1024, 1280, 2576]) {
     await p.setViewportSize({ width, height: 840 });
-    if ([360,1280].includes(width)) await t.test("Scoped Browser and Native connections " + width, async () => {
+    if ([360,1280].includes(width)) await t.test("Browser and Native API of one DP, each in its own state " + width, async () => {
       model = structuredClone(applications);
-      const app = model.cards.find(c => c.id === "site-site1");
-      const [,auth,work] = app.sections;
-      const registration = {id:"site1", alias:app.title, reference:"https://example.invalid"};
-      const target_auth = {evidence:"You returned control; Reach has not verified the account on the site", control_owner:"AI", save_phase:"Saved", scope:"Report · 111111"};
-      const state = {status:"connected", reason:"Browser control returned", next_action:"Check status", target_auth};
-      const row = {id:"work-111111", generation:"7", label:target_auth.scope, ...state};
-      auth.connection = {kind:"browser", registration, ai_access:"1 active grant across your account",
-        ...state, reason:"Browser control returned · 1 Work(s) waiting for sign-in", impacts:{},
-        works:[row, {...row, id:"work-222222", label:"Report · 222222", status:"action_required",
-          reason:"Finish signing in", next_action:"Start sign-in",
-          target_auth:{...target_auth, scope:"Report · 222222", control_owner:"Human", evidence:"Finish signing in", save_phase:"Unknown"}}]};
-      auth.auth = "ready";
-      const candidate = {status:"action_required", reason:"Candidate. Reach does not yet report why",
-        next_action:"Ask your AI client to verify the tenant",
-        target_auth:{...target_auth, evidence:"Candidate", control_owner:"None", save_phase:"Not applicable"}};
-      work.connection = {...auth.connection, kind:"native_api", ...candidate, works:[{...row,...candidate}]};
-      await p.goto(url + "/?app=site1");
+      const app = model.cards.find(c => c.sections[0].kind === "DP");
+      const c = app.sections[1].connection, native = app.sections[2].connection;
+      const row = {...c.works[0], id:"work-111111", generation:"18446744073709551615", label:"Report · 111111", status:"connected", state_label:"Signed in", reason:"Browser control returned", next_action:"Check status"};
+      Object.assign(c, {status:"connected", label:"Signed in", reason:"Browser control returned", next_action:"Check status",
+        works:[row, {...row, id:"work-222222", label:"Report · 222222", status:"action_required", state_label:"Sign-in required", reason:"Finish signing in", next_action:"Start sign-in"}]});
+      Object.assign(native, {status:"connected", label:"Verified", reason:"The DP answered for the tenant of this Work", next_action:"Check status",
+        works:[{...row, state_label:"Verified", reason:"The DP answered for the tenant of this Work"}]});
+      native.target_auth.scope = row.label;
+      await p.goto(url + "/?app=" + app.id.slice(5));
       const panel = p.locator(".reach-detail .reach-panel");
       await panel.waitFor();
-      assert.deepEqual(await panel.locator("h3").allTextContents(),["Registration","Target sign-in","AI client access","Work"]);
-      assert.equal(await panel.locator("[aria-current=step]").count(),2);
       const text = await panel.innerText();
-      for (const value of [state.target_auth.evidence,"Report · 111111","Report · 222222","1 Work(s) waiting for sign-in",candidate.next_action]) assert.ok(text.includes(value));
-      assert.doesNotMatch(text,/login complete|Redo sign-in/i);
+      for (const part of [/Native API\s+Verified/, /Checked in Report · 111111/, /Browser\s+Open in 2 Works/, /Native API · Verified · The DP answered/, /Report · 222222[^]*Finish signing in/]) assert.match(text, part);
+      assert.doesNotMatch(text,/login complete|Redo sign-in|Unavailable/i);
       await geometry(p);
     });
     if ([360,1280].includes(width)) await t.test("Desktop login joins by Work and generation " + width, async () => {
       model = json("fixtures/applications-desktop-waiting.json");
-      const block = model.cards[0].sections[1];
-      const first = block.sessions[0];
+      const block = model.cards[0].sections[1], first = block.sessions[0];
       const second = {...first, work_id:"ws_" + "b".repeat(32), login_generation:"8"};
       block.sessions.push(second);
+      const state = block.connection.works[0];
+      block.connection.next_action = "Choose a Work to sign in";
+      block.connection.works = [state, {...state, id:second.work_id, generation:"8", label:"Second"}];
       const formFor = (work, generation) => {
         const form = structuredClone(block.forms[0]);
         form.fields.find(f => f.name === "work").value = work;
         form.fields.find(f => f.name === "generation").value = generation;
         return form;
       };
-      const valid = formFor(second.work_id, "8");
-      block.forms = [valid, formFor(first.work_id,"6"), formFor("unrelated","7"), block.forms[0]];
+      block.forms = [formFor(second.work_id, "8"), formFor(first.work_id,"6"), formFor("unrelated","7"), block.forms[0]];
       await p.goto(url + "/?app=desktop-office");
-      const rows = p.locator(".reach-detail section > div");
+      const rows = p.locator("#connection-works li");
       await rows.first().waitFor();
       assert.equal(await rows.count(), 2);
       for (const [i, session] of block.sessions.entries()) {
-        const row = rows.nth(i);
-        assert.ok((await row.innerText()).includes(" · " + session.work_id.slice(-6)));
-        const fields = await row.locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
+        const fields = await rows.nth(i).locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
         assert.deepEqual([fields.work,fields.generation],[session.work_id,session.login_generation]);
       }
       block.forms.pop();
@@ -659,19 +605,6 @@ test("Chromium", async (t) => {
       assert.equal(await rows.first().locator("form").count(), 0);
       assert.equal(await rows.last().locator("form").count(), 1);
       await geometry(p);
-    });
-    await t.test("Unknown application status " + width, async () => {
-      model = structuredClone(applications);
-      model.cards[0].sections[1].auth = "future";
-      await p.goto(url + "/?app=site2");
-      const header = p.locator(".reach-detail .reach-panel > header");
-      await header.waitFor();
-      assert.equal(await header.locator(".reach-pill").innerText(),"future");
-      assert.equal(await header.locator(":scope > div:not(.reach-line)").filter({hasText:/^future$/}).count(),1);
-      await checkAuthentication(p.locator(".reach-detail"));
-      assert.equal(await p.locator("#site-site2 [data-auth]").textContent(),"future");
-      await geometry(p);
-      assert.deepEqual(await p.evaluate(() => window.violations), []);
     });
     for (const [name, m] of fixtures) {
       await t.test(name + " " + width, async () => {
@@ -743,7 +676,7 @@ test("Chromium", async (t) => {
                   cta.querySelector("[aria-hidden=true]")?.textContent === "→";
               }));
             }
-            assert.ok(await p.getByText("Waiting for sign-in", { exact: true }).isVisible());
+            assert.ok(await p.getByText("Sign-in required", { exact: true }).first().isVisible());
           }
         }
         if (m.tasks) {
@@ -786,11 +719,11 @@ test("Chromium", async (t) => {
             assert.ok(!("sessions" in row) && !("work" in row));
             if (row.auth) assert.ok(await rows.nth(i).getByText(pills[row.auth],{exact:true}).isVisible());
             const text = await rows.nth(i).textContent();
-            assert.ok(text.includes(row.title) && text.includes(row.kind));
+            assert.ok(text.includes(row.title) && text.includes(row.kind === "Desktop target" ? "Remote Desktop (RDP)" : row.kind));
             assert.equal(await rows.nth(i).locator("a").getAttribute("href"), row.links[0].path);
           }
           if (m.stats && !m.readiness.length) assert.ok(await p.getByText("No registered applications.").isVisible());
-        } else if (m.cards && !["applications","team"].includes(m.page) && !m.notice) {
+        } else if (m.cards && m.page !== "applications" && !m.notice) {
           const titles = {
             clients: ["Your Reach address","Connect a client","Your connections"],
             sessions: ["Active Work"], files: ["Available files"],
@@ -807,16 +740,15 @@ test("Chromium", async (t) => {
             const text = await row.textContent();
             if (b.grant) {
               assert.doesNotMatch(await row.innerText(), /\b(?:none|null|undefined)\b/i);
-              for (const [key,label] of [["created","Connected"],["last_used","Last used"]]) {
+              for (const [key,label,missing] of [["created","Connected","Unknown"],["last_used","Last used","Not yet"],["expires","Access until"]]) {
                 const term = row.locator("dt").filter({hasText:new RegExp("^"+label+"$")});
-                assert.equal(await term.count(), Number(key in b.grant));
-                if (key in b.grant) assert.equal(await term.locator("xpath=../dd").innerText(), b.grant[key]);
+                assert.equal(await term.locator("xpath=../dd").innerText(), key in b.grant ? shown(b.grant[key]) : missing);
               }
             }
             if (m.page === "target" && b.auth) assert.ok(await row.getByText(pills[b.auth] ?? b.auth,{exact:true}).isVisible());
             if (m.page === "target" && b.sessions) await checkDesktop(row,b.sessions[0],"target");
-            for (const value of [...b.lines,...Object.values(b.grant ?? {}),...Object.values(b.evidence ?? {})])
-              assert.ok(text.includes(value),value);
+            for (const [key, value] of [...b.lines.entries(),...Object.entries(b.grant ?? {}),...Object.entries(b.evidence ?? {})])
+              assert.ok(text.includes(["created","last_used","expires","at"].includes(key) ? shown(value) : value.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, shown)),value);
             if (m.page !== "target") {
               const confirmed = (b.forms ?? []).filter(f => f.confirm);
               assert.deepEqual(await row.locator(".reach-menu form:has(input[required][type=checkbox]) .dr-button--danger").allTextContents(),
@@ -917,19 +849,6 @@ test("Chromium", async (t) => {
             timeout: 2000,
           });
         }
-        if (m.page === "team") {
-          assert.deepEqual(await p.locator(".reach-width h2").allInnerTexts(), m.cards.map(card => card.title));
-          assert.doesNotMatch(await p.locator("body").innerText(), /AI clients have open|Ending Work closes/);
-          const blocks = m.cards.flatMap(card => card.sections), rows = p.locator(".reach-list > li");
-          assert.equal(await rows.count(), blocks.length);
-          for (const [i, block] of blocks.entries()) {
-            const row = rows.nth(i), forms = block.forms ?? [];
-            for (const line of [block.title, ...block.lines]) assert.ok((await row.innerText()).includes(line));
-            // Only what takes nothing away is on the row; the rest waits behind its menu.
-            assert.equal(await row.locator("form:visible").count(), forms.filter(form => !form.confirm).length);
-            assert.equal(await row.locator("details").count(), Number(forms.some(form => form.confirm)));
-          }
-        }
         if (m.page === "applications") await checkApplications(p, m, width);
         else if (m.page !== "login") await checkForms(p, m);
         if (m.page === "overview" && m.attention) {
@@ -938,7 +857,7 @@ test("Chromium", async (t) => {
             const header = p.locator(".reach-detail header").first();
             await header.waitFor();
             assert.equal(await header.locator("h2").innerText(),row.title);
-            assert.ok((await header.innerText()).includes(reasons[row.auth]));
+            assert.ok((await header.innerText()).includes(pills[row.auth]));
             await hygiene(p);
             await geometry(p);
             assert.deepEqual(await p.evaluate(() => window.violations), []);
@@ -1231,12 +1150,12 @@ test("whole rows select, sign-in opens a new tab, Sessions explains open Work", 
   });
   await t.test("sign-in starts in a second tab; other forms stay in place", async () => {
     const p = await open();
-    const start = p.locator(".reach-detail form[aria-label='Start or redo sign-in']").first();
+    const start = p.locator(".reach-detail form[aria-label='Start sign-in']").first();
     assert.equal(await start.getAttribute("target"), "_blank");
     const [popup] = await Promise.all([p.context().waitForEvent("page"), start.locator("button").click()]);
     assert.ok(popup, "sign-in opened a second tab");
     await popup.close();
-    for (const other of await p.locator("form:not([aria-label='Start or redo sign-in'])").all())
+    for (const other of await p.locator("form:not([aria-label='Start sign-in'])").all())
       assert.equal(await other.getAttribute("target"), null);
     await p.close();
   });

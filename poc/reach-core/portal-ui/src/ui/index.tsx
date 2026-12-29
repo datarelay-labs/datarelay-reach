@@ -132,6 +132,11 @@ export function StatusPill({
     <span className="reach-pill">{text}</span>
   );
 }
+const tones = { connected: "success", ready: "info", action_required: "warning", expired: "critical", unavailable: "neutral" } as const;
+/** A state in the words the server gives it: a sign-in, a desktop and a set of functions are not in the same states. */
+export function StatePill({ status, label }: { status: keyof typeof tones; label: string }) {
+  return <StatusBadge tone={tones[status]}>{label}</StatusBadge>;
+}
 export function ActionMenu({ children, label }: Content & { label: string }) {
   return (
     <details className="reach-menu" onKeyDown={event => {

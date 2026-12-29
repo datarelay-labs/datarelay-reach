@@ -173,18 +173,6 @@ pub(crate) fn brand() -> &'static str {
     ASSETS["brand"].as_str().unwrap()
 }
 
-// Only the link and continuation pages load the portal favicon.
-pub(crate) fn allow_favicon(mut response: Response) -> Response {
-    let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
-        .to_str()
-        .unwrap();
-    let value = HeaderValue::from_str(&format!("{csp}; img-src 'self'")).unwrap();
-    response
-        .headers_mut()
-        .insert(header::CONTENT_SECURITY_POLICY, value);
-    response
-}
-
 impl Viewer {
     pub fn new(
         origin: String,

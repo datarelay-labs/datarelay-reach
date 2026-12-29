@@ -18,6 +18,8 @@ const maxTimerDelay=2**31-1;
 // A fully delivered file stays readable for this long, so a client whose response was lost can fetch it again.
 const defaultRedelivery=10*60*1000;
 
+// What a client sends up in parts. A site's own files may be larger than this (`fileLimits.file`): they are not carried in calls.
+const uploadLimit=64*1024*1024;
 export const originalDownloadLimit=(kind,limits=fileLimits)=>kind==="image"?Math.min(maxBytes,limits.file):limits.file;
 
 function dimensions(bytes){
@@ -427,7 +429,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
        !mimeValue(mime_type)||!Number.isSafeInteger(total_bytes)||total_bytes<0||
        typeof sha256!=="string"||!/^[a-f0-9]{64}$/u.test(sha256)||typeof data_base64!=="string")
       return reject("INVALID_INPUT");
-    if(total_bytes>limits.file||data_base64.length>Math.ceil(fileChunk/3)*4)return reject("FILE_TOO_LARGE");
+    if(total_bytes>Math.min(limits.file,uploadLimit)||data_base64.length>Math.ceil(fileChunk/3)*4)return reject("FILE_TOO_LARGE");
     if(offset!==(entry?.size??0))return reject("INVALID_OFFSET");
     const bytes=Buffer.from(data_base64,"base64");
     if(bytes.length>fileChunk||offset+bytes.length>total_bytes)return reject("FILE_TOO_LARGE");

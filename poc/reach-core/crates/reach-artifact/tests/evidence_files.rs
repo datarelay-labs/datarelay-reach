@@ -263,7 +263,8 @@ fn the_members_evidence_has_a_byte_limit_and_a_refusal_leaves_no_file() {
     let w = world("limit");
     let mut live = w.store("session", true, false);
     let mut member = w.store("member", true, true);
-    let each = 14 * MIB;
+    // Large enough that the bytes run out before the number of items does.
+    let each = 60 * MIB;
     let fits = (MAX_EVIDENCE_BYTES as usize) / each;
     let mut kept = Vec::new();
     for n in 0..fits {

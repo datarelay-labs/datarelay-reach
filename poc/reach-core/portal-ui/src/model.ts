@@ -36,7 +36,7 @@ export type DesktopSession = {
   login?: "link_pending" | "form_open";
 };
 export type ConnectionState = {
-  status: "connected" | "action_required" | "expired" | "unavailable";
+  status: "connected" | "ready" | "action_required" | "expired" | "unavailable";
   reason: string;
   next_action: string;
   progress?: "Saving sign-in" | "Link issued" | "Form open" | "Connecting" | "Authenticating";
@@ -44,9 +44,11 @@ export type ConnectionState = {
 };
 export type Connection = ConnectionState & {
   kind: "browser" | "rdp" | "native_api";
+  /** What the state is called: a sign-in, a desktop and a set of functions are not in the same states. */
+  label: string;
   registration: { id: string; alias: string; reference: string };
   ai_access: string;
-  works: (ConnectionState & { id: string; generation: string; label: string })[];
+  works: (ConnectionState & { id: string; generation: string; label: string; state_label: string })[];
   impacts: Partial<Record<"remove" | "disconnect" | "close" | "login" | "desktop", string>>;
 };
 export type Block = {
@@ -71,6 +73,8 @@ export type Block = {
   };
   evidence?: {
     filename: string;
+    /** When the file was made. */
+    at: string;
     kind: string;
     sha: string;
     bytes: string;
@@ -92,18 +96,18 @@ export type Task = {
 };
 /** Who administers what here. The server asks again for every call; this only decides what is shown. */
 export type Admin = {
-  task: "hub" | "https" | "users" | "password" | "mfa" | "sessions" | "timezone" | "network" | "retention" | "backup" | "audit" | "health";
+  task: "hub" | "https" | "users" | "groups" | "password" | "mfa" | "sessions" | "timezone" | "network" | "desktop-networks" | "retention" | "backup" | "audit" | "health";
   authority: "server" | "team" | "none";
   role: string;
   team?: string;
   timezone?: string;
-  offers: ("network" | "retention" | "backup" | "health" | "support" | "alerts")[];
+  offers: ("network" | "retention" | "backup" | "health" | "support" | "alerts" | "desktops")[];
 };
 export type Model = {
   version: 1;
   title: string;
   subtitle?: string;
-  principal?: { displayName: string; detail?: string };
+  principal?: { displayName: string; detail?: string; timezone?: string };
   nav: (ProductNavigationItem & { current?: boolean })[];
   notice?: { tone: Tone; title: string; text: string };
   logout?: Post;
@@ -127,7 +131,6 @@ export type Model = {
         }
       | { page: "clients"; address?: string }
       | { page: "applications" }
-      | { page: "team" }
       | { page: "target" | "sessions" | "files" | "sign-ins" }
     ))
 );
