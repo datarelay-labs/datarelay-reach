@@ -67,7 +67,8 @@ const AUTH_WAIT: Duration = Duration::from_secs(120);
 const SECRET_BYTES: usize = 2048;
 
 /// The fixed result vocabulary of a desktop session (`desktopResults`).
-const RESULTS: [&str; 25] = [
+const RESULTS: [&str; 26] = [
+    "CAPACITY_WAIT",
     "AUTH_REQUIRED",
     "ACTIVE",
     "AUTH_FAILED",
@@ -217,7 +218,7 @@ impl OfFile {
         before: Option<&OfFile>,
     ) -> io::Result<Self> {
         let bad = || invalid("invalid RDP targets");
-        if roster.targets.len() > 16 || roster.allow_cidrs.is_empty() {
+        if roster.targets.len() > registry::LIMIT || roster.allow_cidrs.is_empty() {
             return Err(bad());
         }
         let networks = networks::Allowed::as_written(roster.allow_cidrs.iter()).ok_or_else(bad)?;
@@ -484,7 +485,17 @@ impl Live {
 }
 
 pub(crate) trait Spawner: Send + Sync {
+    fn budget(&self) -> Option<&Arc<Scheduler<LinuxUsageReader>>> {
+        None
+    }
     fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure>;
+    fn start_reserved(
+        &self,
+        member: &str,
+        _grant: Option<reach_scheduler::Grant>,
+    ) -> Result<Arc<Live>, Failure> {
+        self.spawn(member)
+    }
     /// The certificate the desktop at an address shows. Blocks.
     fn certificate(
         &self,
@@ -725,11 +736,22 @@ impl WorkerSpawner {
 }
 
 impl Spawner for WorkerSpawner {
+    fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure> {
+        self.start_reserved(member, None)
+    }
     fn certificate(&self, address: &str, port: u16) -> Result<DesktopCertificate, DesktopRefusal> {
         self.show_certificate(address, port)
     }
 
-    fn spawn(&self, member: &str) -> Result<Arc<Live>, Failure> {
+    fn budget(&self) -> Option<&Arc<Scheduler<LinuxUsageReader>>> {
+        self.scheduler.as_ref()
+    }
+    fn start_reserved(
+        &self,
+        member: &str,
+        grant: Option<reach_scheduler::Grant>,
+    ) -> Result<Arc<Live>, Failure> {
+        let mut held = Held(grant);
         // The file on disk is hashed before every start, so a replaced binary is refused instead of trusted on the
         // worker's own word.
         match sha256_file(&self.runtime.worker) {
@@ -738,11 +760,13 @@ impl Spawner for WorkerSpawner {
         }
         // The host's budget is asked before anything starts: a refusal costs no process.
         let supervisor = self.supervisor()?;
-        let mut held = Held(Some(
-            supervisor
-                .admit(WorkerKind::Rdp, member)
-                .map_err(|_| Failure::Refused)?,
-        ));
+        if held.0.is_none() {
+            held.0 = Some(
+                supervisor
+                    .admit(WorkerKind::Rdp, member)
+                    .map_err(|_| Failure::Refused)?,
+            );
+        }
         let name = uuid::Uuid::new_v4().simple().to_string();
         let dir = self
             .runtime
@@ -1221,7 +1245,8 @@ impl Manager {
         if let Some(wait) = self.gate(member, row) {
             return wait;
         }
-        if previous != Some("auth_required")
+        if self.spawner.budget().is_none()
+            && previous != Some("auth_required")
             && !self
                 .counts
                 .has_room(member, self.capacity, self.member_capacity)
@@ -1277,6 +1302,7 @@ impl Manager {
                 .form_wait(member, &row.id, limit, &self.policies, now)?;
         Some(Outcome {
             status: "RETRY_LATER",
+            capacity: None,
             retry_in_s: Some(wait.seconds(now)),
             budget: None,
         })
@@ -1577,17 +1603,36 @@ impl Manager {
                 return wait;
             }
         }
-        let Some(reservation) = self
-            .counts
-            .reserve(member, self.capacity, self.member_capacity)
-        else {
-            return fail("SESSION_LIMIT", "session_limit");
+        // Only standalone spawners without a host scheduler use the local counts.
+        let (grant, reservation) = if let Some(scheduler) = self.spawner.budget() {
+            match crate::admission::reserve(scheduler, member, true).await {
+                Ok(g) => (Some(g), None),
+                Err(r) => {
+                    let mut out = fail("CAPACITY_WAIT", r.reason);
+                    out.capacity = Some((r.reason, r.place));
+                    out.retry_in_s = Some(r.retry_after_seconds);
+                    return out;
+                }
+            }
+        } else {
+            let Some(slot) = self
+                .counts
+                .reserve(member, self.capacity, self.member_capacity)
+            else {
+                return fail("SESSION_LIMIT", "session_limit");
+            };
+            (None, Some(slot))
         };
+        if self.lock().shutdown || entry.session().cancelled {
+            return fail("CANCELLED", "cancelled");
+        }
         let spawned = {
             let (spawner, member) = (self.spawner.clone(), member.to_owned());
-            tokio::task::spawn_blocking(move || spawner.spawn(&member))
-                .await
-                .unwrap_or(Err(Failure::Launch))
+            tokio::task::spawn_blocking(move || {
+                spawner.start_reserved(&member, grant.map(crate::admission::Reserved::start))
+            })
+            .await
+            .unwrap_or(Err(Failure::Launch))
         };
         let live = match spawned {
             Ok(live) => live,
@@ -1606,7 +1651,7 @@ impl Manager {
         {
             let mut session = entry.session();
             session.live = Some(live.clone());
-            session.reservation = Some(reservation);
+            session.reservation = reservation;
         }
         let stopping = {
             let inner = self.lock();
@@ -1804,6 +1849,7 @@ impl Manager {
                         );
                         Outcome {
                             status,
+                            capacity: None,
                             retry_in_s: Some(wait.seconds(now)),
                             budget: Some(self.shown(budget, &account)),
                         }
@@ -1886,6 +1932,7 @@ impl Manager {
         }
         Outcome {
             status,
+            capacity: None,
             retry_in_s: None,
             budget: Some(budget),
         }

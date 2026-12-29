@@ -42,7 +42,28 @@ fn settings(limits: &Limits) -> Value {
 }
 
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("../../../contract/capacity.vectors.json")).unwrap()
+    // Keep replaying the Node decisions with the public WP2 names.
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../../contract/capacity.vectors.json")).unwrap();
+    for field in ["outcomes", "backendOutcomes"] {
+        for row in data[field].as_array_mut().unwrap() {
+            let reason = if row.is_object() {
+                let Some(value) = row.get_mut("reason") else {
+                    continue;
+                };
+                value
+            } else {
+                row
+            };
+            match reason.as_str() {
+                Some("member_in_use") => *reason = json!("personal_limit"),
+                Some("worker_limit") => *reason = json!("class_full"),
+                Some("fds" | "spool") => *reason = json!("files"),
+                _ => (),
+            }
+        }
+    }
+    data
 }
 
 #[test]

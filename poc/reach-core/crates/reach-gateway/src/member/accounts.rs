@@ -19,15 +19,11 @@ use argon2::{
 };
 use reach_state::{StateStore, Txn};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    io,
-    sync::{Condvar, LazyLock},
-};
+use std::{collections::BTreeMap, io, sync::LazyLock};
 
 pub const NAMESPACE: &str = "accounts";
 const KEY: &str = "accounts.json";
-pub const MAX_ACCOUNTS: usize = 256;
+pub const MAX_ACCOUNTS: usize = 1024;
 pub const MIN_PASSWORD: usize = 10;
 pub const MAX_PASSWORD: usize = 128;
 /// How long a password that was just entered vouches for a change of the server.
@@ -187,33 +183,13 @@ pub fn password_problem(id: &str, password: &str) -> Option<&'static str> {
 
 /// Password hashes take memory and time on purpose. Only a few are worked on at once, so that a flood of tries does not
 /// take the machine away from Work.
-struct Slots(std::sync::Mutex<usize>, Condvar);
-static SLOTS: Slots = Slots(std::sync::Mutex::new(4), Condvar::new());
+pub(super) mod slots;
 
-struct Slot;
-impl Slot {
-    fn take() -> Self {
-        let mut free = SLOTS.0.lock().unwrap_or_else(|e| e.into_inner());
-        while *free == 0 {
-            free = SLOTS.1.wait(free).unwrap_or_else(|e| e.into_inner());
-        }
-        *free -= 1;
-        Slot
-    }
-}
-impl Drop for Slot {
-    fn drop(&mut self) {
-        *SLOTS.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
-        SLOTS.1.notify_one();
-    }
-}
-
-/// Takes a while. Not for a thread that answers others.
-pub fn hash_password(password: &str) -> Result<String, Refusal> {
+/// Takes a while. Not for a thread that answers others, and only with a turn (`MemberAuth::hash_password`).
+fn hash_password(password: &str) -> Result<String, Refusal> {
     let mut salt = [0; 16];
     getrandom::fill(&mut salt).map_err(|_| Refusal::Unavailable)?;
     let salt = SaltString::encode_b64(&salt).map_err(|_| Refusal::Unavailable)?;
-    let _slot = Slot::take();
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
@@ -222,19 +198,29 @@ pub fn hash_password(password: &str) -> Result<String, Refusal> {
 
 impl Secret {
     /// Takes a while when it is a password. Not under a lock others wait for.
-    pub(super) fn fits(&self, given: &str) -> bool {
-        match self {
+    pub(super) fn fits(
+        &self,
+        given: &str,
+        turns: &slots::Turns,
+        source: &str,
+        session: bool,
+    ) -> Option<bool> {
+        let _slot = if matches!(self, Secret::Password(_)) {
+            Some(turns.take(source, session)?)
+        } else {
+            None
+        };
+        Some(match self {
             Secret::Code(hash) => bool::from(
                 hash.as_bytes()
                     .ct_eq(format!("{:x}", Sha256::digest(given.as_bytes())).as_bytes()),
             ),
             Secret::Password(hash) => PasswordHash::new(hash).is_ok_and(|hash| {
-                let _slot = Slot::take();
                 Argon2::default()
                     .verify_password(given.as_bytes(), &hash)
                     .is_ok()
             }),
-        }
+        })
     }
 
     /// What a name nobody has is compared with, so that the answer takes as long as for one somebody has.
@@ -766,6 +752,7 @@ impl State {
 /// What came of asking for the password again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proof {
+    Busy,
     Right,
     Wrong,
     Locked { retry_after_ms: u64 },
@@ -885,7 +872,7 @@ impl MemberAuth {
             }
             return Err(why);
         }
-        let hash = password.map(hash_password).transpose()?;
+        let hash = password.map(|p| self.hash_password(asker, p)).transpose()?;
         self.write_account(Some(asker), Some(expected), change, hash)
     }
 
@@ -919,10 +906,21 @@ impl MemberAuth {
                 return Err(Refusal::Password);
             }
         }
-        let hash = password.map(hash_password).transpose()?;
+        let hash = password
+            .map(|p| self.hash_password("operator", p))
+            .transpose()?;
         self.write_account(None, None, change, hash)
     }
 
+    /// The hash of a password that is going to be kept, in the turn of a signed-in person or of the operator.
+    fn hash_password(&self, source: &str, password: &str) -> Result<String, Refusal> {
+        let _turn = self.turns.take(source, true).ok_or(Refusal::Unavailable)?;
+        hash_password(password)
+    }
+
+    pub fn account_count(&self) -> usize {
+        self.state.lock().unwrap().roster.len()
+    }
     /// Everything the operator sees.
     pub fn all_accounts(&self) -> Vec<View> {
         let state = self.state.lock().unwrap();
@@ -1140,7 +1138,10 @@ impl MemberAuth {
             }
             (id, member.secret.clone())
         };
-        let right = password.encode_utf16().count() <= 256 && secret.fits(password);
+        let right = password.encode_utf16().count() <= 256
+            && secret
+                .fits(password, &self.turns, &id, true)
+                .ok_or(Proof::Busy)?;
         let mut state = self.state.lock().unwrap();
         let (max, lockout) = (self.config.max_failures, self.config.lockout_ms);
         let member = state
@@ -1206,7 +1207,9 @@ impl MemberAuth {
             ));
         }
         let unavailable = |_| PasswordRefused::Unavailable;
-        let hash = hash_password(new).map_err(|_| PasswordRefused::Unavailable)?;
+        let hash = self
+            .hash_password(&id, new)
+            .map_err(|_| PasswordRefused::Unavailable)?;
         let _one_at_a_time = self.changing.lock().unwrap();
         let (store, files) = {
             let state = self.state.lock().unwrap();
@@ -1424,4 +1427,20 @@ pub(super) fn merged(
         }
     }
     Ok(all)
+}
+
+#[test]
+fn capacity_account_book_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StateStore::open(dir.path().join("state")).unwrap();
+    let mut book = Book::default();
+    for i in 0..MAX_ACCOUNTS {
+        book.accounts
+            .insert(format!("person{i}"), Account::adopted(&format!("{i:064x}")));
+    }
+    let mut tx = store.begin().unwrap();
+    book.save(&mut tx).unwrap();
+    tx.commit().unwrap();
+    let loaded = Book::load(&store.begin().unwrap()).unwrap();
+    assert_eq!(loaded.accounts.len(), MAX_ACCOUNTS);
 }

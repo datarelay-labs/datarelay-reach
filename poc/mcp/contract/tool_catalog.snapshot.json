@@ -1132,6 +1132,7 @@
       "BROWSER_UNAVAILABLE",
       "BUSY",
       "CANCELLED",
+      "CAPACITY_WAIT",
       "CAPTURE_LIMIT",
       "CERTIFICATE_MISMATCH",
       "CLEANUP_FAILED",
@@ -1248,7 +1249,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "b131f268a4ba15731fd0b6bb0492e5c9a96c09d771209df372ad52e12c0c6361"
+    "contracts_sha256": "7b12e183a73501fd048127d73f1b1497b91f55580971f08dc3c89d574509d5b8"
   },
   "state_files": {
     "oauth-grants.enc": {

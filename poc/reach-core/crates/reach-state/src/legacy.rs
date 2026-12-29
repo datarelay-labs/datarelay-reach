@@ -136,6 +136,11 @@ fn hex_digest(value: &Value) -> bool {
     })
 }
 
+/// The connections of AI clients one installation keeps: every account at the largest personal limit. How many there may be is
+/// decided where they are made (`reach-gateway`, `MAX_GRANTS`, and a test there holds the two together). Here it only bounds
+/// what is read. 32 connections and 64 clients used to stand here, below the default of 40, so that the 33rd could not be saved.
+pub const MAX_CONNECTIONS: usize = 1024 * 64;
+
 fn grant_snapshot(snapshot: &Value) -> bool {
     let digest_entry = |entry: &Value, timestamp: &str| {
         exact(entry, &["digest", "owner", "client", timestamp], &[])
@@ -149,7 +154,7 @@ fn grant_snapshot(snapshot: &Value) -> bool {
         &["clients", "grants", "refresh", "savedAt", "spent"],
         &[],
     ) && natural(&snapshot["savedAt"])
-        && bounded_list(&snapshot["clients"], 64, |entry| {
+        && bounded_list(&snapshot["clients"], MAX_CONNECTIONS + 512, |entry| {
             let metadata = &entry["metadata"];
             exact(entry, &["metadata", "lastUsed"], &[])
                 && natural(&entry["lastUsed"])
@@ -165,7 +170,7 @@ fn grant_snapshot(snapshot: &Value) -> bool {
                         .is_some_and(|uri| uri.encode_utf16().count() <= 2048)
                 })
         })
-        && bounded_list(&snapshot["grants"], 32, |entry| {
+        && bounded_list(&snapshot["grants"], MAX_CONNECTIONS, |entry| {
             exact(entry, &["id", "client", "expires", "hard"], &["extra"])
                 && grant_id(&entry["id"])
                 && grant_id(&entry["client"])
@@ -177,10 +182,12 @@ fn grant_snapshot(snapshot: &Value) -> bool {
                         .is_some_and(|extra| (1..=512).contains(&extra.encode_utf16().count()))
                 })
         })
-        && bounded_list(&snapshot["refresh"], 256, |entry| {
+        && bounded_list(&snapshot["refresh"], MAX_CONNECTIONS * 4, |entry| {
             digest_entry(entry, "expires")
         })
-        && bounded_list(&snapshot["spent"], 8192, |entry| digest_entry(entry, "at"))
+        && bounded_list(&snapshot["spent"], MAX_CONNECTIONS * 128, |entry| {
+            digest_entry(entry, "at")
+        })
 }
 
 fn validate_plaintext(aad: &[u8], value: &Value) -> io::Result<()> {

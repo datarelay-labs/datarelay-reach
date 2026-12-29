@@ -44,6 +44,24 @@ scenarios:
       - "committed candidate/base diff has no whitespace errors"
     release_gate: true
 
+  - id: REACH-CAPACITY-001
+    cost: cheap
+    estimated_seconds: 20
+    timeout_seconds: 300
+    agent_default: true
+    scope: unit
+    name: Worker capacity, mixed load and registration round trips
+    level: unit
+    domains: [native-integration]
+    triggers: [pr, preflight, release]
+    platforms: [linux]
+    command: "cd poc/reach-core && cargo test --locked -p reach-scheduler --test capacity && cargo test --locked -p reach-gateway -p reach-core --lib capacity_ -- --nocapture"
+    invariants:
+      - "crates/reach-scheduler/tests/capacity.rs checks randomized orders, deadlines, cancellation and live lowering"
+      - "crates/reach-gateway/tests/support/capacity_load.rs checks mixed admission with sealed connections and competing requests"
+      - "crates/reach-gateway/src/member/accounts/slots.rs checks bounded hash waits"
+    release_gate: true
+
   - id: POC-AUTH-001
     cost: cheap
     estimated_seconds: 5

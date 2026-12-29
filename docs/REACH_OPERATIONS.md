@@ -107,7 +107,7 @@ program.
 
 ## 5. Configuration and data migration
 
-`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants`, `max_grants_per_member`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity, and optionally `idle_ms` and `lifetime_ms`: how long a signed-in desktop may go unused and may last, 5 and 60 minutes when absent). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
+`core.json` (mode 0600, service user): `listen`, `origin`, `state_dir`, `state_key_file`, `members_file`, `node`, `openssl`, `worker_script`, `worker_manifest_sha256`, `redirects`, `client_metadata`, `max_workers`, `member_workers`, `member_sites`, `work_sessions`, `member_contexts`, `work_idle_ms`, `work_binding`, `work_audit`, `max_grants_per_member`, `idle_ms`, and `rdp` (worker path and SHA-256, desktop directory, capacity, member capacity, and optionally `idle_ms` and `lifetime_ms`: how long a signed-in desktop may go unused and may last, 5 and 60 minutes when absent). Each deploy keeps the previous file as `core.json.pre-<sha>`; retain all files referenced by `previous.set`.
 
 **Where a desktop may lie (`rdp.allowCidrs` in the members file).** The networks a Remote Desktop may be in to begin with. A
 Platform Administrator changes them in the portal without a restart ([Remote Desktop networks](ADMINISTRATION.md#remote-desktop-networks));
@@ -120,13 +120,19 @@ anything that did not change: networks, desktops and who has them hold at once, 
 more is closed for them, and a file with a mistake in it is refused as a whole (`roster_reload_failed`). Only adding the `rdp` section to
 a server without one, or taking it away, needs a restart. The journal says `desktops_reloaded` with what changed and what ended.
 
-**OAuth grants (`max_grants`, `max_grants_per_member`).** A grant is one AI client connection (one ChatGPT, Claude or other
-connector a member approved); it is not a member, a browser or a work session. The Core serves at most `max_grants` of them at
-once (1 to 200, 40 when the key is absent) and counts pending approvals and code exchanges against the same number. One member
-holds at most `max_grants_per_member` (8 when absent), so nobody takes the others' places. At either limit the next connection
-is answered `temporarily_unavailable`, with what to do about it for the member's own limit; an existing connection is never
-ended to make room. Ten work sessions of one member are one grant. Lowering `max_grants` below the number of grants in the
-state restores only that many at the next start and drops the rest: those clients are asked to approve again.
+**Worker policy.** At first start Core writes generation 1 to `administration/capacity.json` in the state store.
+The total comes from `max_workers`. The personal limit comes from `member_workers`, then the legacy
+`member_contexts` if supplied, otherwise four. The desktop reserve starts at `rdp.capacity` with room
+for one browser where possible. The desktop limit per account starts at `rdp.member_capacity`.
+With total 10, desktop capacity 2 and member capacity 1 the initial floors are 1 and 2.
+Each account can queue two starts across its groups. Starts wait up to three seconds. Change the stored
+policy in Administration. A state read failure stops initialization. A lower limit affects new starts only.
+
+**OAuth connections.** Remove the old `max_grants` key. Core multiplies the current account count by
+`max_grants_per_member` (1–64, default 8). Each connection may have several Works. The consent page keeps
+up to eight pending requests per account and 128 in total. Login returns have eight places per client ID and
+256 in total. At either boundary the oldest unapproved request in the affected pool goes first.
+Existing connections survive a lower admission limit. A metadata host may occupy two of eight concurrent fetches.
 
 When the grants cannot be written for a moment (a full disk), nobody is signed out: the Core goes on with what it holds, tries
 again every second, and answers a token refresh `503 temporarily_unavailable` meanwhile, which clients repeat.

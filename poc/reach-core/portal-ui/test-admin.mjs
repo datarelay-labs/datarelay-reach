@@ -12,7 +12,7 @@ const json = (file) => JSON.parse(read(file));
 const validate = new Ajv().compile(json("model.schema.json"));
 const { nav, logout, principal } = json("fixtures/overview.json");
 const PORTAL = "/native-login/member/portal/", API = "/native-login/member/api/";
-const ALL = ["network", "retention", "backup", "health", "support", "alerts"];
+const ALL = ["capacity", "network", "retention", "backup", "health", "support", "alerts"];
 const model = (task, admin = {}) => ({
   version: 1, page: "admin", title: "Administration", nav, logout, principal,
   admin: { task, authority: "server", role: "Platform Administrator", timezone: "Asia/Seoul", offers: ALL, ...admin },
@@ -241,10 +241,31 @@ test("sign-in and Administration", async (t) => {
     await close(p);
   });
 
+  await t.test("capacity previews the generation and saves only the reviewed limits", async () => {
+    const policy = {generation:1,total:10,browser_floor:1,desktop_floor:2,personal:4,personal_desktops:1,places:2};
+    const line = {held:{alice:1},waiting:[{person:"bob",place:1,wait_ms:320,reason:"class_full"}]};
+    const report = {policy,used:2,refused:1,last_reason:"class_full",browser:line,desktop:line,usage:null};
+    start(model("capacity", {offers:["capacity"]}), {
+      "GET capacity": () => [200,report],
+      "POST capacity/preview": () => [200,report],
+      "POST capacity/save": ({policy}) => { report.policy = {...policy,generation:2}; return [200,report]; },
+    });
+    const p = await open(PORTAL+"administration/capacity",{width:390});
+    const save = p.getByRole("button",{name:"Save",exact:true});
+    await p.getByLabel("Workers in total").fill("9");
+    assert.ok(await save.isDisabled());
+    await p.getByRole("button",{name:"Preview"}).click();
+    await save.click();
+    await p.getByText(/Generation 2/).waitFor();
+    assert.deepEqual(sent("capacity/save"),[{expected:1,policy:{...policy,total:9}}]);
+    assert.deepEqual(sent("capacity/preview"),sent("capacity/save"));
+    assert.ok(await fits(p)); await close(p);
+  });
+
   await t.test("the hub shows what a person can really use, in the four shared groups", async () => {
     const titles = ["Access & security", "Platform & network", "Lifecycle & recovery", "Operations & audit"];
     const cases = [
-      [{}, ["HTTPS", "User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Groups", "Workspace status"]],
+      [{}, ["HTTPS", "User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Network", "Retention", "Backup & Restore", "Audit", "System Health", "Capacity", "Groups", "Workspace status"]],
       [{ offers: ["retention", "backup", "health"] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Retention", "Backup & Restore", "Audit", "System Health", "Groups", "Workspace status"]],
       [{ authority: "team", team: "lab", offers: [] }, ["User Management", "Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Audit", "Groups", "Workspace status"]],
       [{ authority: "none", offers: [] }, ["Password Management", "Multi-Factor Authentication", "Sessions", "Display timezone", "Workspace status"]],

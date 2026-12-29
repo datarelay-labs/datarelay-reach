@@ -111,9 +111,6 @@ pub(crate) struct Settings {
     /// How many registered sites one member may have open at once (the Node `capacity`, three). Opening one more
     /// closes the least recently used, with its sign-in saved.
     pub site_capacity: usize,
-    /// How many registered-site browsers one member may have open at once across all of its work sessions. Opening
-    /// one more closes the member's least recently used idle one (any work session's), with its sign-in saved.
-    pub member_contexts: usize,
 }
 
 /// The browser to close for room, from (key, ended, the AI has it, last used): one that has already ended first, else the
@@ -259,44 +256,20 @@ enum Admission {
     Full(&'static str),
 }
 
-/// Decides whether one more browser may open for a work session, and what may be closed for it.
-///
-/// What may be closed: a browser that has already ended, whichever work session had it; and the opening work session's
-/// own signed-in browser that has no operation running, the one used least recently first. A browser of another work
-/// session that is alive is never closed here, and neither is one that is running an operation: a job's browsers end
-/// by its own choice, its own limit or the person's, never because another job opened one.
-fn admit(
-    slots: &[Slot],
-    others_in_work: usize,
-    others_in_member: usize,
-    work_capacity: usize,
-    member_capacity: usize,
-) -> Admission {
-    let in_work = slots.iter().filter(|slot| slot.own).count() + others_in_work;
-    let in_member = slots.len() + others_in_member;
-    let work_full = in_work >= work_capacity;
-    let member_full = in_member >= member_capacity;
-    if !work_full && !member_full {
+/// Only this Work may recycle an idle page at its own site limit.
+/// The account limit belongs to the scheduler, across Works and groups.
+fn admit(slots: &[Slot], others_in_work: usize, work_capacity: usize) -> Admission {
+    if slots.iter().filter(|slot| slot.own).count() + others_in_work < work_capacity {
         return Admission::Room;
     }
-    let victim = slots
+    slots
         .iter()
         .enumerate()
-        .filter(|(_, slot)| {
-            let own_idle = slot.own && slot.ready && !slot.running;
-            if work_full {
-                slot.own && (slot.closed || own_idle)
-            } else {
-                slot.closed || own_idle
-            }
+        .filter(|(_, s)| s.own && (s.closed || s.ready && !s.running))
+        .min_by_key(|(_, s)| (!s.closed, s.used))
+        .map_or(Admission::Full("work_session_sites"), |(index, _)| {
+            Admission::Evict(index)
         })
-        .min_by_key(|(_, slot)| (!slot.closed, slot.used))
-        .map(|(index, _)| index);
-    match victim {
-        Some(index) => Admission::Evict(index),
-        None if work_full => Admission::Full("work_session_sites"),
-        None => Admission::Full("member_contexts"),
-    }
 }
 
 pub(crate) struct Workers {
@@ -840,27 +813,16 @@ fn outcome_word(outcome: &SiteActivation) -> &'static str {
         SiteActivation::LimitExceeded => "limit_exceeded",
         SiteActivation::OutcomeUnknown => "outcome_unknown",
         SiteActivation::ReauthUnavailable => "reauth_unavailable",
+        SiteActivation::Capacity(reason) => reason,
         SiteActivation::SiteBusy => "site_busy",
         SiteActivation::SiteUnavailable => "site_unavailable",
         SiteActivation::ViewerUnavailable => "viewer_unavailable",
     }
 }
 
-/// What a worker that could not be started tells the caller. A refusal because the host is loaded (memory, memory
-/// pressure, worker count, descriptors, spool, CPU) passes when other work ends, so the caller is told to wait and
-/// try again (`SITE_BUSY`), not that a limit was reached. The member's own limit, or a host whose load cannot be
-/// measured, stays a limit; every other failure leaves the site unavailable.
 fn spawn_failure(error: &reach_supervisor::SpawnError) -> SiteActivation {
     match error {
-        reach_supervisor::SpawnError::Refused(refusal)
-            if matches!(
-                refusal.reason,
-                "memory_pressure" | "memory" | "worker_limit" | "fds" | "spool" | "cpu"
-            ) =>
-        {
-            SiteActivation::SiteBusy
-        }
-        reach_supervisor::SpawnError::Refused(_) => SiteActivation::LimitExceeded,
+        reach_supervisor::SpawnError::Refused(r) => SiteActivation::Capacity(r.reason),
         _ => SiteActivation::SiteUnavailable,
     }
 }
@@ -1317,6 +1279,14 @@ impl Workers {
             Err(refusal) => return refusal,
         };
         let settings = &self.settings;
+        let grant =
+            match crate::admission::reserve(settings.supervisor.scheduler(), member, false).await {
+                Ok(g) => g,
+                Err(r) => return SiteActivation::Capacity(r.reason),
+            };
+        if !current() {
+            return SiteActivation::SiteUnavailable;
+        }
         // The work session is the lease's connection: its browsers are leased under it, so the lease state says whose
         // each one is, and the work session's own limit is the lease manager's per-connection limit.
         let Ok(session) = settings.leases.open_session(member, work) else {
@@ -1327,7 +1297,7 @@ impl Workers {
             return SiteActivation::SiteBusy;
         };
         match self
-            .launch(lease.clone(), work, site, target, opening)
+            .launch(lease.clone(), work, site, target, opening, grant)
             .await
         {
             Ok(mut entry) => {
@@ -1424,14 +1394,8 @@ impl Workers {
                         )
                     })
                     .unzip();
-                let (others_in_work, others_in_member) = self.reserved.others(member, work, &own);
-                match admit(
-                    &slots,
-                    others_in_work,
-                    others_in_member,
-                    self.settings.site_capacity,
-                    self.settings.member_contexts,
-                ) {
+                let (others_in_work, _) = self.reserved.others(member, work, &own);
+                match admit(&slots, others_in_work, self.settings.site_capacity) {
                     Admission::Room => {
                         return Ok(seat.unwrap_or_else(|| self.reserved.reserve(&own)));
                     }
@@ -1592,6 +1556,7 @@ impl Workers {
         site: Site,
         target: reach_netproxy::Target,
         opening: Opening,
+        grant: crate::admission::Reserved,
     ) -> Result<Live, SiteActivation> {
         let settings = &self.settings;
         let supervisor = Arc::clone(&settings.supervisor);
@@ -1652,11 +1617,12 @@ impl Workers {
             let (username, password) = proxy.credentials();
             json!({ "port": proxy.address().port(), "username": username, "password": password })
         };
+
         let (worker, ready, browser, restore_report) = tokio::task::spawn_blocking(move || {
-            let worker = supervisor.spawn(WorkerKind::Browser, &member, WorkerLimits {
+            let worker = supervisor.spawn_admitted(WorkerKind::Browser, &member, WorkerLimits {
                 hello_timeout: Duration::from_secs(10),
                 ..WorkerLimits::default()
-            }).map_err(|error| {
+            },grant.start()).map_err(|error| {
                 crate::observe::event(
                     "site_open_failed",
                     &[("stage", &"spawn"), ("cause", &format!("{error:?}"))],
@@ -3270,6 +3236,7 @@ impl site_ticket::Workspace for Workers {
             match self.open(member, &site.site_id.to_string()).await {
                 SiteActivation::Ready => Open::Ready,
                 SiteActivation::Login(url) => viewer(&url),
+                SiteActivation::Capacity(_) => Open::Refused("CAPACITY_WAIT"),
                 SiteActivation::SiteBusy => Open::Refused("SITE_BUSY"),
                 SiteActivation::LimitExceeded => Open::Refused("LIMIT_EXCEEDED"),
                 SiteActivation::OutcomeUnknown => Open::Refused("OUTCOME_UNKNOWN"),
@@ -4105,36 +4072,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_refusal_that_passes_with_the_load_is_told_apart_from_a_limit_that_does_not() {
-        let refusal = |reason| {
-            reach_supervisor::SpawnError::Refused(reach_scheduler::Refusal {
-                reason,
-                retry_after_seconds: 5,
-            })
-        };
-        // The load of the host is what refused: the same call succeeds when the other work ends, so the caller is
-        // told to wait, not that a limit was reached.
+    fn a_start_refusal_keeps_the_scheduler_reason() {
         for reason in [
             "memory_pressure",
             "memory",
-            "worker_limit",
-            "fds",
-            "spool",
+            "class_full",
+            "files",
             "cpu",
+            "personal_limit",
+            "over_share",
+            "usage_unavailable",
         ] {
+            let error = reach_supervisor::SpawnError::Refused(reach_scheduler::Refusal {
+                reason,
+                place: 1,
+                retry_after_seconds: 5,
+            });
             assert!(
-                matches!(spawn_failure(&refusal(reason)), SiteActivation::SiteBusy),
-                "{reason}"
-            );
-        }
-        // The member's own limit and a host that cannot be measured do not pass by waiting.
-        for reason in ["member_in_use", "invalid_member", "usage_unavailable"] {
-            assert!(
-                matches!(
-                    spawn_failure(&refusal(reason)),
-                    SiteActivation::LimitExceeded
-                ),
-                "{reason}"
+                matches!(spawn_failure(&error),SiteActivation::Capacity(actual) if actual==reason)
             );
         }
         assert!(matches!(
@@ -4244,74 +4199,35 @@ mod tests {
 
     #[test]
     fn a_job_never_closes_another_jobs_live_browser_to_open_its_own() {
-        // The member is at its limit, all of it other jobs' signed-in idle browsers, the oldest of them idle for an hour.
-        let slots = [
-            idle(false, 3600),
-            idle(false, 60),
-            idle(false, 5),
-            idle(false, 1),
-        ];
-        assert_eq!(
-            admit(&slots, 0, 0, 3, 4),
-            Admission::Full("member_contexts")
-        );
-        // Their being running or not changes nothing: they are not this job's.
-        let slots = [
-            slot(false, false, true, true, 3600),
-            idle(false, 5),
-            idle(false, 4),
-            idle(false, 3),
-        ];
-        assert_eq!(
-            admit(&slots, 0, 0, 3, 4),
-            Admission::Full("member_contexts")
-        );
-    }
-
-    #[test]
-    fn a_browser_that_has_ended_is_the_seat_given_up_whichever_job_had_it() {
-        let slots = [
-            idle(false, 10),
-            slot(false, true, true, false, 1),
-            idle(false, 20),
-            idle(false, 30),
-        ];
-        assert_eq!(admit(&slots, 0, 0, 3, 4), Admission::Evict(1));
-        // Ended browsers go before the job's own idle ones, even when those are older.
-        let slots = [idle(true, 3600), slot(false, true, false, false, 1)];
-        assert_eq!(admit(&slots, 0, 0, 3, 2), Admission::Evict(1));
-        // When the job's own limit is what is full, another job's ended browser is no help.
+        let slots = [idle(false, 3600), idle(false, 60), idle(false, 1)];
+        assert_eq!(admit(&slots, 0, 3), Admission::Room);
         let slots = [
             idle(true, 5),
             idle(true, 4),
             slot(false, true, true, false, 1),
         ];
-        assert_eq!(admit(&slots, 0, 0, 2, 16), Admission::Evict(0));
+        assert_eq!(admit(&slots, 0, 2), Admission::Evict(0));
+        let slots = [idle(true, 5), slot(true, true, false, false, 1)];
+        assert_eq!(admit(&slots, 0, 2), Admission::Evict(1));
     }
 
     #[test]
     fn a_browser_running_an_operation_or_held_by_the_person_is_never_closed_for_room() {
         // The job's own limit is full: the idle one goes, not the one running something (though it is older).
         let slots = [slot(true, false, true, true, 3600), idle(true, 5)];
-        assert_eq!(admit(&slots, 0, 0, 2, 16), Admission::Evict(1));
+        assert_eq!(admit(&slots, 0, 2), Admission::Evict(1));
         // Both running: nothing may be closed.
         let slots = [
             slot(true, false, true, true, 3600),
             slot(true, false, true, true, 5),
         ];
-        assert_eq!(
-            admit(&slots, 0, 0, 2, 16),
-            Admission::Full("work_session_sites")
-        );
+        assert_eq!(admit(&slots, 0, 2), Admission::Full("work_session_sites"));
         // One the person is signing in on or holds (not ready) is not the AI's to close.
         let slots = [
             slot(true, false, false, false, 3600),
             slot(true, false, false, false, 5),
         ];
-        assert_eq!(
-            admit(&slots, 0, 0, 2, 16),
-            Admission::Full("work_session_sites")
-        );
+        assert_eq!(admit(&slots, 0, 2), Admission::Full("work_session_sites"));
     }
 
     #[test]
@@ -4322,21 +4238,15 @@ mod tests {
             idle(true, 50),
             idle(false, 9000),
         ];
-        assert_eq!(admit(&slots, 0, 0, 3, 16), Admission::Evict(1));
-        // The member's limit can be what is full, with room in the job: its own idle browser is still the only one.
-        let slots = [idle(true, 5), idle(false, 9000), idle(false, 8000)];
-        assert_eq!(admit(&slots, 0, 0, 3, 3), Admission::Evict(0));
+        assert_eq!(admit(&slots, 0, 3), Admission::Evict(1));
     }
 
     #[test]
     fn openings_in_progress_hold_their_seats() {
         // Nothing is open, but three openings of the job are starting: the fourth has no seat and nothing to close.
-        assert_eq!(
-            admit(&[], 3, 3, 3, 16),
-            Admission::Full("work_session_sites")
-        );
-        assert_eq!(admit(&[], 0, 2, 3, 2), Admission::Full("member_contexts"));
-        assert_eq!(admit(&[], 2, 2, 3, 16), Admission::Room);
+        assert_eq!(admit(&[], 3, 3), Admission::Full("work_session_sites"));
+
+        assert_eq!(admit(&[], 2, 3), Admission::Room);
     }
 
     #[test]

@@ -12,8 +12,6 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-/// Ten members with four connections each.
-pub(crate) const DEFAULT_GRANTS: usize = 40;
 pub(crate) const DEFAULT_GRANTS_PER_MEMBER: usize = 8;
 
 /// How a call that names no work session is treated.
@@ -98,14 +96,9 @@ pub struct Config {
     /// How many work sessions (independent AI jobs, each with browsers of its own) one member may hold open at once.
     /// 12 by default.
     pub(crate) work_sessions: Option<usize>,
-    /// How many registered-site browsers one member may have open at once across all of its work sessions. 16 by
-    /// default; opening one more closes the member's least recently used idle one with its sign-in saved.
+    /// Legacy seed used only if member_workers is absent.
     pub(crate) member_contexts: Option<usize>,
-    /// How many OAuth grants (AI client connections: one per ChatGPT, Claude or other connector a member approved) the
-    /// whole Core serves at once, 1 to 200; 40 by default. It is a service-wide ceiling on enrollment capacity only; it
-    /// grants nothing, and what a grant may do is unchanged.
-    pub(crate) max_grants: Option<usize>,
-    /// How many of them one member may hold, 1 to `max_grants`; 8 by default. One member cannot take the others' places.
+    /// Connections per account. The service budget follows the live roster.
     pub(crate) max_grants_per_member: Option<usize>,
     /// What a browser, page, artifact or site call that names no work session gets. `required` (unset) refuses it with
     /// `work_session_required` (nothing done) so that independent jobs cannot end up sharing one by leaving it out;
@@ -526,11 +519,8 @@ impl Config {
                 .member_contexts
                 .is_some_and(|limit| !(1..=64).contains(&limit))
             || self
-                .max_grants
-                .is_some_and(|limit| !(1..=reach_gateway::oauth::MAX_GRANTS).contains(&limit))
-            || self.max_grants_per_member.is_some_and(|limit| {
-                !(1..=self.max_grants.unwrap_or(DEFAULT_GRANTS)).contains(&limit)
-            })
+                .max_grants_per_member
+                .is_some_and(|n| !(1..=64).contains(&n))
             || !(60_000..=2_147_483_647).contains(&self.work_idle_ms)
             || ![
                 &self.state_dir,
@@ -986,35 +976,17 @@ mod tests {
 
     #[test]
     fn the_oauth_grant_ceilings_are_bounded() {
-        let load = |limit: serde_json::Value| {
+        for n in [0, 1, 8, 64, 65] {
             let mut config = base();
-            config["max_grants"] = limit;
-            serde_json::from_value::<Config>(config).map(|config| config.validate())
-        };
-        for accepted in [1, 4, 20, 200] {
-            assert!(load(json!(accepted)).unwrap().is_ok(), "{accepted}");
+            config["max_grants_per_member"] = json!(n);
+            assert_eq!(
+                serde_json::from_value::<Config>(config)
+                    .unwrap()
+                    .validate()
+                    .is_ok(),
+                (1..=64).contains(&n)
+            );
         }
-        for (all, each, fits) in [
-            (json!(null), 40, true),
-            (json!(null), 41, false),
-            (json!(5), 5, true),
-            (json!(5), 6, false),
-            (json!(5), 0, false),
-        ] {
-            let mut config = base();
-            config["max_grants"] = all;
-            config["max_grants_per_member"] = json!(each);
-            let config = serde_json::from_value::<Config>(config).unwrap();
-            assert_eq!(config.validate().is_ok(), fits, "{each}");
-        }
-        for refused in [0, 201] {
-            assert!(load(json!(refused)).unwrap().is_err(), "{refused}");
-        }
-        assert!(load(json!(-1)).is_err());
-        assert_eq!(
-            serde_json::from_value::<Config>(base()).unwrap().max_grants,
-            None
-        );
     }
 
     #[test]

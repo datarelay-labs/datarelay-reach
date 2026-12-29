@@ -492,6 +492,7 @@ pub(crate) fn activation_status(activation: &SiteActivation) -> &'static str {
         SiteActivation::LimitExceeded => "LIMIT_EXCEEDED",
         SiteActivation::OutcomeUnknown => "OUTCOME_UNKNOWN",
         SiteActivation::ReauthUnavailable => "REAUTH_UNAVAILABLE",
+        SiteActivation::Capacity(_) => "CAPACITY_WAIT",
         SiteActivation::SiteBusy => "SITE_BUSY",
         SiteActivation::SiteUnavailable => "SITE_UNAVAILABLE",
         SiteActivation::ViewerUnavailable => "VIEWER_UNAVAILABLE",

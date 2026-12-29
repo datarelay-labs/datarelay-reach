@@ -1,5 +1,7 @@
 //! Synchronous admission for per-member workers. A grant stays held until
 //! explicitly released after cleanup, including when a handle is dropped.
+mod line;
+pub use line::Policy;
 mod linux;
 mod memory;
 pub use linux::{cgroup_memory_current_path, LinuxUsageReader};
@@ -148,6 +150,7 @@ fn js_whitespace(ch: char) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refusal {
+    pub place: usize,
     pub reason: &'static str,
     pub retry_after_seconds: u64,
 }
@@ -180,16 +183,13 @@ impl Grant {
     pub fn release(&mut self) {
         if !self.released {
             let mut state = self.state.lock().expect("scheduler lock poisoned");
-            if self.additional {
-                state.additional = state.additional.saturating_sub(1);
-            } else {
-                if let Some(count) = state.held.get_mut(&self.member) {
-                    *count -= 1;
-                    if *count == 0 {
-                        state.held.remove(&self.member);
-                    }
-                }
+            let people = &mut state.people[usize::from(self.additional)];
+            let count = people.get_mut(&self.member).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                people.remove(&self.member);
             }
+            state.changed.notify_waiters();
             state.released_slots += 1;
             self.released = true;
         }
@@ -198,10 +198,11 @@ impl Grant {
 
 #[derive(Debug, Default)]
 struct State {
-    /// The member's own workers (a browser per registered site and one for the public context), counted per member.
-    held: HashMap<String, usize>,
-    /// Workers held beside a member's own, which count toward the same limits.
-    additional: usize,
+    people: [HashMap<String, usize>; 2],
+    policy: Policy,
+    lines: [line::Line; 2],
+    changed: Arc<tokio::sync::Notify>,
+    last_reason: Option<&'static str>,
     refused: usize,
     released_slots: u64,
     reused_slots: u64,
@@ -216,14 +217,14 @@ pub struct Scheduler<R> {
     limits: Limits,
     stress: Option<StressLimits>,
     /// How many of its own workers one member may hold at once.
-    member_workers: usize,
+    identity: Arc<dyn Fn(&str) -> String + Send + Sync>,
     reader: R,
     state: Arc<Mutex<State>>,
 }
 
 impl State {
     fn total(&self) -> usize {
-        self.held.values().sum::<usize>() + self.additional
+        self.people.iter().flat_map(|m| m.values()).sum()
     }
 }
 
@@ -242,11 +243,21 @@ impl<R: UsageReader> Scheduler<R> {
             ));
         }
         Ok(Self {
+            state: Arc::new(Mutex::new(State {
+                policy: Policy {
+                    generation: 1,
+                    total: limits.max_workers,
+                    personal: 1,
+                    personal_desktops: 1,
+                    places: 2,
+                    ..Policy::default()
+                },
+                ..State::default()
+            })),
             limits,
             stress: None,
-            member_workers: 1,
+            identity: Arc::new(str::to_owned),
             reader,
-            state: Arc::default(),
         })
     }
 
@@ -258,8 +269,11 @@ impl<R: UsageReader> Scheduler<R> {
 
     /// How many of its own workers one member may hold at once (default 1). Every one of them counts toward the worker
     /// limit and meets every other limit.
-    pub fn with_member_workers(mut self, workers: usize) -> Self {
-        self.member_workers = workers.max(1);
+    pub fn with_member_workers(self, workers: usize) -> Self {
+        let mut s = self.state.lock().unwrap();
+        s.policy.personal = workers.max(1);
+        s.policy.personal_desktops = workers.max(1);
+        drop(s);
         self
     }
 
@@ -275,28 +289,41 @@ impl<R: UsageReader> Scheduler<R> {
     }
 
     fn admit_as(&self, member: &str, additional: bool) -> Result<Grant, Refusal> {
-        let mut state = self.state.lock().expect("scheduler lock poisoned");
-        if let Some(reason) = self.refusal_for(&mut state, member, Instant::now(), additional) {
-            state.refused += 1;
-            return Err(Refusal {
-                reason,
-                retry_after_seconds: self.limits.retry_after_seconds,
-            });
+        let member = (self.identity)(member);
+        let mut state = self.state.lock().unwrap();
+        if !(1..=128).contains(&member.encode_utf16().count()) {
+            return Err(self.reject(&mut state, "invalid_member", 0));
         }
+        if let Some(reason) = state
+            .blocked(usize::from(additional), &member, None)
+            .or_else(|| self.resources(&mut state, Instant::now()))
+        {
+            return Err(self.reject(&mut state, reason, 0));
+        }
+        Ok(self.take(&mut state, &member, additional))
+    }
+    fn reject(&self, s: &mut State, reason: &'static str, place: usize) -> Refusal {
+        s.refused += 1;
+        s.last_reason = Some(reason);
+        Refusal {
+            reason,
+            place,
+            retry_after_seconds: self.limits.retry_after_seconds,
+        }
+    }
+    fn take(&self, state: &mut State, member: &str, additional: bool) -> Grant {
         if state.released_slots > state.reused_slots {
             state.reused_slots += 1;
         }
-        if additional {
-            state.additional += 1;
-        } else {
-            *state.held.entry(member.to_owned()).or_default() += 1;
-        }
-        Ok(Grant {
+        *state.people[usize::from(additional)]
+            .entry(member.to_owned())
+            .or_default() += 1;
+        Grant {
             member: member.to_owned(),
             additional,
             state: self.state.clone(),
             released: false,
-        })
+        }
     }
 
     pub fn slot_counters(&self) -> (u64, u64) {
@@ -306,30 +333,15 @@ impl<R: UsageReader> Scheduler<R> {
 
     pub fn status(&self) -> (usize, usize, usize) {
         let state = self.state.lock().expect("scheduler lock poisoned");
-        (state.total(), self.limits.max_workers, state.refused)
+        (state.total(), state.policy.total, state.refused)
     }
 
     #[cfg(test)]
     fn refusal(&self, state: &mut State, member: &str, now: Instant) -> Option<&'static str> {
-        self.refusal_for(state, member, now, false)
+        let _ = member;
+        self.resources(state, now)
     }
-
-    fn refusal_for(
-        &self,
-        state: &mut State,
-        member: &str,
-        now: Instant,
-        additional: bool,
-    ) -> Option<&'static str> {
-        if !(1..=128).contains(&member.encode_utf16().count()) {
-            return Some("invalid_member");
-        }
-        if !additional && state.held.get(member).copied().unwrap_or(0) >= self.member_workers {
-            return Some("member_in_use");
-        }
-        if state.total() >= self.limits.max_workers {
-            return Some("worker_limit");
-        }
+    fn resources(&self, state: &mut State, now: Instant) -> Option<&'static str> {
         let Ok(usage) = self.reader.read(self.limits.cpu.is_some()) else {
             return Some("usage_unavailable");
         };
@@ -399,14 +411,12 @@ impl<R: UsageReader> Scheduler<R> {
             .limits
             .max_open_fds
             .is_some_and(|limit| usage.open_fds >= limit)
+            || self
+                .limits
+                .max_spool_bytes
+                .is_some_and(|limit| usage.spool_bytes >= limit)
         {
-            Some("fds")
-        } else if self
-            .limits
-            .max_spool_bytes
-            .is_some_and(|limit| usage.spool_bytes >= limit)
-        {
-            Some("spool")
+            Some("files")
         } else if cpu_exhausted {
             Some("cpu")
         } else {
@@ -600,7 +610,7 @@ mod tests {
     #[test]
     fn mixed_matrix_reuses_only_a_confirmed_release() {
         for n in [1, 5, 10] {
-            let scheduler = idle(n * 2, None, 0);
+            let scheduler = idle(n * 2, None, 0).with_member_workers(2);
             let mut grants = Vec::new();
             for i in 0..n {
                 let member = format!("member-{i}");
@@ -610,7 +620,7 @@ mod tests {
             assert_eq!(scheduler.status(), (2 * n, 2 * n, 0));
             assert_eq!(
                 scheduler.admit("overflow").unwrap_err().reason,
-                "worker_limit"
+                "class_full"
             );
             let mut last = grants.pop().unwrap();
             last.observe_cleanup(Cleanup::Incomplete);
@@ -630,15 +640,14 @@ mod tests {
 
     #[test]
     fn a_worker_held_beside_the_members_own_counts_toward_the_same_limit() {
-        let scheduler = idle(3, None, 0);
+        let scheduler = idle(3, None, 0).with_member_workers(3);
         let mut browser = scheduler.admit("rick").unwrap();
-        assert_eq!(scheduler.admit("rick").unwrap_err().reason, "member_in_use");
         // A member may hold several beside its own worker, and each takes a place.
         let mut first = scheduler.admit_additional("rick").unwrap();
         let mut second = scheduler.admit_additional("rick").unwrap();
-        assert_eq!(scheduler.status(), (3, 3, 1));
+        assert_eq!(scheduler.status(), (3, 3, 0));
         for refused in [scheduler.admit("bob"), scheduler.admit_additional("bob")] {
-            assert_eq!(refused.unwrap_err().reason, "worker_limit");
+            assert_eq!(refused.unwrap_err().reason, "class_full");
         }
         // A place is given back once, and only the grant that held it gives it back.
         first.release();
@@ -648,7 +657,7 @@ mod tests {
         assert_eq!(scheduler.status().0, 3);
         assert_eq!(
             scheduler.admit_additional("rick").unwrap_err().reason,
-            "worker_limit"
+            "class_full"
         );
         // The member's browser leaving does not free what it did not hold.
         browser.release();
@@ -670,22 +679,28 @@ mod tests {
         let scheduler = idle(5, None, 0).with_member_workers(3);
         let mut grants: Vec<_> = (0..3).map(|_| scheduler.admit("rick").unwrap()).collect();
         // The fourth is the member's own limit, not the host's.
-        assert_eq!(scheduler.admit("rick").unwrap_err().reason, "member_in_use");
+        assert_eq!(
+            scheduler.admit("rick").unwrap_err().reason,
+            "personal_limit"
+        );
         // Another member is unaffected, and every worker counts toward the host's limit.
         let mut bob = scheduler.admit("bob").unwrap();
         assert_eq!(scheduler.status(), (4, 5, 1));
         assert!(scheduler.admit("bob").is_ok());
-        assert_eq!(scheduler.admit("carol").unwrap_err().reason, "worker_limit");
+        assert_eq!(scheduler.admit("carol").unwrap_err().reason, "class_full");
         // A place goes back once; the member then holds one fewer and may take another.
         grants[0].release();
         grants[0].release();
         assert_eq!(scheduler.status().0, 4);
         assert!(scheduler.admit("rick").is_ok());
-        assert_eq!(scheduler.admit("rick").unwrap_err().reason, "member_in_use");
+        assert_eq!(
+            scheduler.admit("rick").unwrap_err().reason,
+            "personal_limit"
+        );
         // By default a member holds one.
         let single = idle(5, None, 0);
         assert!(single.admit("rick").is_ok());
-        assert_eq!(single.admit("rick").unwrap_err().reason, "member_in_use");
+        assert_eq!(single.admit("rick").unwrap_err().reason, "personal_limit");
         bob.release();
     }
 

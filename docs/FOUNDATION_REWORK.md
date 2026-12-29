@@ -107,6 +107,7 @@ Clock: the floor compares with the largest time the store has seen, never with a
 | FW-206 | Registered desktops of the file at most 16; accounts at most 256 | `desktop.rs`, `accounts.rs` | DEFECT / LIMIT | CONFIRMED |
 | FW-207 | Client metadata: eight fetches, 128 kept, for everybody | `client_metadata.rs` | LIMIT | CHECK |
 | FW-208 | Capacity cannot be seen or changed in full in Administration | `administration`, `platform.rs` | DEFECT | CHECK |
+| FW-209 | The store refuses more than 32 connections and 64 clients, below the default of 40: the 33rd AI client of a server cannot be saved | `reach-state` `legacy.rs` `grant_snapshot` | DEFECT | BUILT |
 | FW-301 | `file_put` declares 512 KiB, the Core refuses a body above 64 KiB | `runtime.rs` `file_staging: false`, `mcp.rs` `NORMAL_BODY` | DEFECT | CONFIRMED |
 | FW-302 | An original that was not obtained can read like success | download, export and capture answers | DEFECT | CHECK |
 | FW-303 | Desktop text 512 characters, browser text another limit, documents a third | `desktop/control.rs` `MAX_TEXT_CODE_POINTS` | DEFECT | CONFIRMED in part |

@@ -169,7 +169,7 @@ class Plan(unittest.TestCase):
         self.swap(plan.CORE + "alerts.rs", '            "test" => self', '            "mute" => self.mute(),\n            "test" => self', "write alerts/mute")
 
     def test_a_task_of_administration_that_is_written_differently_is_not_overlooked(self):
-        self.swap(plan.GATE + "member/console/portal.rs", '("mfa", "Multi-Factor Authentication", "all")', '("mfa", concat!("Multi", "-Factor"), "all")', "read, 13 declared")
+        self.swap(plan.GATE + "member/console/portal.rs", '("mfa", "Multi-Factor Authentication", "all")', '("mfa", concat!("Multi", "-Factor"), "all")', "read, 14 declared")
 
     def test_a_measurement_needs_the_number_that_decides_it(self):
         with mock.patch.dict(spec.LIMITS):

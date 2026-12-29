@@ -71,6 +71,7 @@ pub struct Budget {
 }
 
 pub struct Outcome {
+    pub capacity: Option<(&'static str, usize)>,
     pub status: &'static str,
     pub retry_in_s: Option<u64>,
     pub budget: Option<Budget>,
@@ -80,6 +81,7 @@ impl Outcome {
     pub const fn new(status: &'static str) -> Self {
         Self {
             status,
+            capacity: None,
             retry_in_s: None,
             budget: None,
         }
@@ -716,6 +718,7 @@ async fn attempt(
         | "CONNECT_FAILED"
         | "CONNECT_TIMEOUT"
         | "PROTOCOL_REJECTED"
+        | "CAPACITY_WAIT"
         | "SESSION_LIMIT"
         | "DISCONNECTED_BY_SERVER"
         | "CANCELLED"
@@ -745,6 +748,12 @@ async fn attempt(
         result.budget,
         again.is_some(),
     );
+    if let Some((reason, place)) = result.capacity {
+        body.push_str(&crate::shell::facts(&[
+            ("Reason", reason),
+            ("Place", &place.to_string()),
+        ]));
+    }
     if let Some((path, csrf)) = &again {
         body.push_str(&login_form(
             &target.alias,
@@ -821,6 +830,7 @@ fn result_html(
         "CERTIFICATE_MISMATCH" => "The desktop's certificate is not the one Reach has pinned for it. No password was tried.",
         "CONNECT_FAILED" | "CONNECT_TIMEOUT" => "Reach could not reach the desktop in time. No password was tried.",
         "PROTOCOL_REJECTED" => "The desktop did not accept the way Reach connects to it. No password was tried.",
+        "CAPACITY_WAIT"=>"Worker capacity is busy. No password was tried.",
         "SESSION_LIMIT" => "There is no free session for this sign-in right now.",
         "CANCELLED" => "This sign-in is no longer open: the work that asked for it has ended, or the desktop was closed.",
         "RETRY_LATER" => "Reach is holding sign-in attempts for now. No password was tried.",
@@ -836,6 +846,7 @@ fn result_html(
         "CERTIFICATE_MISMATCH" => "This is not the desktop Reach knows",
         "CONNECT_FAILED" | "CONNECT_TIMEOUT" => "The desktop could not be reached",
         "PROTOCOL_REJECTED" => "The desktop refused the connection",
+        "CAPACITY_WAIT" => "Wait for capacity",
         "SESSION_LIMIT" => "No free session right now",
         "CANCELLED" => "This sign-in is over",
         "RETRY_LATER" => "Not now",

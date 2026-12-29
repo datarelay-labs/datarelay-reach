@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 const NAMESPACE: &str = "desktops";
 const KEY: &str = "registered.json";
-const LIMIT: usize = 64;
+pub(super) const LIMIT: usize = 1024;
 /// How long the worker may take to show the certificate of a desktop: three steps of five seconds, and its start.
 const PROBE: Duration = Duration::from_secs(20);
 
@@ -766,4 +766,47 @@ pub(super) mod tests {
         );
         assert_eq!(told[4].0, "desktop_deleted");
     }
+}
+
+#[test]
+fn capacity_registered_desktops_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = StateStore::open(dir.path().join("state")).unwrap();
+    let mut tx = store.begin().unwrap();
+    let allowed: Vec<_> = (0..64).map(|i| format!("10.{i}.0.0/16")).collect();
+    let networks =
+        serde_json::from_value(serde_json::json!({"allowed":allowed,"file":allowed})).unwrap();
+    let book = Book {
+        networks: Some(networks),
+        desktops: (0..LIMIT)
+            .map(|i| Kept {
+                id: format!("{i:064x}"),
+                alias: format!("Desk {i}"),
+                host: format!("desk{i}.invalid"),
+                port: 3389,
+                certificate_sha256: "a".repeat(64),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    tx.put(NAMESPACE, KEY, serde_json::to_vec(&book).unwrap())
+        .unwrap();
+    tx.commit().unwrap();
+    let read = Book::read(&store.begin().unwrap()).unwrap();
+    assert_eq!(read.networks.unwrap().networks().texts().len(), 64);
+    let roster = DesktopRoster {
+        allow_cidrs: allowed,
+        targets: (0..LIMIT)
+            .map(|i| crate::config::DesktopTarget {
+                alias: format!("Desk {i}"),
+                host: format!("10.0.{}.{}", i / 256, i % 256),
+                port: 3389,
+                certificate_sha256: "a".repeat(64),
+                members: vec![],
+            })
+            .collect(),
+    };
+    assert_eq!(OfFile::read(&roster, &[], None).unwrap().rows.len(), LIMIT);
+    assert_eq!(read.desktops.len(), LIMIT);
+    assert!(read.desktops.iter().all(|k| row_of(k).is_some()));
 }

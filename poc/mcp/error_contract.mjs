@@ -134,6 +134,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   SESSION_LIMIT: limit,
   SESSION_REQUIRED: signIn,
   SITE_BUSY: busy,
+  CAPACITY_WAIT: busy,
   SITE_REQUIRED: contract("auth_required", "after_user", "Ask the person to select or register a site."),
   SITE_SERVER_INIT_FAILED: unavailable,
   SITE_UNAVAILABLE: notOpen,
