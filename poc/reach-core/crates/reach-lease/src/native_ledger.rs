@@ -247,20 +247,13 @@ impl NativeLedger<'_> {
     /// What the history says of the request. This reveals nothing of the product, so it asks for no live lease: the
     /// browser of the request may be gone by now.
     pub fn how_far(&self, key: &NativeIntentKey, request: Uuid) -> Result<Settled, Error> {
-        let store = &self.manager.store;
+        use native_intent::SettlementSnapshot;
         Ok(
-            match key.terminal_receipt(store, request, self.owner, |_| Ok(()))? {
-                Some(native_intent::TerminalReceipt::Verified) => Settled::Confirmed(
-                    key.creation_receipt(store, request, self.owner, |_| Ok(()))?,
-                ),
-                Some(native_intent::TerminalReceipt::Cancelled) => Settled::Cancelled,
-                None => {
-                    let open = key.discover(store, self.owner, |_| Ok(()))?;
-                    match open.iter().any(|open| open.request == request) {
-                        true => Settled::Open,
-                        false => Settled::Absent,
-                    }
-                }
+            match key.settlement_snapshot(&self.manager.store, request, self.owner)? {
+                SettlementSnapshot::Verified(id) => Settled::Confirmed(id),
+                SettlementSnapshot::Cancelled => Settled::Cancelled,
+                SettlementSnapshot::Pending => Settled::Open,
+                SettlementSnapshot::Absent => Settled::Absent,
             },
         )
     }

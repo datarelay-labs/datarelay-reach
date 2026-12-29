@@ -1087,6 +1087,11 @@ fn assessment_fault(a: &Assessment, at: &str) -> Option<String> {
 
 /// What of the analysis is refused before anything is read for it.
 fn public_fault(a: &AgentAnalysis, tenant: &str) -> Option<String> {
+    // Check uniqueness across segment boundaries before storing the first segment.
+    let mut seen = HashSet::new();
+    if a.alerts.iter().any(|item| !seen.insert(&item.alert)) {
+        return Some("analysis.alerts:named_twice".into());
+    }
     let target = match &a.target {
         Target::Case { id } => super::valid_id(id),
         Target::Alert { alert } => public_reference(alert),
@@ -1098,7 +1103,7 @@ fn public_fault(a: &AgentAnalysis, tenant: &str) -> Option<String> {
         .or_else(|| name_fault(&a.model_version, 256, "analysis.model_version"))
         .or_else(|| assessment_fault(&a.assessment, "analysis.assessment"))
         .or_else(|| {
-            list_fault(&a.alerts, 256, "analysis.alerts", |item, at| {
+            list_fault(&a.alerts, 1000, "analysis.alerts", |item, at| {
                 (!public_reference(&item.alert))
                     .then(|| format!("{at}.alert:not_a_reference"))
                     .or_else(|| assessment_fault(&item.assessment, &format!("{at}.assessment")))
@@ -1124,6 +1129,42 @@ fn named_records(v: &Value) -> bool {
             .all(|item| !item.is_array() && named_records(item)),
         _ => true,
     }
+}
+
+/// Each part is a complete assessment against the same target. Keep the
+/// per-artifact byte limit even when one assessment is unusually long.
+pub(crate) fn analysis_segments(analysis: &Value) -> Result<Vec<Value>, &'static str> {
+    let rows = analysis["alerts"].as_array().ok_or("INVALID_INPUT")?;
+    let mut base = analysis.clone();
+    base["alerts"] = json!([]);
+    let bytes = serde_json::to_vec(&base)
+        .map_err(|_| "INVALID_INPUT")?
+        .len();
+    if bytes > MAX_ANALYSIS_BYTES || rows.len() > 1000 {
+        return Err("LIMIT_EXCEEDED");
+    }
+    let mut result = Vec::new();
+    let mut used = bytes;
+    let mut part = Vec::new();
+    for row in rows {
+        let len = serde_json::to_vec(row).map_err(|_| "INVALID_INPUT")?.len();
+        if bytes + len > MAX_ANALYSIS_BYTES {
+            return Err("LIMIT_EXCEEDED");
+        }
+        if part.len() == DURABLE_ANALYSIS_REVIEW_LIMIT
+            || used + len + usize::from(!part.is_empty()) > MAX_ANALYSIS_BYTES
+        {
+            let mut segment = base.clone();
+            segment["alerts"] = Value::Array(std::mem::take(&mut part));
+            result.push(segment);
+            used = bytes;
+        }
+        used += len + usize::from(!part.is_empty());
+        part.push(row.clone());
+    }
+    base["alerts"] = Value::Array(part);
+    result.push(base);
+    Ok(result)
 }
 
 /// Why an analysis cannot be admitted, by the name of the first field that is wrong. `None` when it can.
@@ -2935,6 +2976,12 @@ impl AnalysisReview {
         let mut report = self.reviewed();
         report["format"] = json!("reach-native-soc-analysis-review-v1");
         report["target_rechecks"] = json!("before_and_after");
+        report["segments"] = json!(self
+            .witnesses
+            .chunks(DURABLE_ANALYSIS_REVIEW_LIMIT)
+            .enumerate()
+            .map(|(i, rows)| json!({"number":i+1,"count":rows.len()}))
+            .collect::<Vec<_>>());
         report["target_result_sha256"] = json!(self.target.expected_result);
         report["site_id"] = json!(site);
         report["page_id"] = json!(page);
@@ -3009,9 +3056,13 @@ pub(crate) fn load_analysis_review<E: reach_artifact::Env>(
         cited.remove(alert);
     }
     let witnesses = source_witnesses(&v, &cited)?;
-    // Refuse an oversized review before any request rather than suggesting
-    // that a sampled subset proves the same evidence remained current.
-    if witnesses.len() + usize::from(target_reference_checked) > limit {
+    // Inline answers cannot carry a continuation. Stored reviews check every bounded segment.
+    let maximum = if limit == DURABLE_ANALYSIS_REVIEW_LIMIT {
+        1000
+    } else {
+        limit
+    };
+    if witnesses.len() + usize::from(target_reference_checked) > maximum {
         return Err("LIMIT_EXCEEDED");
     }
     target.source_witnesses.clear();
@@ -3445,6 +3496,112 @@ mod tests {
             "alerts":[{"alert":reference("a"),"assessment":assessment("a")},{"alert":reference("b"),"assessment":assessment("b")}]});
         (p, result, analysis)
     }
+    #[test]
+    fn analysis_segments_round_trip_through_retained_review_and_handoff() {
+        for count in [65usize, 257, 1000] {
+            let (p, mut inventory, mut analysis) = fixture();
+            let fake = crate::tools::tests::Fake::new(vec![]).with_store();
+            let mut guard = fake.store.lock().unwrap();
+            let store = &mut guard.as_mut().unwrap().store;
+            let template = inventory["data"]["pages"][0].clone();
+            let mut rows = vec![];
+            let mut alerts = vec![];
+            for n in 0..count {
+                let id = format!("alert-{n:04}");
+                let mut row = template["associated_alerts"][0].clone();
+                row["id"] = json!(id);
+                rows.push(row);
+                alerts.push(json!({"alert":reference(&id),"assessment":assessment(&id)}));
+            }
+            for key in [
+                "reported_alert_count",
+                "verified_alert_count",
+                "observed_association_count",
+            ] {
+                inventory["data"][key] = json!(count);
+            }
+            inventory["data"]["pages"] = json!(rows
+                .chunks(20)
+                .enumerate()
+                .map(|(n, rows)| {
+                    let mut page = template.clone();
+                    page["alert_count"] = json!(count);
+                    page["observed_association_count"] = json!(count);
+                    page["associated_alerts"] = json!(rows);
+                    page["offset"] = json!(20 * n);
+                    page["next_offset"] = json!((20 * (n + 1) < count).then_some(20 * (n + 1)));
+                    page
+                })
+                .collect::<Vec<_>>());
+            analysis["alerts"] = Value::Array(alerts);
+            analysis["assessment"] = assessment("alert-0000");
+            assert!(valid_public_analysis(&analysis, "tenant-a"));
+            let mut verified = 0;
+            for part in analysis_segments(&analysis).unwrap() {
+                let mut v = package(
+                    "tenant-a",
+                    "internal.soc.selected_case_inventory",
+                    &p,
+                    &inventory,
+                    &[],
+                    &serde_json::to_vec(&part).unwrap(),
+                    3000,
+                )
+                .unwrap();
+                v["site_id"] = json!("site");
+                v["page_id"] = json!("page");
+                v["allocation_sha256"] = json!("allocation");
+                let a = store.store_generated_json(&v, || Ok(())).data.unwrap();
+                let source = crate::native::source(&a).unwrap();
+                let review = load_analysis_review(
+                    store,
+                    &source,
+                    "tenant-a",
+                    "site",
+                    "page",
+                    "allocation",
+                    3000,
+                    DURABLE_ANALYSIS_REVIEW_LIMIT,
+                )
+                .unwrap();
+                review.verify_target(&inventory).unwrap();
+                let mut report = review.receipt_body("site", "page", "tenant-a", "allocation");
+                report["observed_at_ms"] = json!(3000);
+                let key = digest(&report).unwrap();
+                assert_eq!(
+                    store
+                        .store_generated_step(&key, &report, || Err("DEADLINE_REACHED"))
+                        .status,
+                    "DEADLINE_REACHED"
+                );
+                let r = store
+                    .store_generated_step(&key, &report, || Ok(()))
+                    .data
+                    .unwrap();
+                assert_eq!(
+                    store
+                        .store_generated_step(&key, &report, || Ok(()))
+                        .data
+                        .as_ref(),
+                    Some(&r)
+                );
+                let handoff = load_soc_handoff(
+                    store,
+                    &source,
+                    &crate::native::source(&r).unwrap(),
+                    "tenant-a",
+                    "site",
+                    "page",
+                    "allocation",
+                    3000,
+                )
+                .unwrap();
+                verified += handoff["alert_assessments"].as_array().unwrap().len();
+            }
+            assert_eq!(verified, count);
+        }
+    }
+
     #[test]
     fn public_analysis_rejects_invalid_nested_parameters_before_dispatch() {
         let (_, _, analysis) = fixture();

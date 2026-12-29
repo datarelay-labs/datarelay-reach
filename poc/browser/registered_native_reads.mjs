@@ -580,6 +580,8 @@ async function runExactEffect(page,{url,method="PUT",bodyJson,live,signal,run}){
  // Answered only after the object was read again and found unchanged.
  if(admitted&&forwarded&&status==="UPSTREAM_REFUSED"&&plain(outcome.data)&&Reflect.ownKeys(outcome.data).length===1&&typeof outcome.data.reason==="string"&&outcome.data.reason.length<=300)
   return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,reason:outcome.data.reason}};
+ if(admitted&&forwarded&&status==="OUTCOME_UNKNOWN"&&identifier(outcome.data?.observed_id))
+  return {status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:status,observed_id:outcome.data.observed_id}};
  const evaluator_status=["OK","FORBIDDEN","AUTH_REQUIRED","CONFLICT","REVISION_CHANGED","NOT_OBSERVED",
    "UNCHANGED","INVALID_INPUT","OUTCOME_UNKNOWN","UPSTREAM_ERROR"].includes(status)?status:"OUTCOME_UNKNOWN";
  // This describes local evaluator/route quiescence only, not a remote commit
@@ -624,28 +626,27 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
  }
  // What a call has already been told about who and where, one per call and per document. A page that replaced its document
  // begins a new one, which asks for everything itself.
+ async function releaseWindow(request){
+  const held=request?.window;
+  if(!held)return;
+  request.window=null;
+  try{await (await held).dispose?.();}catch{/* A closed document already released its handles. */}
+ }
  async function windowOf(page,request){
   if(typeof page.evaluateHandle!=="function")return null;
   const held=request.window;
-  if(held&&await held.then(handle=>handle.evaluate(()=>true)).catch(()=>false))return held;
-  if(request.window===held)request.window=page.evaluateHandle(openCallWindow);
-  return request.window;
+  if(held&&!await held.then(handle=>handle.evaluate(()=>true)).catch(()=>false)){
+   await releaseWindow(request);
+   throw Error("document changed during native read");
+  }
+  return request.window??=page.evaluateHandle(openCallWindow);
  }
- // A call that only read ends with a second look at what it was told once.
  async function settled(active,request,tenant){
   const handle=await request.window;
-  request.window=null;
   if(!handle)return "OK";
-  let verdict=null;
-  if(await handle.evaluate(()=>true).catch(()=>false)){
-   verdict=await handle.evaluate(settleCallWindow,tenant);
-   void Promise.resolve(handle.dispose?.()).catch(()=>{});
-   if(verdict!=="AUTH_REQUIRED")return verdict;
-  }
-  // The person is gone, which the binding has to know, or the page replaced its document and the binding asks anew.
-  const present=(await active.bound.status()).authenticated===true;
-  request.window=null;
-  return verdict??(present?"OK":"AUTH_REQUIRED");
+  const verdict=await handle.evaluate(settleCallWindow,tenant);
+  if(verdict==="AUTH_REQUIRED")await active.bound.status();
+  return verdict;
  }
  async function attach(page){
   clear();
@@ -1247,10 +1248,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
    else if(change||changed){
     if(changed&&(changed.scope.identity_binding!==active.pin||changed.scope.registry_revision!==nativeOperationRegistry.revision))return fail("REVISION_CHANGED");
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
-    const p=change??changed.change,id=changed?.assigned_id??p.id;
+    const p=change??changed.change,id=p.action==="run"?p.id:changed?.assigned_id??p.id;
     const value=await page.evaluate(objectChangePage,{origin,expected:account,binding:active.pin,approvedBuilds,change:p,effect:null,
       needs:change?changeNeeds(p):{name:null,query_id:null,run:p.action==="run",...(p.action==="run"?{after:changed.run}:{}),...(p.object==="alert"?{desired:changed.scope.desired_revision}:{})},
-      lookup:id===undefined?null:{id,assigned:changed?.assigned_id!=null}});
+      lookup:id===undefined?null:{id,assigned:p.action!=="run"&&changed?.assigned_id!=null}});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     const d=value?.data;
     const refused=answer=>{
@@ -1529,7 +1530,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       nativeCaseCommentPlan:commentScope(p,d,"reconcile",d.assigned_id)});
     if((await active.bound.status()).authenticated!==true)return fail("AUTH_REQUIRED");
     if(value?.status!=="OK")return readFailure(value);
-    const saved=value.data,expected={id:p.id,assigned_id:d.assigned_id??saved?.assigned_id,tenant_id:p.selected_tenant_id,
+    const saved=value.data,expected={id:p.id,assigned_id:d.assigned_id,tenant_id:p.selected_tenant_id,
       organization_id:d.organization_id,analysis_sha256:p.analysis_sha256,other_comments_unchanged:saved?.other_comments_unchanged};
     if(!isDeepStrictEqual(saved,expected)||!identifier(saved.assigned_id)||typeof saved.other_comments_unchanged!=="boolean")return fail("UPSTREAM_ERROR");
     result={status:"OK",data:{...expected,identity_binding:active.pin}};
@@ -1701,7 +1702,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   }catch(error){
    return fail(current===active&&active.live()&&phase()==="AI"?
     request.denied??buildDenial(error)??"UPSTREAM_ERROR":"UPSTREAM_ERROR");
-  }finally{active.request=null;busy=false;}
+  }finally{await releaseWindow(active.request);active.request=null;busy=false;}
  }
  // The Case inventory around a comment names the reviewed read it is, for a build that is approved for exact GETs only.
  const commentRequest=()=>({denied:null,requiresAllEffects:"case.comment",
@@ -1860,7 +1861,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       nativeEffect:marker,nativeAthQueryRevision:data.query_revision,nativeAthEdit:Boolean(parameters.expected_definition)}),
    });
   }catch(error){return fail(live()&&!signal?.aborted?buildDenial(error)??"OUTCOME_UNKNOWN":"OUTCOME_UNKNOWN");}
-  finally{active.request=null;busy=false;}
+  finally{await releaseWindow(active.request);active.request=null;busy=false;}
  }
  return Object.freeze({attach,execute,executeEffect,clear});
 }

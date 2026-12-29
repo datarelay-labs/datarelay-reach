@@ -1111,6 +1111,13 @@ pub struct PendingIntent {
     pub quiesced: bool,
 }
 
+pub enum SettlementSnapshot {
+    Verified(Option<String>),
+    Cancelled,
+    Pending,
+    Absent,
+}
+
 /// Historical terminal outcome, not a fresh native state observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalReceipt {
@@ -1731,6 +1738,34 @@ impl NativeIntentKey {
             .collect())
     }
 
+    /// Resolve phase and assigned ID from the same authenticated history.
+    pub fn settlement_snapshot<'a>(
+        &self,
+        store: &StateStore,
+        request: Uuid,
+        owner: impl Into<NativeLedgerOwner<'a>>,
+    ) -> io::Result<SettlementSnapshot> {
+        let owner = owner.into();
+        let (_txn, history) = self.read_projected(store, |r| r.intent.request == request)?;
+        let tag = self.owner_tag(owner)?;
+        Ok(
+            match history
+                .records
+                .iter()
+                .find(|r| r.intent.request == request && r.owner_tag.as_ref() == Some(&tag))
+            {
+                Some(r) => match r.phase {
+                    Phase::Verified => {
+                        SettlementSnapshot::Verified(self.open_assigned_id(r, owner)?)
+                    }
+                    Phase::Cancelled => SettlementSnapshot::Cancelled,
+                    _ => SettlementSnapshot::Pending,
+                },
+                None => SettlementSnapshot::Absent,
+            },
+        )
+    }
+
     /// A receipt contains no native data or proof digest. It is historical
     /// and owner-scoped; unknown, foreign and unresolved IDs return None.
     pub fn terminal_receipt<'a>(
@@ -2044,10 +2079,15 @@ impl NativeIntentKey {
             | "case.comment.create"
             | "detection.profile.create" => true,
             // A change that makes a new object excludes others by its name, every other change by its object.
-            "object.definition.change" => matches!(
-                field(&material, "resource_kind")?,
-                "ath.creation-name" | "query.creation-name" | "alert_type.creation-name"
-            ),
+            "object.definition.change" => match field(&material, "resource_kind")? {
+                "ath.creation-name" | "query.creation-name" | "alert_type.creation-name" => true,
+                "ath.definition" => {
+                    let input: Vec<u8> =
+                        serde_json::from_value(material["canonical_input"].clone())?;
+                    serde_json::from_slice::<Value>(&input)?["parameters"]["action"] == "run"
+                }
+                _ => false,
+            },
             _ => false,
         })
     }

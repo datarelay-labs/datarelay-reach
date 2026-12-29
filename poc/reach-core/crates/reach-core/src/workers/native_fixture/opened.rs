@@ -431,14 +431,14 @@ async fn unknown_outcome(
             "investigation_reasoning":"Fixture only","impact_assessment":"Unknown","timeline":[],"related_entities":[],"recommended_actions":[]});
         let analysis = json!({"tenant_id":TENANT,"target":{"kind":"case","id":"case-tenant-a"},"analysis_timestamp_ms":now(),
             "model":"fixture","model_version":"1","assessment":assessment,"alerts":[{"alert":reference,"assessment":assessment}],"proposed_tags":[]});
-        let admitted = desk
-            .call(
-                "soc.analysis.admit",
-                json!({"target":pair(&evidence["data"]["target_receipt"]),
-                    "sources":[pair(&evidence["data"]["source_receipts"][0])],"analysis":analysis}),
-            )
-            .await;
+        let admission = json!({"target":pair(&evidence["data"]["target_receipt"]),
+            "sources":[pair(&evidence["data"]["source_receipts"][0])],"analysis":analysis});
+        let admitted = desk.call("soc.analysis.admit", admission.clone()).await;
         assert_eq!(admitted["status"], "OK", "{admitted}");
+        let replay = desk.call("soc.analysis.admit", admission).await;
+        for stage in ["analysis", "review", "handoff"] {
+            assert_eq!(pair(&admitted["data"][stage]), pair(&replay["data"][stage]));
+        }
         let plan = desk
             .call(
                 "soc.case.comment.plan",

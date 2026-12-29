@@ -360,14 +360,16 @@ test("a build is approved by data alone, for its own addresses and with nothing 
  assert.deepEqual([both.scoped_query_preview.tenants,both.scoped_ath_history.tenants],[["t"],null]);
  // One build has one entry at one address.
  assert.throws(()=>buildApprovals(shippedBuilds,[added(),added({label:"again"})]));
- assert.throws(()=>buildApprovals(shippedBuilds,[added({build_sha256:sha("1d34e22e")})]));
+ // Re-review at one origin must shadow the global approval there.
+ assert.deepEqual(buildApprovals(shippedBuilds,[added({build_sha256:sha("1d34e22e")})])[0].excluded,[other]);
  assert.equal(buildApprovals(shippedBuilds,[added(),added({origins:["https://dp2.example.com"]})]).length,4);
 });
 test("a deployment withdraws a build that shipped, at one address or as a whole",async()=>{
  const {buildApprovals,shippedBuilds}=await import("./build_policy.mjs");
  const gone=(name,origins)=>added({build_sha256:sha(name),origins,stage:"withdrawn",allow:[]});
  assert.deepEqual(buildApprovals(shippedBuilds,[gone("72c8920",[apac])]).map(entry=>entry.label),["AIO 1d34e22e"]);
- assert.deepEqual(buildApprovals(shippedBuilds,[gone("1d34e22e",[aio])]).map(entry=>entry.label),["PoC APAC 72c8920"]);
+ // Withdrawing one address leaves the shipped approval at other addresses.
+ assert.deepEqual(buildApprovals(shippedBuilds,[gone("1d34e22e",[aio])])[0].excluded,[aio]);
  assert.equal(buildApprovals(shippedBuilds,[gone("72c8920",[aio])]).length,2);
  const [left]=buildApprovals({version:1,builds:[]},[added({origins:[other,aio]}),added({origins:[aio],stage:"withdrawn",allow:[]})]);
  assert.deepEqual(left.origins,[other]);

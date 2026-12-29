@@ -114,17 +114,15 @@ impl NativeWrites {
         &self,
         store: &StateStore,
         wanted: &Wanted,
-    ) -> Result<Option<Opening>, Refusal> {
+    ) -> io::Result<Result<Option<Opening>, Refusal>> {
         if self.opens(&wanted.tenant, &wanted.operation) {
-            return Ok(None);
+            return Ok(Ok(None));
         }
         tokio::task::block_in_place(|| {
             let txn = store.begin_read()?;
             openings::find_in(&txn, wanted, None, crate::now())
         })
-        // A state that cannot be read opens nothing.
-        .unwrap_or(Err(Refusal::NotOpen))
-        .map(Some)
+        .map(|answer| answer.map(Some))
     }
 }
 

@@ -153,6 +153,9 @@ fn each(v: Option<&Value>, f: impl Fn(&Value) -> bool) -> bool {
     v.is_none_or(f)
 }
 
+pub(super) fn needs_receipt(p: &Value) -> bool {
+    creates(p) || p["action"] == "run"
+}
 pub(crate) fn creates(p: &Value) -> bool {
     matches!(p["action"].as_str(), Some("create" | "clone"))
 }
@@ -746,7 +749,7 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         || !only(d, &keys, &[])
         || !valid_scope(d, &p["selected_tenant_id"])
         || !valid_chain(p, d["context"].get("chain"))
-        || !only(&d["context"], &["in_use", "query", "run", "build_admits_change"], &["chain", "tenant_name"])
+        || !only(&d["context"], &["in_use", "query", "run", "build_admits_change"], &["chain", "tenant_name", "dependencies"])
         || !d["context"]["build_admits_change"].is_boolean()
         // Only a run repeats the tenant's display name, as the product's list does.
         || (p["action"] == "run")
@@ -784,6 +787,35 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         }
         body["conf"] = conf;
     }
+    let definition = if p["object"] == "ath" {
+        let Some(ids) = want.before["query_ids"].as_array() else {
+            return false;
+        };
+        let expected = ids
+            .iter()
+            .chain([
+                &want.before["conf"]["input"]["search"]["reference"],
+                &p["set"]["query_id"],
+            ])
+            .filter_map(Value::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        let Some(deps) = d["context"]["dependencies"].as_array() else {
+            return false;
+        };
+        if deps.len() != expected.len()
+            || !deps.iter().zip(expected).all(|(q, id)| {
+                only(q, &["id", "revision"], &[])
+                    && q["id"] == id
+                    && valid_id(id)
+                    && q["revision"].as_str().is_some_and(revision)
+            })
+        {
+            return false;
+        }
+        json!({"before":want.before,"dependencies":deps})
+    } else {
+        want.before.clone()
+    };
     d["method"] == want.method
         && d["path"] == want.path
         && body == want.body
@@ -791,7 +823,7 @@ pub(super) fn valid_plan(site: &Site, p: &Value, result: &Value) -> bool {
         && d["body_json"]
             .as_str()
             .is_some_and(|s| serde_json::from_str::<Value>(s).is_ok_and(|v| v == d["body"]))
-        && watchlist_digest(&want.before).as_deref() == d["definition_revision"].as_str()
+        && watchlist_digest(&definition).as_deref() == d["definition_revision"].as_str()
         && watchlist_digest(&want.desired).as_deref() == d["desired_revision"].as_str()
 }
 
@@ -804,7 +836,8 @@ fn scope(d: &Value) -> Value {
     )
 }
 pub(super) fn recovery(p: &Value, d: &Value, assigned: Option<&str>) -> Option<Value> {
-    if creates(p) != assigned.is_some() || assigned.is_some_and(|id| !valid_id(id) || p["id"] == id)
+    if needs_receipt(p) != assigned.is_some()
+        || assigned.is_some_and(|id| !valid_id(id) || p["id"] == id)
     {
         return None;
     }
@@ -831,7 +864,7 @@ pub(super) fn valid_recovery(site: &Site, parameters: &Value, body: &Value) -> b
         && only(&parameters["scope"], &SCOPE, &[])
         && valid_scope(&parameters["scope"], &p["selected_tenant_id"])
         && valid_run(&parameters["run"])
-        && creates(p) == parameters["assigned_id"].as_str().is_some_and(valid_id)
+        && needs_receipt(p) == parameters["assigned_id"].as_str().is_some_and(valid_id)
         && witnessed(parameters, body)
 }
 /// The confirmed change exactly, and for a run also the later manual run that confirmed it.
@@ -845,6 +878,7 @@ pub(super) fn witnessed(parameters: &Value, body: &Value) -> bool {
         && body["data"] == *parameters
         && !seen.is_null()
         && valid_run(seen)
+        && seen["run_id_sha256"] == parameters["assigned_id"]
         && (before.is_null()
             || seen["run_id_sha256"] != before["run_id_sha256"]
                 && seen["start_ts"].as_u64() > before["start_ts"].as_u64())
@@ -865,7 +899,7 @@ pub(crate) fn preview(p: &Value, d: &Value) -> Value {
         Some("case" | "query" | "alert" | "alert_type") => v.clone(),
         _ => Value::Null,
     };
-    json!({"object":p["object"],"action":p["action"],"id":p["id"],"method":d["method"],"before":view(&d["before"]),
+    json!({"object":p["object"],"action":p["action"],"id":p["id"],"query_revisions":d["context"]["dependencies"],"method":d["method"],"before":view(&d["before"]),
         "after":if matches!(p["action"].as_str(), Some("delete" | "run")) {Value::Null} else {view(&after)}})
 }
 
@@ -899,14 +933,15 @@ mod tests {
         body
     }
     #[test]
-    fn a_run_is_confirmed_by_a_later_manual_run_only() {
+    fn a_run_requires_the_receipt_even_for_a_later_manual_run() {
         let before = json!({"run_id_sha256":"d".repeat(64),"start_ts":5});
-        let p = json!({"change":{"action":"run"},"run":before});
+        let p = json!({"change":{"action":"run"},"assigned_id":"e".repeat(64),"run":before});
         let body = |run: Value| json!({"status":"OK","data":p,"observed_run":run});
         let run = |id: &str, start: u64| json!({"run_id_sha256":id.repeat(64),"start_ts":start});
         assert!(witnessed(&p, &body(run("e", 6))));
         for wrong in [
             run("d", 6),
+            run("f", 6),
             run("e", 5),
             run("e", 4),
             run("x", 6),
@@ -915,7 +950,7 @@ mod tests {
             assert!(!witnessed(&p, &body(wrong.clone())), "{wrong}");
         }
         assert!(!witnessed(&p, &witness(&p)));
-        let first = json!({"change":{"action":"run"},"run":null});
+        let first = json!({"change":{"action":"run"},"assigned_id":"e".repeat(64),"run":null});
         let seen = json!({"status":"OK","data":first,"observed_run":run("e", 1)});
         assert!(witnessed(&first, &seen));
         // Any other change carries no run.
@@ -1106,7 +1141,12 @@ mod tests {
                 json!({"sha256":watchlist_digest(d)}),
                 "{label}"
             );
-            let assigned = creates(p).then_some("assigned-42");
+            let run_id = "e".repeat(64);
+            let assigned = if p["action"] == "run" {
+                Some(run_id.as_str())
+            } else {
+                creates(p).then_some("assigned-42")
+            };
             let back = plan.readback(assigned).unwrap();
             assert!(back.to_string().len() < 4096, "{label}");
             let answer = lab_witness(&back["parameters"]);
@@ -1118,7 +1158,7 @@ mod tests {
             ] {
                 assert!(plan.witness(&wrong, assigned).is_err());
             }
-            let flipped = if creates(p) {
+            let flipped = if needs_receipt(p) {
                 None
             } else {
                 Some("assigned-42")
@@ -1187,8 +1227,8 @@ mod tests {
         let owner = v["owner"].as_str().unwrap();
         for (label, case) in v["plans"].as_object().unwrap() {
             let (p, d) = (&case["parameters"], &case["data"]);
-            let good = if creates(p) {
-                json!({"admitted":true,"evaluator_status":"NATIVE_CREATION_RECEIPT","assigned_id":"assigned-42"})
+            let good = if needs_receipt(p) {
+                json!({"admitted":true,"evaluator_status":"NATIVE_CREATION_RECEIPT","assigned_id":if p["action"]=="run"{"e".repeat(64)}else{"assigned-42".to_owned()}})
             } else {
                 json!({"admitted":true,"evaluator_status":"OK"})
             };
@@ -1283,8 +1323,8 @@ mod tests {
                 // The same request never sends a second time.
                 run(request).run_planned_change(&first, d).await;
                 assert_eq!(*first.sent.lock().unwrap(), 1, "{label} {effect}");
-                let ok = if creates(p) {
-                    json!({"admitted":true,"evaluator_status":"NATIVE_CREATION_RECEIPT","assigned_id":"assigned-43"})
+                let ok = if needs_receipt(p) {
+                    json!({"admitted":true,"evaluator_status":"NATIVE_CREATION_RECEIPT","assigned_id":if p["action"]=="run"{"e".repeat(64)}else{"assigned-43".to_owned()}})
                 } else {
                     json!({"admitted":true,"evaluator_status":"OK"})
                 };

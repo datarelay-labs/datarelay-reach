@@ -66,7 +66,7 @@ async function world(t,{build="72c8920",origin=apac,change=x=>x,alerts=1,pace=0,
  let handler=null,phase="VERIFYING";
  const page={url:()=>origin,mainFrame:()=>page,
   // An object the page holds for its caller, passed by reference as Playwright does.
-  evaluateHandle:async fn=>{const own=fn();return {own,evaluate:async(run,given)=>run(own,given),dispose:async()=>{}};},
+  evaluateHandle:async fn=>{const own=fn();w.handles=(w.handles??0)+1;return {own,evaluate:async(run,given)=>run(own,given),dispose:async()=>{w.handles--;}};},
   evaluate:(fn,{callWindow,...args})=>fn({...structuredClone(change(args)),...(callWindow?{callWindow:callWindow.own}:{})}),
   route:async(_,h)=>{handler=h;},unroute:async()=>{handler=null;}};
  w.routed=async(url,options)=>{
@@ -354,6 +354,7 @@ test("one Alert that cannot be read refuses the whole inventory, and nothing is 
  w.done=true;
  await new Promise(resolve=>setTimeout(resolve,80));
  assert.equal(w.late,0);assert.equal(w.open,0);
+ assert.equal(w.handles,0);
  // The groups after the refusal were never asked for.
  assert.ok(w.paths.filter(([,url])=>url.startsWith("/api/getRecord/")).length<20);
 });

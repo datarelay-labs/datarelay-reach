@@ -76,7 +76,7 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
    if(path.startsWith("/api/custom_security_events/")&&scoped){delete w.types[path.split("/").at(-1)];return Response.json({data:reply});}
    if(options.method==="DELETE"){if(row)w.rows=w.rows.filter(r=>r!==row);if(q)w.queries=w.queries.filter(r=>r!==q);}
    else if(path.startsWith("/api/alert_watchers/run_playbook/")){
-    w.history={run_id:"run-"+w.sent.length,start_ts:(w.history?.start_ts??0)+w.runAfter};reply={status:200,response:"Rule triggered successfully."};
+    w.history={run_id:"run-"+w.sent.length,start_ts:(w.history?.start_ts??0)+w.runAfter};reply={status:200,...(w.answerId?{run_id:w.history.run_id}:{}),response:"Rule triggered successfully."};
    }else if(options.method==="POST"&&path==="/api/alert_watchers"){
     w.rows.push(w.afterWrite({...saved(body),id:"new-ath",_id:"e".repeat(24)}));reply=w.answerId?{id:"new-ath"}:reply;
    }else if(options.method==="POST"){
@@ -135,6 +135,7 @@ async function world(t,{build="1d34e22e",origin=aio}={}){
  };
  return w;
 }
+const runReceipt=()=>made(changeDigest("run-1"));
 const done={status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"OK"}};
 const made=id=>({status:"NATIVE_EFFECT_QUIESCED",data:{admitted:true,evaluator_status:"NATIVE_CREATION_RECEIPT",assigned_id:id}});
 
@@ -160,7 +161,7 @@ for(const [label,[parameters,method,url]] of Object.entries(cases))
 test("one exact request and a matching readback: "+label,async t=>{
  const w=await world(t),creates=["create","clone"].includes(parameters.action);
  const {plan,effect,back}=await w.apply(parameters);
- assert.deepEqual(effect,creates?made({ath:"new-ath",query:"new-query",alert_type:"custom_reach_lab_type"}[parameters.object]):done);
+ assert.deepEqual(effect,parameters.action==="run"?runReceipt():creates?made({ath:"new-ath",query:"new-query",alert_type:"custom_reach_lab_type"}[parameters.object]):done);
  assert.equal(back.status,"OK",JSON.stringify(back));
  assert.deepEqual(w.sent.map(s=>[s.method,s.url]),[[method,url]]);
  assert.deepEqual(w.sent[0].body,plan.data.body);
@@ -248,6 +249,7 @@ test("a change of the object, or a run, after the plan stops the request",async 
  for(const [parameters,drift] of [
   [ath("enable"),w=>{w.rows[0]={...w.rows[0],name:"Drifted"};}],
   [ath("edit",{set:{minimum_hits:9}}),w=>{w.rows[0]={...w.rows[0],active:true};}],
+  [ath("run"),w=>{w.queries[0].conditions={...conditions,modifier:"or"};}],
   [ath("run"),w=>{w.history={run_id:"someone",start_ts:5};}],
   [query("edit",{set:{name:"X"}}),w=>{w.queries[0]={...w.queries[0],conditions:{...conditions,modifier:"or"}};}],
   [query("delete",{id:"query-2"}),w=>{w.queries[1]={...w.queries[1],in_use_report:[{name:"r"}]};}],
@@ -298,7 +300,7 @@ test("a run says whether an action raises a built-in detection",async t=>{
   Object.values(conf.actions)[0].event.name=name;
   w.rows[0]={...w.rows[0],conf:JSON.stringify(conf),custom_sec_events:[name]};
   const {effect,back}=await w.apply(ath("run"));
-  assert.deepEqual([effect,back.status,w.sent[0].body.is_using_built_in_detection],[done,"OK",builtIn]);
+  assert.deepEqual([effect,back.status,w.sent[0].body.is_using_built_in_detection],[runReceipt(),"OK",builtIn]);
  }
 });
 
@@ -378,11 +380,19 @@ test("PoC APAC would read the Alert through the route its own page uses, once it
 test("a confirmed run names the run it saw, as the history read names it",async t=>{
  const w=await world(t);w.history={run_id:"old",start_ts:5};
  const {plan,back}=await w.apply(ath("run"));
- assert.deepEqual(back,{status:"OK",data:w.recovery(ath("run"),plan),
+ assert.deepEqual(back,{status:"OK",data:w.recovery(ath("run"),plan,changeDigest("run-1")),
   observed_run:{run_id_sha256:createHash("sha256").update(JSON.stringify(w.history.run_id)).digest("hex"),start_ts:6}});
  // No other change says anything about runs.
  const x=await world(t);
  assert.deepEqual(Object.keys((await x.apply(ath("enable"))).back),["status","data"]);
+});
+
+test("a concurrent manual run cannot satisfy a different or absent receipt",async t=>{
+ const w=await world(t),p=ath("run"),plan=await w.plan(p);
+ w.answerId=false;
+ assert.deepEqual((await w.effect(p,plan)).data,{admitted:true,evaluator_status:"OUTCOME_UNKNOWN",observed_id:changeDigest("run-1")});
+ assert.equal((await w.readback(p,plan,changeDigest("different"))).status,"NOT_OBSERVED");
+ assert.equal(w.sent.length,1);
 });
 
 test("a run counts only when a later manual run is recorded",async t=>{
@@ -391,14 +401,16 @@ test("a run counts only when a later manual run is recorded",async t=>{
  const tick=setInterval(()=>t.mock.timers.tick(1000),1);
  try{
   const {effect,back}=await w.apply(ath("run"));
-  assert.deepEqual([effect,back.status],[done,"NOT_OBSERVED"]);
+  assert.deepEqual([effect,back.status],[runReceipt(),"NOT_OBSERVED"]);
  }finally{clearInterval(tick);}
 });
 
-test("an accepted creation without an ID is named by the one new row only",async t=>{
+test("a new row cannot identify an accepted creation without a receipt",async t=>{
  for(const [parameters,id] of [[ath("clone",{name:"Copy"}),"new-ath"],[query("clone",{name:"Copy"}),"new-query"]]){
   const w=await world(t);w.answerId=false;
-  assert.deepEqual((await w.apply(parameters)).effect,made(id));
+  // A name match cannot identify which session created it.
+  const result=await w.apply(parameters);
+  assert.deepEqual(result.effect.data,{admitted:true,evaluator_status:"OUTCOME_UNKNOWN",observed_id:id});
   const x=await world(t);x.answerId=false;x.afterWrite=row=>({...row,name:"Else"});
   const plan=await x.plan(parameters);
   assert.equal((await x.effect(parameters,plan)).data.evaluator_status,"OUTCOME_UNKNOWN");

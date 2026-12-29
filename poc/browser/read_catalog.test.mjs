@@ -6529,7 +6529,7 @@ test("root selected SOC list and event pages require exact organization ownershi
  const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
  const tenant="tenant-a";let mode="ok",owners=0,reads=0;
  const own={_id:"case-1",name:"Lab Case",cust_id:tenant,status:"New",severity:"Low",score:10,created_at:1000};
- let page={cases:[own],total:1},http=200,lastPath;
+ let page={cases:[{...own,created_at:Date.now()-1000}],total:1},http=200,lastPath;
  const oldFetch=globalThis.fetch,oldLocation=globalThis.location;globalThis.location={origin};
  globalThis.fetch=async(url,opts)=>{
   if(url==="/auth/build_hash")return reply({data:"1d34e22e"});
@@ -6573,6 +6573,10 @@ test("root selected SOC list and event pages require exact organization ownershi
    return browserRead({...base,op:{id:"case.list",path,method:"GET"},parameters:{selected_tenant_id:tenant,...params}});
   };
   const bounds={from_created_at:0,to_created_at:172800000};
+  for(const times of [[172800001],[1000,2000]]){
+   const cases=times.map((created_at,i)=>({...own,_id:"case-"+i,created_at}));
+   assert.equal((await list({cases,total:cases.length},bounds)).status,"UPSTREAM_ERROR");
+  }
   const expectedPath=(w,offset)=>path+"&cust_id=tenant-a&FROM~created_at="+w.from_created_at+
    "&TO~created_at="+w.to_created_at+"&skip="+offset+"&sort=created_at&order=desc";
   await t.test("only a confirmed zero is empty and the default window is explicit",async()=>{
@@ -6651,13 +6655,13 @@ test("root selected SOC list and event pages require exact organization ownershi
   await t.test("duplicate or unusable Case IDs reject the whole page without rows",async()=>{
    const {_id,...missing}=own;
    for(const row of [missing,{...own,name:"Different name"},...[""," ",null,42,"a/b"].map(_id=>({...own,_id}))])
-    assert.deepEqual(await list({cases:[own,row],total:2}),{status:"UPSTREAM_ERROR"});
+    assert.deepEqual(await list({cases:[own,row],total:2},bounds),{status:"UPSTREAM_ERROR"});
   });
   await t.test("root-only, foreign and mixed pages reject the entire response",async()=>{
    const root={...own,cust_id:"",_id:"root-id",name:"Root Case",tenant_name:"Root Tenant"};
    const other={...own,cust_id:"tenant-b",_id:"other-id",name:"Other Case"};
    for(const cases of [[root],[other],[own,other],[root,own,other]]){
-    const result=await list({cases,total:cases.length});
+    const result=await list({cases,total:cases.length},bounds);
     assert.deepEqual(result,{status:"UPSTREAM_ERROR",reason:"tenant_mismatch"});
     assert.doesNotMatch(JSON.stringify(result),/root-id|Root Case|Root Tenant|tenant-b|other-id|Other Case|case-1|Lab Case/);
    }
@@ -6884,11 +6888,11 @@ for(const role of ["tenant","root"])test("private SOC comment plan validates sco
   const witness=await browserRead(reconcile);
   const sent={id:"case-1",assigned_id:"assigned-comment",tenant_id:"tenant-a",organization_id:"org-a",analysis_sha256:artifact,other_comments_unchanged:true};
   assert.deepEqual(witness,{status:"OK",data:sent});
-  // The answer to the send was lost, so no ID is known: the comment itself is the evidence, and it names its ID.
+  // A different session could have submitted the same comment after the lost reply.
   const located={...reconcile,nativeCaseCommentPlan:{...reconcile.nativeCaseCommentPlan,assigned_id:null}};
-  assert.deepEqual(await browserRead(located),{status:"OK",data:sent});
+  assert.deepEqual(await browserRead(located),{status:"NOT_OBSERVED"});
   // A later build of the product does not make it unconfirmable.
-  assert.equal((await browserRead({...located,nativeCaseCommentPlan:{...located.nativeCaseCommentPlan,build_revision:"e".repeat(64)}})).status,"OK");
+  assert.equal((await browserRead({...reconcile,nativeCaseCommentPlan:{...reconcile.nativeCaseCommentPlan,build_revision:"e".repeat(64)}})).status,"OK");
   // What others did to the Case since is no doubt about the comment. No Alert is read again for it.
   for(const scenario of ["reconcile-relation-drift","reconcile-relation-late"]){
     mode=scenario;relationReads=0;
@@ -7694,6 +7698,11 @@ test("selected actionful ATH exposes bounded structure without treating it as an
    custom_alert:{event_name:"custom_fixture",event_source:"playbook",event_combine:false,event_fidelity:1,event_severity:1,
     deduplicate:true,default_config:true,time_window:"5m",add_to_incident:false,whitelist_field_count:0,condition_name:"LabHits",timezone:"Asia/Seoul"}});
   assert.equal(JSON.stringify(saved).includes("not returned"),false);
+  const typed=structuredClone(custom);
+  typed.input.search.indices=["aella-adr-*","aella-ser-*"];
+  typed.metadata.conditions=typed.metadata.conditions.replace('"number"','"long"');
+  row.conf=JSON.stringify(typed);
+  assert.deepEqual((await run()).data.definition.configuration_evidence,saved.data.definition.configuration_evidence);
   for(const bad of [{...custom,metadata:{...custom.metadata,actions:{a:"foreign"}}},
     {...custom,actions:{a:{...action,event:{...event,name:"custom_other"}}}},
     {...custom,actions:{a:{...action,deduplication:{...deduplication,whitelist_fields:["unknown"]}}}},

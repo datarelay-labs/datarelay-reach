@@ -63,15 +63,16 @@ export function buildApprovals(shippedDocument,deployed=[]){
  if(!plain(shippedDocument)||shippedDocument.version!==1||!Array.isArray(shippedDocument.builds)||!Array.isArray(deployed)||
     deployed.length>64)throw invalid();
  const shipped=shippedDocument.builds.map(entry=>compile(entry,true)),added=deployed.map(entry=>compile(entry,false));
- const known=[...shipped,...added.filter(entry=>entry.stage!=="withdrawn")];
- // Two entries for one build at one address would leave open which of them holds.
- if(known.some((entry,index)=>known.slice(index+1).some(other=>holdsFor(entry,other))))throw invalid();
+ const live=added.filter(entry=>entry.stage!=="withdrawn");
+ if([shipped,live].some(rows=>rows.some((entry,i)=>rows.slice(i+1).some(other=>holdsFor(entry,other)))))throw invalid();
  const withdrawn=added.filter(entry=>entry.stage==="withdrawn");
- const kept=known.flatMap(entry=>{
-  const gone=withdrawn.filter(other=>holdsFor(entry,other));
+ // An explicit deployment decision shadows the shipped default only at those addresses.
+ const kept=[...shipped,...live].flatMap(entry=>{
+  const gone=(shipped.includes(entry)?added:withdrawn).filter(other=>holdsFor(entry,other));
   if(!gone.length)return [entry];
-  // One that holds for any address is withdrawn as a whole.
-  const origins=entry.origins.filter(origin=>!gone.some(other=>other.origins.includes(origin)));
+  const excluded=gone.flatMap(other=>other.origins);
+  if(!entry.origins.length)return [freeze({...entry,excluded})];
+  const origins=entry.origins.filter(origin=>!excluded.includes(origin));
   return origins.length?[freeze({...entry,origins})]:[];
  });
  return Object.freeze(kept);
@@ -82,6 +83,6 @@ let current=buildApprovals(shippedBuilds);
 /** Worker start only: the Core hands over the entries of the deployment before a page exists. */
 export function useDeployedBuilds(deployed){current=buildApprovals(shippedBuilds,deployed);}
 /** The approvals that may hold at `origin`. A target that is not a canonical origin gets none that is bound to an address. */
-export const approvedBuildsFor=(origin,canonical=true)=>Object.freeze(current.filter(entry=>!entry.origins.length||
- canonical&&entry.origins.includes(origin)));
+export const approvedBuildsFor=(origin,canonical=true)=>Object.freeze(current.filter(entry=>entry.origins.length?canonical&&entry.origins.includes(origin):
+ !entry.excluded||canonical&&!entry.excluded.includes(origin)));
 export const hasCandidate=origin=>approvedBuildsFor(origin).some(entry=>entry.stage==="candidate");

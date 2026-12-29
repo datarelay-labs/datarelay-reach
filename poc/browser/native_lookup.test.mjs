@@ -110,6 +110,10 @@ test("what could not be counted is named and never counted as nothing",async t=>
  w.slow=(from,to)=>from<=bad&&to>=bad;
  const d=(await w.preview(24)).data;
  assert.equal(d.completeness,"partial");
+ const prior=w.events;w.events=[];
+ const partial=(await w.preview(24,{kind:"ath",id:athId})).data;
+ assert.deepEqual([partial.threshold_met,partial.total_is_a_minimum,partial.reported_total],[null,true,0]);
+ w.events=prior;
  assert.equal(d.whole_window_count,null);
  assert.ok(d.gaps.length>=1&&d.gaps.every(g=>g.start<=bad&&g.end>=bad&&g.reason==="the_product_answered_http_504"));
  assert.equal(d.reported_total,w.events.filter(at=>!d.gaps.some(g=>at>=g.start&&at<=g.end)).length);

@@ -1846,6 +1846,45 @@ impl<E: Env> ArtifactStore<E> {
         Reply::ok(data)
     }
 
+    /// The caller holds this store for both lookup and commit. A retained
+    /// step belongs to this allocation, and expires with its artifact.
+    pub fn generated_step(&mut self, key: &str) -> Option<Value> {
+        if !self.authorized() {
+            return None;
+        }
+        let now = self.now();
+        self.entries
+            .iter()
+            .filter(|e| e.expires_at > now)
+            .filter_map(|e| e.metadata.as_ref())
+            .find(|m| m.get("native_step").and_then(Value::as_str) == Some(key))
+            .cloned()
+            .map(Value::Object)
+    }
+
+    pub fn store_generated_step(
+        &mut self,
+        key: &str,
+        value: &Value,
+        authorize: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Reply {
+        if let Some(data) = self.generated_step(key) {
+            return match authorize() {
+                Ok(()) => Reply::ok(data),
+                Err(code) => Reply::refused(code),
+            };
+        }
+        let mut reply = self.store_generated_json(value, authorize);
+        if let Some(data) = reply.data.as_mut().filter(|_| reply.status == "OK") {
+            let at = self
+                .position(data["id"].as_str().expect("committed id"))
+                .expect("committed artifact");
+            data["native_step"] = json!(key);
+            self.entries[at].metadata = data.as_object().cloned();
+        }
+        reply
+    }
+
     /// A Core-generated JSON deliverable, using the same range-readable file
     /// store, quotas, digest and lifetime as an ordinary download. The
     /// producer supplies a final authorization fence, not artifact metadata.
