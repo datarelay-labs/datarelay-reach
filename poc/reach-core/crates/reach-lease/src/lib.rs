@@ -223,6 +223,7 @@ struct Activity {
 pub struct LeaseManager {
     store: StateStore,
     /// Every session of the document, except one that is being removed. Taken after the store's lock where both are.
+    publishing: std::sync::Mutex<()>,
     activity: std::sync::Mutex<BTreeMap<SessionId, Activity>>,
     max_connections: usize,
     per_connection: usize,
@@ -264,6 +265,7 @@ impl LeaseManager {
         }
         let manager = Self {
             store,
+            publishing: Default::default(),
             activity: Default::default(),
             max_connections,
             per_connection,
@@ -348,6 +350,8 @@ impl LeaseManager {
         &self,
         change: impl FnOnce(&mut Snapshot) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        // commit releases the store before activity publication. Keep transitions ordered across that gap.
+        let _publication = self.publishing.lock().unwrap();
         let mut txn = self.store.begin()?;
         let mut snapshot = Self::decode(txn.get(NAMESPACE, KEY)?)?;
         // The decision and the end of a session's work are one step: from here on no work begins on a session that goes.

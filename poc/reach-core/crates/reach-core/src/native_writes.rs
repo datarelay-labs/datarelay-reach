@@ -120,7 +120,16 @@ impl NativeWrites {
         }
         tokio::task::block_in_place(|| {
             let txn = store.begin_read()?;
-            openings::find_in(&txn, wanted, None, crate::now())
+            let found = openings::find_in(&txn, wanted, None, crate::now())?;
+            Ok::<_, io::Error>(found.and_then(|row| {
+                if reach_gateway::sites::target_in(&txn, &wanted.member, &wanted.site).as_ref()
+                    == Ok(&row.target)
+                {
+                    Ok(row)
+                } else {
+                    Err(Refusal::NotOpen)
+                }
+            }))
         })
         // A state that cannot be read opens nothing.
         .unwrap_or(Err(Refusal::NotOpen))
@@ -246,7 +255,11 @@ impl SendGate for Gate {
                 .policy
                 .opens(&self.wanted.tenant, &self.wanted.operation),
             Some(id) => {
-                openings::check_in(txn, id, &self.wanted, self.request, crate::now())?.is_ok()
+                let target =
+                    reach_gateway::sites::target_in(txn, &self.wanted.member, &self.wanted.site);
+                target.is_ok_and(|target| openings::bound_in(txn, id, &target).unwrap_or(false))
+                    && openings::check_in(txn, id, &self.wanted, self.request, crate::now())?
+                        .is_ok()
             }
         };
         if open {
@@ -355,17 +368,15 @@ pub fn command(config: &Config, request: Request<'_>) -> io::Result<()> {
             if !crate::native::valid_selected_tenant(tenant) {
                 return Err(invalid("the tenant has to be its exact ID"));
             }
-            let member = WorkRegistry::record_in(&*store.begin_read()?, work)?
+            let txn = store.begin()?;
+            let member = WorkRegistry::record_in(&txn, work)?
                 .ok_or_else(|| invalid("there is no such Work"))?
                 .member;
-            let sites = reach_gateway::sites::stored(&store, &member)
-                .map_err(|_| invalid("the member's sites cannot be read"))?;
-            if !sites.iter().any(|entry| entry.site_id.to_string() == site) {
-                return Err(invalid("the member of this Work has no such site"));
-            }
+            let target = reach_gateway::sites::target_in(&txn, &member, site)
+                .map_err(|_| invalid("the site cannot be verified"))?;
             let lasts = minutes.saturating_mul(60_000);
-            let opening = openings::open(
-                &store, work, site, tenant, operation, object, uses, lasts, now,
+            let opening = openings::open_in(
+                txn, work, site, tenant, operation, object, uses, lasts, now, target,
             )?;
             show(&opening, 0);
         }

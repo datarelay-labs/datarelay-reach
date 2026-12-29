@@ -337,8 +337,10 @@ async fn first_run(
 
     // Its time runs out in the same place: nothing leaves either.
     let short = |lasts: u64| {
-        openings::open(
-            store,
+        let txn = store.begin().unwrap();
+        let target_binding = reach_gateway::sites::target_in(&txn, "fixture-member", site).unwrap();
+        openings::open_in(
+            txn,
             &mine.work,
             site,
             TENANT,
@@ -347,6 +349,7 @@ async fn first_run(
             1,
             lasts,
             now(),
+            target_binding,
         )
         .unwrap()
     };

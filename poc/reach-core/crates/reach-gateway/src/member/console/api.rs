@@ -55,7 +55,7 @@ impl Refused {
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE", message)
     }
-    fn forbidden() -> Self {
+    pub(super) fn forbidden() -> Self {
         Self::new(
             StatusCode::FORBIDDEN,
             "FORBIDDEN",
@@ -242,6 +242,11 @@ async fn write(
         Ok(found) => found,
         Err(why) => return reply(Err(why)),
     };
+    let mut c = c;
+    c.caller = c.auth.caller(&actor, &headers);
+    if c.caller.is_none() {
+        return reply(Err(Refused::forbidden()));
+    }
     let answer = match (area.as_str(), action.as_str()) {
         ("confirm", "") => confirm(&c, &headers, input).await,
         ("users", "preview") => preview(&c, &actor, input),
@@ -468,7 +473,9 @@ async fn reset_factor(
         return Err(ask_password());
     }
     let (auth, asker) = (c.auth.clone(), actor.member.clone());
-    match sign_ins::apart(move || auth.reset_factor(Some(&asker), &input.username)).await {
+    let caller = c.caller.clone().ok_or_else(Refused::forbidden)?;
+    match sign_ins::apart(move || auth.reset_as(Some(&caller), Some(&asker), &input.username)).await
+    {
         Some(Ok(audit)) => Ok(json!({"auditRef": audit})),
         Some(Err(Refusal::Forbidden)) => Err(Refused::forbidden()),
         Some(Err(why)) => Err(why.into()),
@@ -883,8 +890,15 @@ pub(super) async fn changed(
         .unwrap_or_default();
     let done = {
         let (auth, asker) = (c.auth.clone(), actor.member.clone());
+        let caller = c.caller.clone().ok_or_else(Refused::forbidden)?;
         sign_ins::apart(move || {
-            auth.change_account(&asker, &expected, &change, password.as_deref())
+            auth.change_as(
+                Some(&caller),
+                &asker,
+                &expected,
+                &change,
+                password.as_deref(),
+            )
         })
         .await
         .unwrap_or(Err(Refusal::Unavailable))?
@@ -1047,10 +1061,15 @@ async fn revoke(c: &Console, headers: &HeaderMap, actor: &portal::Actor, input: 
         return Err(Refused::from(Refusal::Stale));
     }
     let (auth, owners) = (c.auth.clone(), keys.clone());
-    let ended = sign_ins::apart(move || auth.end_sign_in_of(&owners, input.session_id)).await;
+    let caller = c.caller.clone().ok_or_else(Refused::forbidden)?;
+    let target = id.clone();
+    let ended =
+        sign_ins::apart(move || auth.end_sign_in_of(&caller, &target, &owners, input.session_id))
+            .await;
     match ended {
         Some(Ok(true)) => (),
         Some(Ok(false)) => return Err(Refusal::Gone.into()),
+        Some(Err("FORBIDDEN")) => return Err(Refused::forbidden()),
         _ => return Err(Refused::unavailable(Refusal::Unavailable.text())),
     }
     let who = c.auth.display_member(&actor.member);
@@ -1170,14 +1189,7 @@ pub(super) fn zone(c: &Console, member: &str) -> String {
 
 fn timezone(c: &Console, actor: &portal::Actor) -> Value {
     let (own, server) = c.auth.timezones(&actor.member);
-    let server = server.unwrap_or_else(|| ZONE.into());
-    let state = json!({"resolvedTimezone": own.clone().unwrap_or_else(|| server.clone()),
-        "userTimezone": own, "platformDefaultTimezone": server});
-    let revision = {
-        use sha2::{Digest as _, Sha256};
-        format!("{:x}", Sha256::digest(state.to_string()))[..32].to_owned()
-    };
-    json!({"revision": revision, "value": state})
+    crate::member::accounts::zone_view(own, server)
 }
 
 async fn set_timezone(c: &Console, actor: &portal::Actor, input: Value) -> Answer {
@@ -1198,9 +1210,17 @@ async fn set_timezone(c: &Console, actor: &portal::Actor, input: Value) -> Answe
         _ => return Err(Refused::invalid("Invalid request.")),
     };
     let (auth, key) = (c.auth.clone(), actor.member.clone());
-    sign_ins::apart(move || auth.set_timezone(&key, input.timezone.as_deref(), server))
-        .await
-        .unwrap_or(Err(Refusal::Unavailable))?;
+    let caller = c.caller.clone().ok_or_else(Refused::forbidden)?;
+    sign_ins::apart(move || {
+        auth.set_zone_as(
+            &key,
+            input.timezone.as_deref(),
+            server,
+            Some((&caller, &input.expected_revision)),
+        )
+    })
+    .await
+    .unwrap_or(Err(Refusal::Unavailable))?;
     Ok(timezone(c, actor))
 }
 

@@ -136,11 +136,7 @@ fn parse_host(text: &str) -> Option<Host> {
 }
 
 pub fn parse(input: &str) -> Option<ParsedUrl> {
-    if !input.is_ascii()
-        || input
-            .bytes()
-            .any(|b| b <= 0x20 || b == 0x7f || b == b'\\' || b == b'%')
-    {
+    if !input.is_ascii() || input.bytes().any(|b| b <= 0x20 || b == 0x7f || b == b'\\') {
         return None;
     }
     let (scheme, rest) = input.split_once("://")?;
@@ -148,6 +144,15 @@ pub fn parse(input: &str) -> Option<ParsedUrl> {
     let default = ParsedUrl::default_port(&scheme)?;
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(end);
+    if authority.contains('%')
+        || tail.split('%').skip(1).any(|s| {
+            s.as_bytes()
+                .get(..2)
+                .is_none_or(|pair| !pair.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return None;
+    }
     let (has_userinfo, host_port) = match authority.rfind('@') {
         Some(at) => (true, &authority[at + 1..]),
         None => (false, authority),
@@ -267,4 +272,15 @@ mod tests {
         }
         assert!(!is_js_space_or_control('a') && !is_js_space_or_control('\u{85}'));
     }
+}
+
+#[test]
+fn escapes_belong_only_in_the_request_target() {
+    assert!(crate::address::parse_address("abcdefg한", false).is_none());
+    assert_eq!(
+        parse("http://example.org/a%20b?q=%2F").unwrap().path,
+        "/a%20b"
+    );
+    assert!(parse("http://ex%61mple.org/").is_none());
+    assert!(parse("http://example.org/%x").is_none());
 }

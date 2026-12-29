@@ -44,7 +44,12 @@ pub(super) async fn register(State(provider): State<Enrollment>, request: Reques
     if request.method() != Method::POST {
         return cors(method_not_allowed("POST"));
     }
-    let rate = provider.charge("register", None, 20, 3_600_000);
+    let rate = provider.charge(
+        "register",
+        None,
+        provider.registration_limit() as u64,
+        3_600_000,
+    );
     if rate.exceeded() {
         return cors(rate.apply(json_reply(StatusCode::TOO_MANY_REQUESTS, json!({
             "error":"too_many_requests","error_description":"You have exceeded the rate limit for client registration requests"
@@ -72,7 +77,7 @@ pub(super) async fn register(State(provider): State<Enrollment>, request: Reques
         let metadata = ClientMetadata { client_id: Uuid::new_v4().to_string(), client_id_issued_at: Some(now), redirect_uris: redirects };
         let mut state = provider.state.lock().unwrap();
         state.reap_clients(now);
-        state.make_registration_room();
+        state.make_registration_room(provider.registration_limit().max(32));
         state.clients.insert(metadata.client_id.clone(), StoredClient { metadata: metadata.clone(), last_used: now });
         Ok(json_reply(StatusCode::CREATED, json!({
             "client_id": metadata.client_id, "client_id_issued_at": now, "redirect_uris": metadata.redirect_uris,
@@ -161,6 +166,9 @@ pub(super) async fn revoke(State(provider): State<Enrollment>, request: Request)
                     .revoke_connection(&owner, GrantEnd::ClientRevoked)
                     .await;
             }
+        }
+        if provider.storage_failed() {
+            return Err(STORAGE);
         }
         Ok(json_reply(StatusCode::OK, json!({})))
     }

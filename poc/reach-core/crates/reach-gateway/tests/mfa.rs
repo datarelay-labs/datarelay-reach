@@ -178,6 +178,10 @@ fn a_right_password_opens_nothing_until_the_code_was_given_and_a_code_is_good_on
         Err(FactorRefused::NoSetup)
     );
     let material = auth.start_factor(&desk, OWN).unwrap();
+    assert_eq!(
+        auth.confirm_factor(&phone, "123456"),
+        Err(FactorRefused::NoSetup)
+    );
     assert!(material
         .uri
         .starts_with("otpauth://totp/DataRelay%20Reach:uma?secret="));
@@ -461,4 +465,43 @@ fn without_the_key_nobody_gets_around_the_factor() {
         auth.second_factor(&new, &token, Given::Code(&code)),
         SignIn::Unavailable
     ));
+}
+
+#[test]
+fn stale_sign_in_file_cannot_reverse_a_factor_change() {
+    let (_, read) = clock!();
+    let root = Root::new();
+    let store = root.store();
+    let auth = start(&store, read, Some(7));
+    lab(&auth);
+    let desk = person(&auth, "uma", Grade::Member);
+    let other = browser("Chrome/140");
+    let other = signed(other.clone(), auth.sign_in(&other, "uma", OWN));
+    let saved = || {
+        store
+            .begin_read()
+            .unwrap()
+            .get("portal-sign-ins", "sign-ins.json")
+            .unwrap()
+            .unwrap()
+            .to_vec()
+    };
+    let restore = |bytes| {
+        let mut txn = store.begin().unwrap();
+        txn.put("portal-sign-ins", "sign-ins.json", bytes).unwrap();
+        txn.commit().unwrap();
+    };
+    let before = saved();
+    let desk_setup = auth.start_factor(&desk, OWN).unwrap();
+    let _other_setup = auth.start_factor(&other, OWN).unwrap();
+    auth.confirm_factor(&desk, &app(&desk_setup.secret, read()))
+        .unwrap();
+    let enabled = saved();
+    restore(before);
+    let restarted = start(&store, read, Some(7));
+    assert!(restarted.identify(&other).is_none());
+    assert!(restarted.identify(&desk).is_none());
+    auth.reset_factor(None, "uma").unwrap();
+    restore(enabled);
+    assert!(start(&store, read, Some(7)).identify(&desk).is_none());
 }

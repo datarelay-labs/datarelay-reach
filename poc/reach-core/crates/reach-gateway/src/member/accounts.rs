@@ -58,6 +58,10 @@ pub(super) struct Account {
     pub(super) password_at: u64,
     /// Counts the passwords.
     pub(super) credential: u64,
+    #[serde(default)]
+    pub(super) policy: u64,
+    #[serde(default)]
+    pub(super) authority_epoch: u64,
     /// The second factor, when the person turned one on.
     // Explicit null distinguishes an account without a factor from incomplete recovery data.
     #[serde(default)]
@@ -88,6 +92,8 @@ impl Account {
             created: 0,
             password_at: 0,
             credential: 0,
+            policy: 0,
+            authority_epoch: 0,
             mfa: None,
             recovery_review: false,
             signed_in: None,
@@ -536,6 +542,10 @@ fn plan(
             account.engines_off = engines(&draft.engines_off);
             account.desktops = draft.desktops.clone();
             directory.add_new(&draft.id, team, draft.grade.role(), now);
+            account.authority_epoch = account
+                .authority_epoch
+                .checked_add(1)
+                .ok_or(Refusal::Unavailable)?;
             book.accounts.insert(draft.id.clone(), account);
             format!("Created as {} of {team}", draft.grade.label())
         }
@@ -624,6 +634,10 @@ fn plan(
                 account.set_password(hash.to_owned(), true, now);
                 told.push("password reset".into());
             }
+            account.authority_epoch = account
+                .authority_epoch
+                .checked_add(1)
+                .ok_or(Refusal::Unavailable)?;
             book.accounts.insert(draft.id.clone(), account);
             if told.is_empty() {
                 return Err(Refusal::Same);
@@ -964,6 +978,17 @@ impl MemberAuth {
         change: &Change,
         password: Option<&str>,
     ) -> Result<Applied, Refusal> {
+        self.change_as(None, asker, expected, change, password)
+    }
+
+    pub(crate) fn change_as(
+        &self,
+        caller: Option<&Caller>,
+        asker: &str,
+        expected: &str,
+        change: &Change,
+        password: Option<&str>,
+    ) -> Result<Applied, Refusal> {
         if let (Change::Create(d) | Change::Update(d), Some(password)) = (change, password) {
             if password_problem(&d.id, password).is_some() {
                 return Err(Refusal::Password);
@@ -977,7 +1002,7 @@ impl MemberAuth {
             return Err(why);
         }
         let hash = password.map(|p| self.hash_password(asker, p)).transpose()?;
-        self.write_account(Some(asker), Some(expected), change, hash)
+        self.write_account(caller, Some(asker), Some(expected), change, hash)
     }
 
     /// That somebody asked for what is not theirs to ask is written, like what was done.
@@ -1013,7 +1038,7 @@ impl MemberAuth {
         let hash = password
             .map(|p| self.hash_password("operator", p))
             .transpose()?;
-        self.write_account(None, None, change, hash)
+        self.write_account(None, None, None, change, hash)
     }
 
     /// The hash of a password that is going to be kept, in the turn of a signed-in person or of the operator.
@@ -1042,6 +1067,7 @@ impl MemberAuth {
 
     fn write_account(
         &self,
+        caller: Option<&Caller>,
         asker: Option<&str>,
         expected: Option<&str>,
         change: &Change,
@@ -1052,6 +1078,9 @@ impl MemberAuth {
             let state = self.state.lock().unwrap();
             if state.closed {
                 return Err(Refusal::Unavailable);
+            }
+            if caller.is_some_and(|c| !state.accepts(c) || Some(c.actor.member.as_str()) != asker) {
+                return Err(Refusal::Forbidden);
             }
             let (who, authority) = match asker {
                 None => ("operator".to_owned(), Authority::Server),
@@ -1227,7 +1256,7 @@ impl MemberAuth {
         &self,
         headers: &HeaderMap,
         password: &str,
-    ) -> Result<(String, Hash), Proof> {
+    ) -> Result<(String, Hash, u64), Proof> {
         let (key, _, _) = self.session_any(headers, true).ok_or(Proof::SignedOut)?;
         let cookie = digest(console_token(headers).ok_or(Proof::SignedOut)?.as_bytes());
         let now = self.clock_ms();
@@ -1258,16 +1287,25 @@ impl MemberAuth {
             return Err(Proof::Wrong);
         }
         member.failures.count = 0;
-        Ok((id, cookie))
+        if !state.live_browser(&cookie, &id, self.clock_ms(), &self.config) {
+            return Err(Proof::SignedOut);
+        }
+        let credential = state.sign_in_policy(&key).0;
+        Ok((id, cookie, credential))
     }
 
     /// Takes the password again before a change of the server, for `CONFIRMED_MS`.
     pub fn confirm_password(&self, headers: &HeaderMap, password: &str) -> Proof {
         match self.prove(headers, password) {
             Err(why) => why,
-            Ok((_, cookie)) => {
+            Ok((id, cookie, credential)) => {
                 let now = self.clock_ms();
                 let mut state = self.state.lock().unwrap();
+                if !state.live_browser(&cookie, &id, now, &self.config)
+                    || state.sign_in_policy(&id).0 != credential
+                {
+                    return Proof::SignedOut;
+                }
                 match state.consoles.get_mut(&cookie) {
                     Some(console) => {
                         console.confirmed = now;
@@ -1299,7 +1337,7 @@ impl MemberAuth {
         current: &str,
         new: &str,
     ) -> Result<Applied, PasswordRefused> {
-        let (id, cookie) = self
+        let (id, cookie, expected) = self
             .prove(headers, current)
             .map_err(PasswordRefused::Proof)?;
         if let Some(why) = password_problem(&id, new) {
@@ -1327,7 +1365,16 @@ impl MemberAuth {
         let directory = Directory::read(&txn).map_err(unavailable)?;
         let mut book = Book::load(&txn).map_err(unavailable)?;
         let mut account = find(&book, &known(&files, &directory, &book), &id)
-            .filter(|a| a.disabled.is_none())
+            .filter(|a| {
+                a.disabled.is_none()
+                    && a.credential == expected
+                    && self.state.lock().unwrap().live_browser(
+                        &cookie,
+                        &id,
+                        self.clock_ms(),
+                        &self.config,
+                    )
+            })
             .ok_or(PasswordRefused::Proof(Proof::SignedOut))?;
         let first = account.must_change;
         account.set_password(hash, false, now);
@@ -1371,6 +1418,7 @@ impl MemberAuth {
             }
             state.end_older(&id, now, Some(cookie));
             if let Some(console) = state.consoles.get_mut(&cookie) {
+                console.policy.0 = credential;
                 (console.since, console.used, console.confirmed) = (now, now, now);
             }
             state.book.unsave();
@@ -1410,12 +1458,25 @@ impl MemberAuth {
         zone: Option<&str>,
         server: bool,
     ) -> Result<String, Refusal> {
+        self.set_zone_as(key, zone, server, None)
+    }
+
+    pub(crate) fn set_zone_as(
+        &self,
+        key: &str,
+        zone: Option<&str>,
+        server: bool,
+        review: Option<(&Caller, &str)>,
+    ) -> Result<String, Refusal> {
         if zone.is_some_and(|zone| !valid_zone(zone)) {
             return Err(Refusal::Invalid);
         }
         let _one_at_a_time = self.changing.lock().unwrap();
         let (store, files, id) = {
             let state = self.state.lock().unwrap();
+            if review.is_some_and(|(c, _)| c.actor.member != key || !state.accepts(c)) {
+                return Err(Refusal::Forbidden);
+            }
             if server && state.authority(key) != Some(Authority::Server) {
                 return Err(Refusal::Forbidden);
             }
@@ -1431,6 +1492,12 @@ impl MemberAuth {
         let mut txn = store.begin().map_err(unavailable)?;
         let directory = Directory::read(&txn).map_err(unavailable)?;
         let mut book = Book::load(&txn).map_err(unavailable)?;
+        if let Some((_, expected)) = review {
+            let own = book.accounts.get(&id).and_then(|a| a.timezone.clone());
+            if zone_view(own, book.timezone.clone())["revision"] != expected {
+                return Err(Refusal::Stale);
+            }
+        }
         let zone = zone.map(str::to_owned);
         if server {
             book.timezone = zone.clone();
@@ -1476,7 +1543,21 @@ impl MemberAuth {
 }
 
 /// The shape of a name from the time zone database. Whether it is one, the browser that offered it knows.
+pub(crate) fn zone_view(own: Option<String>, server: Option<String>) -> serde_json::Value {
+    use serde_json::json;
+    use sha2::{Digest as _, Sha256};
+    let server = server.unwrap_or_else(|| "UTC".into());
+    let state = json!({"resolvedTimezone": own.clone().unwrap_or_else(|| server.clone()),
+        "userTimezone": own, "platformDefaultTimezone": server});
+    let revision = format!("{:x}", Sha256::digest(state.to_string()))[..32].to_owned();
+    json!({"revision": revision, "value": state})
+}
+
 fn valid_zone(zone: &str) -> bool {
+    use std::io::Read;
+    if zone == "UTC" {
+        return true;
+    }
     zone.len() <= 64
         && !zone.is_empty()
         && zone
@@ -1485,6 +1566,15 @@ fn valid_zone(zone: &str) -> bool {
         && zone
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"/_+-".contains(&b))
+        && !zone.starts_with("posix/")
+        && !zone.starts_with("right/")
+        && !matches!(zone, "localtime" | "posixrules")
+        && std::fs::File::open(std::path::Path::new("/usr/share/zoneinfo").join(zone)).is_ok_and(
+            |mut file| {
+                let mut magic = [0; 4];
+                file.read_exact(&mut magic).is_ok() && &magic == b"TZif"
+            },
+        )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1547,4 +1637,97 @@ fn capacity_account_book_round_trip() {
     tx.commit().unwrap();
     let loaded = Book::load(&store.begin().unwrap()).unwrap();
     assert_eq!(loaded.accounts.len(), MAX_ACCOUNTS);
+}
+
+#[test]
+fn timezones_are_real_zone_files() {
+    assert!(valid_zone("UTC") && valid_zone("Asia/Seoul"));
+    assert!(!valid_zone("Imaginary/City"));
+    assert!(!valid_zone("zone.tab"));
+    assert!(!valid_zone("../localtime"));
+}
+
+#[test]
+fn delayed_changes_require_the_same_browser_authority_and_zone_revision() {
+    use axum::http::header;
+    let root = tempfile::tempdir().unwrap();
+    let store = StateStore::open(root.path().join("state")).unwrap();
+    let mut config = Config::new("https://fixture.invalid".into());
+    config.passwords = true;
+    let auth = MemberAuth::new(config, &[]).unwrap();
+    auth.attach(store).unwrap();
+    auth.operate_account(&Change::CreateTeam("lab".into()), None)
+        .unwrap();
+    let mut draft = Draft {
+        id: "admin1".into(),
+        team: Some("lab".into()),
+        grade: Grade::ServerAdmin,
+        disabled: false,
+        engines_off: vec![],
+        desktops: None,
+    };
+    let initial = uuid::Uuid::new_v4().to_string();
+    let chosen = uuid::Uuid::new_v4().to_string();
+    auth.operate_account(&Change::Create(draft.clone()), Some(&initial))
+        .unwrap();
+    let login = |password: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://fixture.invalid"),
+        );
+        let SignIn::Accepted(cookie) = auth.sign_in(&headers, "admin1", password) else {
+            panic!("sign-in refused")
+        };
+        headers.insert(
+            header::COOKIE,
+            cookie
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        );
+        headers
+    };
+    let browser = login(&initial);
+    auth.change_password(&browser, &initial, &chosen).unwrap();
+    let other = login(&chosen);
+    let (member, fingerprint, _) = auth.session(&browser, false).unwrap();
+    let actor = console::portal::Actor {
+        member: member.clone(),
+        fingerprint,
+        cancelled: auth.cancellation(&browser).unwrap(),
+    };
+    let caller = auth.caller(&actor, &browser).unwrap();
+    let before = zone_view(None, None);
+    let review = Some((&caller, before["revision"].as_str().unwrap()));
+    auth.set_zone_as(&member, Some("Asia/Seoul"), true, review)
+        .unwrap();
+    assert_eq!(
+        auth.set_zone_as(&member, Some("UTC"), true, review).err(),
+        Some(Refusal::Stale)
+    );
+    let id = auth
+        .sign_ins(&other)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.current)
+        .unwrap()
+        .id;
+    let keys = auth.global_keys(&member);
+    let revoke = |c: &Caller| auth.end_sign_in_of(c, "admin1", &keys, id);
+    draft.engines_off.push(Engine::Api);
+    auth.operate_account(&Change::Update(draft.clone()), None)
+        .unwrap();
+    draft.engines_off.clear();
+    auth.operate_account(&Change::Update(draft), None).unwrap();
+    assert!(revoke(&caller).is_err());
+    assert!(auth.identify(&other).is_some());
+    let fresh = auth.caller(&actor, &browser).unwrap();
+    auth.logout(&browser).unwrap();
+    assert!(revoke(&fresh).is_err());
+    assert!(auth.identify(&other).is_some());
 }

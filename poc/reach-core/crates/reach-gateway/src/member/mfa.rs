@@ -55,6 +55,8 @@ struct Challenge {
 }
 
 struct Setup {
+    member: String,
+    credential: u64,
     secret: Zeroizing<Vec<u8>>,
     until: u64,
 }
@@ -64,7 +66,7 @@ struct Setup {
 pub(super) struct Desk {
     key: Option<Zeroizing<[u8; 32]>>,
     challenges: HashMap<Hash, Challenge>,
-    setups: HashMap<String, Setup>,
+    setups: HashMap<Hash, Setup>,
     misses: HashMap<String, Failures>,
 }
 
@@ -252,6 +254,10 @@ impl State {
             .entry(id.to_owned())
             .or_default()
             .missed(MAX_MISSES, PAUSE_MS, now);
+    }
+
+    pub(super) fn end_setup(&mut self, cookie: &Hash) {
+        self.desk.setups.remove(cookie);
     }
 
     /// The password was right. Nothing is open yet: the browser gets a proof of that, and the code is asked for.
@@ -461,17 +467,22 @@ impl MemberAuth {
         headers: &HeaderMap,
         password: &str,
     ) -> Result<Material, FactorRefused> {
-        let (id, _) = self
+        let (id, cookie, credential) = self
             .prove(headers, password)
             .map_err(FactorRefused::Proof)?;
         let now = self.clock_ms();
+        let _change = self.changing.lock().unwrap();
         let mut secret = Zeroizing::new(vec![0; 20]);
         getrandom::fill(&mut secret).map_err(|_| FactorRefused::Unavailable)?;
         let mut state = self.state.lock().unwrap();
         state.sweep_desk(now);
         let account = state
             .account(&id)
-            .filter(|a| !a.must_change)
+            .filter(|a| {
+                !a.must_change
+                    && a.credential == credential
+                    && state.live_browser(&cookie, &id, now, &self.config)
+            })
             .ok_or(FactorRefused::Proof(Proof::SignedOut))?;
         if account.mfa.is_some() {
             return Err(FactorRefused::Already);
@@ -493,8 +504,10 @@ impl MemberAuth {
             until: now.saturating_add(SETUP_MS),
         };
         state.desk.setups.insert(
-            id,
+            cookie,
             Setup {
+                member: id,
+                credential,
                 secret,
                 until: material.until,
             },
@@ -524,7 +537,12 @@ impl MemberAuth {
             let secret = state
                 .desk
                 .setups
-                .get(&id)
+                .get(&cookie)
+                .filter(|s| {
+                    s.member == id
+                        && state.live_browser(&cookie, &id, now, &self.config)
+                        && state.sign_in_policy(&session).0 == s.credential
+                })
                 .map(|setup| setup.secret.clone())
                 .ok_or(FactorRefused::NoSetup)?;
             let (Some(store), Some(key)) = (state.store.clone(), state.desk.key.clone()) else {
@@ -557,7 +575,11 @@ impl MemberAuth {
         let audit = done.ok_or(FactorRefused::Already)?;
         {
             let mut state = self.state.lock().unwrap();
-            state.desk.setups.remove(&id);
+            state.desk.setups.retain(|_, s| s.member != id);
+            let policy = state.sign_in_policy(&session);
+            if let Some(c) = state.consoles.get_mut(&cookie) {
+                c.policy = policy;
+            }
             state.desk.misses.remove(&id);
             state.end_others(&id, now, Some(cookie));
         }
@@ -568,12 +590,24 @@ impl MemberAuth {
     /// Takes the factor away from somebody who lost it. Their browsers sign in again, with the password alone. `None` as the
     /// asker is the operator on the server.
     pub fn reset_factor(&self, asker: Option<&str>, target: &str) -> Result<String, Refusal> {
+        self.reset_as(None, asker, target)
+    }
+
+    pub(crate) fn reset_as(
+        &self,
+        caller: Option<&Caller>,
+        asker: Option<&str>,
+        target: &str,
+    ) -> Result<String, Refusal> {
         let _one_at_a_time = self.changing.lock().unwrap();
         let now = self.clock_ms();
         let (store, actor) = {
-            let state = self.state.lock().unwrap();
+            let mut state = self.state.lock().unwrap();
             if state.closed {
                 return Err(Refusal::Unavailable);
+            }
+            if caller.is_some_and(|c| !state.accepts(c) || Some(c.actor.member.as_str()) != asker) {
+                return Err(Refusal::Forbidden);
             }
             let actor = match asker {
                 None => "operator".to_owned(),
@@ -583,6 +617,7 @@ impl MemberAuth {
                     state.person_of(key).to_owned()
                 }
             };
+            state.desk.setups.retain(|_, s| s.member != target);
             (state.store.clone().ok_or(Refusal::Unavailable)?, actor)
         };
         let audit = self
@@ -612,7 +647,13 @@ impl MemberAuth {
         let mut book = Book::load(&txn)?;
         let on = factor.is_some();
         match book.accounts.get_mut(id) {
-            Some(account) if account.mfa.is_some() != on => account.mfa = factor,
+            Some(account) if account.mfa.is_some() != on => {
+                account.policy = account
+                    .policy
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("factor policy exhausted"))?;
+                account.mfa = factor;
+            }
             _ => return Ok(None),
         }
         book.save(&mut txn)?;

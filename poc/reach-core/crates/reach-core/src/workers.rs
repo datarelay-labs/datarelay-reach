@@ -1266,7 +1266,7 @@ impl Workers {
         let Ok(target) = self
             .settings
             .registry
-            .prepare(site.kind, site.origin.clone())
+            .prepare_for(member, site.kind, site.origin.clone())
             .await
         else {
             return refused("target", id, work);
@@ -1625,7 +1625,10 @@ impl Workers {
                     native_certificate_exception: target.source
                         == reach_netproxy::policy::Source::Operator,
                 },
-                destinations: settings.destinations.clone(),
+                destinations: Arc::new(reach_netproxy::proxy::MemberDestinations(
+                    settings.destinations.clone(),
+                    member.to_owned(),
+                )),
                 probe: settings.probe.clone(),
                 diagnostics: None,
                 now_ms: wall_clock_ms,

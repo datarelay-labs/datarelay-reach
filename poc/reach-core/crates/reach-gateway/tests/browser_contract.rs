@@ -686,6 +686,18 @@ async fn node_consent_exchanges_bind_resume_member_and_native_approval() {
         let reply = get(&app, "/authorize?continue=1", &waiting).await;
         assert_eq!(reply.status, 200);
     }
+    // A second tab has its own continuation. It cannot cancel the first approval.
+    let token = get(&app, &path, &waiting)
+        .await
+        .token("name=\"request\" value=\"");
+    let second = submit(&app, &waiting, &token, "approve", ORIGIN).await;
+    let next = second.headers["location"].to_str().unwrap();
+    assert_ne!(next, "/authorize?continue=1");
+    assert_eq!(get(&app, next, &waiting).await.status, 200);
+    assert_eq!(
+        get(&app, "/authorize?continue=1", &waiting).await.status,
+        200
+    );
     let mut strangers = 0;
     while get(&app, &path, "").await.status != 429 {
         strangers += 1;
@@ -769,6 +781,9 @@ impl Fetch for FakeFetch {
                 .lock()
                 .unwrap()
                 .push(request.address().to_string());
+            if request.address().to_string() == "104.18.1.99" {
+                return Err(FetchFailed);
+            }
             Ok(FetchResponse {
                 status: self.response.status,
                 headers: self.response.headers.clone(),
@@ -794,6 +809,7 @@ async fn node_metadata_vectors_and_netproxy_refusals() {
     ] {
         cases.push(json!({"name":"netproxy or transition refusal", "answers":[ip], "accepted":false, "dialed":[]}));
     }
+    cases.push(json!({"name":"unreachable first address", "answers":["104.18.1.99","104.18.1.1"], "accepted":true, "dialed":["104.18.1.99","104.18.1.1"]}));
     for case in cases {
         METADATA_CLOCK.store(0, Ordering::Relaxed);
         let mut headers = HeaderMap::new();

@@ -43,11 +43,13 @@ impl<R: Resolver + Send + Sync + 'static> CoreDecisions<R> {
         }
     }
 
-    fn addresses(&self, hostname: &str) -> Value {
-        match self
-            .policy
-            .resolve_destination(&self.resolver, hostname, true, true)
-        {
+    fn addresses(&self, member: &str, hostname: &str) -> Value {
+        match self.policy.resolve_destination(
+            &reach_netproxy::policy::MemberResolver(&self.resolver, member),
+            hostname,
+            true,
+            true,
+        ) {
             Ok(addresses) => json!(addresses),
             Err(_) => Value::Null,
         }
@@ -58,7 +60,11 @@ impl<R: Resolver + Send + Sync + 'static> CoreDecisions<R> {
 /// refusal of any kind (or an answer that is not numeric) is `None`: nothing is dialled.
 impl<R: Resolver + Send + Sync + 'static> Destinations for CoreDecisions<R> {
     fn public(&self, hostname: &str, _port: u16) -> Option<Vec<IpAddr>> {
-        let Value::Array(list) = self.addresses(hostname) else {
+        self.public_for("", hostname, _port)
+    }
+
+    fn public_for(&self, member: &str, hostname: &str, _port: u16) -> Option<Vec<IpAddr>> {
+        let Value::Array(list) = self.addresses(member, hostname) else {
             return None;
         };
         let addresses = list
@@ -69,7 +75,11 @@ impl<R: Resolver + Send + Sync + 'static> Destinations for CoreDecisions<R> {
     }
 
     fn site(&self, hostname: &str) -> Option<IpAddr> {
-        self.site_destination_for("", hostname)
+        self.site_for("", hostname)
+    }
+
+    fn site_for(&self, member: &str, hostname: &str) -> Option<IpAddr> {
+        self.site_destination_for(member, hostname)
             .as_str()?
             .parse()
             .ok()
@@ -78,17 +88,23 @@ impl<R: Resolver + Send + Sync + 'static> Destinations for CoreDecisions<R> {
 
 impl<R: Resolver + Send + Sync + 'static> DecisionPolicy for CoreDecisions<R> {
     fn destination(&self, hostname: &str, _port: u16) -> Value {
-        self.addresses(hostname)
+        self.addresses("", hostname)
+    }
+
+    fn destination_for(&self, member: &str, hostname: &str, _port: u16) -> Value {
+        self.addresses(member, hostname)
     }
 
     /// A resource of a registered site's page: the member's own site dials exactly one address,
     /// decided by the same address policy in its default (non-public) form, the form the Node
     /// registered-site path uses. Any refusal is `null`; the browser does not dial.
-    fn site_destination_for(&self, _member: &str, hostname: &str) -> Value {
-        match self
-            .policy
-            .resolve_destination(&self.resolver, hostname, false, false)
-        {
+    fn site_destination_for(&self, member: &str, hostname: &str) -> Value {
+        match self.policy.resolve_destination(
+            &reach_netproxy::policy::MemberResolver(&self.resolver, member),
+            hostname,
+            false,
+            false,
+        ) {
             Ok(addresses) => addresses
                 .into_iter()
                 .next()

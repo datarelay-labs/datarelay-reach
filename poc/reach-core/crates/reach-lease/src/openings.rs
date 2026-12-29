@@ -24,6 +24,8 @@ pub const MAX_USES: u32 = 100;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opening {
     pub id: Uuid,
+    #[serde(default)]
+    pub target: String,
     pub member: String,
     pub connection: String,
     pub work: String,
@@ -157,6 +159,12 @@ pub fn find_in(
     Ok(Err(refusal))
 }
 
+pub fn bound_in(txn: &Txn, id: Uuid, target: &str) -> io::Result<bool> {
+    Ok(rows(txn)?
+        .iter()
+        .any(|row| row.id == id && !target.is_empty() && row.target == target))
+}
+
 /// Whether this opening still covers a request it let through. Asked in the transaction that marks it as sent. The uses are
 /// counted again: whatever else was let through since, the opening never sends more than it was made for.
 pub fn check_in(
@@ -198,7 +206,8 @@ pub fn list(store: &StateStore) -> io::Result<Vec<(Opening, u32)>> {
 
 /// Opens a write. The Work has to be open now, and the member and the connection are the ones it belongs to.
 #[allow(clippy::too_many_arguments)]
-pub fn open(
+#[cfg(test)]
+fn open(
     store: &StateStore,
     work: &str,
     site: &str,
@@ -209,12 +218,39 @@ pub fn open(
     lasts_ms: u64,
     now: u64,
 ) -> io::Result<Opening> {
-    let mut txn = store.begin()?;
+    open_in(
+        store.begin()?,
+        work,
+        site,
+        tenant,
+        operation,
+        object,
+        uses,
+        lasts_ms,
+        now,
+        String::new(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn open_in(
+    mut txn: Txn,
+    work: &str,
+    site: &str,
+    tenant: &str,
+    operation: &str,
+    object: &str,
+    uses: u32,
+    lasts_ms: u64,
+    now: u64,
+    target: String,
+) -> io::Result<Opening> {
     let record = crate::work::WorkRegistry::record_in(&txn, work)?
         .filter(|record| record.state == crate::work::State::Open)
         .ok_or_else(|| invalid("this Work is not open"))?;
     let opening = Opening {
         id: Uuid::new_v4(),
+        target,
         member: record.member,
         connection: record.principal,
         work: record.id,
@@ -232,13 +268,46 @@ pub fn open(
     }
     let mut rows = rows(&txn)?;
     if rows.len() >= LIMIT {
-        let ended = rows.iter().position(|row| row.standing(now).is_err());
+        let mut ended = rows.iter().position(|row| row.standing(now).is_err());
+        if ended.is_none() {
+            let mut counts = std::collections::HashMap::new();
+            for origin in origins::rows(&txn)? {
+                if let Some(id) = origin
+                    .trail
+                    .opening
+                    .filter(|_| origin.trail.outcome != Some(Outcome::NotSent))
+                {
+                    *counts.entry(id).or_insert(0u32) += 1;
+                }
+            }
+            for (index, row) in rows.iter().enumerate() {
+                if counts.get(&row.id).copied().unwrap_or(0) >= row.uses
+                    || crate::work::WorkRegistry::record_in(&txn, &row.work)?
+                        .is_none_or(|work| work.state != crate::work::State::Open)
+                {
+                    ended = Some(index);
+                    break;
+                }
+            }
+        }
         rows.remove(ended.ok_or_else(|| invalid("too many writes are open"))?);
     }
     rows.push(opening.clone());
     txn.put(NAMESPACE, KEY, serde_json::to_vec(&rows)?)?;
     txn.commit()?;
     Ok(opening)
+}
+
+/// The registry and the approvals it retires must commit together, including on a change back.
+pub fn end_site(txn: &mut Txn, member: &str, site: Uuid) -> io::Result<()> {
+    let mut entries = rows(txn)?;
+    let before = entries.len();
+    let site = site.to_string();
+    entries.retain(|r| r.member != member || r.site != site);
+    if before != entries.len() {
+        txn.put(NAMESPACE, KEY, serde_json::to_vec(&entries)?)?;
+    }
+    Ok(())
 }
 
 /// Withdraws an opening for good. `None` when there is none with this ID.
@@ -594,7 +663,7 @@ mod tests {
         // Ended ones make room, open ones do not.
         let next = place.works.open("rick", "chat", "two").unwrap();
         for _ in 0..LIMIT {
-            opened(&place, &next.id, 1, 1_000 + MAX_MS);
+            opened(&place, &next.id, 1, 1_001);
         }
         assert_eq!(list(&place.store).unwrap().len(), LIMIT);
         assert!(open(
@@ -606,9 +675,32 @@ mod tests {
             "case:1",
             1,
             HOUR,
-            1_000 + MAX_MS
+            1_001
         )
         .is_err());
+        let first = list(&place.store).unwrap()[0].0.clone();
+        let request = origin(&wanted(&next, "case:1"), &first);
+        origins::record(&place.store, &request, 1_002).unwrap();
+        origins::conclude(
+            &place.store,
+            request.request,
+            Outcome::Unknown,
+            None,
+            None,
+            1_003,
+        )
+        .unwrap();
+        opened(&place, &next.id, 1, 1_004);
+        assert!(!list(&place.store)
+            .unwrap()
+            .iter()
+            .any(|(row, _)| row.id == first.id));
+        assert!(origins::list(&place.store)
+            .unwrap()
+            .iter()
+            .any(|r| r.request == request.request));
+        // Expiry also returns a place while the Work remains open.
+        opened(&place, &next.id, 1, 1_000 + MAX_MS);
     }
 
     #[test]

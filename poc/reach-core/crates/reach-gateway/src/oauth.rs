@@ -16,6 +16,8 @@ const SCOPE: &str = "mcp:tools";
 const METADATA: &str = "/.well-known/oauth-protected-resource";
 const GRANT_KEY: &str = "oauth-grants.key";
 const GRANT_DATA: &str = "oauth-grants.enc";
+const RECEIPTS: &str = "rotation-receipts";
+const RECEIPT_AAD: &[u8] = b"reach-grant-rotation-v1";
 const JS_SAFE: u64 = (1 << 53) - 1;
 
 #[derive(Clone)]
@@ -263,6 +265,9 @@ pub struct RefreshDigest {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpentDigest {
+    // Only the sealed receipt file carries bearer material. The digest ledger stays safe to inspect.
+    #[serde(skip)]
+    receipt: Option<(String, String, u64)>,
     pub digest: String,
     pub owner: String,
     pub client: String,
@@ -347,9 +352,18 @@ impl GrantStore {
         };
         let decoded =
             open_envelope(&self.key(txn)?, OAUTH_AAD, bytes).map_err(|_| invalid_grants())?;
-        let snapshot: GrantSnapshot =
+        let mut snapshot: GrantSnapshot =
             serde_json::from_value(decoded).map_err(|_| invalid_grants())?;
         snapshot.validate()?;
+        if let Some(bytes) = txn.get(&self.namespace, RECEIPTS)? {
+            let mut receipts = open_envelope(&self.key(txn)?, RECEIPT_AAD, bytes)?;
+            for spent in &mut snapshot.spent {
+                if let Some(pair) = receipts.get_mut(&spent.digest) {
+                    spent.receipt =
+                        Some(serde_json::from_value(pair.take()).map_err(|_| invalid_grants())?);
+                }
+            }
+        }
         Ok(Some(snapshot))
     }
 
@@ -364,6 +378,7 @@ impl GrantStore {
     pub fn carry(&self, now: &Txn, restored: &mut Txn) -> io::Result<bool> {
         if self.read(now).is_err() {
             restored.delete(&self.namespace, GRANT_DATA)?;
+            restored.delete(&self.namespace, RECEIPTS)?;
             for id in restored.keys(&self.display_root())? {
                 restored.delete(&self.display_root(), &id)?;
             }
@@ -448,6 +463,18 @@ impl GrantStore {
                 }
             }
         }
+        let mut receipts = serde_json::Map::new();
+        for spent in &snapshot.spent {
+            if let Some(pair) = &spent.receipt {
+                receipts.insert(spent.digest.clone(), json!(pair));
+            }
+        }
+        if receipts.is_empty() {
+            txn.delete(&self.namespace, RECEIPTS)?;
+        } else {
+            let sealed = seal_envelope(&self.key(&txn)?, RECEIPT_AAD, &Value::Object(receipts))?;
+            txn.put(&self.namespace, RECEIPTS, sealed)?;
+        }
         let value = serde_json::to_value(snapshot).map_err(|_| invalid_grants())?;
         let bytes =
             seal_envelope(&self.key(&txn)?, OAUTH_AAD, &value).map_err(|_| invalid_grants())?;
@@ -477,6 +504,7 @@ impl GrantStore {
     fn clear(&self) -> io::Result<()> {
         let mut txn = self.store.begin()?;
         txn.delete(&self.namespace, GRANT_DATA)?;
+        txn.delete(&self.namespace, RECEIPTS)?;
         self.prune_displays(&mut txn, &[])?;
         txn.commit()
     }

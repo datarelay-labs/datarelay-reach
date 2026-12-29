@@ -33,6 +33,7 @@ pub(super) struct Console {
     id: Uuid,
     /// The member's access as it was when the code was entered.
     proof: String,
+    pub(super) policy: (u64, u64),
     device: String,
     pub(super) since: u64,
     pub(super) used: u64,
@@ -160,6 +161,7 @@ struct Kept {
     digest: String,
     member: String,
     proof: String,
+    pub(super) policy: (u64, u64),
     device: String,
     since: u64,
     used: u64,
@@ -197,7 +199,24 @@ impl Book {
 
 impl State {
     /// Whether the member's access is still what it was with `proof`.
-    fn holds(&self, member: &str, proof: &str, since: u64) -> bool {
+    pub(super) fn sign_in_policy(&self, member: &str) -> (u64, u64) {
+        self.account(self.person_of(member))
+            .map_or((0, 0), |a| (a.credential, a.policy))
+    }
+
+    pub(super) fn live_browser(&self, cookie: &Hash, id: &str, now: u64, config: &Config) -> bool {
+        !self.closed
+            && self.consoles.get(cookie).is_some_and(|c| {
+                self.person_of(&c.member) == id
+                    && c.expires(config) > now
+                    && self.holds(&c.member, &c.proof, c.since, c.policy)
+            })
+    }
+
+    fn holds(&self, member: &str, proof: &str, since: u64, policy: (u64, u64)) -> bool {
+        if policy != self.sign_in_policy(member) {
+            return false;
+        }
         let person = self.directory.owner(member).map_or(member, |x| &x.member);
         if self
             .account(person)
@@ -229,6 +248,7 @@ impl State {
             .collect::<Vec<_>>();
         for key in &keys {
             self.consoles.remove(key);
+            self.end_setup(key);
             if let Some(why) = why {
                 self.book.notes.push((*key, why, now));
             }
@@ -282,6 +302,7 @@ impl State {
                     digest: URL_SAFE_NO_PAD.encode(key),
                     member: console.member.clone(),
                     proof: console.proof.clone(),
+                    policy: console.policy,
                     device: console.device.clone(),
                     since: console.since,
                     used: console.used,
@@ -460,6 +481,7 @@ impl MemberAuth {
         let Some(proof) = state.scoped(&owner) else {
             return SignIn::Denied;
         };
+        let policy = state.sign_in_policy(&owner);
         let device = device(headers);
         if let Some(token) = console_token(headers) {
             let key = digest(token.as_bytes());
@@ -469,6 +491,7 @@ impl MemberAuth {
                 .filter(|console| console.member == owner)
             {
                 (console.since, console.used, console.claimed) = (now, now, true);
+                console.policy = policy;
                 console.confirmed = now;
                 (console.proof, console.device) = (proof, device);
                 state.book.unsaved = true;
@@ -503,6 +526,7 @@ impl MemberAuth {
                 member: owner,
                 id: Uuid::new_v4(),
                 proof,
+                policy,
                 device,
                 since: now,
                 used: now,
@@ -541,7 +565,7 @@ impl MemberAuth {
         state.sweep_consoles(&self.config, now);
         let console = state.consoles.get(&key)?;
         let member = console.member.clone();
-        if !state.holds(&member, &console.proof, console.since) {
+        if !state.holds(&member, &console.proof, console.since, console.policy) {
             state.end_consoles(now, Some(End::AccessChanged), |other, _| *other == key);
             return None;
         }
@@ -639,16 +663,32 @@ impl MemberAuth {
     }
 
     /// Ends one sign-in under these keys. False: there is no such one.
-    pub(crate) fn end_sign_in_of(&self, keys: &[String], id: Uuid) -> Result<bool, &'static str> {
+    pub(crate) fn end_sign_in_of(
+        &self,
+        caller: &Caller,
+        target: &str,
+        keys: &[String],
+        id: Uuid,
+    ) -> Result<bool, &'static str> {
         let now = self.clock_ms();
-        let ended = self
-            .state
-            .lock()
-            .unwrap()
-            .end_consoles(now, Some(End::Ended), |_, console| {
-                console.id == id && keys.contains(&console.member)
-            })
-            > 0;
+        let _change = self.changing.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.sweep_consoles(&self.config, now);
+        let key = &caller.actor.member;
+        let who = state.person_of(key);
+        if !state.accepts(caller)
+            || (who != target
+                && state
+                    .authority(key)
+                    .is_none_or(|a| state.may_reach(who, a, target).is_err()))
+        {
+            return Err("FORBIDDEN");
+        }
+        let current = state.keys(target);
+        let ended = state.end_consoles(now, Some(End::Ended), |_, console| {
+            console.id == id && keys.contains(&console.member) && current.contains(&console.member)
+        }) > 0;
+        drop(state);
         self.save_sign_ins().map_err(|_| NOT_RECORDED)?;
         Ok(ended)
     }
@@ -658,6 +698,7 @@ impl MemberAuth {
         if !self.same_origin(headers) {
             return Err("Member sign-out requires same origin");
         }
+        let _authority = self.authority_guard();
         let Some((member, _, _)) = self.session(headers, false) else {
             return Err("Member sign-in required");
         };
@@ -687,6 +728,7 @@ impl MemberAuth {
         if !self.same_origin(headers) {
             return Err("Member sign-out requires same origin");
         }
+        let _authority = self.authority_guard();
         let Some(token) = console_token(headers) else {
             return Ok(None);
         };
@@ -794,6 +836,7 @@ impl MemberAuth {
                     member: kept.member,
                     id: kept.id,
                     proof: kept.proof,
+                    policy: kept.policy,
                     device: kept.device,
                     // A clock that was set back must not make one last longer.
                     since: kept.since.min(now),
@@ -808,7 +851,14 @@ impl MemberAuth {
         let changed = state
             .consoles
             .iter()
-            .filter(|(_, console)| !state.holds(&console.member, &console.proof, console.since))
+            .filter(|(_, console)| {
+                !state.holds(
+                    &console.member,
+                    &console.proof,
+                    console.since,
+                    console.policy,
+                )
+            })
             .map(|(key, _)| *key)
             .collect::<HashSet<_>>();
         state.end_consoles(now, Some(End::AccessChanged), |key, _| {
