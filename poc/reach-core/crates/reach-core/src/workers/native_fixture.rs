@@ -155,6 +155,13 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_aft
 
 #[tokio::test]
 #[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
+async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_when_the_person_takes_control(
+) {
+    run_fixture(Fault::TakeControl).await;
+}
+
+#[tokio::test]
+#[ignore = "needs Node, Playwright Chromium, OpenSSL, loopback and /dev/shm"]
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_after_work_close() {
     run_fixture(Fault::WorkClose).await;
 }
@@ -531,6 +538,7 @@ enum Fault {
     Response503,
     WorkerLoss,
     WorkClose,
+    TakeControl,
     Cancellation,
     Deadline,
     CoreLoss,
@@ -620,7 +628,9 @@ async fn fixture_body(mode: Fault) {
         || work_tenant
         || case_evidence
         || selected_config;
+    let take_control = mode == Fault::TakeControl;
     let fault = mode != Fault::None
+        && !take_control
         && !soc
         && !lifecycle
         && !historical_batch
@@ -731,6 +741,8 @@ async fn fixture_body(mode: Fault) {
                 } else {
                     "--creation-response-lost"
                 })
+            } else if take_control {
+                Some("--hold-until-released")
             } else if held {
                 Some("--hold-post-commit")
             } else {
@@ -8081,6 +8093,76 @@ async fn fixture_body(mode: Fault) {
                 );
             }
             result
+        } else if take_control {
+            use reach_gateway::viewer::{Holder, LiveSource};
+            let mut tell = |word: &str| -> Value {
+                writeln!(fixture.0.stdin.as_mut().unwrap(), "{word}").unwrap();
+                line.clear();
+                output.read_line(&mut line).unwrap();
+                serde_json::from_str(&line).unwrap()
+            };
+            let viewer = {
+                let live = workers.live.lock().await;
+                let entry = live.values().next().unwrap();
+                live_view::Source {
+                    workers: workers.me.clone(),
+                    member: member.to_owned(),
+                    work: scope.work.clone(),
+                    site: entry.site.clone(),
+                    worker: entry.worker.clone(),
+                    control: entry.control.clone(),
+                }
+            };
+            let holds = async |wanted: Holder| {
+                for _ in 0..1000 {
+                    if viewer.facts().holder == wanted {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                false
+            };
+            let person = async {
+                while tell("count")["validWrites"] != 1 {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                // The change is made and its answer is on the way: the person takes control now.
+                assert_eq!(viewer.take(), Ok(()));
+                let refused = workers
+                    .execute_native_schedule(
+                        &scope,
+                        &id,
+                        &page,
+                        Uuid::new_v4(),
+                        params.clone(),
+                        bounds(),
+                    )
+                    .await;
+                assert_ne!(refused["status"], "VERIFIED", "{refused}");
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                let facts = viewer.facts();
+                assert!(facts.holder == Holder::Taking && facts.working);
+                assert_eq!(tell("release"), json!({"released":true}));
+            };
+            let (answer, ()) = tokio::join!(
+                workers.execute_native_schedule(
+                    &scope,
+                    &id,
+                    &page,
+                    request,
+                    params.clone(),
+                    bounds()
+                ),
+                person
+            );
+            // It has its own answer, then control is the person's, and the product was asked once.
+            assert_eq!(answer["status"], "VERIFIED", "{answer}");
+            assert!(holds(Holder::Person).await, "{:?}", viewer.facts().refused);
+            assert_eq!(
+                tell("count"),
+                json!({"writes":1,"validWrites":1,"minutes":8})
+            );
+            return;
         } else {
             workers
                 .execute_native_schedule(&scope, &id, &page, request, params.clone(), bounds())
@@ -8420,7 +8502,7 @@ async fn fixture_body(mode: Fault) {
     if let Err(error) = result {
         std::panic::resume_unwind(error);
     }
-    if competing || work_close {
+    if competing || work_close || take_control {
         return;
     }
     if fault {

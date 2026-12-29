@@ -946,7 +946,7 @@ scenarios:
       cd ../reach-core
       tests=$(cargo test --locked -p reach-core --lib -- --ignored --list)
       groups=(
-        private_native_schedule_runs_through_real_worker_and_durable_ledger:10
+        private_native_schedule_runs_through_real_worker_and_durable_ledger:11
         private_native_creation_:7
         private_native_manual_:2
         private_native_query_:2
@@ -985,7 +985,7 @@ scenarios:
     invariants:
       - "Reuse existing loopback-only DP fixtures and the native GitHub-hosted runner; no live credentials, shared development host, container, deployment or new permission"
       - "Work/tenant isolation, ATH creation/clone/edit/manual execution and condition-workflow recovery, exact one-shot effect and independent readback, selected query inventory/review, scoped SOC evidence and Artifact provenance, control epoch and ingestion review"
-      - "All 16 disjoint filters must match their registered counts and cover all 37 existing private Native fixture tests; no zero-test success or silent omission; stop on first failed group"
+      - "All 16 disjoint filters must match their registered counts and cover all 38 existing private Native fixture tests; no zero-test success or silent omission; stop on first failed group"
       - "Affected integration evidence only; does not replace real DP, full user E2E, operational soak or exact-candidate acceptance"
     release_gate: false
 
@@ -1035,6 +1035,7 @@ scenarios:
       cd ../reach-core
       run() { cargo test --locked -p reach-core --test work_sessions -- --ignored --exact --test-threads=1 "$@" | tee /tmp/people.log; grep -q "^test result: ok. $# passed; 0 failed" /tmp/people.log; }
       run \
+        a_person_watches_the_ai_takes_control_and_returns_it_in_one_viewer \
         ten_people_fill_the_server_an_eleventh_waits_for_room_and_one_who_is_disabled_is_out \
         a_browser_nobody_uses_ends_by_itself_and_comes_back_signed_in \
         independent_work_sessions_share_nothing_but_the_saved_sign_in \
@@ -1043,6 +1044,7 @@ scenarios:
     invariants:
       - "Ten people work at once, an eleventh is told to wait and gets in when one leaves; a person an administrator disables loses browser, connection and sign-in at once and nobody else does"
       - "An unused browser ends by itself and the next call brings it back signed in"
+      - "One person watches the AI, takes control while a request of it runs, returns it and goes on watching, in one page; who watches can act on nothing, and a slow viewer does not hold the AI up"
       - "Every call of a client is found in the journal one by one, with its Work and its connection"
     release_gate: true
 
@@ -1066,7 +1068,7 @@ scenarios:
       command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools
       cd ../reach-core
       # The way from the build before has to be given that build: REACH_PREVIOUS_CORE and REACH_PREVIOUS_WORKER.
-      cargo test --locked -p reach-core --test work_sessions -- --ignored --test-threads=1 --skip an_upgrade_from_the_previous_core
+      cargo test --locked -p reach-core --test work_sessions -- --ignored --test-threads=1 --skip an_upgrade_from_the_previous_core --skip what_a_watcher_costs_the_ai
     invariants:
       - "Works, connections, sign-ins and public browsers of one person and of several stay apart, also over a reconnect and a restart"
       - "Up to ten Works of one person and ten people work at once; a person who is stopped loses everything at once and nobody else does"

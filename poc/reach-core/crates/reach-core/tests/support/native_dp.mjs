@@ -91,6 +91,9 @@ async function raceInventory(path,identity,data){
 }
 let fault=process.argv.includes("--post-commit-503")||process.argv.includes("--hold-post-commit");
 const hold=process.argv.includes("--hold-post-commit");
+// The answer of a committed change is kept back until the test asks for it.
+const untilReleased=process.argv.includes("--hold-until-released");
+let release=()=>{};
 let holdCreation=process.argv.includes("--hold-creation-post-commit");
 let creationResponseLost=process.argv.includes("--creation-response-lost");
 let creationReadbackLost=process.argv.includes("--creation-readback-lost");
@@ -675,6 +678,7 @@ const server=https.createServer({key,cert},async(req,res)=>{
    if(!valid)return json({},400);
    validWrites++;if(workflow){watcherQuery="query-created";}else if(replace){watcherQuery="query-compound";}else if(edit){watcherName="Edited fixture ATH";minimumHits=7;}else minutes=8;
    if((hold&&fault)||workflowHoldReplace)return; // committed but no response; test owns the connection
+   if(untilReleased)await new Promise(resolve=>{release=resolve;});
    return fault?json({},503):json({data:{id:"watcher-1"}});
  }
  return json({},404);
@@ -795,6 +799,7 @@ commands.on("line",line=>{
    }
  }
  if(line==="recovery-witness-count")process.stdout.write(JSON.stringify({reads:recoveryWitnessReads,writes,validWrites,minutes})+"\n");
+ if(line==="release"){release();process.stdout.write(JSON.stringify({released:true})+"\n");}
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
  if(line==="workflow-preview-ready"){workflowPreviewBlocked=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="healthy"){workflowHoldCreate=false;workflowHoldPreview=false;workflowHoldReplace=false;workflowPreviewBlocked=false;fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}
