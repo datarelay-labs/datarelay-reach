@@ -619,7 +619,8 @@ mod tests {
         works.close("alice", "p", &closed).unwrap();
         let saved = format!("{MEMBER}/synthetic-site.enc");
         let registry = format!("{MEMBER}.json");
-        let team = json!({"teams":{},"memberships":[{"member":"alice","team":"t","epoch":1,"since":1,
+        let team = json!({"teams":{"t":{"name":"T","created":1,"revision":1,"disabled":[]}},
+            "memberships":[{"member":"alice","team":"t","epoch":1,"since":1,
             "role":"member","removed":["admin",2],"owner":"alice","inherited":true}],
             "invites":{},"dynamic":{},"audit":[]});
         let mut tx = store.begin().unwrap();
