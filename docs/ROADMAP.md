@@ -1,5 +1,9 @@
 # DataRelay Reach — Development roadmap — Rev20
 
+## Foundation rework before the first release — owner directive, 2026-12-29 (current work)
+
+No released user exists, so the operating limits that the audits found are repaired at their root before the first release, and unreleased formats are not carried along. Seven packages: WP1 sign-in apart from the engines, WP2 fair capacity, WP3 one contract for files and input, WP4 a record of product changes that does not run full, WP5 backup and recovery on a new machine, WP6 settings that apply while running, WP7 true product state and a native installation. The ledger, the design and the acceptance criteria are in [FOUNDATION_REWORK.md](FOUNDATION_REWORK.md). Feature freeze follows the owner's acceptance of that candidate; then the audit of what changed and the official Full User E2E.
+
 ## Where it stands — 2026-12-27 (read this first)
 
 What the owner's first acceptance pass asked for on 2026-12-27 is built on top of that candidate, on `claude/reach-administration-20261227`: accounts that an administrator makes, with a password in place of an invitation code; the shared sign-in page and shell; Administration in the four groups of Control, with pages that do what they say; and an address service that changes name, port and certificate with a trial and a way back. [ADMINISTRATION.md](ADMINISTRATION.md) has the roles, the migration, the comparison with Control and Foundation and what was left out on purpose. It needs `@datarelay-labs/foundation` `0.1.0-rc.51`, published privately on 2026-12-27 from the reviewed source of Foundation pull request 113, which is not merged. The official end-to-end run starts after the owner has fixed the set of functions.
