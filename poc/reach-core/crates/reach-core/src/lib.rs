@@ -2773,7 +2773,8 @@ mod tests {
             }
             let networks = || async {
                 let (_, seen) = api("GET", "boss", "desktop-networks", json!(null)).await;
-                seen
+                assert_eq!(seen["readable"], true);
+                json!({"networks": seen["networks"], "outside": seen["outside"]})
             };
             let before = json!({"networks": [{"network": "10.0.0.0/8", "desktops": ["Jump"]}], "outside": []});
             assert_eq!(networks().await, before);

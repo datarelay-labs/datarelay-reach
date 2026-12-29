@@ -167,6 +167,7 @@ impl Followed {
         let file = Self {
             file: allowed.clone(),
             allowed,
+            generation: 0,
         };
         file.checked()?;
         Ok(file)
@@ -191,6 +192,8 @@ impl Followed {
             }
         }
         self.allowed = both.texts();
+        // A page that was read before the restore shows other networks, whatever number it has.
+        self.generation = self.generation.max(old.generation) + 1;
         Ok(())
     }
 
@@ -510,13 +513,16 @@ mod tests {
         let mut live = Followed {
             allowed: vec!["10.0.0.0/8".into(), "192.168.2.0/24".into()],
             file: vec![],
+            generation: 3,
         };
         let old = Followed {
             allowed: vec!["10.1.0.0/16".into(), "172.16.0.0/16".into()],
             file: vec![],
+            generation: 5,
         };
         live.intersect(&old).unwrap();
         assert_eq!(live.allowed, ["10.1.0.0/16"]);
+        assert_eq!(live.generation, 6);
     }
 
     #[test]

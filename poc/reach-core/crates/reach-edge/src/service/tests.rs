@@ -20,7 +20,9 @@ impl Bench {
         );
         bench.script(
             "core",
-            "echo x >> DIR/core-starts; [ -e DIR/core-broken ] && exit 1; exit 0",
+            "echo x >> DIR/core-starts; [ -e DIR/core-broken ] && exit 1
+if [ -e DIR/core-heals ] && [ \"$(wc -l < DIR/core-starts)\" -ge \"$(cat DIR/core-heals)\" ]; then rm -f DIR/core-silent; fi
+exit 0",
         );
         bench.script(
             "curl",
@@ -203,16 +205,13 @@ fn a_change_that_cannot_be_put_in_place_goes_back_and_says_both() {
     on_trial(&edge);
     edge.lock().kept.trial.as_mut().unwrap().phase = Phase::Applying;
     bench.mark("core-silent", true);
-    let quiet = bench.root.clone();
-    let healer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(2_200));
-        let _ = fs::remove_file(quiet.join("core-silent"));
-    });
+    // The Core answers from the start that takes it back to the former address, and not before.
+    fs::write(
+        bench.root.join("core-heals"),
+        (bench.starts() + 2).to_string(),
+    )
+    .unwrap();
     edge.carry_out();
-    healer.join().unwrap();
-    if edge.state()["standing"] == "restore_failed" {
-        edge.bring_back();
-    }
     let state = edge.state();
     assert_eq!(
         (&state["standing"], &state["last"]["outcome"]),

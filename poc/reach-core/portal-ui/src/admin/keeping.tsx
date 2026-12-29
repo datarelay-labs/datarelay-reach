@@ -12,6 +12,15 @@ type Backups = {
   lastRestore: null | { good: boolean; id: string; time: string; text: string };
 };
 
+function saveAs(name: string, file: Blob) {
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = name;
+  link.click();
+  // The browser has taken the file over by then.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+}
+
 export function Backup({ admin }: { admin: Admin }) {
   const { state, error, load } = useArea<Backups>("backup");
   const { busy, said, setSaid, work } = useWork();
@@ -35,7 +44,7 @@ export function Backup({ admin }: { admin: Admin }) {
   return (
     <>
       <Panel title="Backups on this server"
-        intro={state?.contents.map(([item, included]) => (included ? "Included in the download — " : "Excluded — ") + item).join(". ") ?? "Loading backup contents…"}>
+        intro="The settings and records of Reach. What a downloaded file holds is listed below.">
         <Told said={said} />
         {error && <p role="alert">{error}</p>}
         {state?.lastRestore && (
@@ -67,20 +76,19 @@ export function Backup({ admin }: { admin: Admin }) {
                   {leaving === backup.id && (
                     <Passphrase again label="Download file" busy={busy} hint="12 to 128 characters. Without it the file cannot be opened, and nobody can tell you what it was."
                       run={(passphrase) => void work(async () => {
-                        const name = 'reach-' + backup.id + '.reachbackup';
-                        const handle = await (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle> }).showSaveFilePicker?.({ suggestedName: name });
-                        if (!handle) throw new Error("This browser cannot stream to disk. Use a browser with the File System Access API.");
-                        const sink = await handle.createWritable();
                         type Part = { download: string; at: number; bytes: number; data: string };
-                        try {
-                          let part = await write<Part>("backup/export", { id: backup.id, passphrase });
-                          for (;;) {
-                            await sink.write(Uint8Array.from(atob(part.data), c => c.charCodeAt(0)));
-                            if (part.at === part.bytes) break;
-                            part = await write<Part>("backup/export", { download: part.download, at: part.at });
-                          }
-                          await sink.close();
-                        } catch (error) { await sink.abort().catch(() => {}); throw error; }
+                        const name = `reach-backup-${backup.id}.reachbackup`;
+                        // Each part is handed to the browser as it comes, which keeps large ones on disk and not in this page.
+                        const parts: Blob[] = [];
+                        let part = await write<Part>("backup/export", { id: backup.id, passphrase });
+                        for (;;) {
+                          parts.push(new Blob([Uint8Array.from(atob(part.data), (c) => c.charCodeAt(0))]));
+                          if (part.at >= part.bytes) break;
+                          part = await write<Part>("backup/export", { download: part.download, at: part.at });
+                        }
+                        const file = new Blob(parts, { type: "application/octet-stream" });
+                        if (file.size !== part.bytes) throw new Error("The file did not arrive whole. Nothing was saved; download it again.");
+                        saveAs(name, file);
                         setLeaving("");
                         return { tone: "success", text: `${name} was downloaded. Keep the file and the passphrase in different places.` };
                       })} />
@@ -89,6 +97,10 @@ export function Backup({ admin }: { admin: Admin }) {
               ))}
             </ul>
             {!state.backups.length && <p>There is no backup yet.</p>}
+            <Facts rows={[
+              ["In a downloaded file", state.contents.filter(([, included]) => included).map(([item]) => item).join(", ")],
+              ["Not in it", state.contents.filter(([, included]) => !included).map(([item]) => item).join(", ")],
+            ]} />
           </>
         )}
       </Panel>

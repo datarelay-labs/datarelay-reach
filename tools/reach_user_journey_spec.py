@@ -501,6 +501,8 @@ b NEG PO P DEV O | PH-T01 PH-T02 | Without the own password again, for a damaged
 c REC PO P DEV O | ID-05 | The state from before the restore was kept and can be restored in turn
 d POS PO P DEV O | PH-FR-05 ID-05 PH-T02 | A backup leaves as a file that opens with its passphrase only, comes back in as a backup, and nothing is restored by that; another file, a wrong passphrase and a damaged one are refused
 e POS PO P DEV O | PH-FR-05 PH-T02 | An alert reaches the webhook that was set, a test too, and the record says what came of it; the address of the webhook is not shown again, and the support bundle holds no secret
+f REC PO P FIX O | ID-05 PH-T02 | A backup that is tried is read and checked apart from the running server, and the running server is not changed; records of old changes to products that were set aside are deleted only from the time named, and a request of that time is refused afterwards, never sent again
+g REC OP P FIX O | ID-05 | On a server without any state the downloaded file and its passphrase bring Reach back: no connection, sign-in or Work comes with it, every person but the one who brought it waits until they are let in one by one, and no change is sent a second time
 """)
 step("J09.05","TECH+LIVE","ops","J05.01","SERVED AIO APAC","dev-core:S","work","calls=16","""
 a POS NA 1 AIO+APAC M | API-T06 S03 | The build of each product and its standing are shown through the public tools
@@ -668,18 +670,18 @@ ADMIN_API = {
 "write desktop-networks/preview-add": "J07.07-e", "write desktop-networks/preview-change": "J07.07-c", "write desktop-networks/preview-remove": "J07.07-c",
 "write network/preview": "J09.10-a J09.10-b", "write network/save": "J09.10-a", "write network/apply": "J09.10-a", "write network/confirm": "J09.10-a J09.10-d", "write network/restore": "J09.10-c", "write network/forget": "J09.10-d",
 "write network/import": "J09.10-e", "write network/make": "J09.10-e", "write network/issue": "J09.10-e", "write network/renew": "J09.10-e",
-"write backup/create": "J09.11-a", "write backup/delete": "J09.11-b", "write backup/restore": "J09.11-a J09.11-c", "write backup/export": "J09.11-d", "write backup/upload": "J09.11-d", "write backup/import": "J09.11-d",
+"write backup/create": "J09.11-a", "write backup/delete": "J09.11-b", "write backup/restore": "J09.11-a J09.11-c", "write backup/export": "J09.11-d", "write backup/upload": "J09.11-d", "write backup/import": "J09.11-d", "write backup/trial": "J09.11-f", "write backup/review": "J09.11-g", "write retention/archive": "J09.11-f",
 "write capacity/preview": "J09.01-c J09.01-d", "write capacity/save": "J09.01-c J09.01-d", "write retention/save": "J09.11-b", "write retention/run": "J09.11-b", "write alerts/save": "J09.11-e", "write alerts/test": "J09.11-e", "write support/make": "J09.11-e",
 "write sessions/revoke": "J08.07-c", "write timezone": "J08.07-c", "write mfa/start": "J08.07-f", "write mfa/confirm": "J08.07-f", "write mfa/reset": "J08.07-g",
 }
 OPERATOR_COMMANDS = {
-"check-config": "J00.01-a J00.01-c", "backup-state": "J09.04-e", "restore-state": "J09.06-d", "migrate-state": "J09.09-a", "provision-native-history": "J04.05-b", "check-native-history": "J04.05-b",
+"check-config": "J00.01-a J00.01-c", "backup-state": "J09.04-e", "recover": "J09.11-g", "restore-state": "J09.06-d", "migrate-state": "J09.09-a", "provision-native-history": "J04.05-b", "check-native-history": "J04.05-b",
 "native-builds list": "J09.05-a", "native-builds candidate": "J09.05-c", "native-builds approve": "J09.05-c", "native-builds withdraw": "J09.05-b", "team list": "J08.01-b", "account list": "J08.01-b", "account create": "J08.01-a", "account grant-admin": "J08.07-b", "account reset-password": "J08.01-b", "account reset-mfa": "J08.07-g", "edge.sh": "J09.10-a", "team bootstrap": "J08.01-a",
 "native-writes": "J04.05-g J04.05-h", "deploy.sh": "J09.04-b", "deploy-core.sh": "J09.04-b J09.04-c", "rollback-core.sh": "J09.04-b", "provision-native-history.sh": "J04.05-b",
 }
 CONFIG_KEYS = {
 "J00.01-a": "listen origin state_dir state_startup state_key_file members_file node worker_script worker_manifest_sha256 openssl owner redirects headed",
-"J00.01-e": "native_reads native_write_tenants native_change_actions work_binding rdp", "J09.05-b": "native_builds_file", "J02.01-c": "network", "J02.06-d": "idle_ms session_state",
+"J00.01-e": "native_reads native_write_tenants native_change_actions native_uncertain_per_person work_binding rdp", "J09.05-b": "native_builds_file", "J02.01-c": "network", "J02.06-d": "idle_ms session_state",
 "J09.01-e": "max_workers member_workers member_contexts", "J03.04-a": "member_sites", "J08.04-c": "work_sessions work_idle_ms", "J01.03-d": "max_grants_per_member", "J08.03-e": "work_audit", "J00.02-b": "client_metadata", "J09.10-a": "edge",
 }
 

@@ -514,6 +514,20 @@ async fn team_upgrade_removal_and_process_restart() {
         .unwrap();
         assert!(crate::assemble(config(), "127.0.0.1:0".parse().unwrap()).is_err());
         crate::restore_state(&config(), &backup).unwrap();
+        // Which connections were ended since the backup cannot be told any more, so none came back. Both connect again.
+        let store = reach_state::StateStore::open_existing(root.join("state/metadata")).unwrap();
+        let grants = GrantStore::new(store.clone(), "oauth".into());
+        assert!(grants.load().unwrap().is_none_or(|g| g.grants.is_empty()));
+        let again = GrantStore::new(store, "portal-test".into())
+            .load()
+            .unwrap()
+            .unwrap();
+        grants
+            .change(|s| {
+                *s = again.clone();
+                Ok(())
+            })
+            .unwrap();
     }
     let app = crate::assemble(config(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let settings = &app.workers.settings;

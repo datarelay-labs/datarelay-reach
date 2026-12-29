@@ -175,11 +175,12 @@ test("sign-in and Administration", async (t) => {
 
   await t.test("a backup leaves as a sealed file and comes back in parts, and nothing is restored by that", async () => {
     const rows = [{ id: "b1", created: "2026-12-27T08:00:00Z", actor: "root", kind: "manual", bytes: 5, files: 1 }];
-    const list = () => ({ backups: rows, limit: 50, waiting: false, directory: "/state/backups", lastRestore: null });
+    const contents = [["accounts and teams", true], ["the private key of the web server", false]];
+    const list = () => ({ contents, backups: rows, limit: 50, waiting: false, directory: "/state/backups", lastRestore: null });
     let got = "";
     start(model("backup"), {
       "GET backup": () => [200, list()], "GET network": () => [200, edge()],
-      "POST backup/export": () => [200, { name: "reach-backup-2026-12-27-b1.reachbackup", bytes: 5, data: btoa("bytes") }],
+      "POST backup/export": (v) => [200, v.download ? (assert.deepEqual(v, { download: "d1", at: 3 }), { download: "d1", at: 5, bytes: 5, data: btoa("es") }) : (assert.equal(v.passphrase, "the right passphrase"), { download: "d1", at: 3, bytes: 5, data: btoa("byt") })],
       "POST backup/upload": (v) => { if (v.at === 0) got = ""; assert.equal(v.at, got.length); got += atob(v.data); return [200, { upload: "u1", received: got.length }]; },
       "POST backup/import": (v) => v.passphrase === "the right passphrase" ? (rows.push({ ...rows[0], id: "b2", kind: "imported" }), [200, { ...list(), imported: { id: "b2", created: rows[0].created, fits: true } }]) : [409, { error: "REFUSED", message: "The file does not open." }],
     });
@@ -191,7 +192,8 @@ test("sign-in and Administration", async (t) => {
     assert.ok(await p.getByRole("button", { name: "Download file" }).isDisabled());
     await fields.last().fill("the right passphrase");
     const [file] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: "Download file" }).click()]);
-    assert.equal(file.suggestedFilename(), "reach-backup-2026-12-27-b1.reachbackup");
+    assert.equal(file.suggestedFilename(), "reach-backup-b1.reachbackup");
+    await p.getByText("accounts and teams").waitFor(); await p.getByText("the private key of the web server").waitFor();
     assert.equal(readFileSync(await file.path(), "utf8"), "bytes");
     const content = Buffer.alloc(260_000, "0123456789");
     await p.getByLabel("Backup file").setInputFiles({ name: "kept.reachbackup", mimeType: "application/octet-stream", buffer: content });
@@ -899,7 +901,7 @@ test("sign-in and Administration", async (t) => {
   });
 
   await t.test("a restore says what it does, waits for the server and comes back", async () => {
-    let state = { backups: [{ id: "b1", created: "2026-12-26T00:00:00Z", actor: "root", kind: "manual", bytes: 1500, files: 3 }], limit: 50, waiting: false, directory: "/srv/backups", lastRestore: null }, down = 0;
+    let state = { contents: [], backups: [{ id: "b1", created: "2026-12-26T00:00:00Z", actor: "root", kind: "manual", bytes: 1500, files: 3 }], limit: 50, waiting: false, directory: "/srv/backups", lastRestore: null }, down = 0;
     start(model("backup"), {
       "GET network": () => [200, edge()], "GET backup": () => (down-- > 0 ? [503, { error: "UNAVAILABLE", message: "" }] : [200, state]),
       "POST backup/restore": () => { down = 1; state = { ...state, lastRestore: { good: true, id: "b1", time: "2026-12-26T01:00:00Z", text: "Restored" } }; return [200, { restarting: true }]; },
