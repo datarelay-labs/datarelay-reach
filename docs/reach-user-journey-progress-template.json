@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "70c9b7004e93c395fb03b4eb9784556e84f0f8af7c27df2185e64f86c9e85dd3",
+ "plan_sha256": "92f0d99f53e5a59d2f4be1e5823653e867b85466b46e93221af710905ec0177b",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -321,6 +321,8 @@
   {"cell": "J07-02-C_ANY_WIN", "assertion": "J07.02-c", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
   {"cell": "J07-02-D_ANY_WIN", "assertion": "J07.02-d", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
   {"cell": "J07-02-E_ANY_WIN", "assertion": "J07.02-e", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
+  {"cell": "J07-02-F_ANY_WIN", "assertion": "J07.02-f", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
+  {"cell": "J07-02-G_ANY_WIN", "assertion": "J07.02-g", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
   {"cell": "J07-02-Z_ANY_DEV", "assertion": "J07.02-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
   {"cell": "J07-03-A_ANY_WIN", "assertion": "J07.03-a", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
   {"cell": "J07-03-B_ANY_WIN", "assertion": "J07.03-b", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},

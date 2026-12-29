@@ -201,6 +201,12 @@ The legacy Node manager keeps its own fixed limits (two submissions per member a
 hour, and a five-minute block after `AUTH_FAILED` or `ACCOUNT_RESTRICTED`, all in memory and reset on restart); it is
 superseded by the Core guard above and goes with the Node gateway. Login tokens live in memory and expire in ten minutes.
 
+## Working pictures
+
+A picture to look at while working (`capture` with `format:"working"`) is a JPEG where a PNG would be large. The encoder is the crate
+`jpeg-encoder` (MIT or Apache-2.0, and the IJG licence). This software is based in part on the work of the Independent JPEG Group.
+Evidence is always the PNG of this worker's own encoder.
+
 ## MS-5 resources and hand-off
 
 The supervisor’s spawn request declares the same budget returned by `rdpWorkerBudget()`: 512 MiB memory, 64 descriptors and 80 MiB spool per worker. The worker clamps its Linux descriptor limit to the budget. Memory is a scheduling reservation, with a separate capture watermark. Ten reservations total 5 GiB, 640 worker descriptors and 800 MiB spool. Measure the parent and shared services separately.
