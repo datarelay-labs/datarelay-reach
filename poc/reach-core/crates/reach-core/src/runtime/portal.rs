@@ -280,6 +280,11 @@ impl MemberPortal {
                 for row in d.targets.for_member(owner) {
                     let bound = row.bind(Some(&scope));
                     let (state, result) = d.manager.state(owner, &bound);
+                    let login = d.login.progress(owner, &bound.key());
+                    // One the person may use and has not asked for in this Work is not a part of it.
+                    if state == "none" && login.is_none() {
+                        continue;
+                    }
                     let control = d
                         .manager
                         .controller(owner, &bound)
@@ -292,7 +297,7 @@ impl MemberPortal {
                         work_label: r.label.clone(),
                         generation: r.generation,
                         state: state.into(),
-                        login: d.login.progress(owner, &bound.key()),
+                        login,
                         control: control.into(),
                     });
                 }
@@ -458,11 +463,13 @@ impl Portal for MemberPortal {
         actor: &'a str,
         now: u64,
         change: NetworkChange,
+        reviewed: Option<String>,
     ) -> BoxFuture<'a, Result<NetworkDone, NetworkRefusal>> {
         Box::pin(async move {
             let desktop = self.runtime.desktop.as_ref();
             let desktop = desktop.ok_or(NetworkRefusal::Unavailable)?;
-            desktop.manager.change_networks(actor, now, change).await
+            let manager = &desktop.manager;
+            manager.change_networks(actor, now, change, reviewed).await
         })
     }
     fn desktop_certificate<'a>(

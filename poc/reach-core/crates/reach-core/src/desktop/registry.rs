@@ -581,7 +581,15 @@ impl Manager {
         for (key, entry) in entries {
             let done = self.end_entry(&entry).await;
             if done {
-                self.lock().sessions.remove(&key);
+                // Somebody may have signed in again meanwhile: that session is another one.
+                let mut inner = self.lock();
+                if inner
+                    .sessions
+                    .get(&key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &entry))
+                {
+                    inner.sessions.remove(&key);
+                }
             }
             clean &= done;
         }

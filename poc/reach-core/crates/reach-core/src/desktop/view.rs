@@ -31,7 +31,7 @@ fn shown(controller: Controller) -> viewer::Controller {
 fn word(delivery: Delivery) -> &'static str {
     match delivery {
         Delivery::Delivered => "OK",
-        Delivery::Unknown => "UNKNOWN",
+        Delivery::Unknown | Delivery::Partial(_) => "UNKNOWN",
         Delivery::Rejected(Rejection::NotReady) => "NOT_READY",
         Delivery::Rejected(Rejection::NotController) => "NOT_CONTROLLER",
         Delivery::Rejected(Rejection::OutOfBounds) => "OUT_OF_BOUNDS",

@@ -30,6 +30,8 @@ const MAX_REVISION: u64 = 1 << 53;
 /// pause is what lets the program take them. The longest text (512) takes 2.5 s of the five that Core gives it.
 const TYPED_AT_ONCE: usize = 8;
 const TYPING_PAUSE: Duration = Duration::from_millis(40);
+/// What is left of the time given to a text for its answer: no piece of it goes to the desktop after that.
+const ANSWER_TIME: Duration = Duration::from_millis(250);
 
 pub(crate) struct Target {
     pub host: String,
@@ -91,6 +93,8 @@ struct Control<W> {
 #[derive(Default)]
 struct StopInput {
     goodbye_generation: AtomicU64,
+    /// The newest request that was called off. The reader sees it while the dispatcher is still typing.
+    cancelled: AtomicU64,
     eof: AtomicBool,
 }
 
@@ -193,9 +197,15 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 let status = serde_json::to_value(code)?;
                 self.terminal(status.as_str().unwrap(), None, None).await
             }
-            Reply::InputResult { code, reason } => {
-                self.terminal(code, reason.map(|reason| json!({"reason":reason})), None)
-                    .await
+            Reply::InputResult {
+                code,
+                reason,
+                typed,
+            } => {
+                let result = reason
+                    .map(|reason| json!({"reason":reason}))
+                    .or_else(|| typed.map(|typed| json!({"typed":typed})));
+                self.terminal(code, result, None).await
             }
             Reply::Status { state } => {
                 self.wire
@@ -452,6 +462,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 self.reply(Reply::InputResult {
                     code: "REJECTED",
                     reason: Some(reason),
+                    typed: None,
                 })
                 .await
             }
@@ -463,22 +474,32 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         owner != self.controller.owner && self.controller.epoch.checked_add(1) == Some(epoch)
     }
 
-    /// Sends one input. A longer text goes in pieces with a pause between them; `false` says that the session was
-    /// told to end before the last piece.
+    /// Whether nothing more of the input in hand may go to the desktop: the session ends, the Core called the input off, or its
+    /// time is over and the Core has already called it unknown.
+    fn over(&self) -> bool {
+        self.stop.requested(self.wire.generation)
+            || self.request.is_some_and(|request| {
+                request.ends_within(ANSWER_TIME)
+                    || self.stop.cancelled.load(Ordering::Relaxed) == request.id
+            })
+    }
+
+    /// Sends one input. A longer text goes in pieces with a pause between them; `Some` says how many characters went when the
+    /// rest did not.
     async fn deliver(
         &self,
         session: &mut impl Session,
         command: &Command,
-    ) -> Result<bool, ErrorCode> {
+    ) -> Result<Option<usize>, ErrorCode> {
         let Command::InputText { controller, text } = command else {
-            return session.input(command).await.map(|()| true);
+            return session.input(command).await.map(|()| None);
         };
         let characters: Vec<char> = text.chars().collect();
         for (index, piece) in characters.chunks(TYPED_AT_ONCE).enumerate() {
             if index > 0 {
                 tokio::time::sleep(TYPING_PAUSE).await;
-                if self.stop.requested(self.wire.generation) {
-                    return Ok(false);
+                if self.over() {
+                    return Ok(Some(index * TYPED_AT_ONCE));
                 }
             }
             session
@@ -488,7 +509,7 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 })
                 .await?;
         }
-        Ok(true)
+        Ok(None)
     }
 
     async fn active_command(
@@ -542,20 +563,29 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                 } else {
                     Some("NOT_READY")
                 };
+                let mut typed = None;
                 let code = if reason.is_some() {
                     "REJECTED"
                 } else {
                     match self.deliver(session, &command).await {
-                        Ok(true) => "DELIVERED",
-                        // The session is ending and part of the text is already there.
-                        Ok(false) => "UNKNOWN",
+                        Ok(None) => "DELIVERED",
+                        // Part of the text is already there.
+                        Ok(part) => {
+                            typed = part;
+                            "UNKNOWN"
+                        }
                         Err(_) => {
                             self.draining = true;
                             "UNKNOWN"
                         }
                     }
                 };
-                self.reply(Reply::InputResult { code, reason }).await?;
+                self.reply(Reply::InputResult {
+                    code,
+                    reason,
+                    typed,
+                })
+                .await?;
                 if self.draining {
                     self.error(ErrorCode::DisconnectedByServer).await?;
                 }
@@ -880,6 +910,11 @@ pub(crate) async fn serve_halves(
                 reader_stop
                     .goodbye_generation
                     .fetch_max(header.generation, Ordering::Relaxed);
+            }
+            if let Packet::Frame(header, ..) = &packet
+                && header.kind == Kind::Cancel as u8
+            {
+                reader_stop.cancelled.store(header.id, Ordering::Relaxed);
             }
             let terminal = matches!(packet, Packet::Fatal(_) | Packet::InvalidSecret);
             if tx.send(packet).await.is_err() || terminal {
@@ -1345,6 +1380,60 @@ pub(crate) mod tests {
                     }
                 }
                 assert_eq!(typed.lock().unwrap().len(), 1, "a short text is one write");
+                client.wire(Kind::Goodbye, 0, 0, json!({})).await;
+                assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
+                client.stream.shutdown().await.unwrap();
+                task.await.unwrap().unwrap();
+            })
+            .await
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_text_that_is_called_off_or_out_of_time_stops_and_says_how_much_is_there() {
+        runtime().block_on(async {
+            timeout(Duration::from_secs(5), async {
+                let (client, worker) = tokio::io::duplex(8192);
+                let mut client = Client::new(client);
+                let (reader, writer) = tokio::io::split(worker);
+                let (_tx, rx) = mpsc::channel(1);
+                let typed = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let task = tokio::spawn(serve_halves(
+                    reader,
+                    writer,
+                    "a".repeat(64),
+                    FakeEngine {
+                        actions: Mutex::new(Some(rx)),
+                        typed: typed.clone(),
+                        ..Default::default()
+                    },
+                    client.worker_spool(),
+                ));
+                login(&mut client).await;
+                assert_eq!(reply(&mut client).await["state"], "active");
+                for called_off in [true, false] {
+                    typed.lock().unwrap().clear();
+                    client.id += 1;
+                    let deadline = if called_off { 0 } else { wire::now() + 600 };
+                    let text = json!({"operation":"input_text","args":{"text":"x".repeat(512),
+                        "controller":{"owner":"ai","epoch":0}}});
+                    client.wire(Kind::Request, client.id, deadline, text).await;
+                    while typed.lock().unwrap().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    if called_off {
+                        client.wire(Kind::Cancel, client.id, 0, json!({})).await;
+                    }
+                    let answer = client.frame().await.1;
+                    let sent: usize = typed.lock().unwrap().iter().map(|(_, p)| p.len()).sum();
+                    assert!(sent < 512, "{sent}");
+                    assert_eq!(answer, json!({"status":"UNKNOWN","result":{"typed":sent}}));
+                    // Nothing more of it comes after the answer.
+                    tokio::time::sleep(TYPING_PAUSE * 3).await;
+                    let after: usize = typed.lock().unwrap().iter().map(|(_, p)| p.len()).sum();
+                    assert_eq!(after, sent);
+                }
                 client.wire(Kind::Goodbye, 0, 0, json!({})).await;
                 assert_eq!(client.frame().await.0.kind, Kind::Goodbye as u8);
                 client.stream.shutdown().await.unwrap();

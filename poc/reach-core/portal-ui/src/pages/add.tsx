@@ -1,12 +1,14 @@
 import { useId, useState } from "react";
 import { Button, Card } from "@datarelay-labs/foundation";
-import { words, write } from "../admin/api";
+import { Lost, words, write } from "../admin/api";
 import { Field, submitted, Text, Told, useWork } from "../admin/parts";
 import { AddDesktop, DESKTOP_KIND } from "./desktops";
 
 type Kind = "web" | "dp" | "rdp";
 type Entry = { kind: "web" | "dp"; address: string; account: string; name: string };
 type Line = { text: string; said?: string; done?: boolean };
+/** More than this at once is a list to look through first. */
+const AT_ONCE = 200;
 
 const TYPES: { kind: Kind; section: string; label: string; text: string }[] = [
   { kind: "web", section: "Web application", label: "Web application", text: "Any site or console you open at an https:// address." },
@@ -72,11 +74,14 @@ function Several({ back }: { back: () => void }) {
   const [lines, setLines] = useState<Line[]>([]);
   const { busy, said, work } = useWork();
   const add = () => work(async () => {
-    const asked = text.split("\n").map((line) => line.trim()).filter(Boolean).slice(0, 50);
+    const asked = text.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (asked.length > AT_ONCE) return { tone: "critical", text: `These are ${asked.length} lines. Add at most ${AT_ONCE} at a time. Nothing was added.` };
     const seen: Line[] = asked.map((line) => ({ text: line }));
+    let tried = 0;
     setLines([...seen]);
     for (const line of seen) {
       const [address = "", account = "", ...rest] = line.text.split(/\s+/);
+      tried += 1;
       try {
         if (rest.length) throw new Error("A line has an address, and for a DP your account after a space.");
         const { name } = await register({ kind: account ? "dp" : "web", address, account, name: "" });
@@ -84,13 +89,17 @@ function Several({ back }: { back: () => void }) {
         line.done = true;
       } catch (cause) {
         line.said = words(cause);
+        // Without an answer the next ones would get none either. They stay as they are.
+        if (cause instanceof Lost) break;
       }
       setLines([...seen]);
     }
+    for (const line of seen.slice(tried)) line.said = "Not tried";
+    setLines([...seen]);
     // What was added is not asked for again.
     setText(seen.filter((line) => !line.done).map((line) => line.text).join("\n"));
     const done = seen.filter((line) => line.done).length;
-    return done === seen.length ? { tone: "success", text: `All ${done} were added.` } : { tone: "warning", text: `${done} of ${seen.length} were added. The others are still in the field, with the reason below.` };
+    return done === seen.length ? { tone: "success", text: `All ${done} were added.` } : { tone: "warning", text: `${done} of ${seen.length} were added${tried < seen.length ? `, and ${seen.length - tried} were not tried` : ""}. The others are still in the field, with the reason below.` };
   });
   return (
     <form className="reach-stack" aria-label="Add several applications" onSubmit={submitted(() => void add())}>

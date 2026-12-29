@@ -236,6 +236,18 @@ impl Followed {
     }
 }
 
+/// What somebody saw before they agreed to a change: the networks, what goes out of reach and which sessions end.
+fn review(before: &Allowed, lost: &[String], sessions: &[String]) -> String {
+    let seen = json!([before.texts(), lost, sessions]).to_string();
+    format!("{:x}", Sha256::digest(seen))
+}
+
+/// What was agreed to, and what is open now on what the change takes away.
+struct Agreed<'a> {
+    review: &'a str,
+    sessions: &'a [String],
+}
+
 /// Where each desktop lies: its address, or what its name means now.
 type Places = Vec<(String, Vec<String>)>;
 
@@ -328,6 +340,7 @@ impl Targets {
         now: u64,
         change: &NetworkChange,
         places: &Places,
+        agreed: Option<Agreed<'_>>,
     ) -> Result<(String, Vec<String>), NetworkRefusal> {
         self.write(|book, txn| {
             // What the state says, and not what this process remembers of it.
@@ -337,6 +350,10 @@ impl Targets {
                 .map_or_else(|| self.file().networks.clone(), Followed::networks);
             let (after, network) = before.changed(change)?;
             let lost = lost(places, &before, &after);
+            if agreed.is_some_and(|agreed| agreed.review != review(&before, &lost, agreed.sessions))
+            {
+                return Err(NetworkRefusal::Changed);
+            }
             let (action, mut summary) = match change {
                 NetworkChange::Add(_) => (
                     "desktop_network_added",
@@ -405,10 +422,23 @@ impl Manager {
     ) -> Result<NetworkImpact, NetworkRefusal> {
         let before = self.targets.allowed();
         let (after, _) = before.changed(change)?;
+        let desktops = lost(&self.targets.places().await, &before, &after);
+        let sessions = self.sessions_lost(&after);
         Ok(NetworkImpact {
-            desktops: lost(&self.targets.places().await, &before, &after),
-            sessions: self.out_of_reach(&after).len(),
+            review: review(&before, &desktops, &sessions),
+            desktops,
+            sessions: sessions.len(),
         })
+    }
+
+    fn sessions_lost(&self, allowed: &Allowed) -> Vec<String> {
+        let mut keys: Vec<_> = self
+            .out_of_reach(allowed)
+            .into_iter()
+            .map(|((member, key), _)| format!("{member}:{key}"))
+            .collect();
+        keys.sort();
+        keys
     }
 
     pub(crate) async fn change_networks(
@@ -416,11 +446,18 @@ impl Manager {
         actor: &str,
         now: u64,
         change: NetworkChange,
+        reviewed: Option<String>,
     ) -> Result<NetworkDone, NetworkRefusal> {
         let places = self.targets.places().await;
         let (targets, who) = (self.targets.clone(), actor.to_owned());
+        let (after, _) = targets.allowed().changed(&change)?;
+        let sessions = self.sessions_lost(&after);
         let (network, desktops) = tokio::task::spawn_blocking(move || {
-            targets.change_networks(&who, now, &change, &places)
+            let agreed = reviewed.as_deref().map(|review| Agreed {
+                review,
+                sessions: &sessions,
+            });
+            targets.change_networks(&who, now, &change, &places, agreed)
         })
         .await
         .unwrap_or(Err(NetworkRefusal::Unavailable))?;
@@ -437,7 +474,11 @@ impl Manager {
         observe::event("desktop_networks_changed", &[("ended", &sessions)]);
         Ok(NetworkDone {
             network,
-            impact: NetworkImpact { desktops, sessions },
+            impact: NetworkImpact {
+                desktops,
+                sessions,
+                review: String::new(),
+            },
             clean,
         })
     }
@@ -587,12 +628,18 @@ mod tests {
         assert_eq!(targets.dial("192.0.2.4"), Err(DesktopRefusal::Outside));
         let none = Places::new();
         targets
-            .change_networks("boss", 7, &add("192.0.2.4"), &none)
+            .change_networks("boss", 7, &add("192.0.2.4"), &none, None)
             .unwrap();
         assert_eq!(targets.dial("192.0.2.4").unwrap(), "192.0.2.4");
         assert_eq!(targets.dial("192.0.2.5"), Err(DesktopRefusal::Outside));
         targets
-            .change_networks("boss", 8, &change("192.0.2.4/32", "192.0.2.0/29"), &none)
+            .change_networks(
+                "boss",
+                8,
+                &change("192.0.2.4/32", "192.0.2.0/29"),
+                &none,
+                None,
+            )
             .unwrap();
         assert_eq!(targets.networks(), ["10.0.0.0/8", "192.0.2.0/29"]);
         // A registration beside it does not lose them, and they do not lose it.
@@ -605,7 +652,7 @@ mod tests {
         // What is taken away stays away, although the file still has it, and the desktop of the file stays registered.
         let known = places(&[("File desk", &["10.0.0.5"]), ("Lab desk", &["192.0.2.5"])]);
         let (_, lost) = again
-            .change_networks("boss", 10, &remove("10.0.0.0/8"), &known)
+            .change_networks("boss", 10, &remove("10.0.0.0/8"), &known, None)
             .unwrap();
         assert_eq!(lost, ["File desk"]);
         let last = opened(&store);
@@ -648,7 +695,7 @@ mod tests {
             (remove("192.0.2.0/24"), NetworkRefusal::Gone),
         ] {
             assert_eq!(
-                targets.change_networks("boss", 7, &wrong, &none),
+                targets.change_networks("boss", 7, &wrong, &none, None),
                 Err(why),
                 "{wrong:?}"
             );
@@ -657,11 +704,11 @@ mod tests {
         assert!(journal::events(&store).unwrap().is_empty());
         for n in 1..LIMIT {
             targets
-                .change_networks("boss", 7, &add(&format!("192.0.2.{n}")), &none)
+                .change_networks("boss", 7, &add(&format!("192.0.2.{n}")), &none, None)
                 .unwrap();
         }
         assert_eq!(
-            targets.change_networks("boss", 7, &add("192.0.2.200"), &none),
+            targets.change_networks("boss", 7, &add("192.0.2.200"), &none, None),
             Err(NetworkRefusal::Full)
         );
     }
@@ -675,10 +722,10 @@ mod tests {
         assert_eq!(targets.networks(), ["10.0.0.0/8", "198.51.100.0/24"]);
         let none = Places::new();
         targets
-            .change_networks("boss", 7, &add("192.0.2.0/24"), &none)
+            .change_networks("boss", 7, &add("192.0.2.0/24"), &none, None)
             .unwrap();
         targets
-            .change_networks("boss", 7, &remove("198.51.100.0/24"), &none)
+            .change_networks("boss", 7, &remove("198.51.100.0/24"), &none, None)
             .unwrap();
         // The same file again brings nothing back.
         targets.adopt(file(&["10.0.0.0/8", "198.51.100.0/24"]));
@@ -697,10 +744,10 @@ mod tests {
         let targets = opened(&store);
         let none = Places::new();
         targets
-            .change_networks("boss", 7, &add("192.0.2.0/24"), &none)
+            .change_networks("boss", 7, &add("192.0.2.0/24"), &none, None)
             .unwrap();
         targets
-            .change_networks("boss", 7, &remove("10.0.0.0/8"), &none)
+            .change_networks("boss", 7, &remove("10.0.0.0/8"), &none, None)
             .unwrap();
         assert_eq!(targets.networks(), ["192.0.2.0/24"]);
         assert_eq!(targets.kept_networks().unwrap().unwrap().generation, 2);
@@ -727,7 +774,7 @@ mod tests {
         targets.adopt(file(&["10.0.0.0/8", "198.51.100.0/24"]));
         assert_eq!(targets.networks(), ["192.0.2.0/24"]);
         assert_eq!(
-            targets.change_networks("boss", 7, &add("203.0.113.0/24"), &none),
+            targets.change_networks("boss", 7, &add("203.0.113.0/24"), &none, None),
             Err(NetworkRefusal::Unavailable)
         );
         assert_eq!(targets.networks(), ["192.0.2.0/24"]);

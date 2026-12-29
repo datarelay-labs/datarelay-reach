@@ -51,7 +51,10 @@
   let ended = false;
   const headers = { 'x-viewer-proof': proof };
 
-  const say = (text) => { state.textContent = text; };
+  // What went wrong with something the person did stays there until they do the next thing; the next picture does not wipe it.
+  let trouble = '';
+  const say = (text) => { state.textContent = trouble || text; };
+  const complain = (text) => { trouble = text; say(text); };
   const mine = () => !ended && owner === 'human';
 
   const ENDED = new Set(['NOT_READY', 'DISCONNECTED_BY_SERVER', 'BAD_CONTROL', 'BAD_FRAME', 'CANCELLED']);
@@ -72,20 +75,32 @@
   // one is in flight are replaced by the latest.
   let chain = Promise.resolve();
   let move = null;
-  const finishInput = (result) => {
-    if (result.status === 'OK' || result.status === 'UNKNOWN') return;
+  // What the person types on the picture is one line of changes, each made on the one before it. When it is not known that one
+  // arrived, the ones after it would change something else: they are not sent, and nothing is sent twice.
+  let line = 0;
+  const lost = () => {
+    line += 1;
+    settle();
+    complain('Some of what you typed may not have arrived. Look at the desktop, then go on.');
+  };
+  const finishInput = (result, own) => {
+    if (result.status === 'OK') return;
+    if (own !== undefined && result.status !== 'NOT_CONTROLLER') { if (own === line) lost(); return; }
+    if (result.status === 'UNKNOWN') { complain('It is not known whether the desktop took that. Look at it before you do it again.'); return; }
     if (result.status === 'NOT_CONTROLLER') {
       say(owner === 'human' ? 'Control moved; the next picture will say who has it.' : 'The AI has control.');
     } else if (result.status === 'NOT_READY' || result.status === 'VIEWER_UNAVAILABLE') {
-      say('The desktop is not available.');
+      complain('The desktop did not take that. Try again in a moment.');
     } else if (result.status === 'OUT_OF_BOUNDS') {
       say('That point is outside the desktop.');
     }
   };
-  function send(input) {
+  function send(input, own) {
     if (!mine()) return;
     const asked = epoch;
-    chain = chain.then(() => post('/input', { epoch: asked, input })).then(finishInput, () => say('The desktop is not available.'));
+    chain = chain.then(() => (own !== undefined && own !== line ? { status: 'OK' } : post('/input', { epoch: asked, input })))
+      // No answer: the desktop may have it.
+      .catch(() => ({ status: 'UNKNOWN' })).then((result) => finishInput(result, own));
   }
   function sendMove(x, y) {
     if (!mine()) return;
@@ -97,7 +112,7 @@
       const point = move;
       move = null;
       return post('/input', { epoch: asked, input: { type: 'input_pointer', action: 'move', x: point.x, y: point.y } });
-    }).then(finishInput, () => say('The desktop is not available.'));
+    }).then(finishInput, () => say('The connection was interrupted.'));
   }
 
   function point(event) {
@@ -136,6 +151,7 @@
   canvas.addEventListener('mousedown', (event) => event.preventDefault());
   canvas.addEventListener('click', () => capture.focus({ preventScroll: true }));
   canvas.addEventListener('pointerdown', (event) => {
+    trouble = '';
     settle();
     if (event.pointerType === 'touch') {
       drop();
@@ -181,16 +197,17 @@
   // Backspace for each character that went and the text that came. The person sees the syllable grow there as it is typed.
   let written = [];
   let composing = false;
-  const tap = (key) => send({ type: 'input_key', action: 'press', key, modifiers: [] });
+  const tap = (key, own) => send({ type: 'input_key', action: 'press', key, modifiers: [] }, own);
   capture.addEventListener('compositionstart', () => { composing = true; });
   capture.addEventListener('compositionend', () => { composing = false; });
   capture.addEventListener('input', () => {
     if (!mine()) { settle(); return; }
+    trouble = '';
     const now = Array.from(capture.value);
     let same = 0;
     while (same < now.length && now[same] === written[same]) same += 1;
-    for (let gone = written.length - same; gone > 0; gone -= 1) tap('Backspace');
-    if (now.length > same) type(now.slice(same).join(''));
+    for (let gone = written.length - same; gone > 0; gone -= 1) tap('Backspace', line);
+    if (now.length > same) type(now.slice(same).join(''), line);
     written = now;
     // A line that was ended, or a long one between two words, is done with.
     if (!composing && (now.includes('\n') || (now.length > 200 && now.at(-1) === ' '))) settle();
@@ -233,6 +250,7 @@
     // The field takes back what it has itself, a letter of a syllable at a time.
     if (key === 'Backspace' && capture.value && !event.ctrlKey && !event.metaKey && !event.altKey) return;
     event.preventDefault();
+    trouble = '';
     if (!/^(Shift|Control|Alt|Meta)/.test(key)) settle();
     if (known(event.code)) {
       held.add(key);
@@ -247,13 +265,13 @@
     // A Mac does not tell of a letter that is let go while Command is down.
     if (/^Meta/.test(event.code)) release();
   });
-  function type(value) {
+  function type(value, own) {
     const lines = value.replace(/\r\n?/g, '\n').split('\n');
     lines.forEach((line, index) => {
       const clean = Array.from(line.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''));
-      for (let at = 0; at < clean.length; at += 512) send({ type: 'input_text', text: clean.slice(at, at + 512).join('') });
+      for (let at = 0; at < clean.length; at += 512) send({ type: 'input_text', text: clean.slice(at, at + 512).join('') }, own);
       if (index < lines.length - 1) {
-        send({ type: 'input_key', action: 'press', key: 'Enter', modifiers: [] });
+        tap('Enter', own);
       }
     });
   }
@@ -263,14 +281,18 @@
     // The Ctrl of the paste is still down on the desktop, where it would make something else of the text.
     release();
     settle();
-    type((event.clipboardData && event.clipboardData.getData('text')) || '');
+    trouble = '';
+    line += 1;
+    type((event.clipboardData && event.clipboardData.getData('text')) || '', line);
   });
 
   // For a keyboard that does not work with the picture: what is written here is typed on the desktop when it is sent.
   document.getElementById('type').addEventListener('submit', (event) => {
     event.preventDefault();
     if (!mine()) return;
-    type(text.value);
+    trouble = '';
+    line += 1;
+    type(text.value, line);
     text.value = '';
     text.focus();
   });
@@ -297,6 +319,7 @@
     try { result = await post('/return'); } catch { result = { status: 'VIEWER_UNAVAILABLE' }; }
     ended = true;
     const answer = result.status === 'OK' ? 'Control is back with the AI. You can close this page.' : 'Control could not be handed back (' + result.status + '). You can close this page.';
+    trouble = '';
     say(answer);
     back.textContent = answer;
   });
@@ -328,7 +351,7 @@
             ended = true;
             say('The desktop is not available (' + body.status + ').');
           } else {
-            say('The desktop is busy (' + body.status + ').');
+            say(body.status === 'WAITING' ? 'Waiting for the desktop.' : 'The desktop is busy (' + body.status + ').');
             wait = 500;
           }
         } else if (response.status !== 204) {

@@ -2806,9 +2806,16 @@ mod tests {
             let wide = one("10.0.0.0/8");
             let (_, impact) =
                 api("POST", "boss", "desktop-networks/preview-remove", wide.clone()).await;
-            assert_eq!(impact, json!({"desktops": ["Jump"], "sessions": 0}));
+            assert_eq!((&impact["desktops"], &impact["sessions"]), (&json!(["Jump"]), &json!(0)));
             assert_eq!(networks().await["networks"].as_array().unwrap().len(), 2);
-            let (status, _) = api("POST", "boss", "desktop-networks/remove", wide.clone()).await;
+            // Without having seen what it takes away, or with something else than that, it is not done.
+            let agreed = |review: serde_json::Value| json!({"network": "10.0.0.0/8", "review": review});
+            for asked in [wide.clone(), agreed(json!("0"))] {
+                let (_, said) = api("POST", "boss", "desktop-networks/remove", asked).await;
+                assert_eq!(said["error"], "STALE", "{said}");
+            }
+            let asked = agreed(impact["review"].clone());
+            let (status, _) = api("POST", "boss", "desktop-networks/remove", asked).await;
             assert_eq!(status, StatusCode::OK);
             let seen = networks().await;
             assert_eq!(seen["outside"], json!(["Jump"]), "{seen}");

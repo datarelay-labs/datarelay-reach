@@ -312,6 +312,9 @@ enum Reply {
         code: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<&'static str>,
+        /// How many characters of a text are on the desktop when the rest was not sent.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        typed: Option<usize>,
     },
 }
 

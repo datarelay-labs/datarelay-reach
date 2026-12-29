@@ -102,6 +102,14 @@ struct Session {
     expires: u64,
     /// The member's console session and the page's proof, fixed when the page was opened.
     proof: Option<(Hash, Hash)>,
+    /// Control is still on its way to the person: nobody has the link yet.
+    pending: bool,
+}
+
+impl Session {
+    fn shows(&self, member: &str, target: &str) -> bool {
+        self.member == member && self.target.id == target
+    }
 }
 
 #[derive(Clone)]
@@ -146,6 +154,7 @@ impl DesktopViewer {
                 target: target.clone(),
                 expires: self.auth.clock_ms().saturating_add(IDLE_MS),
                 proof: None,
+                pending: true,
             },
         );
         let taken = self.backend.take(member, &target).await;
@@ -153,12 +162,18 @@ impl DesktopViewer {
             let mut sessions = self.sessions();
             match taken {
                 // The member may have been revoked while control was moving; the desktop goes back to the AI then.
+                // The same when the desktop was closed meanwhile, which took this link off the books. A link made before this one ends;
+                // one that is being made now ends this one when it is done.
                 Ok(controller)
-                    if self.auth.desktop_access(member).as_ref() == Some(&fingerprint) =>
+                    if self.auth.desktop_access(member).as_ref() == Some(&fingerprint)
+                        && sessions.contains_key(&key) =>
                 {
                     sessions.retain(|own, held| {
-                        *own == key || held.member != member || held.target.id != target.id
+                        *own == key || held.pending || !held.shows(member, &target.id)
                     });
+                    if let Some(own) = sessions.get_mut(&key) {
+                        own.pending = false;
+                    }
                     Ok(controller)
                 }
                 taken => {
@@ -171,7 +186,7 @@ impl DesktopViewer {
             Ok(controller) => controller,
             Err(Some(code)) => return Err(code),
             Err(None) => {
-                let _ = self.backend.give_back(member, &target).await;
+                let _ = self.release(member, &target).await;
                 return Err("CANCELLED");
             }
         };
@@ -182,11 +197,23 @@ impl DesktopViewer {
         })
     }
 
+    /// Gives control back to the AI, unless the person has the desktop in another viewer, also one that came while it went back.
+    async fn release(&self, member: &str, target: &Target) -> Result<(), &'static str> {
+        if self.holds(member, &target.id) {
+            return Ok(());
+        }
+        let result = self.backend.give_back(member, target).await;
+        if self.holds(member, &target.id) {
+            let _ = self.backend.take(member, target).await;
+        }
+        result.map(|_| ())
+    }
+
     /// Whether the member has a viewer for the desktop that has not been left, closed or expired.
     pub fn holds(&self, member: &str, target: &str) -> bool {
         self.sessions()
             .values()
-            .any(|held| held.member == member && held.target.id == target)
+            .any(|held| held.shows(member, target))
     }
 
     /// Ends the member's viewer for one desktop, or for all of them.
@@ -502,10 +529,10 @@ async fn give_back(
         Ok(access) => access,
         Err(response) => return response,
     };
-    // The viewer ends whatever became of the hand-back: a desktop that could not be handed back is not one the
+    // This viewer, and no other, ends whatever becomes of the hand-back: a desktop that could not be handed back is not one the
     // person should keep a window on.
-    let result = view.backend.give_back(&access.member, &access.target).await;
-    view.clear(&access.member, Some(&access.target.id));
+    view.sessions().remove(&digest(&token));
+    let result = view.release(&access.member, &access.target).await;
     let status = result.map_or_else(|code| code, |_| "OK");
     finish(data(200, json!({"status": status})), access.cookie)
 }

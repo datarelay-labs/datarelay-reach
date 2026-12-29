@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 #[serde(deny_unknown_fields)]
 struct One {
     network: String,
+    /// What `preview` answered with. What takes something away is done only as it was seen.
+    #[serde(default)]
+    review: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +23,8 @@ struct One {
 struct Move {
     from: String,
     network: String,
+    #[serde(default)]
+    review: Option<String>,
 }
 
 fn refused(why: NetworkRefusal, typed: &str) -> Refused {
@@ -32,6 +37,7 @@ fn refused(why: NetworkRefusal, typed: &str) -> Refused {
         NetworkRefusal::Same => "Nothing is different from what is allowed now.".into(),
         NetworkRefusal::Full => "There is no room for more networks. Put several into one, or remove one.".into(),
         NetworkRefusal::Gone => return Refused::new(StatusCode::CONFLICT, "STALE", "This network is not in the list any more. Look at the page again."),
+        NetworkRefusal::Changed => return Refused::new(StatusCode::CONFLICT, "STALE", "What this takes away is different now. Nothing was changed. Look at it again."),
         NetworkRefusal::Unavailable => return Refused::unavailable("This cannot be done right now. Nothing was changed. Try again in a moment."),
     };
     Refused::conflict(text)
@@ -85,7 +91,7 @@ pub(super) async fn read(c: &Console, actor: &Actor) -> Answer {
 }
 
 fn told(impact: &NetworkImpact) -> Value {
-    json!({"desktops": impact.desktops, "sessions": impact.sessions})
+    json!({"desktops": impact.desktops, "sessions": impact.sessions, "review": impact.review})
 }
 
 pub(super) async fn write(
@@ -120,7 +126,7 @@ pub(super) async fn write(
         Some(action) => (true, action),
         None => (false, action),
     };
-    let (typed, change) = match action {
+    let (typed, change, review) = match action {
         "add" | "remove" => {
             let one: One = parsed(input)?;
             let typed = one.network.trim().to_owned();
@@ -129,7 +135,7 @@ pub(super) async fn write(
             } else {
                 NetworkChange::Remove(one.network)
             };
-            (typed, change)
+            (typed, change, one.review)
         }
         "change" => {
             let to: Move = parsed(input)?;
@@ -138,7 +144,7 @@ pub(super) async fn write(
                 from: to.from,
                 to: to.network,
             };
-            (typed, change)
+            (typed, change, to.review)
         }
         _ => {
             return Err(Refused::new(
@@ -154,14 +160,18 @@ pub(super) async fn write(
             .map(|impact| told(&impact))
             .map_err(|why| refused(why, &typed));
     }
+    if review.is_none() && !matches!(change, NetworkChange::Add(_)) {
+        return Err(refused(NetworkRefusal::Changed, &typed));
+    }
     if !c.auth.password_confirmed(headers) {
         return Err(ask_password());
     }
     let done = api
-        .change_desktop_networks(&own, c.auth.clock_ms(), change)
+        .change_desktop_networks(&own, c.auth.clock_ms(), change, review)
         .await
         .map_err(|why| refused(why, &typed))?;
     let mut answer = told(&done.impact);
+    answer.as_object_mut().map(|answer| answer.remove("review"));
     answer["network"] = json!(done.network);
     answer["warning"] = json!((!done.clean).then_some("Access is refused already. A session that was open could not be closed yet; look at the open Work."));
     Ok(answer)

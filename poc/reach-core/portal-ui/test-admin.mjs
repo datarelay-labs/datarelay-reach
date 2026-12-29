@@ -46,7 +46,7 @@ test("sign-in and Administration", async (t) => {
     if (req.url.startsWith(API)) {
       const path = req.url.slice(API.length), value = body ? JSON.parse(body) : undefined;
       calls.push([req.method, path, value, req.headers["content-type"]]);
-      const answer = answers[`${req.method} ${path.split("?")[0]}`];
+      const answer = answers[`${req.method} ${path.split("?")[0]}`] ?? (path === "outcome" ? () => [200, { state: "unknown" }] : undefined);
       if (answer === "lost") return req.socket.destroy();
       const [code, reply] = answer ? answer(value, new URLSearchParams(path.split("?")[1])) : [404, { error: "NOT_OFFERED", message: "Not here." }];
       res.writeHead(code, { "content-type": "application/json" });
@@ -395,6 +395,43 @@ test("sign-in and Administration", async (t) => {
     await close(p);
   });
 
+  await t.test("a change whose answer was cut off is asked about, and never sent a second time", async () => {
+    const lines = (n) => Array.from({ length: n }, (_, i) => `https://a${i}.example`).join("\n");
+    const start51 = async (given) => {
+      start(json("fixtures/applications-empty.json"), given);
+      const p = await open("/native-login/member/");
+      await p.getByRole("button", { name: "Add application" }).first().click();
+      await p.getByRole("button", { name: "Add several at once" }).click();
+      return [p, p.getByRole("form", { name: "Add several applications" })];
+    };
+    // The answer comes broken, and then the server says that it is still busy, and then what became of it.
+    let asked = 0;
+    let [p, many] = await start51({
+      "POST applications/add": ({ address }) => address === "https://a0.example" ? [502, "<html>bad gateway"] : [200, { id: "x", name: address.slice(8) }],
+      "POST outcome": () => (asked++ ? [200, { state: "done", status: 200, answer: { id: "x", name: "a0.example" } }] : [200, { state: "running" }]),
+    });
+    await many.getByRole("textbox").fill(lines(51)); await many.getByRole("button", { name: "Add all" }).click();
+    await p.getByText("All 51 were added.").waitFor({ timeout: 15_000 });
+    assert.equal(sent("applications/add").length, 51, "each once, also the one without an answer");
+    const [question] = sent("outcome"); assert.match(question.id, /^[0-9a-f-]{36}$/); assert.ok(Number.isInteger(question.age));
+    await close(p);
+    // One that never arrived is refused for certain; one nobody knows about stops the list, and the rest stays in the field.
+    let known = true;
+    [p, many] = await start51({
+      "POST applications/add": ({ address }) => { known = address === "https://a0.example"; return known || address === "https://a2.example" ? [502, {}] : [200, { id: "x", name: address.slice(8) }]; },
+      "POST outcome": () => [200, { state: known ? "never" : "unknown" }],
+    });
+    await many.getByRole("textbox").fill(lines(5)); await many.getByRole("button", { name: "Add all" }).click();
+    await p.getByText("1 of 5 were added, and 2 were not tried.", { exact: false }).waitFor();
+    assert.equal(await many.getByRole("textbox").inputValue(), [0, 2, 3, 4].map((i) => `https://a${i}.example`).join("\n"));
+    assert.match(await many.innerText(), /a0\.example · This did not reach Reach\. Nothing was changed/);
+    assert.match(await many.innerText(), /a2\.example · Reach did not answer, so it is not known/);
+    assert.match(await many.innerText(), /a4\.example · Not tried/);
+    await many.getByRole("textbox").fill(lines(201)); await many.getByRole("button", { name: "Add all" }).click();
+    await p.getByText("These are 201 lines.", { exact: false }).waitFor(); assert.equal(sent("applications/add").length, 3);
+    await close(p);
+  });
+
   await t.test("a lost authenticator is taken away after asking, and the password is asked once for what weighs", async () => {
     let known = false;
     const { now, api } = accounts();
@@ -672,13 +709,13 @@ test("sign-in and Administration", async (t) => {
   await t.test("a network is changed and removed after what goes with it was shown", async () => {
     const wide = { network: "10.0.0.0/8", desktops: ["Lab desk", "File desk"] }, one = { network: "192.0.2.7/32", desktops: [] };
     for (const [width, scheme] of [[390, "light"], [1280, "dark"]]) {
-      let rows = [wide, one], lost = [];
+      let rows = [wide, one], lost = [], looks = 0;
       start(model("desktop-networks", { offers: ["network", "desktops"] }), {
         "GET network": () => [200, edge()],
         "GET desktop-networks": () => [200, { networks: rows, outside: lost }],
-        "POST desktop-networks/preview-remove": ({ network }) => [200, network === wide.network ? { desktops: wide.desktops, sessions: 2 } : { desktops: [], sessions: 0 }],
-        "POST desktop-networks/remove": () => { rows = [one]; lost = wide.desktops; return [200, { network: wide.network, desktops: wide.desktops, sessions: 2, warning: null }]; },
-        "POST desktop-networks/preview-change": ({ network }) => network === "nonsense" ? [400, { error: "INVALID", message: "This is neither an IP address nor a network." }] : [200, { desktops: [], sessions: 0 }],
+        "POST desktop-networks/preview-remove": ({ network }) => [200, network === wide.network ? { desktops: wide.desktops, sessions: 2, review: "seen-" + looks++ } : { desktops: [], sessions: 0, review: "seen" }],
+        "POST desktop-networks/remove": ({ review }) => { if (review !== "seen-1") return [409, { error: "STALE", message: "What this takes away is different now. Nothing was changed. Look at it again." }]; rows = [one]; lost = wide.desktops; return [200, { network: wide.network, desktops: wide.desktops, sessions: 2, warning: null }]; },
+        "POST desktop-networks/preview-change": ({ network }) => network === "nonsense" ? [400, { error: "INVALID", message: "This is neither an IP address nor a network." }] : [200, { desktops: [], sessions: 0, review: "seen" }],
         "POST desktop-networks/change": ({ network }) => { rows = [wide, { network, desktops: [] }]; return [200, { network, desktops: [], sessions: 0, warning: null }]; },
       });
       const p = await open("/native-login/member/portal/administration/desktop-networks", { width, scheme });
@@ -692,13 +729,17 @@ test("sign-in and Administration", async (t) => {
       assert.equal(sent("desktop-networks/change").length, 0, "looking changes nothing");
       await change.getByRole("button", { name: "Change network" }).click();
       await p.getByText(/192\.0\.2\.0\/24 is allowed instead of 192\.0\.2\.7\/32/).waitFor();
-      assert.deepEqual(sent("desktop-networks/change"), [{ from: "192.0.2.7/32", network: "192.0.2.0/24" }]);
+      assert.deepEqual(sent("desktop-networks/change"), [{ from: "192.0.2.7/32", network: "192.0.2.0/24", review: "seen" }]);
       await p.getByRole("button", { name: "Remove 10.0.0.0/8" }).click();
       const remove = p.getByRole("form", { name: "Remove 10.0.0.0/8" });
       await remove.getByText(/If 10\.0\.0\.0\/8 is removed: Lab desk, File desk go out of reach for everybody\. They stay registered\. 2 open desktop sessions end\./).waitFor();
       assert.ok(await fits(p));
       await shot(p, "desktop-networks-remove-" + scheme);
       assert.equal(sent("desktop-networks/remove").length, 0);
+      await remove.getByRole("button", { name: "Remove network" }).click();
+      // Somebody signed in meanwhile: it is shown again before it is done.
+      await p.getByText("What this takes away is different now.", { exact: false }).waitFor();
+      await remove.getByRole("button", { name: "See what changes" }).click();
       await remove.getByRole("button", { name: "Remove network" }).click();
       await p.getByText(/10\.0\.0\.0\/8 is not allowed any more, and 2 open desktop sessions ended/).waitFor();
       await p.getByText(/out of reach because no network here has their addresses/).waitFor();
@@ -888,15 +929,22 @@ test("sign-in and Administration", async (t) => {
   });
 
   await t.test("a private key is sent once and not kept on the page", async () => {
+    const chain = "-----BEGIN CERTIFICATE-----\nfixture\n", key = "-----BEGIN PRIVATE KEY-----\nfixture\n";
     start(model("https"), { "GET network": () => [200, edge()], "POST network/import": () => [409, { error: "REFUSED", message: "The key does not belong to the certificate." }] });
     const p = await open(PORTAL + "administration/https");
     // What the page says about the certificate comes from the server a moment after the page itself.
     await p.getByText("Loading…").waitFor({ state: "hidden" }); assert.match(await p.locator("body").innerText(), /until 2027-12-26|Valid until/);
     await p.getByText("Issue one with Let's Encrypt").click(); assert.match(await p.locator("body").innerText(), /This server has no certbot/);
     await p.getByText("Import one").click();
-    await p.getByLabel("Certificate file").setInputFiles({ name: "a.pem", mimeType: "text/plain", buffer: Buffer.from("chain") }); await p.getByLabel("Private key file").setInputFiles({ name: "a.key", mimeType: "text/plain", buffer: Buffer.from("fixture key") });
+    await p.getByLabel("Certificate file").setInputFiles({ name: "a.pem", mimeType: "text/plain", buffer: Buffer.from(chain) }); await p.getByLabel("Private key file").setInputFiles({ name: "a.key", mimeType: "text/plain", buffer: Buffer.from(key) });
+    // Another choice puts an end to the one before, also when it cannot be used.
+    await p.getByLabel("Certificate file").setInputFiles({ name: "big.pem", mimeType: "text/plain", buffer: Buffer.alloc(70_000, "x") });
+    await p.getByText("big.pem: It has 69 KB", { exact: false }).waitFor(); assert.ok(await p.getByRole("button", { name: "Import certificate" }).isDisabled());
+    await p.getByLabel("Certificate file").setInputFiles({ name: "photo.pem", mimeType: "text/plain", buffer: Buffer.from("x") });
+    await p.getByText("photo.pem: It is not a PEM file.").waitFor(); assert.ok(await p.getByRole("button", { name: "Import certificate" }).isDisabled());
+    await p.getByLabel("Certificate file").setInputFiles({ name: "b.pem", mimeType: "text/plain", buffer: Buffer.from(chain) }); await p.getByText("b.pem will be sent.").waitFor();
     await p.getByRole("button", { name: "Import certificate" }).click(); await p.getByText("The key does not belong to the certificate.").waitFor();
-    assert.deepEqual(sent("network/import"), [{ chain: "chain", key: "fixture key" }]); assert.ok(await p.getByRole("button", { name: "Import certificate" }).isDisabled());
+    assert.deepEqual(sent("network/import"), [{ chain, key }]); assert.ok(await p.getByRole("button", { name: "Import certificate" }).isDisabled());
     await close(p);
   });
 

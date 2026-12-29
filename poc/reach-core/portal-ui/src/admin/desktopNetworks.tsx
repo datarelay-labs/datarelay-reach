@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@datarelay-labs/foundation";
 import { ItemList, ListRow } from "../ui";
-import { write } from "./api";
+import { isStale, write } from "./api";
 import { Panel, submitted, Text, Told, useArea, useWork, type Said } from "./parts";
 import { backTo, draft } from "../pages/desktopDraft";
 
 type Network = { network: string; desktops: string[] };
 type State = { networks: Network[]; outside: string[] };
-type Impact = { desktops: string[]; sessions: number };
+type Impact = { desktops: string[]; sessions: number; review?: string };
 type Done = Impact & { network: string; warning?: string | null };
 
 /** How many computers a network has room for, where that says anything to a person. */
@@ -58,9 +58,17 @@ export function DesktopNetworks() {
     setAsked({ ...next, impact });
   });
   const make = (next: Asked) => work(async () => {
-    const done = next.kind === "change"
-      ? await write<Done>("desktop-networks/change", { from: next.of, network: next.to })
-      : await write<Done>("desktop-networks/remove", { network: next.of });
+    // It is done only as it was shown here. When a session came or went meanwhile, it is shown again.
+    const review = next.impact?.review;
+    let done: Done;
+    try {
+      done = next.kind === "change"
+        ? await write<Done>("desktop-networks/change", { from: next.of, network: next.to, review })
+        : await write<Done>("desktop-networks/remove", { network: next.of, review });
+    } catch (cause) {
+      if (isStale(cause)) { setAsked({ of: next.of, kind: next.kind, to: next.to }); await load(); }
+      throw cause;
+    }
     setAsked(null);
     await load();
     return came(done, next.kind === "change" ? `is allowed instead of ${next.of}` : "is not allowed any more");
@@ -103,7 +111,7 @@ export function DesktopNetworks() {
                 {asked.impact && <p role="status">{asked.kind === "remove" ? `If ${asked.of} is removed: ` : ""}{loses(asked.impact)}</p>}
                 <div className="reach-actions">
                   <Button type="submit" disabled={busy} variant={asked.impact && (asked.kind === "remove" || asked.impact.desktops.length > 0) ? "danger" : "primary"}>
-                    {busy ? "Working…" : asked.kind === "remove" ? "Remove network" : asked.impact ? "Change network" : "See what changes"}
+                    {busy ? "Working…" : asked.kind === "remove" && asked.impact ? "Remove network" : asked.impact ? "Change network" : "See what changes"}
                   </Button>
                   <Button type="button" variant="secondary" disabled={busy} onClick={() => begin(null)}>Cancel</Button>
                 </div>

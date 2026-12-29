@@ -35,6 +35,8 @@ pub struct Target {
     pub id: String,
     pub alias: String,
     pub fingerprint_prefix: String,
+    /// Which place this was when the link was made (its address and certificate, as one digest). The Core signs in there only.
+    pub authority: String,
 }
 
 pub struct Credentials {

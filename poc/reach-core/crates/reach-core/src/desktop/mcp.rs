@@ -355,7 +355,7 @@ fn key_code(key: &str) -> String {
 fn delivered(outcome: Delivery, controller_now: Option<Controller>) -> Result<(), &'static str> {
     match outcome {
         Delivery::Delivered => Ok(()),
-        Delivery::Unknown => Err("OUTCOME_UNKNOWN"),
+        Delivery::Unknown | Delivery::Partial(_) => Err("OUTCOME_UNKNOWN"),
         Delivery::Rejected(Rejection::NotReady) => Err("NOT_READY"),
         Delivery::Rejected(Rejection::NotController) => match controller_now {
             Some(controller) if controller.owner == Actor::Human => Err("HUMAN_CONTROL"),
@@ -616,6 +616,10 @@ impl Desktop {
             && !self.view.holds(member, &row.key());
         if abandoned {
             let _ = self.manager.transfer(member, row, Actor::Ai).await;
+            // The person asked for it again while it went back: it is theirs.
+            if self.view.holds(member, &row.key()) {
+                let _ = self.manager.transfer(member, row, Actor::Human).await;
+            }
         }
     }
 
@@ -636,6 +640,7 @@ impl Desktop {
             id: row.key(),
             alias: row.alias.clone(),
             fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+            authority: row.authority(),
         };
         match self.view.issue(member, target).await {
             Ok(issued) => BindingReply::Status(json!({
@@ -1006,6 +1011,11 @@ impl Desktop {
                 .manager
                 .input(member, row, Actor::Ai, controller.epoch, input)
                 .await;
+            if let Delivery::Partial(typed) = outcome {
+                return BindingReply::Status(json!({"status": "OUTCOME_UNKNOWN",
+                    "data": {"effect": "dispatched", "reason": "text_cut_short",
+                        "inputs_delivered": taken, "characters_typed": typed}}));
+            }
             if let Err(code) = delivered(outcome, self.manager.controller(member, row)) {
                 if held {
                     // A button that went down must not stay down.

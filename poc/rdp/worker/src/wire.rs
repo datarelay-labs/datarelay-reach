@@ -106,6 +106,11 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    /// Whether less than `time` is left of what the Core gives the request.
+    pub fn ends_within(self, time: std::time::Duration) -> bool {
+        self.deadline != 0 && now().saturating_add(time.as_millis() as u64) >= self.deadline
+    }
+
     pub fn expired(self) -> bool {
         self.deadline != 0 && now() >= self.deadline
     }

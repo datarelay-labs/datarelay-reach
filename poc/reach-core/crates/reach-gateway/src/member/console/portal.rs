@@ -107,6 +107,8 @@ pub enum NetworkChange {
 pub struct NetworkImpact {
     pub desktops: Vec<String>,
     pub sessions: usize,
+    /// Stands for all of this and for the networks it was found with. A change that is made on it holds only while it is so.
+    pub review: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -133,6 +135,8 @@ pub enum NetworkRefusal {
     Same,
     Gone,
     Full,
+    /// What it takes away is not what was agreed to any more.
+    Changed,
     Unavailable,
 }
 
@@ -309,6 +313,7 @@ pub trait Portal: Send + Sync {
         _actor: &'a str,
         _now: u64,
         _change: NetworkChange,
+        _reviewed: Option<String>,
     ) -> BoxFuture<'a, Result<NetworkDone, NetworkRefusal>> {
         Box::pin(async { Err(NetworkRefusal::Unavailable) })
     }

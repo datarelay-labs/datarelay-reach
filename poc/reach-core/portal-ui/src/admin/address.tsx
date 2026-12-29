@@ -348,21 +348,41 @@ export function Https({ admin }: { admin: Admin }) {
   );
 }
 
+/** What of a chosen file is sent: its text, or why it cannot be used. */
+type Picked = { text: string; name: string; why: string };
+const NOTHING: Picked = { text: "", name: "", why: "" };
+const PEM_MAX = 64 * 1024;
+function Chosen({ of }: { of: Picked }) {
+  return of.name ? <span role="status" className="reach-meta">{of.name}{of.why ? `: ${of.why}` : " will be sent."}</span> : null;
+}
+
 /** Three ways to a certificate. None changes what is served before it is chosen above and applied. */
 function Supply({ edge, load, locked }: { edge: Edge; load: () => Promise<unknown>; locked: boolean }) {
   const { busy, said, work } = useWork();
   const host = edge.desired.host;
   const [mail, setMail] = useState(""), [name, setName] = useState(host), [agreed, setAgreed] = useState(false);
-  const [chain, setChain] = useState(""), [key, setKey] = useState("");
+  const [chain, setChain] = useState<Picked>(NOTHING), [key, setKey] = useState<Picked>(NOTHING);
+  const chosen = useRef({ chain: 0, key: 0 });
   const [names, setNames] = useState(host), [days, setDays] = useState("365");
   const off = locked || busy || edge.job?.state === "running";
   const added = async (done: { certificate: Certificate }): Promise<Said> => {
     await load();
     return { tone: "success", text: `The certificate for ${done.certificate.names.join(", ")} is ready. Choose it above, check and apply.` };
   };
-  async function picked(files: FileList | null, set: (text: string) => void) {
+  // What was chosen before is gone with the new choice, also when the new one cannot be used. A file that is read slowly does not
+  // come back over one that was chosen after it.
+  async function picked(files: FileList | null, which: "chain" | "key") {
+    const set = which === "chain" ? setChain : setKey;
+    const own = ++chosen.current[which];
     const file = files?.[0];
-    if (file && file.size <= 64 * 1024) set(await file.text());
+    set(NOTHING);
+    if (!file) return;
+    const refuse = (why: string) => own === chosen.current[which] && set({ text: "", name: file.name, why });
+    if (file.size > PEM_MAX) return refuse(`It has ${Math.ceil(file.size / 1024)} KB, and a PEM file here has at most ${PEM_MAX / 1024} KB.`);
+    let text: string;
+    try { text = await file.text(); } catch { return refuse("It cannot be read. Choose it again."); }
+    if (!text.includes("-----BEGIN ")) return refuse("It is not a PEM file.");
+    if (own === chosen.current[which]) set({ text, name: file.name, why: "" });
   }
   return (
     <Panel title="Get a certificate" intro="A new certificate is only stored. It is used when you choose it above and apply.">
@@ -390,14 +410,15 @@ function Supply({ edge, load, locked }: { edge: Edge; load: () => Promise<unknow
       <details>
         <summary>Import one</summary>
         <form className="reach-stack" onSubmit={submitted(() => void work(async () => {
-          const sent = { chain, key };
-          setKey("");
+          const sent = { chain: chain.text, key: key.text };
+          chosen.current.key += 1;
+          setKey(NOTHING);
           return added(await write("network/import", sent));
         }))}>
           <p className="reach-meta">PEM files: the certificate with its chain, and its private key. The key is stored on this server only and is never shown again.</p>
-          <label className="dr-field"><span className="dr-field__label">Certificate file</span><input type="file" accept=".pem,.crt,.cer" disabled={off} onChange={(e) => void picked(e.target.files, setChain)} /></label>
-          <label className="dr-field"><span className="dr-field__label">Private key file</span><input type="file" accept=".pem,.key" disabled={off} onChange={(e) => void picked(e.target.files, setKey)} /></label>
-          <Button type="submit" disabled={off || !chain || !key}>Import certificate</Button>
+          <label className="dr-field"><span className="dr-field__label">Certificate file</span><input type="file" accept=".pem,.crt,.cer" disabled={off} onChange={(e) => void picked(e.target.files, "chain")} /><Chosen of={chain} /></label>
+          <label className="dr-field"><span className="dr-field__label">Private key file</span><input type="file" accept=".pem,.key" disabled={off} onChange={(e) => void picked(e.target.files, "key")} /><Chosen of={key} /></label>
+          <Button type="submit" disabled={off || !chain.text || !key.text}>Import certificate</Button>
         </form>
       </details>
       <details>

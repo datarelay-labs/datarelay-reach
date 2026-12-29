@@ -787,6 +787,101 @@ impl super::policy::LedgerStore for Unwritable {
     }
 }
 
+#[test]
+fn one_name_for_several_places_is_several_desktops() {
+    let roster = roster(
+        &["10.0.0.0/8"],
+        vec![
+            target("Lab", "10.0.0.6", &["rick"]),
+            target("lab", "10.0.0.7", &["tester2"]),
+            target("Jump", "10.0.0.5", &["rick", "tester2"]),
+        ],
+    );
+    let targets = Targets::new(&roster, &records(&["rick", "tester2"])).unwrap();
+    let row = |member: &str, name: &str| targets.resolve(member, name).unwrap();
+    let (mine, theirs) = (row("rick", "Lab"), row("tester2", "lab"));
+    assert_ne!(mine.id, theirs.id);
+    assert_eq!(
+        (mine.host.as_str(), theirs.host.as_str()),
+        ("10.0.0.6", "10.0.0.7")
+    );
+    assert!(targets.resolve("rick", &theirs.id).is_none());
+    assert_eq!(row("rick", "Jump").id, row("tester2", "Jump").id);
+}
+
+#[tokio::test]
+async fn a_link_signs_in_only_at_the_place_it_was_made_for() {
+    let h = harness(4, 2);
+    let target = target_of(&h, "Jump");
+    let moved = desktop_login::Target {
+        authority: "another place".into(),
+        ..target.clone()
+    };
+    let issue = |target| h.desktop.login.issue("rick", target);
+    assert!(matches!(
+        issue(moved).await,
+        desktop_login::Issue::Status(_)
+    ));
+    assert!(matches!(
+        issue(target).await,
+        desktop_login::Issue::Login { .. }
+    ));
+}
+
+#[tokio::test]
+async fn what_cannot_be_cleaned_up_keeps_its_place_and_gives_it_back_when_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = harness(1, 1);
+    let row = active(&h, "Jump").await;
+    let root = h.fake.root.path();
+    let may = |mode| std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode)).unwrap();
+    // The worker's directory cannot be taken out of the one it is in.
+    may(0o500);
+    let (one, two) = tokio::join!(h.manager.close("rick", &row), h.manager.close("rick", &row));
+    assert_eq!(
+        (one, two),
+        ("CLEANUP_FAILED", "CLEANUP_FAILED"),
+        "nobody is told OK"
+    );
+    assert_eq!(h.manager.close("rick", &row).await, "CLEANUP_FAILED");
+    assert_eq!(h.login("rick", "Lab").await.status, "SESSION_LIMIT");
+    may(0o700);
+    h.manager.tick().await;
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    assert_eq!(h.login("rick", "Lab").await.status, "AUTH_REQUIRED");
+}
+
+#[tokio::test]
+async fn an_old_end_does_not_take_a_new_session_with_it() {
+    let h = harness(2, 2);
+    let row = active(&h, "Jump").await;
+    let key = ("rick".to_owned(), row.key());
+    let old = h.manager.lock().sessions[&key].clone();
+    assert_eq!(h.manager.close("rick", &row).await, "OK");
+    active(&h, "Jump").await;
+    assert!(h.manager.end_entries(vec![(key.clone(), old)]).await);
+    assert_eq!(h.state("rick", "Jump").0, "active");
+}
+
+struct Damaged;
+
+impl super::policy::LedgerStore for Damaged {
+    fn load(&self) -> std::io::Result<Option<Vec<u8>>> {
+        Ok(Some(b"not a record".to_vec()))
+    }
+    fn save(&self, _: Vec<u8>) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn nobody_signs_in_on_a_record_that_could_not_be_read() {
+    let h = harness_with(2, 2, Arc::new(Damaged));
+    let answer = h.login("rick", "Jump").await;
+    assert_eq!(answer.status, "RETRY_LATER");
+    assert!(answer.retry_in_s.is_some_and(|wait| wait >= 30 * 60));
+}
+
 // ---- an active session: input, control, capture, resize, budget -------------------------------------
 
 use super::control::{Actor, Controller, Input};
@@ -1996,7 +2091,7 @@ async fn a_network_that_is_taken_away_ends_only_what_is_open_there_and_one_that_
     active(&h, "Jump").await;
     active(&h, "Lab").await;
     h.login("tester2", "Lab").await;
-    let change = |change| h.manager.change_networks("boss", 7, change);
+    let change = |change| h.manager.change_networks("boss", 7, change, None);
     let add = |text: &str| NetworkChange::Add(text.into());
     for network in ["10.0.0.5", "192.0.2.0/24"] {
         let done = change(add(network)).await.unwrap();
@@ -2008,10 +2103,30 @@ async fn a_network_that_is_taken_away_ends_only_what_is_open_there_and_one_that_
     let impact = NetworkImpact {
         desktops: ["Lab", "Third", "Fourth"].map(String::from).to_vec(),
         sessions: 2,
+        review: String::new(),
     };
-    assert_eq!(h.manager.network_impact(&wide).await.unwrap(), impact);
+    let mut seen = h.manager.network_impact(&wide).await.unwrap();
+    let review = std::mem::take(&mut seen.review);
+    assert_eq!(seen, impact);
+    // A session ends after it was looked at: what was agreed to is not what would happen, and nothing does.
+    let close = h.row("tester2", "Lab");
+    assert_eq!(h.manager.close("tester2", &close).await, "OK");
+    let agreed = |review: String| {
+        let change = NetworkChange::Remove("10.0.0.0/8".into());
+        h.manager.change_networks("boss", 7, change, Some(review))
+    };
+    assert_eq!(
+        agreed(review.clone()).await,
+        Err(reach_gateway::member::console::portal::NetworkRefusal::Changed)
+    );
+    assert_eq!(h.manager.live_count(), 2, "nothing else ended");
+    h.login("tester2", "Lab").await;
+    assert_eq!(
+        h.manager.network_impact(&wide).await.unwrap().review,
+        review
+    );
     assert_eq!(h.manager.live_count(), 3, "looking ends nothing");
-    let done = change(wide).await.unwrap();
+    let done = agreed(review).await.unwrap();
     assert_eq!((done.impact, done.clean), (impact, true));
     assert_eq!(h.state("rick", "Jump").0, "active");
     assert_eq!(h.manager.live_count(), 1);
@@ -2218,6 +2333,7 @@ async fn the_gateway_backend_acts_only_on_the_members_own_desktops() {
         id: jump.id.clone(),
         alias: jump.alias.clone(),
         fingerprint_prefix: jump.fingerprint_prefix().to_owned(),
+        authority: jump.authority(),
     };
     assert_eq!(
         backend.begin("tester2", &shown).await.status,
@@ -4923,6 +5039,7 @@ fn target_of(h: &Harness, alias: &str) -> desktop_login::Target {
         id: row.id.clone(),
         alias: row.alias.clone(),
         fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+        authority: row.authority(),
     }
 }
 
@@ -5300,6 +5417,7 @@ async fn a_link_whose_work_has_ended_says_so() {
                     id: row.key(),
                     alias: "Lab".into(),
                     fingerprint_prefix: "0123456789ab".into(),
+                    authority: row.authority(),
                 },
             )
             .await

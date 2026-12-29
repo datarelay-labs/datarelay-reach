@@ -34,6 +34,11 @@ const RESIZE_QUIET_MS: u64 = 500;
 #[cfg(test)]
 const RESIZE_QUIET_MS: u64 = 100;
 const MAX_REVISION: u64 = 1 << 53;
+/// How long a capture waits for the first picture of a desktop that has just signed in or taken another size.
+#[cfg(not(test))]
+const FIRST_PICTURE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const FIRST_PICTURE: Duration = Duration::from_millis(200);
 /// The longest side of the small look that waits for a resized desktop; a look is not reported as a capture.
 const LOOK_EDGE: u16 = 64;
 
@@ -55,6 +60,8 @@ pub(crate) enum Delivery {
     Delivered,
     /// It may or may not have reached the desktop (a deadline, a cancellation, a hand-over, the end of the session).
     Unknown,
+    /// This many characters of a text are on the desktop, and the rest was not sent.
+    Partial(u64),
     /// It did not reach the desktop, and why.
     Rejected(Rejection),
 }
@@ -128,7 +135,7 @@ enum Grabbed {
 /// Asks the worker for a frame and checks it against what was asked and against the file it wrote. A worker that
 /// answers with anything else ends the session. Blocking.
 fn grab(
-    manager: &Manager,
+    manager: &Arc<Manager>,
     entry: &Arc<Entry>,
     live: &Arc<Live>,
     request: CaptureRequest,
@@ -241,6 +248,35 @@ pub(crate) enum View {
     Failed(&'static str),
 }
 
+/// A place in the line of inputs in front of a desktop.
+struct Waiting(Arc<Entry>);
+impl Waiting {
+    fn new(entry: &Arc<Entry>) -> Option<Self> {
+        let place = Self(entry.clone());
+        let before = entry.waiting.fetch_add(1, Ordering::AcqRel);
+        (before < super::MAX_PENDING_INPUTS).then_some(place)
+    }
+}
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// While it lives, inputs that wait for their turn give it up.
+pub(super) struct Moving(Arc<Entry>);
+impl Moving {
+    pub(super) fn new(entry: &Arc<Entry>) -> Self {
+        entry.moving.fetch_add(1, Ordering::AcqRel);
+        Self(entry.clone())
+    }
+}
+impl Drop for Moving {
+    fn drop(&mut self) {
+        self.0.moving.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn refused_before_dispatch(reply: &reach_supervisor::Reply) -> bool {
     reply.dispatched == Some(Dispatched::No)
 }
@@ -267,7 +303,7 @@ impl Manager {
     }
 
     /// Ends a session whose worker can no longer be trusted. Blocking.
-    fn breach(&self, entry: &Arc<Entry>, code: &'static str) {
+    fn breach(self: &Arc<Self>, entry: &Arc<Entry>, code: &'static str) {
         {
             let mut session = entry.session();
             if session.state != "disconnected" {
@@ -291,10 +327,18 @@ impl Manager {
         let Some((entry, live)) = self.active(member, row) else {
             return Delivery::Rejected(Rejection::NotReady);
         };
+        // One input is with the desktop at a time. Only so many wait behind it; the others are told at once to come again.
+        let Some(place) = Waiting::new(&entry) else {
+            return Delivery::Rejected(Rejection::NotReady);
+        };
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
         tokio::task::spawn_blocking(move || {
+            let _place = place;
             let _order = entry.order.lock().unwrap();
+            if entry.moving.load(Ordering::Acquire) > 0 {
+                return Delivery::Rejected(Rejection::NotReady);
+            }
             let admitted = entry.session().gate.admit(actor, epoch, &input);
             let admission = match admitted {
                 Ok(admission) => admission,
@@ -322,7 +366,11 @@ impl Manager {
             }
             match reply.status.as_str() {
                 "DELIVERED" => Delivery::Delivered,
-                "UNKNOWN" => Delivery::Unknown,
+                "UNKNOWN" => reply
+                    .result
+                    .as_ref()
+                    .and_then(|result| result["typed"].as_u64())
+                    .map_or(Delivery::Unknown, Delivery::Partial),
                 "REJECTED" => {
                     let reason = reply
                         .result
@@ -364,7 +412,9 @@ impl Manager {
         };
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
+        let moving = Moving::new(&entry);
         let result = tokio::task::spawn_blocking(move || {
+            let _moving = moving;
             let _order = entry.order.lock().unwrap();
             let current = entry.session().gate.controller().ok_or("NOT_READY")?;
             if current.owner == to {
@@ -457,7 +507,18 @@ impl Manager {
         let owner = member.to_owned();
         let zoom = request.zoom;
         tokio::task::spawn_blocking(move || {
-            let (frame, png) = match grab(&manager, &entry, &live, request, now) {
+            let until = Instant::now() + FIRST_PICTURE;
+            let grabbed = loop {
+                match grab(&manager, &entry, &live, request, now) {
+                    Grabbed::Failed("NOT_READY")
+                        if entry.session().state == "active" && Instant::now() < until =>
+                    {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    grabbed => break grabbed,
+                }
+            };
+            let (frame, png) = match grabbed {
                 Grabbed::NotModified => return Captured::NotModified,
                 Grabbed::Failed(code) => return Captured::Failed(code),
                 Grabbed::Frame(frame, png) => (frame, png),
@@ -496,7 +557,10 @@ impl Manager {
                 if guard.is_none() {
                     let (alive, active) = {
                         let session = entry.session();
-                        (session.live.is_some(), session.active.clone())
+                        (
+                            session.live.is_some() && session.state == "active",
+                            session.active.clone(),
+                        )
                     };
                     let spool = directory.join("artifacts");
                     if !alive || private_dir(&spool).is_err() {
@@ -577,6 +641,10 @@ impl Manager {
             };
             let (frame, png) = match grab(&manager, &entry, &live, request, now) {
                 Grabbed::NotModified => return View::NotModified,
+                // The desktop is there and has sent no picture yet, or the worker is busy with another one.
+                Grabbed::Failed("NOT_READY") if entry.session().state == "active" => {
+                    return View::Failed("WAITING")
+                }
                 Grabbed::Failed(code) => return View::Failed(code),
                 Grabbed::Frame(frame, png) => (frame, png),
             };
@@ -617,10 +685,17 @@ impl Manager {
         let Some((entry, live)) = self.active(member, row) else {
             return Err("NOT_READY");
         };
+        let Some(place) = Waiting::new(&entry) else {
+            return Err("RETRY_LATER");
+        };
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
         tokio::task::spawn_blocking(move || {
+            let _place = place;
             let _order = entry.order.lock().unwrap();
+            if entry.moving.load(Ordering::Acquire) > 0 {
+                return Err("RETRY_LATER");
+            }
             {
                 let mut session = entry.session();
                 if session

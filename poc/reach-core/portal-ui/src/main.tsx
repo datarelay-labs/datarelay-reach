@@ -13,6 +13,7 @@ import { valid, type Admin, type Model } from "./model";
 import { Status } from "./pages/administration";
 import { Administration } from "./admin";
 import { setZone } from "./admin/time";
+import { draftsOf } from "./pages/desktopDraft";
 
 import { Continuations, Form, type Continuation } from "./ui/forms";
 import { ContentWidth } from "./ui";
@@ -139,6 +140,7 @@ function mount() {
     return keepFallback();
   }
   setZone(model.principal?.timezone);
+  draftsOf(model.page === "login" ? undefined : model.principal?.displayName);
   // Keep opaque continuation values and trusted viewer URLs out of JSON.
   // Move the original region so pending.js retains its live DOM reference.
   const pending = root.querySelector<HTMLElement>("#pending-logins");

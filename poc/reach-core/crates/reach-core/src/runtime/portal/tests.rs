@@ -112,8 +112,8 @@ async fn portal_member_boundaries() {
     let data = p.summary(&alice).await.unwrap();
     let other = p.summary(&bob).await.unwrap();
     assert_eq!(data.works.len(), 2);
-    assert_eq!(data.desktops.len(), 2);
-    assert!(other.desktops.is_empty());
+    // Alice may use a desktop. None of her Works has asked for it, so none has one.
+    assert!(data.desktops.is_empty() && other.desktops.is_empty());
     assert_eq!(other.works.len(), 2);
     assert!(other.works.iter().all(|w| w.label.starts_with("bob-")));
     let grant = data.grants[0].id.clone();
@@ -152,7 +152,8 @@ async fn portal_member_boundaries() {
     };
     check_saved();
     let w = &data.works[0];
-    let target = &data.desktops[0].id;
+    let targets = &p.runtime.desktop.as_ref().unwrap().targets;
+    let target = &targets.for_member("alice")[0].id;
     let mut live = crate::evidence::tests::session(&Default::default(), "alice");
     let file = crate::evidence::tests::take(&mut live, 1);
     let s = Scope {
@@ -213,8 +214,6 @@ async fn portal_member_boundaries() {
     let left = p.summary(&alice).await.unwrap();
     assert_eq!(left.works.len(), 1);
     assert_eq!(left.works[0].id, data.works[1].id);
-    assert_eq!(left.desktops.len(), 1);
-    assert_eq!(left.desktops[0].work, left.works[0].id);
     check_saved();
     assert_eq!(p.files(&alice).await.unwrap().len(), 1);
     p.runtime
@@ -272,17 +271,16 @@ async fn desktop_login_is_bound_to_the_exact_same_name_work() {
         )
         .unwrap();
     let data = p.summary(&alice).await.unwrap();
-    assert_eq!(data.desktops.len(), 2);
-    let target = &data.desktops[0].id;
+    // She may use the desktop, and no Work has asked for it: it is a part of none.
+    assert_eq!(data.desktops.len(), 0);
+    let desktop = p.runtime.desktop.as_ref().unwrap();
+    let target = &desktop.targets.for_member("alice")[0].id;
     let scope = |id: &str| {
-        let row = data.desktops.iter().find(|d| d.work == id).unwrap();
-        assert_eq!(row.work_label, "Report");
-        assert_eq!(&row.id, target);
-        assert_eq!(row.state, "none");
-        assert_eq!(row.login, None);
+        let work = data.works.iter().find(|work| work.id == id).unwrap();
+        assert_eq!(work.label, "Report");
         Scope {
             work: id.into(),
-            generation: row.generation,
+            generation: work.generation,
             id: target.clone(),
             desktop: true,
             site: String::new(),
@@ -293,7 +291,6 @@ async fn desktop_login_is_bound_to_the_exact_same_name_work() {
     assert_ne!(a.work, b.work);
     assert_eq!(a.generation, first.generation + 1);
     assert_eq!(b.generation, second.generation);
-    let desktop = p.runtime.desktop.as_ref().unwrap();
     let calls = || std::mem::take(&mut *desktop.login_calls.lock().unwrap());
     let check_issue = |request: &Scope, url: String| {
         assert_eq!(
@@ -322,17 +319,20 @@ async fn desktop_login_is_bound_to_the_exact_same_name_work() {
     }
     check_issue(&a, p.desktop_login(&alice, &a).await.unwrap());
     let after = p.summary(&alice).await.unwrap();
-    assert_eq!(after.desktops.len(), 2);
-    let progress = |s: &Scope| {
-        after
-            .desktops
-            .iter()
-            .find(|d| d.work == s.work && d.generation == s.generation && d.id == s.id)
-            .unwrap()
-            .login
+    // Only the Work it was asked for in.
+    let row = match after.desktops.as_slice() {
+        [row] => row,
+        rows => panic!("{} rows", rows.len()),
     };
-    assert_eq!(progress(&a), Some("link_pending"));
-    assert_eq!(progress(&b), None);
+    assert_eq!((&row.work, &row.id), (&a.work, &a.id));
+    assert_eq!(
+        (row.generation, row.login),
+        (a.generation, Some("link_pending"))
+    );
+    assert_eq!(
+        (row.work_label.as_str(), row.state.as_str()),
+        ("Report", "none")
+    );
 
     p.act(&alice, Action::End(a.work.clone(), a.generation))
         .await

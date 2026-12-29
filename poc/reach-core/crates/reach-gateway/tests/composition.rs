@@ -482,6 +482,7 @@ async fn desktop_node_exchanges_and_one_use_console_bound_credentials() {
                 id: "office".into(),
                 alias: "Office <desk>".into(),
                 fingerprint_prefix: "0123456789ab".into(),
+                authority: "place".into(),
             },
         )
         .await
@@ -635,6 +636,7 @@ async fn a_failed_sign_in_explains_itself_and_a_typo_gets_a_new_one_use_form_whi
                 id: "office".into(),
                 alias: "Office".into(),
                 fingerprint_prefix: "0123456789ab".into(),
+                authority: "place".into(),
             },
         )
         .await
@@ -778,6 +780,7 @@ async fn a_sign_in_the_browser_let_go_of_is_finished_and_its_answer_waits_for_th
                     id: "office".into(),
                     alias: "Office".into(),
                     fingerprint_prefix: "0123456789ab".into(),
+                    authority: "place".into(),
                 },
             )
             .await
@@ -1166,6 +1169,93 @@ impl ViewBackend for NoView {
     }
 }
 
+/// A desktop whose control moves only when the test says so.
+struct Slow {
+    human: AtomicBool,
+    gate: tokio::sync::Semaphore,
+}
+
+impl ViewBackend for Slow {
+    fn take<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+    ) -> BoxFuture<'a, Result<view::Controller, &'static str>> {
+        Box::pin(async {
+            self.gate.acquire().await.unwrap().forget();
+            self.human.store(true, Ordering::SeqCst);
+            Ok(view::Controller {
+                owner: "human",
+                epoch: 1,
+            })
+        })
+    }
+    fn give_back<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+    ) -> BoxFuture<'a, Result<view::Controller, &'static str>> {
+        Box::pin(async {
+            self.human.store(false, Ordering::SeqCst);
+            Ok(view::Controller {
+                owner: "ai",
+                epoch: 2,
+            })
+        })
+    }
+    fn frame<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+        _: Option<u64>,
+    ) -> BoxFuture<'a, view::Frame> {
+        Box::pin(async { view::Frame::Failed("NOT_READY") })
+    }
+    fn input<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a desktop::Target,
+        _: u64,
+        _: &'a Value,
+    ) -> BoxFuture<'a, &'static str> {
+        Box::pin(async { "NOT_READY" })
+    }
+}
+
+#[tokio::test]
+async fn a_desktop_view_ends_with_its_own_link_and_not_with_an_older_one() {
+    let auth = member_auth();
+    let _cookie = member_cookie(&auth, "alice");
+    let slow = Arc::new(Slow {
+        human: AtomicBool::new(false),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let page = DesktopViewer::new(auth, slow.clone());
+    let target = || desktop::Target {
+        id: "d1".into(),
+        alias: "Lab".into(),
+        fingerprint_prefix: "0123456789ab".into(),
+        authority: "place".into(),
+    };
+    let asked = |page: &DesktopViewer| {
+        let page = page.clone();
+        tokio::spawn(async move { page.issue("alice", target()).await.map(|link| link.url) })
+    };
+    // Two links are asked for at once: the one that is there last is the one that holds, and it is there.
+    let (one, two) = (asked(&page), asked(&page));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    slow.gate.add_permits(2);
+    assert!(one.await.unwrap().is_ok() && two.await.unwrap().is_ok());
+    assert!(page.holds("alice", "d1"));
+    // The desktop is closed while a link is made: the link is not handed out, and nobody is left with control.
+    let late = asked(&page);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    page.clear("alice", Some("d1"));
+    slow.gate.add_permits(1);
+    assert_eq!(late.await.unwrap().err(), Some("CANCELLED"));
+    assert!(!page.holds("alice", "d1") && !slow.human.load(Ordering::SeqCst));
+}
+
 #[tokio::test]
 async fn gateway_serves_the_desktop_view_for_the_trusted_host_only_and_never_under_the_null_origin_exception(
 ) {
@@ -1241,6 +1331,7 @@ async fn gateway_chromium_owner_and_desktop_isolation() {
                 id: "office".into(),
                 alias: "Office <desk>".into(),
                 fingerprint_prefix: "0123456789ab".into(),
+                authority: "place".into(),
             },
         )
         .await

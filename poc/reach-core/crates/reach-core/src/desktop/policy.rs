@@ -204,7 +204,11 @@ fn identity(domain: &str, username: &str) -> (Option<String>, String) {
                 .map(|(name, realm)| (realm.to_owned(), name.to_owned()))
         });
     match (embedded, domain.is_empty()) {
-        (Some((realm, name)), true) if !realm.is_empty() && !name.is_empty() => (Some(realm), name),
+        (Some((realm, name)), silent)
+            if (silent || realm == domain) && !realm.is_empty() && !name.is_empty() =>
+        {
+            (Some(realm), name)
+        }
         (Some(_), _) => (None, username),
         (None, false) => (Some(domain), username),
         (None, true) => (None, username),
@@ -251,6 +255,8 @@ pub(crate) enum Why {
     Locked,
     /// The member has submitted more than the abuse allowance.
     Member,
+    /// What was tried before could not be read. Until all of it would have been forgotten, nobody knows what is left.
+    Unknown,
 }
 
 impl Why {
@@ -259,6 +265,7 @@ impl Why {
             Why::Failures => "failures",
             Why::Locked => "locked",
             Why::Member => "member",
+            Why::Unknown => "unknown",
         }
     }
 }
@@ -278,7 +285,7 @@ impl Wait {
 /// How an attempt ended, as far as anyone can know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
-    /// The sign-in worked: the target's own counter is reset, so is the record.
+    /// The sign-in worked: the target's own counter is reset, so is the record of what was answered before it.
     Success,
     /// A wrong password: one failure.
     Failed,
@@ -306,10 +313,18 @@ pub(crate) fn judge(status: &'static str, delivered: bool) -> (Verdict, &'static
     }
 }
 
+/// One attempt: when it was made, and whether it is still under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Attempt {
+    id: u64,
+    at: u64,
+    pending: bool,
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Record {
-    /// When the failures (and the attempts still unanswered) happened, oldest first.
-    failures: Vec<u64>,
+    /// The failures, and the attempts still unanswered, which count as failures until they are answered. Oldest first.
+    failures: Vec<Attempt>,
     /// Until when a lockout the target reported is honoured.
     locked_until: u64,
 }
@@ -317,7 +332,7 @@ struct Record {
 /// The attempt that was reserved; settling it says how it ended.
 #[derive(Debug)]
 pub(crate) struct Reservation {
-    at: u64,
+    id: u64,
 }
 
 /// What the person may be told after an attempt.
@@ -335,6 +350,12 @@ pub(crate) struct Ledger {
     members: BTreeMap<String, Vec<u64>>,
     /// The account last tried by a member on a desktop, so a link is not issued to an account that cannot try.
     last: BTreeMap<String, String>,
+    /// Counts the attempts, so that two of the same moment are two.
+    #[serde(default)]
+    made: u64,
+    /// Until when nothing is tried, because an earlier record was lost.
+    #[serde(default)]
+    unknown_until: u64,
 }
 
 fn live(times: &[u64], window_ms: u64, now: u64) -> Vec<u64> {
@@ -352,7 +373,33 @@ fn room(times: &[u64], allowance: u32, window_ms: u64, now: u64) -> Option<u64> 
     (times.len() >= allowance).then(|| times[times.len() - allowance] + window_ms)
 }
 
+impl Record {
+    fn times(&self) -> Vec<u64> {
+        self.failures.iter().map(|attempt| attempt.at).collect()
+    }
+}
+
 impl Ledger {
+    /// The record after an earlier one was lost. An account may have spent its allowance, or be locked, so nothing is tried until
+    /// whatever stood there would no longer count.
+    pub(crate) fn lost(policies: &Policies, now: u64) -> Self {
+        Self {
+            unknown_until: now.saturating_add(policies.longest_window_ms()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn unknown_until(&self) -> u64 {
+        self.unknown_until
+    }
+
+    fn unknown_wait(&self, now: u64) -> Option<Wait> {
+        (self.unknown_until > now).then_some(Wait {
+            until: self.unknown_until,
+            why: Why::Unknown,
+        })
+    }
+
     pub(crate) fn load(bytes: &[u8]) -> io::Result<Self> {
         serde_json::from_slice(bytes).map_err(|_| invalid("invalid desktop attempt record"))
     }
@@ -387,7 +434,7 @@ impl Ledger {
                 why: Why::Locked,
             });
         }
-        room(&record.failures, limit.failures, limit.window_ms, now).map(|until| Wait {
+        room(&record.times(), limit.failures, limit.window_ms, now).map(|until| Wait {
             until,
             why: Why::Failures,
         })
@@ -395,7 +442,7 @@ impl Ledger {
 
     pub(crate) fn budget(&self, key: &AccountKey, limit: AccountLimit, now: u64) -> Budget {
         let used = self.accounts.get(&key.id).map_or(0, |record| {
-            live(&record.failures, limit.window_ms, now).len() as u32
+            live(&record.times(), limit.window_ms, now).len() as u32
         });
         Budget {
             left: limit.failures.saturating_sub(used),
@@ -414,7 +461,10 @@ impl Ledger {
         policies: &Policies,
         now: u64,
     ) -> Option<Wait> {
-        self.member_wait(member, policies, now).or_else(|| {
+        let wait = self
+            .unknown_wait(now)
+            .or_else(|| self.member_wait(member, policies, now));
+        wait.or_else(|| {
             let key = self.last.get(&format!("{member}\0{target_id}"))?;
             self.account_wait(key, limit, now)
         })
@@ -431,7 +481,10 @@ impl Ledger {
         policies: &Policies,
         now: u64,
     ) -> Result<Reservation, Wait> {
-        if let Some(wait) = self.member_wait(member, policies, now) {
+        if let Some(wait) = self
+            .unknown_wait(now)
+            .or_else(|| self.member_wait(member, policies, now))
+        {
             return Err(wait);
         }
         if let Some(wait) = self.account_wait(&key.id, limit, now) {
@@ -442,11 +495,16 @@ impl Ledger {
             .entry(key.id.clone())
             .or_default()
             .failures
-            .push(now);
+            .push(Attempt {
+                id: self.made + 1,
+                at: now,
+                pending: true,
+            });
+        self.made += 1;
         self.last
             .insert(format!("{member}\0{target_id}"), key.id.clone());
         self.prune(policies, now);
-        Ok(Reservation { at: now })
+        Ok(Reservation { id: self.made })
     }
 
     pub(crate) fn settle(
@@ -458,9 +516,17 @@ impl Ledger {
         now: u64,
     ) {
         let record = self.accounts.entry(key.id.clone()).or_default();
+        // An attempt settles itself. Others that are still under way go on counting: their answer may be a failure.
+        let own = record
+            .failures
+            .iter()
+            .position(|attempt| attempt.id == reservation.id);
+        if let Some(own) = own {
+            record.failures[own].pending = false;
+        }
         match verdict {
             Verdict::Success => {
-                record.failures.clear();
+                record.failures.retain(|attempt| attempt.pending);
                 record.locked_until = 0;
             }
             Verdict::Failed | Verdict::Unknown => (),
@@ -468,8 +534,8 @@ impl Ledger {
                 record.locked_until = record.locked_until.max(now.saturating_add(limit.hold_ms));
             }
             Verdict::Uncounted => {
-                if let Some(index) = record.failures.iter().position(|at| *at == reservation.at) {
-                    record.failures.remove(index);
+                if let Some(own) = own {
+                    record.failures.remove(own);
                 }
             }
         }
@@ -481,7 +547,7 @@ impl Ledger {
         for record in self.accounts.values_mut() {
             record
                 .failures
-                .retain(|at| at.saturating_add(longest) > now);
+                .retain(|attempt| attempt.at.saturating_add(longest) > now);
         }
         self.accounts
             .retain(|_, record| !record.failures.is_empty() || record.locked_until > now);
@@ -725,6 +791,59 @@ mod tests {
             .unwrap();
         ledger.settle(&key, r, Verdict::Success, limit(), later);
         assert_eq!(ledger.budget(&key, limit(), later).left, 2);
+    }
+
+    #[test]
+    fn a_success_settles_its_own_attempt_and_not_one_that_is_still_under_way() {
+        let policies = Policies::builtin();
+        let (mut ledger, key) = (Ledger::default(), key("corp", "alice", "t"));
+        let attempt = |ledger: &mut Ledger| {
+            ledger
+                .reserve("rick", "t", &key, limit(), &policies, T0)
+                .unwrap()
+        };
+        // Two at the same millisecond. The first works, and the other one's failure counts all the same.
+        let (one, two) = (attempt(&mut ledger), attempt(&mut ledger));
+        ledger.settle(&key, one, Verdict::Success, limit(), T0);
+        assert_eq!(ledger.budget(&key, limit(), T0).left, 1);
+        ledger.settle(&key, two, Verdict::Failed, limit(), T0);
+        assert_eq!(ledger.budget(&key, limit(), T0).left, 1);
+        // The record says as much after a restart, also of one that was under way then.
+        let _under_way = attempt(&mut ledger);
+        let again = Ledger::load(&ledger.save().unwrap()).unwrap();
+        assert_eq!(again.budget(&key, limit(), T0).left, 0);
+    }
+
+    #[test]
+    fn a_lost_record_lets_nobody_try_until_it_would_have_been_forgotten() {
+        let policies = Policies::builtin();
+        let mut ledger = Ledger::lost(&policies, T0);
+        let key = key("corp", "alice", "t");
+        let until = ledger.unknown_until();
+        assert!(until >= T0 + 30 * MIN);
+        let wait = ledger
+            .reserve("rick", "t", &key, limit(), &policies, T0)
+            .unwrap_err();
+        assert_eq!((wait.why, wait.until), (Why::Unknown, until));
+        assert!(ledger
+            .form_wait("rick", "t", limit(), &policies, until - 1)
+            .is_some());
+        // The restart does not shorten it.
+        let mut ledger = Ledger::load(&ledger.save().unwrap()).unwrap();
+        assert!(ledger
+            .reserve("rick", "t", &key, limit(), &policies, until - 1)
+            .is_err());
+        assert!(ledger
+            .reserve("rick", "t", &key, limit(), &policies, until)
+            .is_ok());
+    }
+
+    #[test]
+    fn a_realm_that_is_given_twice_is_one() {
+        let one = key("corp", "alice", "t");
+        assert_eq!(key("CORP", "corp\\Alice", "t").id, one.id);
+        assert_eq!(key("corp", "alice@corp", "t").id, one.id);
+        assert!(!key("other", "corp\\alice", "t").shared());
     }
 
     #[test]

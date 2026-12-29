@@ -376,6 +376,7 @@ impl Engine for IronRdp {
             reactivation_deadline: None,
             image: new_image(result.desktop_size)?,
             revision: 1,
+            painted: false,
             damage: None,
             damage_history: Default::default(),
             input: Database::new(),
@@ -449,6 +450,9 @@ pub(crate) struct Desktop {
     reactivation_deadline: Option<tokio::time::Instant>,
     image: DecodedImage,
     revision: u64,
+    /// Whether the server has sent anything of the picture since the desktop has its size. Until then the image is empty, or the one
+    /// of before, and neither is what the desktop shows.
+    painted: bool,
     damage: Option<[u16; 4]>,
     damage_history: std::collections::VecDeque<(u64, [u16; 4])>,
     input: Database,
@@ -525,6 +529,7 @@ impl Desktop {
                     self.image = new_image(desktop_size)?;
                 }
                 bump_revision(&mut self.revision)?;
+                self.painted = false;
                 self.damage = None;
                 self.damage_history.clear();
                 self.reactivation = None;
@@ -645,6 +650,7 @@ impl Session for Desktop {
             let bottom = bottom.min(self.image.height().saturating_sub(1));
             if left <= right && top <= bottom {
                 bump_revision(&mut self.revision)?;
+                self.painted = true;
                 let bounds = [left, top, right - left + 1, bottom - top + 1];
                 self.damage = Some(bounds);
                 if self.damage_history.len() == 64 {
@@ -712,7 +718,7 @@ impl Session for Desktop {
     }
 
     fn frame(&self) -> Option<Frame<'_>> {
-        if self.reactivation.is_some() {
+        if self.reactivation.is_some() || !self.painted {
             return None;
         }
         Some(Frame {

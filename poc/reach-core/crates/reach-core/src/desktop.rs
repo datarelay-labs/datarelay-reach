@@ -169,6 +169,17 @@ impl Row {
             && self.certificate_sha256 == other.certificate_sha256
     }
 
+    /// Where this is and what proves it, as one digest: it changes when an administrator changes either.
+    pub(crate) fn authority(&self) -> String {
+        let place = format!(
+            "{}|{}|{}",
+            self.host.to_ascii_lowercase(),
+            self.port,
+            self.certificate_sha256
+        );
+        format!("{:x}", Sha256::digest(place))
+    }
+
     pub(crate) fn fingerprint_prefix(&self) -> &str {
         &self.certificate_sha256[..12]
     }
@@ -227,6 +238,20 @@ impl OfFile {
             .iter()
             .map(|member| (member.id.clone(), Vec::new()))
             .collect();
+        // A desktop is known by its name. Where the file gives one name to several places, each of them is a desktop of its own
+        // and its place is a part of what it is known by, so that choosing one for a person never gives them another.
+        let place = |entry: &crate::config::DesktopTarget| {
+            (
+                entry.host.to_ascii_lowercase(),
+                entry.port,
+                entry.certificate_sha256.clone(),
+            )
+        };
+        let mut places: HashMap<String, std::collections::HashSet<_>> = HashMap::new();
+        for entry in &roster.targets {
+            let name = entry.alias.trim().to_lowercase();
+            places.entry(name).or_default().insert(place(entry));
+        }
         for entry in &roster.targets {
             let mut distinct = entry.members.clone();
             distinct.sort();
@@ -245,9 +270,16 @@ impl OfFile {
             {
                 return Err(bad());
             }
+            let name = alias.to_lowercase();
+            let known = if places[&name].len() > 1 {
+                let (host, port, certificate) = place(entry);
+                format!("{name}\0{host}\0{port}\0{certificate}")
+            } else {
+                name
+            };
             let row = Row {
                 binding: None,
-                id: format!("{:x}", Sha256::digest(alias.to_lowercase())),
+                id: format!("{:x}", Sha256::digest(known)),
                 alias: alias.to_owned(),
                 host,
                 port: entry.port,
@@ -260,7 +292,10 @@ impl OfFile {
             rows.push(row.clone());
             for id in &entry.members {
                 let theirs = by_member.get_mut(id).expect("checked member");
-                if theirs.iter().any(|existing| existing.id == row.id) {
+                if theirs
+                    .iter()
+                    .any(|existing| existing.alias.to_lowercase() == row.alias.to_lowercase())
+                {
                     return Err(bad());
                 }
                 theirs.push(row.clone());
@@ -333,8 +368,6 @@ impl Targets {
     pub(crate) fn for_member(&self, member: &str) -> Vec<Arc<Row>> {
         match self.people.get().and_then(|p| p.chosen_desktops(member)) {
             Some(chosen) => {
-                // The file may give one name to different desktops of different people: a person has one of that name,
-                // their own where the file says which that is.
                 let mut rows: Vec<Arc<Row>> = vec![];
                 for row in self.listed(member).iter().chain(&self.all()) {
                     if chosen.contains(&row.id) && !rows.iter().any(|known| known.id == row.id) {
@@ -453,14 +486,14 @@ impl Live {
         self.outcome.lock().unwrap().is_some()
     }
 
-    /// Ends the worker and removes its directory. Idempotent: later callers get the first caller's answer.
-    /// `true` only when the worker is confirmed gone and its directory removed.
+    /// Ends the worker and removes its directory. `true` only when the worker is confirmed gone and its directory removed: whoever
+    /// asks while that is under way waits for it and gets the same answer. What was not confirmed is tried again by the next.
     fn retire(&self, disconnect: bool) -> bool {
         let mut done = self.outcome.lock().unwrap();
-        if let Some(result) = *done {
-            return result;
+        if *done == Some(true) {
+            return true;
         }
-        if disconnect && self.alive() {
+        if disconnect && done.is_none() && self.alive() {
             let _ = self.handle.request(
                 "disconnect",
                 json!({}),
@@ -470,7 +503,12 @@ impl Live {
                 },
             );
         }
-        let clean = self.handle.close(CloseMode::Immediate);
+        // A worker that ended without a confirmed clean-up of its own is gone all the same once its process is.
+        let clean = self.handle.close(CloseMode::Immediate)
+            || self.handle.ended().is_some()
+                && self
+                    .pid
+                    .is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists());
         let removed = match &self.dir {
             Some(dir) => match fs::remove_dir_all(dir) {
                 Ok(()) => true,
@@ -894,6 +932,10 @@ struct Entry {
     state: Mutex<Session>,
     /// Held while an input or a hand-over is in flight, so what reaches the worker keeps its order.
     order: Mutex<()>,
+    /// Inputs that were taken in and wait for their turn, at most `MAX_PENDING_INPUTS`.
+    waiting: std::sync::atomic::AtomicUsize,
+    /// Somebody wants to move control or end the session: inputs that still wait make way.
+    moving: std::sync::atomic::AtomicUsize,
     /// Captured frames, kept as artifacts for as long as the session lives.
     store: Mutex<Option<ArtifactStore<SessionEnv>>>,
     /// What the AI has seen of the desktop through the MCP tools (revisions and the surface it acts on).
@@ -911,6 +953,8 @@ impl Entry {
         Arc::new(Self {
             notify: Notify::new(),
             order: Mutex::new(()),
+            waiting: Default::default(),
+            moving: Default::default(),
             store: Mutex::new(None),
             observed: Mutex::new(mcp::Observed::default()),
             state: Mutex::new(Session {
@@ -1036,6 +1080,8 @@ pub(crate) struct Manager {
     /// The time a session may go unused and the time it may last.
     limits: Mutex<(u64, u64)>,
     counts: Arc<Counts>,
+    /// Sessions that are over and whose worker or directory is not confirmed as gone. Each still holds its place.
+    left: Mutex<Vec<Arc<Entry>>>,
     inner: Mutex<Inner>,
     /// Byte counters the session artifact stores share (with the browser sessions, once the Core has assembled).
     usage: Mutex<Arc<SharedUsage>>,
@@ -1143,6 +1189,16 @@ impl Manager {
         record_key: [u8; 32],
         store: Arc<dyn LedgerStore>,
     ) -> Arc<Self> {
+        // A record that is there and cannot be read may hold a spent allowance or a lockout. Nobody signs in until that would be
+        // over; then a new record begins.
+        let lost = |why: &str| {
+            let ledger = Ledger::lost(&policies, wall());
+            observe::event(
+                "desktop_attempts_lost",
+                &[("reason", &why), ("until", &ledger.unknown_until())],
+            );
+            ledger
+        };
         let ledger = match store.load() {
             Ok(Some(bytes)) => match Ledger::load(&bytes) {
                 Ok(ledger) => {
@@ -1152,16 +1208,10 @@ impl Manager {
                     );
                     ledger
                 }
-                Err(_) => {
-                    observe::event("desktop_attempts_reset", &[("reason", &"unreadable")]);
-                    Ledger::default()
-                }
+                Err(_) => lost("unreadable"),
             },
             Ok(None) => Ledger::default(),
-            Err(_) => {
-                observe::event("desktop_attempts_reset", &[("reason", &"unavailable")]);
-                Ledger::default()
-            }
+            Err(_) => lost("unavailable"),
         };
         Arc::new(Self {
             targets,
@@ -1177,6 +1227,7 @@ impl Manager {
             auth_wait_ms: std::sync::atomic::AtomicU64::new(AUTH_WAIT.as_millis() as u64),
             limits: Mutex::new((IDLE, LIFETIME)),
             counts: Arc::default(),
+            left: Mutex::default(),
             inner: Mutex::default(),
             usage: Mutex::new(Arc::default()),
             evidence: Mutex::default(),
@@ -1362,19 +1413,11 @@ impl Manager {
     }
 
     /// Ends the entry's worker (blocking). `true` when nothing is left behind.
-    fn retire_entry(&self, entry: &Entry, disconnect: bool) -> bool {
-        let (live, reservation, whose) = {
-            let mut session = entry.session();
-            (
-                session.live.take(),
-                session.reservation.take(),
-                (
-                    session.member.clone(),
-                    session.alias.clone(),
-                    session.sink.clone(),
-                ),
-            )
-        };
+    ///
+    /// The session keeps its worker and its place until that is confirmed. So somebody who ends it at the same time waits for
+    /// the same end, and what could not be confirmed is tried again (`tick`) and gives its place back then.
+    fn retire_entry(self: &Arc<Self>, entry: &Arc<Entry>, disconnect: bool) -> bool {
+        let live = entry.session().live.clone();
         if let Some(mut store) = entry.store.lock().unwrap().take() {
             store.close();
         }
@@ -1382,22 +1425,50 @@ impl Manager {
             return true;
         };
         let clean = live.retire(disconnect);
-        // What the session held (its worker, its directory, its slot) is given back, or the line says it was not
-        // confirmed, and the slot stays taken.
-        whose.2.event(
-            "desktop_reclaimed",
-            &[
-                ("member", &whose.0),
-                ("target", &whose.1),
-                ("clean", &clean),
-            ],
-        );
-        match reservation {
-            // An unconfirmed cleanup keeps its slot, so capacity is never handed out twice for one worker.
-            Some(reservation) if !clean => std::mem::forget(reservation),
-            other => drop(other),
+        let first = {
+            let mut session = entry.session();
+            let current = session
+                .live
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, &live));
+            if current && clean {
+                session.live = None;
+                session.reservation = None;
+            }
+            current && clean
+        };
+        let known = {
+            let mut left = self.left.lock().unwrap();
+            let known = left.iter().any(|other| Arc::ptr_eq(other, entry));
+            if clean {
+                left.retain(|other| !Arc::ptr_eq(other, entry));
+            } else if !known {
+                left.push(entry.clone());
+            }
+            known
+        };
+        // What the session held (its worker, its directory, its place) is given back, or the line says once that it was not
+        // confirmed, and the place stays taken until it is.
+        if first || !clean && !known {
+            let session = entry.session();
+            session.sink.event(
+                "desktop_reclaimed",
+                &[
+                    ("member", &session.member),
+                    ("target", &session.alias),
+                    ("clean", &clean),
+                ],
+            );
         }
         clean
+    }
+
+    /// Tries again to end what could not be confirmed as ended.
+    async fn retire_left(self: &Arc<Self>) {
+        let left = self.left.lock().unwrap().clone();
+        for entry in left {
+            self.retire(&entry, false).await;
+        }
     }
 
     async fn retire(self: &Arc<Self>, entry: &Arc<Entry>, disconnect: bool) -> bool {
@@ -2088,8 +2159,10 @@ impl Manager {
             })
             .collect();
         for (member, row) in stale {
-            if self.close(&member, &row).await == "OK" {
-                self.lock().sessions.remove(&(member, row.key()));
+            let key = (member, row.key());
+            let entry = self.lock().sessions.get(&key).cloned();
+            if let Some(entry) = entry {
+                self.end_entries(vec![(key, entry)]).await;
             }
         }
     }
@@ -2099,6 +2172,7 @@ impl Manager {
         let now = (self.clock)();
         let (idle, lifetime) = *self.limits.lock().unwrap();
         self.close_ended().await;
+        self.retire_left().await;
         let expired: Vec<Arc<Entry>> = self
             .lock()
             .sessions
@@ -2106,6 +2180,7 @@ impl Manager {
             .filter(|entry| {
                 let session = entry.session();
                 session.live.is_some()
+                    && session.state != "disconnected"
                     && (now.saturating_sub(session.touched) >= idle
                         || now.saturating_sub(session.started) >= lifetime)
             })
@@ -2233,17 +2308,21 @@ struct Backend {
 }
 
 impl Backend {
+    /// The desktop a link was made for: the same place with the same certificate. When an administrator changed either since, what
+    /// the person reads on the page is not what they would sign in to.
     fn row(&self, member: &str, target: &desktop_login::Target) -> Option<Arc<Row>> {
-        self.targets.ticket_row(member, &target.id)
+        self.targets
+            .ticket_row(member, &target.id)
+            .filter(|row| row.authority() == target.authority)
     }
 
-    /// Why there is no such row: the member still has the desktop and only the Work that asked for it has ended, or it is
-    /// not the member's.
+    /// Why there is no such row: the member still has the desktop and only the Work that asked for it has ended or the desktop
+    /// was registered anew, or it is not the member's.
     fn refusal(&self, member: &str, target: &desktop_login::Target) -> Outcome {
         let ended = self
             .targets
             .key_row(member, &target.id)
-            .is_some_and(|row| row.binding.is_some());
+            .is_some_and(|row| row.binding.is_some() || row.authority() != target.authority);
         outcome(if ended { "CANCELLED" } else { "CONNECT_FAILED" })
     }
 }
@@ -2398,6 +2477,7 @@ impl Desktop {
             id: row.key(),
             alias: row.alias.clone(),
             fingerprint_prefix: row.fingerprint_prefix().to_owned(),
+            authority: row.authority(),
         };
         if name == "desktop_login" {
             return match self.login.issue(member, target).await {

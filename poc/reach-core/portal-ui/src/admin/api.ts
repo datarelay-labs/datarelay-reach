@@ -20,24 +20,63 @@ export function whenPasswordNeeded(handler: Ask) {
   ask = handler;
 }
 
-async function send(path: string, body?: unknown): Promise<unknown> {
-  let reply: Response;
+/** How long an answer may take. A change that ends sessions waits for them. */
+const READ_MS = 30_000, WRITE_MS = 60_000;
+type Reply = { status: number; value: any };
+
+/** One question to the server. Null when no answer of Reach came: nothing, too late, cut off, or something else than Reach's. */
+async function once(path: string, body: unknown, id: string, within: number): Promise<Reply | null> {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), within);
   try {
-    reply = await fetch(ROOT + path, {
+    const reply = await fetch(ROOT + path, {
       method: body === undefined ? "GET" : "POST",
       credentials: "same-origin",
       cache: "no-store",
+      signal: stop.signal,
       // Reach moved: its former address leads on, and this page belongs to the former one.
       redirect: "manual",
-      ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : { headers: { "content-type": "application/json", ...(id ? { "x-reach-request": id } : {}) }, body: JSON.stringify(body) }),
     });
+    if (reply.type === "opaqueredirect") return { status: 0, value: null };
+    const value: any = await reply.json();
+    const known = value !== null && typeof value === "object" && (reply.ok || typeof value.error === "string");
+    return known ? { status: reply.status, value } : null;
   } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * What became of a change whose answer did not come. The server keeps the outcome of each for a while. One it does not know has
+ * not arrived, and after this question it is refused when it still does: then it is certain that nothing was changed.
+ */
+async function became(id: string, sent: number): Promise<Reply | null> {
+  const until = Date.now() + WRITE_MS;
+  for (let failures = 0; failures < 4 && Date.now() < until;) {
+    const told = await once("outcome", { id, age: Math.ceil(performance.now() - sent) }, "", 10_000);
+    if (told?.status === 200 && told.value.state === "done") return { status: told.value.status, value: told.value.answer };
+    if (told?.status === 200 && told.value.state === "never")
+      return { status: 503, value: { error: "NOT_SENT", message: "This did not reach Reach. Nothing was changed. Try again." } };
+    if (told?.status === 200 && told.value.state === "unknown") return null;
+    if (!(told?.status === 200 && told.value.state === "running")) failures += 1;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  return null;
+}
+
+async function send(path: string, body?: unknown): Promise<unknown> {
+  const id = crypto.randomUUID(), sent = performance.now();
+  const reply = (await once(path, body, id, body === undefined ? READ_MS : WRITE_MS)) ?? (body === undefined ? null : await became(id, sent));
+  if (!reply) {
     throw new Lost(body === undefined ? "Reach did not answer. Look at the page again in a moment."
       : "Reach did not answer, so it is not known whether this was done. Look at the page again before you repeat it.");
   }
-  if (reply.type === "opaqueredirect") throw new Error("Reach is at another address now.");
-  const value: any = await reply.json().catch(() => null);
-  if (reply.ok && value !== null) return value;
+  const { value } = reply;
+  if (reply.status === 0) throw new Error("Reach is at another address now.");
+  if (reply.status >= 200 && reply.status < 300) return value;
   const code = typeof value?.error === "string" ? value.error : "";
   if (code === "SIGNED_OUT" || code === "PASSWORD_NEEDED") {
     location.assign(code === "SIGNED_OUT" ? location.pathname : PORTAL + "password");
@@ -49,7 +88,7 @@ async function send(path: string, body?: unknown): Promise<unknown> {
 }
 
 /** Codes that say that nothing was changed. */
-const REFUSED = new Set(["INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED", "OUTSIDE"]);
+const REFUSED = new Set(["NOT_SENT", "INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED", "OUTSIDE"]);
 /** A refusal the shared pages know as one, with the code for Reach's own pages. */
 class Refused extends OperationRefused {
   constructor(readonly code: string, message: string, readonly hint = "") {
