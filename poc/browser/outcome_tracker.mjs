@@ -123,7 +123,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
  // A click or input can schedule work beyond the original quiet period. Keep sampling
  // through the supported debounce interval within the caller's existing deadline.
  const deferredEffectMs=700;
- let lastRequestAt=now(),lastRoute=null,lastActionAt=null,lastDownloadAt=-Infinity,revision=0;
+ let lastRequestAt=now(),lastRoute=null,lastActionAt=null,lastDownloadAt=-Infinity,downloads=0,revision=0;
  let confirmed=null,settledQuiet=null,expectedQuiet=null,lastReadinessRequestAt=lastRequestAt;
  const listeners=new Set();
  const changed=()=>{revision++;for(const listener of listeners)listener();};
@@ -278,7 +278,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
    if(owner===null||owner===frame)pending.delete(request);
   }
  };
- const onDownload=()=>{lastDownloadAt=now();changed();};
+ const onDownload=()=>{lastDownloadAt=now();downloads++;changed();};
  page.on?.("request",onRequest);page.on?.("requestfinished",onFinished);page.on?.("response",onResponse);page.on?.("requestfailed",onFailed);page.on?.("framenavigated",onNavigated);
  page.on?.("download",onDownload);
  for(const event of ["load","domcontentloaded","popup","close","crash"])page.on?.(event,changed);
@@ -316,7 +316,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
  async function begin(expect){
   let origin=null,count=0,background=0,sampledAt=null,kinds=null,attributes=null;
   try{await page.evaluate(observer);const value=await page.evaluate(readMark);origin=value.origin;count=value.count;background=value.background??0;sampledAt=value.sampledAt;kinds=value.kinds;attributes=value.attributes;}catch{}
-  const mark={url:page.url(),origin,count,background,kinds,attributes,sampledAt,startedAt:now(),requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
+  const mark={url:page.url(),origin,count,background,kinds,attributes,sampledAt,startedAt:now(),downloads,requestSequence:sequence,responseSequence:mainDocumentResponse()?.sequence??0};
   if(expect){
    const before=await expect.measure().catch(()=>null);
    const current=await probe();
@@ -324,7 +324,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
     !navigating.has(page.mainFrame?.());
    mark.expect={...expect,absent:sameSample?before?.map(result=>result.absent):null};
    Object.assign(mark,{url:page.url(),origin:current?.origin??null,count:current?.count??0,background:current?.background??0,
-    kinds:current?.kinds??null,attributes:current?.attributes??null,sampledAt:current?.sampledAt??null,startedAt:now(),dispatchAt:performance.now(),requestSequence:sequence,
+    kinds:current?.kinds??null,attributes:current?.attributes??null,sampledAt:current?.sampledAt??null,startedAt:now(),downloads,dispatchAt:performance.now(),requestSequence:sequence,
     responseSequence:mainDocumentResponse()?.sequence??0});
   }
   return mark;
@@ -397,7 +397,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
      (lastAppCompletion.origin===null||lastAppCompletion.origin===new URL(page.url()).origin);
     // A mutation alone may be focus, input reflection or other immediate dispatch feedback.
     // A file that has begun to arrive is the effect itself: nothing deferred is left to be waited for. What the page still does is.
-    const downloaded=lastDownloadAt>=mark.startedAt;
+    const downloaded=mark.downloads!==undefined&&downloads>mark.downloads;
     const conclusive=changedDocument||signals.activity&&value.count>mark.count&&(changedRoute||completedAppRequest);
     const hasFrames=signals.surface?.framesAvailable!==false;
     const fallback=hasFrames?(quietMs??(conclusive?0:fallbackQuietMs)):Math.max(quietMs??0,fallbackQuietMs);

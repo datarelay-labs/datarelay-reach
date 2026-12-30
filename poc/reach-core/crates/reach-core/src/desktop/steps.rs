@@ -532,10 +532,11 @@ impl Desktop {
         member: &str,
         row: &Arc<Row>,
         since: Option<u64>,
-        view: View,
-        patience: Patience,
+        then: Then,
+        usual: Patience,
     ) -> Seen {
         let began = Instant::now();
+        let (view, patience) = (then.view, then.patience(usual));
         let mut ask = Patience {
             quiet_ms: patience.quiet_ms.min(EARLY_MS),
             ..patience
@@ -576,7 +577,10 @@ impl Desktop {
                 return seen;
             }
             // It moved again while the picture was made certain. After a pause that is the second part of the answer.
-            if watched.still_ms + rested.elapsed().as_millis() as u64 >= PART_MS {
+            // Who said how long it has to be still is taken at their word.
+            if then.quiet_ms.is_none()
+                && watched.still_ms + rested.elapsed().as_millis() as u64 >= PART_MS
+            {
                 quiet_ms = quiet_ms.min(SECOND_MS);
             }
             let left = patience
@@ -641,7 +645,7 @@ impl Desktop {
                 break;
             }
             if seen.still_ms + more.first_ms >= PART_MS {
-                quiet_ms = SECOND_MS;
+                quiet_ms = SECOND_MS.max(patience.quiet_ms);
             }
             seen = more;
         }
@@ -867,15 +871,9 @@ impl Desktop {
                         Some("OK" | "OUTCOME_UNKNOWN" | "PARTIAL")
                     ) =>
             {
-                self.see(
-                    member,
-                    row,
-                    before,
-                    then.view,
-                    then.patience(act.patience()),
-                )
-                .await
-                .with(body)
+                self.see(member, row, before, then, act.patience())
+                    .await
+                    .with(body)
             }
             _ => BindingReply::Status(body),
         }
@@ -941,11 +939,13 @@ impl Desktop {
                 });
             let Some(act) = act else {
                 return BindingReply::Status(json!({"status": "INVALID_INPUT",
-                "data": {"effect": "none", "step": at, "reason": if unseen {
-                    "the_first_step_that_acts_names_the_revision"
+                "data": if unseen {
+                    json!({"effect": "none", "step": at, "field": format!("steps[{at}].args.revision"),
+                        "reason": "the_first_step_that_acts_names_the_revision"})
                 } else {
-                    "a_step_on_a_desktop_is_act_point_act_ref_type_or_press_or_scroll"
-                }}}));
+                    json!({"effect": "none", "step": at,
+                        "reason": "a_step_on_a_desktop_is_act_point_act_ref_type_or_press_or_scroll"})
+                }}));
             };
             acts.push(act);
         }
@@ -1025,15 +1025,9 @@ impl Desktop {
         match then {
             Some(then) if sent && drive::running() => {
                 // What is waited for is the effect of the last step; what is shown is all that is new.
-                self.see(
-                    member,
-                    row,
-                    before,
-                    then.view,
-                    then.patience(last.patience()),
-                )
-                .await
-                .with(body)
+                self.see(member, row, before, then, last.patience())
+                    .await
+                    .with(body)
             }
             _ => BindingReply::Status(body),
         }

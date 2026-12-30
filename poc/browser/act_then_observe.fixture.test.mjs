@@ -123,6 +123,9 @@ test("the look takes the compact view as well, and a batch in which nobody named
   const refused=await call(()=>ui.batch({steps}));
   assert.equal(refused.status,"INVALID_INPUT");
   assert.deepEqual(refused.data,{effect:"none",step:1,field:"steps[1].args.revision",reason:"the_first_step_that_acts_names_the_revision"});
+  const {ref,...nameless}=click;
+  assert.deepEqual((await call(()=>ui.batch({steps:[{op:"act_ref",args:{revision:seen.revision,...nameless}}]}))).data,
+   {effect:"none",step:0,field:"steps[0].args.ref",reason:"a_step_on_a_page_names_its_control"});
   for(const steps of [[null],[{op:"act_ref"}],[{op:"act_ref",args:null}]])assert.equal((await call(()=>ui.batch({steps}))).status,"INVALID_INPUT");
   const desktops=await call(()=>ui.act_ref({revision:seen.revision,...click,then_observe:{view:"preview"}}));
   assert.deepEqual(desktops,{status:"INVALID_INPUT",data:{effect:"none",field:"then_observe.view",reason:"this_is_a_page",allowed:["interactive","compact","content","rows"]}});

@@ -2145,6 +2145,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         const unnamed=input.steps.findIndex(step=>["act_ref","act_point"].includes(step?.op)&&step.args&&!Object.hasOwn(step.args,"revision"));
         if(unnamed>=0)return {status:"INVALID_INPUT",data:{effect:"none",step:unnamed,field:`steps[${unnamed}].args.revision`,
           reason:"the_first_step_that_acts_names_the_revision"}};
+        const nameless=input.steps.findIndex(step=>step?.op==="act_ref"&&step.args&&!Object.hasOwn(step.args,"ref"));
+        if(nameless>=0)return {status:"INVALID_INPUT",data:{effect:"none",step:nameless,field:`steps[${nameless}].args.ref`,
+          reason:"a_step_on_a_page_names_its_control"}};
       }
     }
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
