@@ -70,7 +70,7 @@ test("H04 observe and act run in one batch, each step bound by role and name, an
 test("H03 two matching controls stop the batch before any dispatch and list the candidates",{timeout:60000},async()=>{
  await withPage(async({page,ui})=>{
   const result=await ui.batch({steps:[observe,target("button","Delete","click"),target("button","Save changes","click")]});
-  assert.equal(result.status,"OK");
+  assert.equal(result.status,"PARTIAL");
   const data=result.data;
   assert.equal(data.complete,false);
   assert.equal(data.stopped_at,1);
@@ -169,7 +169,7 @@ test("H03 a cut-off or continued observation does not decide: the whole page doe
 test("H04 a session that ends after a step has acted reports that step instead of a bare refusal",{timeout:60000},async()=>{
  await withPage(async({page,ui})=>{
   const result=await ui.batch({steps:[observe,target("button","Save changes","click"),target("button","Expire","click"),target("button","Save changes","click")]});
-  assert.equal(result.status,"AUTH_REQUIRED");
+  assert.equal(result.status,"PARTIAL");
   assert.equal(result.data.stop_reason,"AUTH_REQUIRED");
   assert.equal(result.data.results[1].dispatched,true);
   assert.equal(result.data.results.at(-1).dispatched,"unknown");

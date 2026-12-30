@@ -169,7 +169,7 @@ function decisionContext(){
  return current?{deadline:current.deadline,signal:current.controller.signal}:undefined;
 }
 
-async function operation(name,args,signal,until){
+async function operation(name,args,signal,until,takeover){
  if(name==="allocate"){
    // The Core stages a saved state into the directory before a registered open; the directory must exist first.
    if(retired||opening)return {status:"BROWSER_UNAVAILABLE"};
@@ -333,7 +333,7 @@ async function operation(name,args,signal,until){
    turnTo(args.pageId);
    const input=await operationInput(args);
    if(input===unreadable)return {status:"INVALID_INPUT"};
-   const outcome=await serveUnder(signal,()=>ui[name](input),until);
+   const outcome=await serveUnder(signal,()=>ui[name](input),until,takeover);
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(!pageOperations.has(name))return {status:"ROUTE_UNAVAILABLE"};
@@ -345,7 +345,7 @@ async function operation(name,args,signal,until){
  if(given===unreadable)return {status:"INVALID_INPUT"};
  // snapshot takes null for "no parameters"; JSON drops an absent input.
  const input=given===undefined&&name==="snapshot"?null:given;
- return {body:await serveUnder(signal,()=>ui[name](input),until),pageIds:binding.listPages().map(({id})=>id)};
+ return {body:await serveUnder(signal,()=>ui[name](input),until,takeover),pageIds:binding.listPages().map(({id})=>id)};
 }
 
 const unreadable=Symbol("unreadable");
@@ -439,6 +439,12 @@ function receive(frame,release){
  if(kind===Kind.GOODBYE){tracker.goodbye();draining=true;drain();return;}
  if(kind===Kind.ERROR){wire.stop();return;}
  if(kind===Kind.CANCEL){
+   const item=operations.get(id);
+   if(payload.reason==="HUMAN_CONTROL"){
+     if(generation===workerGeneration)item?.takeover.abort();
+     return;
+   }
+   if(item?.browserCall&&generation===workerGeneration){item.controller.abort();return;}
    if(tracker.cancel(generation,id)==="CANCELLED")finish(id,"CANCELLED");
    return;
  }
@@ -455,7 +461,7 @@ function receive(frame,release){
    return;
  }
  const controller=new AbortController();
- const item={controller,deadline,timer:null,release,allocation:payload.operation==="open",
+ const item={controller,takeover:new AbortController(),deadline,timer:null,release,allocation:payload.operation==="open",
    browserCall:pageBound.has(payload.operation)};
  operations.set(id,item);
  function armDeadline(){
@@ -470,7 +476,7 @@ function receive(frame,release){
    try{
      // When the caller stops waiting, on the clock a long read plans with.
      const until=deadline===0n?null:performance.now()+Number(deadline-now());
-     const body=await operation(payload.operation,payload.args,controller.signal,until);
+     const body=await operation(payload.operation,payload.args,controller.signal,until,item.takeover.signal);
      try{result=await publishResult(directory,body,generation,wire.maxPayload);}
      catch{result=unanswered(body);emit("diagnostic",{kind:"answer_not_delivered"});}
    }catch{

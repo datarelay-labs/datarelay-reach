@@ -93,6 +93,7 @@ let fault=process.argv.includes("--post-commit-503")||process.argv.includes("--h
 const hold=process.argv.includes("--hold-post-commit");
 // The answer of a committed change is kept back until the test asks for it.
 const untilReleased=process.argv.includes("--hold-until-released");
+let slowVisits=0;
 let release=()=>{};
 let holdCreation=process.argv.includes("--hold-creation-post-commit");
 let creationResponseLost=process.argv.includes("--creation-response-lost");
@@ -109,6 +110,11 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/auth/is_authenticated"&&req.method==="GET")return json({isAuthenticated:authenticated});
  if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
  if(!authenticated)return json({},401);
+ if(untilReleased&&req.url==="/slow"){
+   slowVisits++;
+   await new Promise(resolve=>setTimeout(resolve,500));
+   return res.writeHead(200,{"content-type":"text/html"}).end("<main>Visited</main>");
+ }
  if(req.url==="/auth/getcurrentuser"&&req.method==="GET")return json({data:identity});
  if(configReview){
    if(req.method==="POST"&&req.url==="/api/queries/_test"){
@@ -800,6 +806,7 @@ commands.on("line",line=>{
  }
  if(line==="recovery-witness-count")process.stdout.write(JSON.stringify({reads:recoveryWitnessReads,writes,validWrites,minutes})+"\n");
  if(line==="release"){release();process.stdout.write(JSON.stringify({released:true})+"\n");}
+ if(line==="visits")process.stdout.write(JSON.stringify(slowVisits)+"\n");
  if(line==="count")process.stdout.write(JSON.stringify({writes,validWrites,minutes})+"\n");
  if(line==="workflow-preview-ready"){workflowPreviewBlocked=false;process.stdout.write(JSON.stringify({ready:true})+"\n");}
  if(line==="healthy"){workflowHoldCreate=false;workflowHoldPreview=false;workflowHoldReplace=false;workflowPreviewBlocked=false;fault=false;holdCreation=false;creationResponseLost=false;creationReadbackLost=false;process.stdout.write(JSON.stringify({healthy:true})+"\n");}

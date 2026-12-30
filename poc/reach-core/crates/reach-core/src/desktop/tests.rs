@@ -6215,11 +6215,17 @@ async fn a_batch_with_a_step_that_is_not_one_sends_nothing_at_all() {
 
 #[tokio::test]
 async fn a_person_who_takes_over_during_a_batch_ends_it_and_nothing_more_is_sent() {
-    let h = harness(4, 2);
+    use reach_gateway::desktop_viewer::Backend;
+    let h = harness_with_handler(|probe, operation, args, id| {
+        if operation == "input_pointer" {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        well_behaved(probe, operation, args, id)
+    });
     let (row, revision, surface) = observed_desktop(&h).await;
     let probe = h.fake.probe(0);
-    // The person takes control while the second step is under way: the worker answers it, and the third is not sent.
-    let (manager, other) = (h.manager.clone(), row.clone());
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
     let watcher = {
         let probe = probe.clone();
         tokio::spawn(async move {
@@ -6230,7 +6236,12 @@ async fn a_person_who_takes_over_during_a_batch_ends_it_and_nothing_more_is_sent
             {
                 tokio::task::yield_now().await;
             }
-            manager.transfer("rick", &other, Actor::Human).await
+            let began = std::time::Instant::now();
+            backend
+                .take(tokio_util::sync::CancellationToken::new(), "rick", &target)
+                .await
+                .unwrap();
+            began.elapsed()
         })
     };
     let click =
@@ -6241,11 +6252,15 @@ async fn a_person_who_takes_over_during_a_batch_ends_it_and_nothing_more_is_sent
     let answer = drive(
         &h,
         "browser_batch",
-        json!({"site_id": "Jump", "steps": steps}),
+        json!({"site_id": "Jump", "steps": steps,"then_observe":{"view":"preview"}}),
     )
     .await;
-    let _ = watcher.await.unwrap();
-    assert_eq!(answer["status"], "OK", "{answer}");
+    let waited = watcher.await.unwrap();
+    eprintln!("Desktop takeover waited {waited:?}");
+    assert!(waited < Duration::from_millis(450));
+    assert_eq!(requests_of(&probe, "input_pointer").len(), 1);
+    assert_eq!(requests_of(&probe, "settle").len(), 1);
+    assert_eq!(answer["status"], "PARTIAL", "{answer}");
     assert_eq!(answer["data"]["complete"], false, "{answer}");
     assert_eq!(answer["data"]["stop_reason"], "HUMAN_CONTROL");
     let at = answer["data"]["stopped_at"].as_u64().unwrap() as usize;
@@ -6273,6 +6288,8 @@ async fn a_step_that_may_have_been_taken_in_part_ends_the_batch_and_is_not_repea
     let text = |text: &str| json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": text}});
     let answer = drive(&h, "browser_batch", json!({"site_id": "Jump", "steps": [text("one"), text("two"), text("three")], "then_observe": {"view": "preview"}})).await;
     let (body, _) = seen_of(&answer);
+    assert_eq!(answer["isError"], true);
+    assert_eq!(body["status"], "PARTIAL");
     assert_eq!(body["data"]["complete"], false, "{body}");
     assert_eq!(body["data"]["stopped_at"], 1);
     assert_eq!(body["data"]["stop_reason"], "OUTCOME_UNKNOWN");
@@ -6314,6 +6331,7 @@ async fn a_batch_whose_caller_has_gone_sends_no_further_step() {
     let (BindingReply::Status(body) | BindingReply::Result(body)) = reply;
     assert_eq!(body["data"]["stop_reason"], "CANCELLED", "{body}");
     assert_eq!(body["data"]["not_executed"], 3);
+    assert!(requests_of(&probe, "settle").is_empty());
     assert!(requests_of(&probe, "input_pointer").is_empty());
 }
 
@@ -6461,4 +6479,55 @@ async fn a_picture_made_while_control_moves_is_nobodys() {
         panic!("the next picture is made");
     };
     assert_eq!(seen.controller, entry.session().gate.controller());
+}
+
+#[tokio::test]
+async fn a_crop_that_missed_a_later_change_is_replaced_by_a_full_picture() {
+    let h = harness_with_handler(|probe, op, args, id| {
+        if op == "capture" && !requests_of(probe, "input_pointer").is_empty() {
+            let mut args = args.clone();
+            args["revision"] = json!(9);
+            return well_behaved(probe, op, &args, id);
+        }
+        well_behaved(probe, op, args, id)
+    });
+    let (row, revision, _) = observed_desktop(&h).await;
+    drive(&h, "browser_preview", json!({"site_id":"Jump"})).await;
+    let answer=drive(&h,"browser_act_point",json!({"site_id":"Jump","revision":revision,"x":5,"y":6,"kind":"click","then_observe":{"view":"changes"}})).await;
+    let (body, picture) = seen_of(&answer);
+    assert!(picture.is_some());
+    assert!(body["screen"]["picture"]["region"].is_null(), "{body}");
+    assert_eq!(h.manager.last_shown("rick", &row).unwrap().frame, 9);
+}
+
+#[tokio::test]
+async fn cancellation_during_a_drag_stops_after_the_first_move() {
+    let gone = tokio_util::sync::CancellationToken::new();
+    let stop = gone.clone();
+    let h = harness_with_handler(move |probe, op, args, id| {
+        if op == "input_pointer" {
+            stop.cancel();
+        }
+        well_behaved(probe, op, args, id)
+    });
+    let (_, revision, _) = observed_desktop(&h).await;
+    let step = json!({"op":"act_point","args":{"revision":revision,"kind":"drag","x":10,"y":20,"to":{"x":30,"y":40}}});
+    let reply = h
+        .desktop
+        .clone()
+        .until(gone)
+        .route(
+            "rick",
+            "browser_batch",
+            &json!({"site_id":"Jump","steps":[step],"then_observe":{"view":"preview"}}),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(requests_of(&h.fake.probe(0), "input_pointer").len(), 1);
+    let BindingReply::Status(body) = reply else {
+        panic!("unexpected observation")
+    };
+    assert_eq!(body["data"]["results"][0]["data"]["inputs_delivered"], 1);
+    assert_eq!(body["data"]["stop_reason"], "CANCELLED");
 }

@@ -1,6 +1,6 @@
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
-import {callEnded,callTimeLeft,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
+import {observeWithin,takingControl,callEnded,callTimeLeft,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
 import {baselineMainDocument,frameVersion,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe,askedOf,pageBusy,pageFree,pageUnresponsive} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
@@ -1414,6 +1414,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // finding out whether the first try did something.
   async function saysNothingSent(perform){
     const before=callSends(),result=await perform();
+    // The sign-in ended in the same moment: what the action did is nobody's to see now, and it may have been done.
+    if(result.status==="AUTH_REQUIRED"&&(before===undefined?effectStarted:callSends()!==before))
+      return {status:"AUTH_REQUIRED",data:{effect:"unknown",recovery:"Sign in and look at the page before the action is repeated."}};
     if(before===undefined||result.status==="OK"||callSends()!==before||result.data?.effect!==undefined||
        ![undefined,false].includes(result.data?.outcome_facts?.dispatched)||result.status==="AUTH_REQUIRED")return result;
     return {...result,data:{...result.data,effect:"none"}};
@@ -1923,6 +1926,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const began=performance.now();
       try{
         const result=await measurePhase("dom_read",()=>semantics.observe(input,scope,tracker?.begin));
+        if(callEnded())return {status:"DEADLINE_REACHED"};
         if(result.status!=="OK"||!result.data||typeof result.data!=="object")return result;
         // Paged projections measure the actual render metadata before selecting
         // items; do not append another field after the byte budget is applied.
@@ -2031,7 +2035,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return run(async()=>{
       const surface=location();
       if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
-      ensureCallLives();await page.mouse.wheel(0,pixels);
+      ensureCallLives();effectStarted=true;await page.mouse.wheel(0,pixels);
       return location()===surface?{status:"OK",data:{surface}}:{status:"SURFACE_NOT_OBSERVED"};
     },reservation,false,false,false,true);
   }
@@ -2043,31 +2047,35 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!input||Object.getPrototypeOf(input)!==Object.prototype||!Object.hasOwn(input,"then_observe"))return perform(input);
     const {then_observe:then,...args}=input;
     if(!validThen(then))return invalid();
-    const result=await perform(args);
-    if(unseenAfter.has(result.status)||result.data?.dialog||result.data?.reason==="page_closed"||callEnded()||page.isClosed?.())return result;
+    const until=perform===batch?performance.now()+batchDeadlineMs:Infinity;
+    const result=await perform(args,until);
+    if(takingControl()||result.data?.stop_reason==="AUTH_REQUIRED")return result;
+    if(unseenAfter.has(result.status)||result.data?.dialog||result.data?.reason==="page_closed"||page.isClosed?.())return result;
     // What became of the action is never lost to the look: when the caller's time runs out first, it gets the answer without it.
-    const left=callTimeLeft()-lookMarginMs;
+    const left=Math.min(callTimeLeft(),until-performance.now())-lookMarginMs;
     if(left<=0)return {...result,observation:{status:"DEADLINE_REACHED"}};
-    let timer;
-    const looked=observe(then).catch(()=>({status:"UPSTREAM_ERROR"}));
-    const {status,data}=await (left===Infinity?looked:Promise.race([looked,
-      new Promise(resolve=>{timer=setTimeout(resolve,left,{status:"DEADLINE_REACHED"});})]));
-    clearTimeout(timer);
+    if(callEnded())return result;
+    const {status,data}=await observeWithin(left,()=>observe(then).catch(()=>({status:"UPSTREAM_ERROR"})));
     return {...result,observation:{status,...(data?{data}:{})}};
   };
-  async function batch(input){
+  async function batch(input,until=performance.now()+batchDeadlineMs){
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
          typeof step.op==="string"&&Object.hasOwn(batchOperations,step.op)&&batchValidators[step.op](step.args)&&
          (!Object.hasOwn(step,"expect")||isTarget(step.expect))))
       return invalid();
     if(busy||batchReservation)return browserBusy();
-    const reservation={expires:performance.now()+batchDeadlineMs,expect:null,generation:clientGeneration,done:Promise.withResolvers(),brief:false,unwatched:[]};
+    const reservation={expires:Math.min(until,performance.now()+callTimeLeft()),expect:null,generation:clientGeneration,done:Promise.withResolvers(),brief:false,unwatched:[]};
     batchReservation=reservation;batchSince=performance.now();
     const results=[],complete=new WeakSet();
     try{
       let hurried=false;
       for(const [at,step] of input.steps.entries()){
+        if(callEnded()||performance.now()>=reservation.expires){
+          const reason=takingControl()?"HUMAN_CONTROL":"DEADLINE_REACHED";
+          return {status:"PARTIAL",data:{complete:false,stopped_at:at,stop_reason:reason,not_executed:input.steps.length-at,
+            recovery:"Check the completed steps before continuing. Do not repeat the batch.",results}};
+        }
         reservation.expect=step.expect??null;
         // A page may do something of its own some time after a field was filled (a delayed search, a check of the value). One field is
         // watched for that long; of several in a row the last one is, and that covers what the ones before it set off.
@@ -2097,20 +2105,18 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           // Where this step failed itself, that is what the batch ends with, below.
           if(lost.length&&result.status==="OK"){
             results.push({op:step.op,...result,executed:true,...dispatchMarker(step.op,result)});
-            return {status:"OK",data:{complete:false,stopped_at:lost[0],stop_reason:"OUTCOME_UNVERIFIED",not_executed:input.steps.length-results.length,
+            return {status:"PARTIAL",data:{complete:false,stopped_at:lost[0],stop_reason:"OUTCOME_UNVERIFIED",not_executed:input.steps.length-results.length,
               recovery:"The page changed the value of an earlier field after it was filled. The steps up to here were dispatched. Observe the page before deciding; do not repeat the batch blindly.",results}};
           }
         }
         if(result.status==="AUTH_REQUIRED"){
-          if(!results.some(entry=>entry.dispatched===true||entry.dispatched==="unknown")){
-            const {phase_ms,...failure}=result;
-            return failure;
-          }
-          // Earlier steps already acted; report them so the caller does not replay the batch after signing in again.
-          results.push({op:step.op,...result,executed:true,...(dispatchingOps.has(step.op)?{dispatched:"unknown"}:{})});
-          return {...result,data:{complete:false,stopped_at:results.length-1,stop_reason:"AUTH_REQUIRED",
-            not_executed:input.steps.length-results.length,
-            recovery:"Earlier steps of this batch were already dispatched. Sign in again, observe the page, and do not replay the batch blindly.",results}};
+          const sent=result.data?.effect==="unknown";
+          if(!sent&&!results.some(entry=>entry.dispatched===true||entry.dispatched==="unknown"))return {status:"AUTH_REQUIRED"};
+          const safe=results.map(({op,status,executed,dispatched})=>({op,status,executed,dispatched}));
+          safe.push({op:step.op,status:"AUTH_REQUIRED",executed:sent,...(dispatchingOps.has(step.op)?{dispatched:sent?"unknown":false}:{})});
+          return {status:"PARTIAL",data:{complete:false,stopped_at:at,stop_reason:"AUTH_REQUIRED",
+            not_executed:input.steps.length-at-Number(sent),
+            recovery:"An action may have reached the page. Sign in and check before repeating it.",results:safe}};
         }
         const marker=dispatchMarker(step.op,result);
         const entry={op:step.op,...result,executed:true,...marker};
@@ -2120,11 +2126,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(!Object.hasOwn(step.args,"cursor")&&step.args.view!=="target")complete.add(entry);
         }
         const reason=result.status!=="OK"?result.status:result.data?.dialog?"DIALOG_PENDING":step.op==="ready"&&result.data.state!=="READY"?result.data.state:null;
-        if(reason)return {status:"OK",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,
+        if(reason)return {status:"PARTIAL",data:{complete:false,stopped_at:results.length-1,stop_reason:reason,
           not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched,result.data?.request_failures),results}};
       }
       return {status:"OK",data:{complete:true,results}};
-    }finally{for(const field of reservation.unwatched)void field.letGo();batchReservation=null;batchSince=null;reservation.done.resolve();}
+    }finally{await Promise.allSettled(reservation.unwatched.map(field=>field.letGo()));batchReservation=null;batchSince=null;reservation.done.resolve();}
   }
   // Answers or reads the dialogs of this page. The dialog_id is only known to this page's session.
   async function dialogTool(input){

@@ -112,7 +112,7 @@ test("point drag releases the button after a failed move and batch dispatches wi
  state.failMove=true;
  const args={...point,kind:"drag",to:{x:100,y:110}};
  const result=await ui.batch({steps:[{op:"act_point",args},{op:"act_point",args:point}]});
- assert.equal(result.status,"OK");
+ assert.equal(result.status,"PARTIAL");
  assert.equal(result.data.stop_reason,"OUTCOME_UNVERIFIED");
  assert.deepEqual(calls,[["move",20,30],["down"],["move",30,40],["move",20,30],["up"]]);
  state.failMove=false;
@@ -281,9 +281,9 @@ test("a typed browser batch stops dispatching steps after its shared deadline",a
    {op:"navigate",args:{surface:"page",path:"/cases"}},
    {op:"navigate",args:{surface:"page",path:"/alerts"},expect:{surface:"page"}}
  ]});
- assert.equal(result.status,"OK");
- assert.deepEqual([result.data.complete,result.data.stopped_at,result.data.stop_reason],[false,1,"DEADLINE_REACHED"]);
- assert.deepEqual(result.data.results.map(step=>[step.op,step.status]),[["navigate","OK"],["navigate","DEADLINE_REACHED"]]);
+ assert.equal(result.status,"PARTIAL");
+ assert.deepEqual([result.data.complete,result.data.stopped_at,result.data.stop_reason,result.data.not_executed],[false,1,"DEADLINE_REACHED",1]);
+ assert.deepEqual(result.data.results.map(step=>[step.op,step.status]),[["navigate","OK"]]);
  assert.equal(result.data.results[0].data.surface,"page");
  assert.deepEqual(destinations,[origin+"/cases"]);
  assert.equal((await ui.navigate({surface:"page",path:"/home"})).status,"OK");
@@ -1106,7 +1106,7 @@ test("type and chords validate before dispatch, refuse credential targets and ne
  dropInput=false;
  failPress=false;
  const batch=await ui.batch({steps:[{op:"act_ref",args:chord},{op:"act_ref",args:type}]});
- assert.equal(batch.status,"OK");
+ assert.deepEqual([batch.status,batch.data.stop_reason],["PARTIAL","OUTCOME_UNVERIFIED"]);
  assert.equal(node.value,"prefix!");
  assert.deepEqual([...held],[]);
  protectOnInput=true;
@@ -2094,7 +2094,7 @@ const waitLonger=/wait longer, then retry/u;
 test("a stopped readiness step that saw an upstream refusal says to report the retrieval failure and stop, not to wait and retry",async()=>{
  for(const status of [403,500]){
   const result=await readinessBatch({failures:[{mode:"AI",source:"upstream",status,category:"read"}],witnessCount:0});
-  assert.equal(result.status,"OK");
+  assert.equal(result.status,"PARTIAL");
   assert.equal(result.data.complete,false);
   assert.match(result.data.stop_reason,/^(PARTIAL|STILL_LOADING)$/u);
   assert.match(result.data.recovery,/report the retrieval failure and stop/u,String(status));

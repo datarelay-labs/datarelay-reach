@@ -151,6 +151,8 @@ impl Slot {
 
 #[derive(Default)]
 struct CancelInner {
+    takeover: AtomicBool,
+    settle: AtomicBool,
     flag: AtomicBool,
     slots: Mutex<Vec<Weak<Slot>>>,
 }
@@ -171,7 +173,23 @@ impl CancelToken {
 
     pub fn cancel(&self) {
         self.0.flag.store(true, Ordering::SeqCst);
-        let slots = std::mem::take(&mut *self.0.slots.lock().expect("cancel lock"));
+        self.wake();
+    }
+
+    /// Ask the browser to finish only its current step. The request still owns its reply.
+    pub fn take_over(&self) {
+        self.0.takeover.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
+    /// Withdraw work but retain the request until the worker confirms that it has stopped.
+    pub fn stop_and_wait(&self) {
+        self.0.settle.store(true, Ordering::SeqCst);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        let slots = self.0.slots.lock().expect("cancel lock").clone();
         for slot in slots {
             if let Some(slot) = slot.upgrade() {
                 slot.wake();
@@ -949,6 +967,8 @@ impl Core {
             token.register(&slot);
         }
 
+        let mut takeover_sent = false;
+        let mut stop_sent = false;
         let mut cell = slot.cell.lock().expect("slot lock");
         loop {
             if let Some(reply) = cell.take() {
@@ -956,6 +976,29 @@ impl Core {
             }
             let cancelled = cancel.is_some_and(CancelToken::is_cancelled);
             let sent = slot.sent.load(Ordering::SeqCst);
+            if let Some(token) = cancel {
+                let stop = token.0.settle.load(Ordering::SeqCst);
+                let take = token.0.takeover.load(Ordering::SeqCst);
+                if !sent && (take || stop) {
+                    drop(cell);
+                    return self.stop_waiting(id, &slot, true);
+                }
+                if stop && !stop_sent || take && !takeover_sent && !stop_sent {
+                    let payload = if stop {
+                        json!({})
+                    } else {
+                        json!({"reason":"HUMAN_CONTROL"})
+                    };
+                    drop(cell);
+                    if self.send_control(Kind::Cancel, &payload, id).is_err() {
+                        self.lose(true);
+                    }
+                    stop_sent = stop;
+                    takeover_sent = take;
+                    cell = slot.cell.lock().expect("slot lock");
+                    continue;
+                }
+            }
             let limit = if sent {
                 deadline + self.cfg.deadline_grace.as_millis() as u64
             } else {

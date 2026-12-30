@@ -566,6 +566,13 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                     Some("NOT_CONTROLLER")
                 } else if let Some(frame) = session.frame() {
                     match command {
+                        Command::InputPointer { desktop_size, .. }
+                            if controller.is_some_and(|stamp| stamp.owner == Owner::Ai)
+                                && desktop_size
+                                    != Some([frame.width.into(), frame.height.into()]) =>
+                        {
+                            Some("REVISION_CHANGED")
+                        }
                         Command::InputPointer { x, y, .. }
                             if x >= u32::from(frame.width) || y >= u32::from(frame.height) =>
                         {
@@ -712,23 +719,25 @@ async fn race<A, B>(left: impl Future<Output = A>, right: impl Future<Output = B
     .await
 }
 
-/// The part of the desktop a blinking caret takes. It says neither that something happened nor that something still goes on.
-fn is_caret([_, _, width, height]: [u16; 4]) -> bool {
+/// Narrow damage may be a blinking caret. It is shown and told, but it is not taken for the answer of the desktop: something
+/// larger is waited for as long as if nothing had been drawn.
+fn may_be_caret([_, _, width, height]: [u16; 4]) -> bool {
     width <= 4 && height <= 64
 }
 
 /// What the desktop last showed that was new, and when.
 struct Painted {
-    seen: u64,
     revision: u64,
+    /// The last revision that drew more than a caret, and when.
+    large: u64,
     at: tokio::time::Instant,
 }
 
 impl Painted {
     fn new() -> Self {
         Self {
-            seen: 0,
             revision: 0,
+            large: 0,
             at: tokio::time::Instant::now(),
         }
     }
@@ -738,12 +747,12 @@ impl Painted {
         let Some(frame) = session.frame() else {
             return;
         };
-        if frame.revision != self.seen {
-            self.seen = frame.revision;
-            if self.revision == 0 || !is_caret(frame.damage) {
-                self.revision = frame.revision;
+        if frame.revision != self.revision {
+            if self.revision == 0 || !may_be_caret(frame.damage) {
                 self.at = tokio::time::Instant::now();
+                self.large = frame.revision;
             }
+            self.revision = frame.revision;
         }
     }
 }
@@ -763,7 +772,7 @@ impl Settling {
     fn judge(&self, painted: &Painted) -> Result<&'static str, tokio::time::Instant> {
         let now = tokio::time::Instant::now();
         let end = self.start + self.max;
-        if painted.revision > self.since {
+        if painted.large > self.since {
             let rest = painted.at + self.quiet;
             if now >= rest {
                 Ok("changed")
@@ -775,7 +784,11 @@ impl Settling {
         } else {
             let until = self.start + self.change;
             if now >= until.min(end) {
-                Ok("unchanged")
+                Ok(if painted.revision > self.since {
+                    "changed"
+                } else {
+                    "unchanged"
+                })
             } else {
                 Err(until.min(end))
             }
@@ -884,7 +897,7 @@ async fn active(
                             waiting = Some(Settling {
                                 request,
                                 // Without a revision the question is only where the desktop stands now.
-                                since: since_revision.unwrap_or(painted.seen),
+                                since: since_revision.unwrap_or(painted.revision),
                                 start: tokio::time::Instant::now(),
                                 change: Duration::from_millis(change_ms),
                                 quiet: Duration::from_millis(quiet_ms),
@@ -1470,6 +1483,9 @@ pub(crate) mod tests {
                 assert_eq!(reply(&mut client).await["state"], "active");
                 let ai = json!({"owner":"ai","epoch":0});
                 let human = json!({"owner":"human","epoch":1});
+                client.id+=1;
+                client.wire(Kind::Request,client.id,0,json!({"operation":"input_pointer","args":{"action":"move","controller":ai,"x":0,"y":0,"desktop_size":[1920,1080]}})).await;
+                assert_eq!(client.frame().await.1,json!({"status":"REJECTED","result":{"reason":"REVISION_CHANGED"}}));
                 for (stamp, expected) in [(Value::Null, "REJECTED"), (ai.clone(), "DELIVERED")] {
                     client.id += 1;
                     client.wire(Kind::Request, client.id, 0, json!({"operation":"input_text",
@@ -1836,7 +1852,7 @@ pub(crate) mod tests {
                     (&json!("unchanged"), &json!(1))
                 );
                 assert!(stands.get("damage").is_none());
-                // A caret that blinks is no answer.
+                // A narrow update could be a caret or a small light: something larger is waited for, and then it is told.
                 settle(
                     &mut client,
                     json!({"since_revision":1,"change_ms":120,"quiet_ms":50,"max_ms":3000}),
@@ -1844,12 +1860,13 @@ pub(crate) mod tests {
                 .await;
                 assert!(tx.send(FakePacket::Pixel(9)).await.is_ok());
                 let blink = reply(&mut client).await;
-                assert_eq!(blink["state"], "unchanged");
+                assert_eq!(blink["state"], "changed");
                 assert_eq!(
                     (&blink["revision"], &blink["painted"]),
-                    (&json!(2), &json!(1))
+                    (&json!(2), &json!(2))
                 );
                 assert!(blink["waited_ms"].as_u64().unwrap() >= 119);
+                assert!(blink["damage"].is_object());
                 // A change is waited for and given a moment to rest, and what is asked meanwhile is answered first.
                 let waiting = settle(
                     &mut client,

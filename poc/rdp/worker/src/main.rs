@@ -190,6 +190,7 @@ enum Command {
     Disconnect {},
     InputPointer {
         controller: Option<Controller>,
+        desktop_size: Option<[u32; 2]>,
         action: PointerAction,
         x: u32,
         y: u32,

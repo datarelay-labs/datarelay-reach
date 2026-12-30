@@ -15,6 +15,61 @@ use reach_artifact::{
 };
 use reach_supervisor::Dispatched;
 
+#[derive(Clone)]
+pub(super) struct AiCall {
+    cancel: tokio_util::sync::CancellationToken,
+    until: Instant,
+    entry: Option<Arc<Entry>>,
+    size: Option<(u32, u32)>,
+}
+tokio::task_local! {pub(super) static AI_CALL:AiCall;}
+
+impl AiCall {
+    pub(super) fn new(cancel: tokio_util::sync::CancellationToken, asked: Option<&super::Asked>) -> Self {
+        let entry = asked.map(|guard| guard.0.clone());
+        let size = entry.as_ref().map(|entry| entry.session().gate.size());
+        Self {
+            cancel,
+            until: Instant::now() + steps::BATCH_TIME,
+            entry,
+            size,
+        }
+    }
+    fn check(&self) -> Result<(), Rejection> {
+        if self
+            .entry
+            .as_ref()
+            .is_some_and(|entry| entry.taking.load(Ordering::SeqCst))
+        {
+            Err(Rejection::HumanControl)
+        } else if self.cancel.is_cancelled() {
+            Err(Rejection::Cancelled)
+        } else if Instant::now() >= self.until {
+            Err(Rejection::Deadline)
+        } else {
+            Ok(())
+        }
+    }
+    fn remaining(&self, limit: u64) -> u64 {
+        limit
+            .min(
+                self.until
+                    .saturating_duration_since(Instant::now())
+                    .as_millis() as u64,
+            )
+            .max(1)
+    }
+}
+pub(super) fn stopped() -> Option<&'static str> {
+    AI_CALL
+        .try_with(|call| call.check().err().map(Rejection::name))
+        .ok()
+        .flatten()
+}
+pub(super) fn running() -> bool {
+    stopped().is_none()
+}
+
 const INPUT_DEADLINE_MS: u64 = 5_000;
 const CONTROL_DEADLINE_MS: u64 = 5_000;
 const CAPTURE_DEADLINE_MS: u64 = 15_000;
@@ -143,6 +198,7 @@ fn grab(
     request: CaptureRequest,
     // When it is, if this is a use of the desktop. To look on is not one.
     used: Option<u64>,
+    call: Option<&AiCall>,
 ) -> Grabbed {
     let mut args = json!({"format": if request.working { "working" } else { "png" }});
     if let Some(revision) = request.revision {
@@ -169,7 +225,7 @@ fn grab(
         "capture",
         args,
         RequestOptions {
-            deadline_ms: CAPTURE_DEADLINE_MS,
+            deadline_ms: call.map_or(CAPTURE_DEADLINE_MS, |c| c.remaining(CAPTURE_DEADLINE_MS)),
             cancel: None,
         },
     );
@@ -295,7 +351,7 @@ pub(crate) struct Watched {
     pub(crate) movement: Movement,
     /// The revision of the picture.
     pub(crate) revision: u64,
-    /// The last revision that showed more than a blinking caret.
+    /// The last painted frame, including narrow damage.
     pub(crate) painted: u64,
     pub(crate) waited_ms: u64,
     /// Where it changed since the revision asked about.
@@ -429,23 +485,48 @@ impl Manager {
         };
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
-        let order = entry.order.clone().lock_owned().await;
+        let call = AI_CALL.try_with(Clone::clone).ok();
+        let cleanup = matches!(input, Input::Pointer { action: "up", .. });
+        let lock = entry.order.clone().lock_owned();
+        let order = if let Some(call) = call.as_ref().filter(|_| !cleanup) {
+            tokio::select! {
+                guard=lock=>guard,
+                _=call.cancel.cancelled()=>return Delivery::Rejected(Rejection::Cancelled),
+                _=tokio::time::sleep_until(call.until.into())=>return Delivery::Rejected(Rejection::Deadline),
+            }
+        } else {
+            lock.await
+        };
         tokio::task::spawn_blocking(move || {
             let _place = place;
             let _order = order;
             if entry.moving.load(Ordering::Acquire) > 0 {
                 return Delivery::Rejected(Rejection::NotReady);
             }
+            if let Some(call) = call.as_ref().filter(|_| !cleanup) {
+                if let Err(reason) = call.check() {
+                    return Delivery::Rejected(reason);
+                }
+            }
             let admitted = entry.session().gate.admit(actor, epoch, &input);
             let admission = match admitted {
                 Ok(admission) => admission,
                 Err(reason) => return Delivery::Rejected(reason),
             };
+            let mut args = input.args(admission.controller);
+            if actor == Actor::Ai && matches!(input, Input::Pointer { .. }) {
+                args["desktop_size"] = json!(call
+                    .as_ref()
+                    .and_then(|c| c.size)
+                    .unwrap_or_else(|| entry.session().gate.size()));
+            }
             let reply = live.handle.request(
                 input.operation(),
-                input.args(admission.controller),
+                args,
                 RequestOptions {
-                    deadline_ms: INPUT_DEADLINE_MS,
+                    deadline_ms: call
+                        .as_ref()
+                        .map_or(INPUT_DEADLINE_MS, |c| c.remaining(INPUT_DEADLINE_MS)),
                     cancel: None,
                 },
             );
@@ -631,7 +712,7 @@ impl Manager {
             let grabbed = loop {
                 let grabbed = {
                     let _looking = entry.looking.lock().unwrap();
-                    grab(&manager, &entry, &live, request, Some(now))
+                    grab(&manager, &entry, &live, request, Some(now),None)
                 };
                 match grabbed {
                     Grabbed::Failed("NOT_READY")
@@ -756,7 +837,17 @@ impl Manager {
             return Err("NOT_READY");
         };
         let (manager, now) = (self.clone(), (self.clock)());
-        tokio::task::spawn_blocking(move || {
+        let call = AI_CALL.try_with(Clone::clone).ok();
+        let stop = reach_supervisor::CancelToken::new();
+        let token = stop.clone();
+        let mut task = tokio::task::spawn_blocking(move || {
+            let mut patience = patience;
+            if let Some(call) = &call {
+                call.check().map_err(Rejection::name)?;
+                patience.max_ms = patience.max_ms.min(call.remaining(patience.max_ms));
+                patience.change_ms = patience.change_ms.min(patience.max_ms);
+                patience.quiet_ms = patience.quiet_ms.min(patience.max_ms);
+            }
             let mut args = json!({
                 "change_ms": patience.change_ms, "quiet_ms": patience.quiet_ms, "max_ms": patience.max_ms,
             });
@@ -767,8 +858,12 @@ impl Manager {
                 "settle",
                 args,
                 RequestOptions {
-                    deadline_ms: patience.max_ms + CONTROL_DEADLINE_MS,
-                    cancel: None,
+                    deadline_ms: call
+                        .as_ref()
+                        .map_or(patience.max_ms + CONTROL_DEADLINE_MS, |c| {
+                            c.remaining(patience.max_ms + CONTROL_DEADLINE_MS)
+                        }),
+                    cancel: Some(token),
                 },
             );
             entry.session().touched = now;
@@ -782,9 +877,18 @@ impl Manager {
                 },
                 _ => Err(failure_code(&reply)),
             }
-        })
-        .await
-        .unwrap_or(Err("NOT_READY"))
+        });
+        if let Ok(call) = AI_CALL.try_with(Clone::clone) {
+            tokio::select! {
+                reply=&mut task=>return reply.unwrap_or(Err("NOT_READY")),
+                _=call.cancel.cancelled()=>{},
+                _=tokio::time::sleep_until(call.until.into())=>{},
+            }
+            stop.stop_and_wait();
+            let _ = task.await;
+            return Err(call.check().unwrap_err().name());
+        }
+        task.await.unwrap_or(Err("NOT_READY"))
     }
 
     /// A picture of the desktop, or of a part of it, to look at while working. A revision for it is the caller's to ask for.
@@ -806,13 +910,17 @@ impl Manager {
         };
         let (manager, now) = (self.clone(), (self.clock)());
         let held = entry.session().gate.controller();
+        let call = AI_CALL.try_with(Clone::clone).ok();
         tokio::task::spawn_blocking(move || {
             let until = Instant::now() + FIRST_PICTURE;
             let (frame, bytes) = loop {
                 // One picture at a time for everybody who asks, the person's viewer too.
                 let grabbed = {
                     let _looking = entry.looking.lock().unwrap();
-                    grab(&manager, &entry, &live, request, Some(now))
+                    if let Some(call) = &call {
+                        call.check().map_err(Rejection::name)?;
+                    }
+                    grab(&manager, &entry, &live, request, Some(now), call.as_ref())
                 };
                 match grabbed {
                     Grabbed::Frame(frame, bytes) => break (frame, bytes),
@@ -864,7 +972,7 @@ impl Manager {
             let used = used.then_some(now);
             let before = entry.session().gate.controller();
             let grabbed = match entry.looking.try_lock() {
-                Ok(_looking) => grab(&manager, &entry, &live, request, used),
+                Ok(_looking) => grab(&manager, &entry, &live, request, used, None),
                 Err(std::sync::TryLockError::WouldBlock) => return View::Failed("BUSY"),
                 Err(std::sync::TryLockError::Poisoned(_)) => return View::Failed("NOT_READY"),
             };
@@ -997,10 +1105,11 @@ impl Manager {
                 max_edge: Some(LOOK_EDGE),
                 ..CaptureRequest::default()
             };
-            let grabbed =
-                tokio::task::spawn_blocking(move || grab(&manager, &entry, &live, look, Some(now)))
-                    .await
-                    .map_err(|_| "NOT_READY")?;
+            let grabbed = tokio::task::spawn_blocking(move || {
+                grab(&manager, &entry, &live, look, Some(now), None)
+            })
+            .await
+            .map_err(|_| "NOT_READY")?;
             match grabbed {
                 Grabbed::Frame(frame, _) if (frame.width, frame.height) == (width, height) => {
                     sized = true;

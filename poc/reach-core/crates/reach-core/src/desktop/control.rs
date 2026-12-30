@@ -262,17 +262,22 @@ pub(crate) enum Rejection {
     NotReady,
     NotController,
     OutOfBounds,
+    RevisionChanged,
+    HumanControl,
+    Cancelled,
+    Deadline,
     /// The worker cannot do this input (it said so; the gate never says it).
     Unsupported,
 }
 
 impl Rejection {
-    /// The reason a worker gave, when it is one of the four it may give.
+    /// The reason a worker gave, when it is one it may give.
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         [
             Self::NotReady,
             Self::NotController,
             Self::OutOfBounds,
+            Self::RevisionChanged,
             Self::Unsupported,
         ]
         .into_iter()
@@ -281,6 +286,10 @@ impl Rejection {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::RevisionChanged => "REVISION_CHANGED",
+            Self::HumanControl => "HUMAN_CONTROL",
+            Self::Cancelled => "CANCELLED",
+            Self::Deadline => "DEADLINE_REACHED",
             Self::Busy => "SESSION_BUSY",
             Self::NotReady => "NOT_READY",
             Self::NotController => "NOT_CONTROLLER",

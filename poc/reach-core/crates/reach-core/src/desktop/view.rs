@@ -56,7 +56,7 @@ fn word(delivery: Delivery) -> &'static str {
         Delivery::Rejected(Rejection::NotReady) => "NOT_READY",
         Delivery::Rejected(Rejection::NotController) => "NOT_CONTROLLER",
         Delivery::Rejected(Rejection::OutOfBounds) => "OUT_OF_BOUNDS",
-        Delivery::Rejected(Rejection::Unsupported) => "UNSUPPORTED",
+        Delivery::Rejected(reason) => reason.name(),
     }
 }
 

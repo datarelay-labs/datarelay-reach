@@ -584,6 +584,7 @@ struct Control {
     engaged: AtomicBool,
     /// The person asked for control and the AI's running request is waited for: nothing new of the AI begins.
     taking: AtomicBool,
+    takeover: tokio::sync::watch::Sender<()>,
     withdrawn: Mutex<bool>,
     /// Why the last taking of control came to nothing.
     take_refused: Mutex<Option<&'static str>>,
@@ -655,6 +656,7 @@ impl Control {
             handoff: AtomicBool::new(false),
             engaged: AtomicBool::new(false),
             taking: AtomicBool::new(false),
+            takeover: tokio::sync::watch::channel(()).0,
             withdrawn: Mutex::new(false),
             take_refused: Mutex::new(None),
             paused: AtomicBool::new(false),
@@ -2244,7 +2246,8 @@ impl Workers {
         control.touch();
         // The page the call met is the site's sign-in, or is not any more.
         if let PageOutcome::Done { body, .. } | PageOutcome::Bare(body) = &outcome {
-            let shown = body["status"] == "AUTH_REQUIRED";
+            let shown =
+                body["status"] == "AUTH_REQUIRED" || body["data"]["stop_reason"] == "AUTH_REQUIRED";
             control.wanted.store(shown, Ordering::Release);
             if shown {
                 self.attend(member, work, site);
@@ -2276,9 +2279,23 @@ impl Workers {
         let forward = {
             let cancel = cancel.clone();
             let token = call.cancellation.clone();
+            let mut takeover = control.takeover.subscribe();
+            let pending = control.taking.load(Ordering::SeqCst);
+            let page_call = !call.operation.starts_with("native_");
             tokio::spawn(async move {
-                token.cancelled().await;
-                cancel.cancel();
+                if page_call {
+                    if pending {
+                        cancel.take_over();
+                    }
+                    tokio::select! {
+                        _=takeover.changed()=>{cancel.take_over();token.cancelled().await;}
+                        _=token.cancelled()=>{}
+                    }
+                    cancel.stop_and_wait();
+                } else {
+                    token.cancelled().await;
+                    cancel.cancel();
+                }
             })
         };
         let operation = call.operation;

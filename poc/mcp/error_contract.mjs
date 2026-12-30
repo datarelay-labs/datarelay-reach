@@ -115,6 +115,7 @@ export const STATUS_CONTRACTS = Object.freeze({
   OPERATION_TIMEOUT: deadline,
   OUTCOME_UNKNOWN: unverified,
   OUTCOME_UNVERIFIED: unverified,
+  PARTIAL: contract("effect_unverified", "after_observe", "Check the step results and stop reason. Do not repeat the batch."),
   OVERRIDE_NOT_SAVED: notObserved,
   PASSWORD_EXPIRED: contract("denied", "never", "Stop. The password has expired or must be changed; the person must change it before signing in. Do not try again automatically."),
   PENDING_READBACK: unverified,

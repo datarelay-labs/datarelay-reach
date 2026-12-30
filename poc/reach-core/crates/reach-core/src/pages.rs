@@ -1052,6 +1052,14 @@ mod tests {
             result["login_url"].as_str().unwrap().contains("site_id="),
             "{result}"
         );
+        let (_, acting) = open_site();
+        let acting = acting.then(done(
+            json!({"status":"AUTH_REQUIRED","data":{"effect":"unknown","secret":"protected"}}),
+        ));
+        let result = call(&acting, "browser_scroll", json!({"pixels":100})).await;
+        assert_eq!(result["data"]["effect"], "unknown");
+        assert!(result["login_url"].is_string());
+        assert!(!result.to_string().contains("protected"));
         // Any other bare answer is passed on, labelled with its site.
         let (docs, other) = open_site();
         let other = other.then(PageOutcome::Bare(json!({"status": "INVALID_INPUT"})));

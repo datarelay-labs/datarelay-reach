@@ -139,6 +139,7 @@ impl LiveSource for Source {
             return Ok(());
         }
         *withdrawn = false;
+        self.control.takeover.send_replace(());
         *self.control.take_refused.lock().unwrap() = None;
         let (member, work) = (self.member.clone(), self.work.clone());
         let (site, control) = (self.site.clone(), self.control.clone());

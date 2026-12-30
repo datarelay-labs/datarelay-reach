@@ -455,7 +455,7 @@ async function scanProtectedView(page,options,deadline,trace){
        try{
          // Without a credential field there is nothing it could stand beside. Of a loaded document that has none that is known;
          // it is only asked whether it is still there.
-         if(top.nothing){outside=0;await (top.frame===main?page:top.frame).locator(anyOf+credentialFields).count();}
+         if(top.nothing){outside=0;if(await (top.frame===main?page:top.frame).locator(anyOf+credentialFields).count())continue;}
          else outside=(top.count||onLoginDominance)&&top.locator.evaluateAll?
            await top.locator.evaluateAll(outsideControls,[credentialFields,ENOUGH_CONTROLS]):0;
        }catch(error){

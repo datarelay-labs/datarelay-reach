@@ -22,7 +22,7 @@ use serde_json::Map;
 
 /// How many steps one batch takes, how long it may go on, and how much it types.
 pub(super) const MAX_STEPS: usize = 8;
-const BATCH_TIME: Duration = Duration::from_secs(30);
+pub(super) const BATCH_TIME: Duration = Duration::from_secs(30);
 const MAX_BATCH_TYPED: usize = 2_000;
 /// How long the desktop has to be still for a picture of it to be worth looking at. A program draws an answer in a few bursts
 /// with some tens of milliseconds between them.
@@ -576,16 +576,21 @@ impl Desktop {
                 picture: None,
             });
         }
-        let region = match (view, shown, self.manager.size(member, row)) {
+        let crop = match (view, shown, self.manager.size(member, row)) {
             (View::Changes, Some(shown), Some((width, height))) => self
                 .manager
                 .watch(member, row, Some(shown.frame), Patience::NONE)
                 .await
                 .ok()
-                .and_then(|since| since.damage)
-                .and_then(|damage| around(damage, (width.into(), height.into()))),
+                .and_then(|since| {
+                    Some((
+                        around(since.damage?, (width.into(), height.into()))?,
+                        since.revision,
+                    ))
+                }),
             _ => None,
         };
+        let region = crop.map(|(region, _)| region);
         let request = CaptureRequest {
             region,
             max_edge: region.is_none().then_some(PREVIEW_EDGE),
@@ -594,6 +599,26 @@ impl Desktop {
         let picture = match self.manager.look(member, row, request).await {
             Ok(picture) => picture,
             Err(code) => return Some(Seen::unavailable(self.ended(member, row, code))),
+        };
+        let picture = if crop.is_some_and(|(_, revision)| revision != picture.frame.revision) {
+            // Damage was computed before another part of the screen could change.
+            match self
+                .manager
+                .look(
+                    member,
+                    row,
+                    CaptureRequest {
+                        max_edge: Some(PREVIEW_EDGE),
+                        ..Default::default()
+                    },
+                )
+                .await
+            {
+                Ok(full) => full,
+                Err(code) => return Some(Seen::unavailable(self.ended(member, row, code))),
+            }
+        } else {
+            picture
         };
         if let Some(still) = still {
             let rest = still.saturating_duration_since(Instant::now()).as_millis() as u64;
@@ -699,8 +724,11 @@ impl Desktop {
         };
         match then {
             // What was refused before anything was sent changed nothing, so there is nothing to look for.
-            Some(then) if matches!(body["status"].as_str(), Some("OK" | "OUTCOME_UNKNOWN")) => self
-                .see(
+            Some(then)
+                if drive::running()
+                    && matches!(body["status"].as_str(), Some("OK" | "OUTCOME_UNKNOWN")) =>
+            {
+                self.see(
                     member,
                     row,
                     before,
@@ -708,7 +736,8 @@ impl Desktop {
                     then.patience(act.patience()),
                 )
                 .await
-                .with(body),
+                .with(body)
+            }
             _ => BindingReply::Status(body),
         }
     }
@@ -764,25 +793,18 @@ impl Desktop {
         if let Err(code) = self.holds(member, row, &acts[0]) {
             return status(code);
         }
-        let began = Instant::now();
         let first = self.stand(member, row).await;
         let mut before = first;
         let mut results: Vec<Value> = Vec::with_capacity(acts.len());
         let mut stopped: Option<(String, bool)> = None;
         for (at, act) in acts.iter().enumerate() {
-            if at > 0 && acts[at - 1].before(act) {
+            if at > 0 && drive::running() && acts[at - 1].before(act) {
                 let seen = self.between(member, row, before, &acts[at - 1]).await;
                 let movement = seen.map_or("unavailable", |seen| seen.movement.name());
                 results[at - 1]["screen"] = json!(movement);
                 before = seen.ok().map(|seen| seen.revision).or(before);
             }
-            let refused = if self.cancel.is_cancelled() {
-                Some("CANCELLED")
-            } else if began.elapsed() >= BATCH_TIME {
-                Some("DEADLINE_REACHED")
-            } else {
-                self.holds(member, row, act).err()
-            };
+            let refused = drive::stopped().or_else(|| self.holds(member, row, act).err());
             if let Some(code) = refused {
                 let taken = matches!(
                     self.manager.controller(member, row),
@@ -808,8 +830,15 @@ impl Desktop {
                     } else {
                         json!(false)
                     };
+                    let reason = match body["data"]["reason"].as_str() {
+                        Some(
+                            reason @ ("HUMAN_CONTROL" | "CANCELLED" | "DEADLINE_REACHED"
+                            | "REVISION_CHANGED"),
+                        ) => reason.to_owned(),
+                        _ => code,
+                    };
                     results.push(body);
-                    stopped = Some((code, uncertain));
+                    stopped = Some((reason, uncertain));
                     break;
                 }
             }
@@ -824,9 +853,9 @@ impl Desktop {
         }
         let last = &acts[results.len() - 1];
         data["results"] = json!(results);
-        let body = json!({"status": "OK", "site_id": row.id, "kind": "desktop", "data": data});
+        let body = json!({"status": if stopped.is_some() {"PARTIAL"}else{"OK"}, "site_id": row.id, "kind": "desktop", "data": data});
         match then {
-            Some(then) if sent => {
+            Some(then) if sent && drive::running() => {
                 // What is waited for is the effect of the last step; what is shown is all that is new.
                 self.see(
                     member,

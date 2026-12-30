@@ -124,6 +124,7 @@ test("a batch looks once, after its last step, also when it stopped",{timeout:60
   const next=await refs(),late=(name,kind,more={})=>({op:"act_ref",args:{revision:next.revision,ref:next.ref(name),kind,...more}});
   const stopped=await call(()=>ui.batch({steps:[late("Remove","click"),late("Not yet","click"),late("Search","click")],then_observe:{view:"interactive"}}));
   assert.equal(stopped.data.complete,false);
+  assert.equal(stopped.status,"PARTIAL");
   assert.equal(stopped.data.not_executed,1);
   assert.equal(stopped.observation.status,"OK");
   assert.ok(!stopped.observation.data.items.some(item=>item.name==="Remove"));
@@ -179,5 +180,61 @@ test("a field that only comes after the one before it is waited for and filled o
   assert.equal(done.data.complete,true,JSON.stringify(done).slice(0,500));
   assert.equal(await page.locator("#street").inputValue(),"Main");
   assert.equal((await page.evaluate(()=>window.log)).filter(line=>line==="street").length,1);
+ });
+});
+
+test("a sign-in that ends during the first click keeps its delivery warning",async()=>{
+ let mine=true;
+ await withPage(async({page,ui,call,refs,log})=>{
+  const seen=await refs();
+  await page.exposeFunction("endSession",()=>{mine=false;});
+  await page.evaluate(()=>document.querySelector("#go").addEventListener("click",()=>window.endSession()));
+  const step={op:"act_ref",args:{revision:seen.revision,ref:seen.ref("Search"),kind:"click"}};
+  const result=await call(()=>ui.batch({steps:[step,step]}));
+  assert.deepEqual(await log(),["go /"]);
+  assert.equal(result.data?.stop_reason,"AUTH_REQUIRED");
+  assert.equal(result.data.results[0].dispatched,"unknown");
+  assert.equal(result.data.not_executed,1);
+ },{control:()=>mine});
+});
+
+test("a late observation releases the page before the answer",async()=>{
+ await withPage(async({page,ui,call,refs})=>{
+  const seen=await refs();
+  const locator=page.locator.bind(page);
+  let pending=false,started=false;
+  page.locator=(...args)=>{
+   const loc=locator(...args),count=loc.count.bind(loc);
+   loc.count=async()=>{
+    if(!started&&await page.evaluate(()=>window.log.length)){
+     started=pending=true;
+     await new Promise(resolve=>setTimeout(resolve,1600));
+     pending=false;
+    }
+    return count();
+   };
+   return loc;
+  };
+  const result=await call(()=>ui.act_ref({revision:seen.revision,ref:seen.ref("Search"),kind:"click",then_observe:{view:"interactive"}}),undefined,performance.now()+2200);
+  assert.equal(started,true);
+  assert.equal(pending,false);
+  assert.equal(result.observation.status,"DEADLINE_REACHED");
+  await refs();
+ });
+});
+
+test("takeover during the first of eight clicks keeps just that click",async()=>{
+ await withPage(async({page,ui,refs,log})=>{
+  const seen=await refs(),take=new AbortController();
+  await page.exposeFunction("take",()=>take.abort());
+  await page.evaluate(()=>document.querySelector("#go").addEventListener("click",()=>window.take()));
+  const step={op:"act_ref",args:{revision:seen.revision,ref:seen.ref("Search"),kind:"click"}};
+  const answer=await serveUnder(new AbortController().signal,()=>ui.batch({steps:Array(8).fill(step),then_observe:{view:"interactive"}}),null,take.signal);
+  assert.deepEqual(await log(),["go /"]);
+  assert.equal(answer.data.stop_reason,"HUMAN_CONTROL");
+  assert.equal(answer.data.results[0].status,"OK");
+  assert.equal(answer.data.not_executed,7);
+  assert.equal(answer.observation,undefined);
+  await refs();
  });
 });

@@ -4,10 +4,20 @@ import {AsyncLocalStorage} from "node:async_hooks";
 // have gone on, so nothing of the call may reach the page after that. Every place that is about to press, type or navigate asks
 // here, however deep below the call it is, and what waits inside the browser for its moment is given the signal itself.
 const calls=new AsyncLocalStorage();
-export const serveUnder=(signal,run,until=null)=>calls.run({signal,sends:0,until},run);
+export const serveUnder=(signal,run,until=null,takeover)=>calls.run({signal,sends:0,until,takeover},run);
+export const takingControl=()=>calls.getStore()?.takeover?.aborted===true;
+export async function observeWithin(ms,run){
+ const parent=calls.getStore(),timer=new AbortController();
+ const signal=AbortSignal.any([timer.signal,parent?.signal,parent?.takeover].filter(Boolean));
+ const alarm=Number.isFinite(ms)?setTimeout(()=>timer.abort(),ms):null;
+ try{
+  const result=await serveUnder(signal,run,performance.now()+ms,parent?.takeover);
+  return signal.aborted||callTimeLeft()<=0?{status:takingControl()?"HUMAN_CONTROL":"DEADLINE_REACHED"}:result;
+ }finally{clearTimeout(alarm);}
+}
 // How many milliseconds the caller still waits, on `performance.now()`. Without a deadline there is no end to it.
 export const callTimeLeft=()=>{const until=calls.getStore()?.until;return until==null?Infinity:until-performance.now();};
-export const callEnded=()=>calls.getStore()?.signal?.aborted===true;
+export const callEnded=()=>calls.getStore()?.signal?.aborted===true||callTimeLeft()<=0||takingControl();
 export function ensureCallLives(){if(callEnded())throw Error("The call has ended");noteSend();}
 // How many times the call was about to send something to the page. An action that was refused before the first of them did nothing,
 // and its answer can say so. `undefined` outside a call.

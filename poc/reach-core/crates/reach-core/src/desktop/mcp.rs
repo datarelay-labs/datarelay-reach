@@ -453,6 +453,7 @@ fn delivered(outcome: Delivery, controller_now: Option<Controller>) -> Result<()
             _ => Err("CONTROL_UNAVAILABLE"),
         },
         Delivery::Rejected(Rejection::OutOfBounds | Rejection::Unsupported) => Err("INVALID_INPUT"),
+        Delivery::Rejected(reason) => Err(reason.name()),
     }
 }
 
@@ -622,8 +623,12 @@ impl Desktop {
         let session = asked.as_ref().map(|guard| guard.0.id);
         // A link also needs admission, but the transfer must not wait for its own request.
         let _asked = asked.filter(|_| name != "site_request_control");
+        let call = drive::AiCall::new(self.cancel.clone(), _asked.as_ref());
         ADMITTED
-            .scope(session, self.dispatch(member, name, map, row, session))
+            .scope(
+                session,
+                drive::AI_CALL.scope(call, self.dispatch(member, name, map, row, session)),
+            )
             .await
     }
 
@@ -1077,13 +1082,19 @@ impl Desktop {
                 ..
             } = &input
             {
-                held = true;
+                // Only a down that could have reached the desktop needs cleanup.
                 last_up = button.map(|button| (button, *x, *y));
             }
             let outcome = self
                 .manager
                 .input(member, row, Actor::Ai, controller.epoch, input)
                 .await;
+            if !held
+                && last_up.is_some()
+                && matches!(outcome, Delivery::Delivered | Delivery::Unknown)
+            {
+                held = true;
+            }
             if let Delivery::Partial(typed) = outcome {
                 return Err(json!({"status": "OUTCOME_UNKNOWN",
                     "data": {"effect": "dispatched", "reason": "text_cut_short",

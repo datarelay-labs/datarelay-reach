@@ -165,7 +165,7 @@ test("C29 a page replaced by a sign-in form during the check is still recognised
   assert.deepEqual(missed,[]);
  });
 });
-test("C29 an action whose page turns into a sign-in form asks for sign-in, never reports it dispatched",{timeout:60000},async()=>{
+test("C29 an action that reaches a sign-in form preserves uncertainty without showing the page",{timeout:60000},async()=>{
  const signIn=`<!doctype html><title>Sign in</title><form><input name="user"><input type="password" name="secret"><button>Sign in</button></form>`;
  await withSite({"/list":{html:heavy("Cases",`<a href="/detail">Case 1</a>`)},"/detail":{html:heavy("Detail",reload)},"/detail?r=1":{html:signIn}},
   async({page,ui})=>{
@@ -174,6 +174,7 @@ test("C29 an action whose page turns into a sign-in form asks for sign-in, never
    const result=await ui.act_ref({revision:observed.data.revision,ref:link.ref,kind:"click"});
    await page.waitForURL(/r=1$/);
    const after=result.status==="OK"?await ui.observe({view:"interactive"}):result;
+   if(result.status==="AUTH_REQUIRED")assert.equal(result.data?.effect,"unknown");
    assert.equal(after.status,"AUTH_REQUIRED",JSON.stringify(after));
  });
 });
@@ -239,5 +240,22 @@ test("a credential field or a frame is found wherever the page puts it, and what
     assert.equal((await protectedBrowserView(page,{overview:true})).count,1,name+", later");
    }
   }
+ });
+});
+
+test("a password field inserted between the two reads counts",async()=>{
+ await withSite({"/list":{html:"<p>start</p>"}},async({page,origin})=>{
+  await page.goto(origin+"/list");
+  const locator=page.locator.bind(page);
+  let reads=0;
+  page.locator=(...args)=>{
+   const loc=locator(...args),count=loc.count.bind(loc);
+   loc.count=async()=>{
+    if(++reads===2)await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend",'<input type="password">'));
+    return count();
+   };
+   return loc;
+  };
+  assert.equal((await protectedBrowserView(page,{overview:true})).count,1);
  });
 });

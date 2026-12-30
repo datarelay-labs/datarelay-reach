@@ -158,6 +158,7 @@ async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_aft
 async fn private_native_schedule_runs_through_real_worker_and_durable_ledger_when_the_person_takes_control(
 ) {
     run_fixture(Fault::TakeControl).await;
+    run_fixture(Fault::BatchTakeControl).await;
 }
 
 #[tokio::test]
@@ -539,6 +540,7 @@ enum Fault {
     WorkerLoss,
     WorkClose,
     TakeControl,
+    BatchTakeControl,
     Cancellation,
     Deadline,
     CoreLoss,
@@ -628,7 +630,7 @@ async fn fixture_body(mode: Fault) {
         || work_tenant
         || case_evidence
         || selected_config;
-    let take_control = mode == Fault::TakeControl;
+    let take_control = matches!(mode, Fault::TakeControl | Fault::BatchTakeControl);
     let fault = mode != Fault::None
         && !take_control
         && !soc
@@ -7975,200 +7977,236 @@ async fn fixture_body(mode: Fault) {
         } else {
             None
         };
-        let answer = if held {
-            // Poll the independent synthetic server, never an inferred timing.
-            // Kill only this test's own Worker after the server has committed,
-            // before it can send a local completion response.
-            let mut effect_bounds = bounds();
-            // Give the normal local preflight time to finish, then let the
-            // actual Worker/Core deadline expire while the PUT reply is held.
-            if mode == Fault::Deadline {
-                effect_bounds.deadline = Instant::now() + Duration::from_secs(8);
-            }
-            let effect_deadline = effect_bounds.deadline;
-            let cancellation = effect_bounds.cancellation.clone();
-            let execute = async {
-                if let Some(ath) = creation {
-                    let (operation, parameters, _) = fixture_creation(ath);
-                    workers
-                        .execute_native_creation(
-                            &scope,
-                            &id,
-                            &page,
-                            request,
-                            (operation, parameters),
-                            effect_bounds,
-                        )
-                        .await
-                } else {
-                    workers
-                        .execute_native_schedule(
-                            &scope,
-                            &id,
-                            &page,
-                            request,
-                            params.clone(),
-                            effect_bounds,
-                        )
-                        .await
+        let answer =
+            if held {
+                // Poll the independent synthetic server, never an inferred timing.
+                // Kill only this test's own Worker after the server has committed,
+                // before it can send a local completion response.
+                let mut effect_bounds = bounds();
+                // Give the normal local preflight time to finish, then let the
+                // actual Worker/Core deadline expire while the PUT reply is held.
+                if mode == Fault::Deadline {
+                    effect_bounds.deadline = Instant::now() + Duration::from_secs(8);
                 }
-            };
-            let kill = async {
-                let deadline = Instant::now() + Duration::from_secs(15);
-                loop {
-                    fixture
-                        .0
-                        .stdin
-                        .as_mut()
-                        .unwrap()
-                        .write_all(count_command)
-                        .unwrap();
-                    line.clear();
-                    output.read_line(&mut line).unwrap();
-                    if serde_json::from_str::<Value>(&line).unwrap()[valid_count] == 1 {
-                        break;
+                let effect_deadline = effect_bounds.deadline;
+                let cancellation = effect_bounds.cancellation.clone();
+                let execute = async {
+                    if let Some(ath) = creation {
+                        let (operation, parameters, _) = fixture_creation(ath);
+                        workers
+                            .execute_native_creation(
+                                &scope,
+                                &id,
+                                &page,
+                                request,
+                                (operation, parameters),
+                                effect_bounds,
+                            )
+                            .await
+                    } else {
+                        workers
+                            .execute_native_schedule(
+                                &scope,
+                                &id,
+                                &page,
+                                request,
+                                params.clone(),
+                                effect_bounds,
+                            )
+                            .await
                     }
-                    assert!(Instant::now() < deadline, "fixture did not commit");
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-                let pending = workers
-                    .settings
-                    .leases
-                    .scoped_native_ledger(&original_lease, &workers.settings.works, &scope)
-                    .unwrap()
-                    .discover_native(&key)
-                    .unwrap();
-                assert_eq!(pending.len(), 1);
-                assert!(pending[0].dispatched && !pending[0].quiesced);
-                if creation.is_some() {
-                    let recovered = workers
+                };
+                let kill = async {
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    loop {
+                        fixture
+                            .0
+                            .stdin
+                            .as_mut()
+                            .unwrap()
+                            .write_all(count_command)
+                            .unwrap();
+                        line.clear();
+                        output.read_line(&mut line).unwrap();
+                        if serde_json::from_str::<Value>(&line).unwrap()[valid_count] == 1 {
+                            break;
+                        }
+                        assert!(Instant::now() < deadline, "fixture did not commit");
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    let pending = workers
                         .settings
                         .leases
                         .scoped_native_ledger(&original_lease, &workers.settings.works, &scope)
                         .unwrap()
-                        .recover_native(&key, request)
-                        .unwrap()
+                        .discover_native(&key)
                         .unwrap();
-                    assert!(recovered.assigned_id.is_none());
-                }
-                if work_close {
-                    workers
-                        .settings
-                        .works
-                        .close(member, "native-fixture", &scope.work)
-                        .unwrap();
-                    let _ = workers.close_work(member, &scope.work).await;
-                    assert!(!workers.settings.works.current(&scope));
-                    assert!(workers.native_route(&scope, &id).await.is_none());
-                } else if worker_loss {
-                    let worker = original_worker.clone();
-                    assert!(
-                        tokio::task::spawn_blocking(move || worker.close(CloseMode::Immediate))
-                            .await
+                    assert_eq!(pending.len(), 1);
+                    assert!(pending[0].dispatched && !pending[0].quiesced);
+                    if creation.is_some() {
+                        let recovered = workers
+                            .settings
+                            .leases
+                            .scoped_native_ledger(&original_lease, &workers.settings.works, &scope)
                             .unwrap()
+                            .recover_native(&key, request)
+                            .unwrap()
+                            .unwrap();
+                        assert!(recovered.assigned_id.is_none());
+                    }
+                    if work_close {
+                        workers
+                            .settings
+                            .works
+                            .close(member, "native-fixture", &scope.work)
+                            .unwrap();
+                        let _ = workers.close_work(member, &scope.work).await;
+                        assert!(!workers.settings.works.current(&scope));
+                        assert!(workers.native_route(&scope, &id).await.is_none());
+                    } else if worker_loss {
+                        let worker = original_worker.clone();
+                        assert!(tokio::task::spawn_blocking(
+                            move || worker.close(CloseMode::Immediate)
+                        )
+                        .await
+                        .unwrap());
+                        assert!(
+                            original_worker.native_reap_confirmed(),
+                            "expected exact supervisor reap evidence"
+                        );
+                    } else if mode == Fault::Cancellation {
+                        // Real cancellation while the server's response is held.
+                        // CANCELLED IPC is not a completed effect witness.
+                        cancellation.cancel();
+                    } else {
+                        assert!(mode == Fault::Deadline);
+                        // Do not cancel or close here. The real deadline must
+                        // retire the in-flight browser call on its own.
+                    }
+                };
+                let (result, ()) = tokio::join!(execute, kill);
+                if mode == Fault::Deadline {
+                    assert!(
+                        Instant::now() + Duration::from_millis(1500) >= effect_deadline,
+                        "effect returned before actual deadline"
                     );
                     assert!(
-                        original_worker.native_reap_confirmed(),
-                        "expected exact supervisor reap evidence"
+                        !cancellation.is_cancelled(),
+                        "deadline test must not inject cancellation"
                     );
-                } else if mode == Fault::Cancellation {
-                    // Real cancellation while the server's response is held.
-                    // CANCELLED IPC is not a completed effect witness.
-                    cancellation.cancel();
-                } else {
-                    assert!(mode == Fault::Deadline);
-                    // Do not cancel or close here. The real deadline must
-                    // retire the in-flight browser call on its own.
                 }
-            };
-            let (result, ()) = tokio::join!(execute, kill);
-            if mode == Fault::Deadline {
-                assert!(
-                    Instant::now() + Duration::from_millis(1500) >= effect_deadline,
-                    "effect returned before actual deadline"
-                );
-                assert!(
-                    !cancellation.is_cancelled(),
-                    "deadline test must not inject cancellation"
-                );
-            }
-            result
-        } else if take_control {
-            use reach_gateway::viewer::{Holder, LiveSource};
-            let mut tell = |word: &str| -> Value {
-                writeln!(fixture.0.stdin.as_mut().unwrap(), "{word}").unwrap();
-                line.clear();
-                output.read_line(&mut line).unwrap();
-                serde_json::from_str(&line).unwrap()
-            };
-            let viewer = {
-                let live = workers.live.lock().await;
-                let entry = live.values().next().unwrap();
-                live_view::Source {
-                    scope: Some(scope.clone()),
-                    workers: workers.me.clone(),
-                    member: member.to_owned(),
-                    work: scope.work.clone(),
-                    site: entry.site.clone(),
-                    worker: Arc::downgrade(&entry.worker),
-                    control: entry.control.clone(),
-                }
-            };
-            let holds = async |wanted: Holder| {
-                for _ in 0..1000 {
-                    if viewer.facts().holder == wanted {
-                        return true;
+                result
+            } else if take_control {
+                use reach_gateway::viewer::{Holder, LiveSource};
+                let mut tell = |word: &str| -> Value {
+                    writeln!(fixture.0.stdin.as_mut().unwrap(), "{word}").unwrap();
+                    line.clear();
+                    output.read_line(&mut line).unwrap();
+                    serde_json::from_str(&line).unwrap()
+                };
+                let viewer = {
+                    let live = workers.live.lock().await;
+                    let entry = live.values().next().unwrap();
+                    live_view::Source {
+                        scope: Some(scope.clone()),
+                        workers: workers.me.clone(),
+                        member: member.to_owned(),
+                        work: scope.work.clone(),
+                        site: entry.site.clone(),
+                        worker: Arc::downgrade(&entry.worker),
+                        control: entry.control.clone(),
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                };
+                let holds = async |wanted: Holder| {
+                    for _ in 0..1000 {
+                        if viewer.facts().holder == wanted {
+                            return true;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    false
+                };
+                if mode == Fault::BatchTakeControl {
+                    let step = json!({"op":"navigate","args":{"surface":"page","path":"/slow"}});
+                    let call=workers.page_call(member,&scope.work,&id,PageCall{
+                    operation:"batch".into(),page:page.clone(),
+                    input:json!({"steps":vec![step;8],"then_observe":{"view":"interactive"}}),
+                    deadline_ms:30000,cancellation:tokio_util::sync::CancellationToken::new(),
+                });
+                    let person = async {
+                        let start = Instant::now();
+                        while tell("visits") == 0 {
+                            assert!(
+                                start.elapsed() < Duration::from_secs(10),
+                                "the first navigation did not start"
+                            );
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        let start = Instant::now();
+                        assert_eq!(viewer.take(), Ok(()));
+                        assert!(holds(Holder::Person).await);
+                        start.elapsed()
+                    };
+                    let (answer, waited) = tokio::join!(call, person);
+                    eprintln!("Browser takeover waited {waited:?}");
+                    assert_eq!(tell("visits"), 1, "{answer:?}");
+                    assert!(waited < Duration::from_secs(4));
+                    let PageOutcome::Done { body, .. } = answer else {
+                        panic!("{answer:?}")
+                    };
+                    assert_eq!(body["status"], "PARTIAL");
+                    assert_eq!(body["data"]["results"][0]["status"], "OK");
+                    assert_eq!(body["data"]["stop_reason"], "HUMAN_CONTROL");
+                    assert_eq!(body["data"]["not_executed"], 7);
+                    assert!(body.get("observation").is_none());
+                    return;
                 }
-                false
-            };
-            let person = async {
-                while tell("count")["validWrites"] != 1 {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                }
-                // The change is made and its answer is on the way: the person takes control now.
-                assert_eq!(viewer.take(), Ok(()));
-                let refused = workers
-                    .execute_native_schedule(
+                let person = async {
+                    while tell("count")["validWrites"] != 1 {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                    // The change is made and its answer is on the way: the person takes control now.
+                    assert_eq!(viewer.take(), Ok(()));
+                    let refused = workers
+                        .execute_native_schedule(
+                            &scope,
+                            &id,
+                            &page,
+                            Uuid::new_v4(),
+                            params.clone(),
+                            bounds(),
+                        )
+                        .await;
+                    assert_ne!(refused["status"], "VERIFIED", "{refused}");
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let facts = viewer.facts();
+                    assert!(facts.holder == Holder::Taking && facts.working);
+                    assert_eq!(tell("release"), json!({"released":true}));
+                };
+                let (answer, ()) = tokio::join!(
+                    workers.execute_native_schedule(
                         &scope,
                         &id,
                         &page,
-                        Uuid::new_v4(),
+                        request,
                         params.clone(),
-                        bounds(),
-                    )
-                    .await;
-                assert_ne!(refused["status"], "VERIFIED", "{refused}");
-                tokio::time::sleep(Duration::from_millis(600)).await;
-                let facts = viewer.facts();
-                assert!(facts.holder == Holder::Taking && facts.working);
-                assert_eq!(tell("release"), json!({"released":true}));
+                        bounds()
+                    ),
+                    person
+                );
+                // It has its own answer, then control is the person's, and the product was asked once.
+                assert_eq!(answer["status"], "VERIFIED", "{answer}");
+                assert!(holds(Holder::Person).await, "{:?}", viewer.facts().refused);
+                assert_eq!(
+                    tell("count"),
+                    json!({"writes":1,"validWrites":1,"minutes":8})
+                );
+                return;
+            } else {
+                workers
+                    .execute_native_schedule(&scope, &id, &page, request, params.clone(), bounds())
+                    .await
             };
-            let (answer, ()) = tokio::join!(
-                workers.execute_native_schedule(
-                    &scope,
-                    &id,
-                    &page,
-                    request,
-                    params.clone(),
-                    bounds()
-                ),
-                person
-            );
-            // It has its own answer, then control is the person's, and the product was asked once.
-            assert_eq!(answer["status"], "VERIFIED", "{answer}");
-            assert!(holds(Holder::Person).await, "{:?}", viewer.facts().refused);
-            assert_eq!(
-                tell("count"),
-                json!({"writes":1,"validWrites":1,"minutes":8})
-            );
-            return;
-        } else {
-            workers
-                .execute_native_schedule(&scope, &id, &page, request, params.clone(), bounds())
-                .await
-        };
         if let Some((peer, peer_page)) = close_peer {
             use crate::native::NativeScheduleTransport;
             use reach_gateway::mcp::{BindingReply, BindingRuntime, Identity, ToolCall};

@@ -106,7 +106,8 @@ export function channel(input,output,{generation,receive,loss}){
      requireProtocol(ready&&decimal(payload.nonce));
      send(Kind.PONG,{nonce:payload.nonce});return;
    }
-   if(kind===Kind.CANCEL||kind===Kind.GOODBYE)requireProtocol(Object.keys(payload).length===0);
+   if(kind===Kind.CANCEL||kind===Kind.GOODBYE)requireProtocol(Object.keys(payload).length===0||
+     kind===Kind.CANCEL&&Object.keys(payload).length===1&&payload.reason==="HUMAN_CONTROL");
    if(kind===Kind.ERROR)requireProtocol(Number.isInteger(payload.code)&&Object.values(ErrorCode).includes(payload.code));
    receive(message,release);
  }
