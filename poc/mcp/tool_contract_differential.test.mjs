@@ -532,7 +532,7 @@ test("tools/list advertises the measured contracts across six workspace states",
     browser_act_ref: "245d71e69e",
     browser_act_point: "06771d7e1c",
     browser_navigate: "4a25c72000",
-    browser_batch: "2d168eaabc"
+    browser_batch: "a8776cf281"
   };
   for (const {toolDigests} of Object.values(states)) {
     assert.deepEqual(Object.fromEntries(toolDigests

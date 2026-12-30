@@ -78,12 +78,144 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 /// What those say is told where it is needed: a field that only some calls take says which. The whole schema stays the one that
 /// arguments are judged by, and a refusal names the field and why (`attach_invalid_field`).
 pub(crate) fn plain(schema: &mut Value) {
+    plain_fields(schema);
+    if let Some(fields) = schema["properties"].as_object_mut() {
+        fields.values_mut().for_each(plain_inside);
+    }
+}
+
+/// The same inside a field. A client that hands its model a type for the arguments (the code mode of Codex does) turns a field
+/// with `allOf` into `unknown & unknown`, and the steps of a batch, one large form for each `op`, into a list of `unknown`: a
+/// model that was tried with it asked for views that do not exist and never sent a batch.
+fn plain_inside(schema: &mut Value) {
+    if schema["oneOf"][0]["properties"]["op"].is_object() {
+        *schema = plain_step(schema["oneOf"].as_array().unwrap());
+        return;
+    }
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    // `match` and its like: a pattern that only sharpens a string.
+    if object.contains_key("type") {
+        plain_fields(schema);
+    }
+    if let Some(fields) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        fields.values_mut().for_each(plain_inside);
+    }
+    if let Some(items) = schema.get_mut("items") {
+        plain_inside(items);
+    }
+}
+
+/// One step of a batch as a client is shown it: `op`, and one object with what the steps take, where each field names the steps
+/// that take it. What a tool of its own already tells at length is not told again.
+fn plain_step(forms: &[Value]) -> Value {
+    let named = |form: &Value| form["properties"]["op"]["enum"][0].clone();
+    let mut args = serde_json::Map::new();
+    let mut taken: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for form in forms {
+        let mut own = form["properties"]["args"].clone();
+        plain(&mut own);
+        for (name, rule) in own["properties"].as_object().into_iter().flatten() {
+            let rule = match name.as_str() {
+                "expect" => {
+                    json!({"type": "object", "description": "As expect of browser_act_ref"})
+                }
+                "witnesses" => {
+                    json!({"type": "array", "items": {"type": "object"}, "description": "As witnesses of browser_ready"})
+                }
+                _ => rule.clone(),
+            };
+            match args.get_mut(name) {
+                None => {
+                    args.insert(name.clone(), rule);
+                }
+                Some(known) => either(known, &rule),
+            }
+            taken
+                .entry(name.clone())
+                .or_default()
+                .push(named(form).as_str().unwrap_or_default().to_owned());
+        }
+    }
+    for (name, ops) in taken {
+        let rule = args[&name].as_object_mut().expect("field rule");
+        let more = rule
+            .get("description")
+            .and_then(Value::as_str)
+            .map_or_else(String::new, |said| format!(". {said}"));
+        rule.insert(
+            "description".into(),
+            json!(format!("For {}{more}", ops.join(", "))),
+        );
+    }
+    let mut before = forms[0]["properties"]["expect"].clone();
+    plain_inside(&mut before);
+    before["description"] = json!("Where the page must be before the step is sent");
+    json!({
+        "type": "object",
+        "properties": {
+            "op": {"type": "string", "enum": forms.iter().map(named).collect::<Vec<_>>()},
+            "args": {"type": "object", "properties": args, "additionalProperties": false,
+                "description": "What browser_<op> takes, with the same meaning. act_target takes target {role, name} and kind in place of a ref"},
+            "expect": before,
+        },
+        "required": ["op", "args"],
+        "additionalProperties": false,
+    })
+}
+
+/// Widens a rule by another one for a field of the same name: every value and every field that one of the two takes.
+fn either(rule: &mut Value, other: &Value) {
+    if let (Some(values), Some(more)) = (rule["enum"].as_array().cloned(), other["enum"].as_array())
+    {
+        let mut values = values;
+        values.extend(
+            more.iter()
+                .filter(|v| !values.contains(v))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        rule["enum"] = json!(values);
+    }
+    if let Some(more) = other["properties"].as_object() {
+        let needed = other["required"].as_array().cloned().unwrap_or_default();
+        if let Some(required) = rule.get_mut("required").and_then(Value::as_array_mut) {
+            required.retain(|name| needed.contains(name));
+        }
+        for (name, more) in more {
+            match rule["properties"].get_mut(name) {
+                Some(known) => either(known, more),
+                None => rule["properties"][name] = more.clone(),
+            }
+        }
+    }
+    let Some(rule) = rule.as_object_mut() else {
+        return;
+    };
+    // A bound that the two do not share is no bound of both, and a note of one of them does not hold for the other.
+    for key in [
+        "minimum",
+        "maximum",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "description",
+    ] {
+        if rule.get(key) != other.get(key) {
+            rule.remove(key);
+        }
+    }
+}
+
+fn plain_fields(schema: &mut Value) {
     let Some(object) = schema.as_object_mut() else {
         return;
     };
     let forms = object.remove("oneOf");
     let clauses = object.remove("allOf");
-    for key in ["not", "if", "then", "else"] {
+    let alone = json!({"if": object.remove("if"), "else": object.remove("else")});
+    for key in ["not", "then"] {
         object.remove(key);
     }
     let forms = forms.as_ref().and_then(Value::as_array);
@@ -153,23 +285,26 @@ pub(crate) fn plain(schema: &mut Value) {
             note(field, format!("Only for view {}", taken.join(", ")));
         }
     }
-    for clause in clauses
-        .as_ref()
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(kinds) = clause["if"]["properties"]["kind"]["enum"].as_array() else {
+    let clauses = clauses.as_ref().and_then(Value::as_array);
+    for clause in clauses.into_iter().flatten().chain([&alone]) {
+        // `if` one field has one of these values, `else` those others may not be there.
+        let Some((told, condition)) = clause["if"]["properties"]
+            .as_object()
+            .and_then(|fields| fields.iter().next())
+        else {
             continue;
         };
-        let kinds: Vec<&str> = kinds.iter().filter_map(Value::as_str).collect();
+        let values: Vec<&str> = match condition["enum"].as_array() {
+            Some(values) => values.iter().filter_map(Value::as_str).collect(),
+            None => condition["const"].as_str().into_iter().collect(),
+        };
         let ruled_out = clause["else"]["properties"].as_object();
         for (name, _) in ruled_out
             .into_iter()
             .flatten()
-            .filter(|(_, rule)| **rule == Value::Bool(false))
+            .filter(|(_, rule)| !values.is_empty() && **rule == Value::Bool(false))
         {
-            note(name, format!("Only for kind {}", kinds.join(", ")));
+            note(name, format!("Only for {told} {}", values.join(", ")));
         }
     }
 }
@@ -592,6 +727,17 @@ pub fn attach_invalid_field(result: &mut Value, tool: &Value, arguments: &Value)
     if !result["data"].is_object() {
         result["data"] = json!({});
     }
+    if matches!(reason, "missing" | "not_allowed_value") {
+        // The values are those of the listed schema, never what was sent. A step of a batch is not looked up: its form hangs on `op`.
+        let rule = field
+            .split('.')
+            .try_fold(&tool["inputSchema"], |rule, name| {
+                rule.get("properties")?.get(name)
+            });
+        if let Some(values) = rule.and_then(|rule| rule.get("enum")) {
+            result["data"]["allowed"] = values.clone();
+        }
+    }
     result["data"]["field"] = json!(field);
     result["data"]["reason"] = json!(reason);
 }
@@ -655,6 +801,135 @@ mod tests {
                 .last(),
             Some("Only for view rows")
         );
+    }
+
+    /// Fields that hold a form of their own, and the steps of a batch, are readable too: no client is left with a type that says
+    /// nothing.
+    #[test]
+    fn what_lies_inside_a_field_is_plain_as_well() {
+        fn walk(rule: &Value, path: &str) {
+            if let Some(object) = rule.as_object() {
+                for key in ["oneOf", "allOf", "not", "if", "then", "else"] {
+                    assert!(!object.contains_key(key), "{path} {key}");
+                }
+                assert!(
+                    object.contains_key("type")
+                        || object.contains_key("anyOf")
+                        || object.contains_key("enum")
+                        || object.contains_key("const"),
+                    "{path} says no type"
+                );
+            }
+            for (name, rule) in rule["properties"].as_object().into_iter().flatten() {
+                walk(rule, &format!("{path}.{name}"));
+            }
+            if rule.get("items").is_some() {
+                walk(&rule["items"], &format!("{path}[]"));
+            }
+        }
+        for (profile, tools) in &CATALOG.profiles {
+            for tool in tools {
+                let mut shown = tool["inputSchema"].clone();
+                plain(&mut shown);
+                walk(&shown, &format!("{profile}/{}", tool["name"]));
+            }
+        }
+        let shown = |name: &str| {
+            let tool = tools("registered_workspace_with_public_context")
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap();
+            let mut schema = tool["inputSchema"].clone();
+            plain(&mut schema);
+            (schema, tool["inputSchema"].clone())
+        };
+        let then = &shown("browser_act_ref").0["properties"]["then_observe"];
+        assert_eq!(
+            then["properties"]["view"]["enum"],
+            json!(["interactive", "content", "rows", "preview", "changes"])
+        );
+        assert_eq!(then["required"], json!(["view"]));
+        assert_eq!(
+            then["properties"]["match"]["description"],
+            "Only for view rows"
+        );
+        assert_eq!(
+            then["properties"]["wait_ms"]["description"],
+            "Only for view preview, changes"
+        );
+        let (batch, judged) = shown("browser_batch");
+        let step = &batch["properties"]["steps"]["items"];
+        assert_eq!(batch["properties"]["steps"]["maxItems"], 12);
+        assert_eq!(step["required"], json!(["op", "args"]));
+        let args = &step["properties"]["args"]["properties"];
+        // Every step and every field of every step is there.
+        for form in judged["properties"]["steps"]["items"]["oneOf"]
+            .as_array()
+            .unwrap()
+        {
+            let op = &form["properties"]["op"]["enum"][0];
+            assert!(
+                step["properties"]["op"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(op),
+                "{op}"
+            );
+            for (name, rule) in form["properties"]["args"]["properties"]
+                .as_object()
+                .unwrap()
+            {
+                let said = args[name]["description"].as_str().unwrap_or_default();
+                assert!(said.contains(op.as_str().unwrap()), "{op} {name}: {said}");
+                for value in rule["enum"].as_array().into_iter().flatten() {
+                    assert!(
+                        args[name]["enum"].as_array().unwrap().contains(value),
+                        "{op} {name} {value}"
+                    );
+                }
+            }
+        }
+        for name in ["role", "name", "path", "surface"] {
+            assert!(
+                args["target"]["properties"][name].is_object(),
+                "target {name}"
+            );
+        }
+        assert_eq!(args["key"]["anyOf"].as_array().map(Vec::len), Some(2));
+        // What the two are for: the whole form is read by the model in one look.
+        let size = serde_json::to_string(&batch).unwrap().len();
+        assert!(size < 10_000, "{size}");
+    }
+
+    #[test]
+    fn a_refusal_names_the_values_a_field_takes() {
+        let tool = tools("registered_workspace_with_public_context")
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "browser_navigate")
+            .unwrap();
+        for (then, reason) in [
+            (json!({}), "missing"),
+            (json!({"view": "controls"}), "not_allowed_value"),
+        ] {
+            let mut answer = json!({"status": "INVALID_INPUT", "data": {}});
+            attach_invalid_field(
+                &mut answer,
+                tool,
+                &json!({"path": "/cases", "then_observe": then}),
+            );
+            assert_eq!(answer["data"]["field"], "then_observe.view");
+            assert_eq!(answer["data"]["reason"], reason);
+            assert_eq!(
+                answer["data"]["allowed"],
+                json!(["interactive", "content", "rows", "preview", "changes"])
+            );
+            assert!(!answer.to_string().contains("controls"));
+        }
+        let mut answer = json!({"status": "INVALID_INPUT", "data": {}});
+        attach_invalid_field(&mut answer, tool, &json!({"path": 5}));
+        assert!(answer["data"].get("allowed").is_none());
     }
 
     /// The contract as frozen, parsed afresh: the served catalog keeps no copy of the frozen profiles.
