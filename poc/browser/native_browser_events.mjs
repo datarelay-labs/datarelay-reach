@@ -75,7 +75,11 @@ export async function observeNativeDownloadHeaders(context,page,{origin,publicCo
    if(redirected?.download)downloadResponses.finished(redirected.url,page,redirected.download);
    requests.delete(requestId);
    if(mode()!=="AI"||!(publicContext?publicWebUrl(request.url):sameOrigin(request.url,origin)))return;
-   if(requests.size>=128)requests.delete(requests.keys().next().value);
+   if(requests.size>=128){
+     const [oldest,item]=requests.entries().next().value;
+     if(item.download)downloadResponses.finished(item.url,page,item.download,true);
+     requests.delete(oldest);
+   }
    requests.set(requestId,{url:request.url,download:type==="Document"?downloadResponses.begin(request.url,page):undefined});
  });
  session.on("Network.responseReceivedExtraInfo",({requestId,statusCode,headers})=>{
@@ -90,6 +94,10 @@ export async function observeNativeDownloadHeaders(context,page,{origin,publicCo
    requests.delete(requestId);
  });
  // Chromium reports a navigation handed to the download manager as aborted.
- session.on("Network.loadingFailed",({requestId})=>requests.delete(requestId));
+ session.on("Network.loadingFailed",({requestId,errorText})=>{
+   const item=requests.get(requestId);
+   if(item?.download)downloadResponses.finished(item.url,page,item.download,errorText==="net::ERR_ABORTED");
+   requests.delete(requestId);
+ });
  await session.send("Network.enable");
 }

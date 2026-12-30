@@ -185,6 +185,7 @@
             "bytes": "45236",
             "source": "Application AnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalyticsAnalytics",
             "work": "Original Work w1",
+            "quota": [3, 200, 4194304, 1073741824],
             "expires": "2027-01-01T03:38:00.000Z",
             "retention": "Temporary",
             "at": "2026-12-28T03:38:00.000Z"

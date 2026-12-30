@@ -125,8 +125,8 @@ struct Preparing(Arc<reach_sync::Mutex<Transfer>>);
 impl Preparing {
     fn start(slot: &Arc<reach_sync::Mutex<Transfer>>, owner: &str) -> Result<Self, Refused> {
         let mut transfer = slot.lock().unwrap();
+        // What the same person began before goes on until the new one is there to take its place.
         transfer.available(owner)?;
-        transfer.ready = None;
         transfer.preparing = Some(owner.to_owned());
         Ok(Self(slot.clone()))
     }
@@ -140,8 +140,23 @@ impl Drop for Preparing {
 
 #[test]
 fn preparing_a_backup_blocks_both_administrators_until_packing_ends() {
-    let slot = Default::default();
+    let slot = Arc::new(reach_sync::Mutex::new(Transfer {
+        preparing: None,
+        ready: Some(Upload {
+            id: "first".into(),
+            owner: "private-id".into(),
+            file: tempfile::tempfile().unwrap(),
+            offset: 0,
+            last: None,
+            complete: false,
+            download: true,
+            backup: String::new(),
+            at: Instant::now(),
+        }),
+    }));
     let packing = Preparing::start(&slot, "private-id").unwrap();
+    // Until there is something to take its place, what this person began before stays.
+    assert!(slot.lock().unwrap().ready.is_some());
     for (owner, who) in [
         ("private-id", "Your other window"),
         ("other", "Another administrator"),
@@ -152,7 +167,7 @@ fn preparing_a_backup_blocks_both_administrators_until_packing_ends() {
         assert!(!refusal.message.contains("private-id"));
     }
     drop(packing);
-    assert!(Preparing::start(&slot, "other").is_ok());
+    assert!(Preparing::start(&slot, "private-id").is_ok());
 }
 
 pub(crate) struct Upload {
@@ -994,20 +1009,21 @@ impl Server {
         .await?
         .map_err(|_| unavailable("The backup could not be sealed."))?;
         let id = uuid::Uuid::new_v4().to_string();
-        {
-            let mut slot = self.upload.lock().unwrap();
-            slot.ready = Some(Upload {
-                id: id.clone(),
-                owner: asker.id.clone(),
-                file,
-                offset: 0,
-                last: None,
-                complete: false,
-                download: true,
-                backup: backup_id,
-                at: Instant::now(),
-            });
-        }
+        let mut fresh = Upload {
+            id: id.clone(),
+            owner: asker.id.clone(),
+            file,
+            offset: 0,
+            last: None,
+            complete: false,
+            download: true,
+            backup: backup_id,
+            at: Instant::now(),
+        };
+        // It takes the place of an earlier one only when it can be read.
+        fresh.part(0)?;
+        (fresh.offset, fresh.last, fresh.complete) = (0, None, false);
+        self.upload.lock().unwrap().ready = Some(fresh);
         drop(preparing);
         let mut answer = self.download(asker, &id, 0)?;
         answer["name"] = json!(name);

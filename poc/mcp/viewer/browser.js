@@ -217,7 +217,7 @@ async function deliver(action) {
       // A preview is tried once: it is replaced by the next one, and waiting to retry it would only hold up the commit behind it.
       if (response.status !== 409 || action.kind === "compose") break;
     } catch (error) {
-      if (error?.name === "TimeoutError" || action.kind === "text") return holdUntilClick("Reach could not confirm your last input. Check the screen before continuing.");
+      if (error?.name === "TimeoutError" || ["text","key","scroll"].includes(action.kind) && !movesFocus(action)) return holdUntilClick("Reach could not confirm your last input. Check the screen before continuing.");
       break;
     }
     await pause(150);
@@ -277,7 +277,7 @@ function enqueue(action) {
     }
     return;
   }
-  if (action.kind === "click") needsClick = false;
+  if (action.kind === "click") { needsClick = false; }
   if (needsClick && action.kind === "compose") return;
   if (needsClick && (action.kind === "text" || action.kind === "key")) {
     failedInputs++;
@@ -310,7 +310,7 @@ function sendText(raw) {
   const text = LIVE ? String(raw).replace(/\r\n?/gu,"\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,"") :
     String(raw).replace(/[\u0000-\u001f\u007f-\u009f]/gu,"");
   const parts = partsOf(text), long = parts.length > 1 ? longText(Array.from(text).length) : undefined;
-  for (const part of parts) if (!enqueue({kind:"text",text:part,...(long ? {long} : {})})) { arrived(long,0,false); break; }
+  for (const part of parts) if (!enqueue({kind:"text",text:part,...(long ? {long} : {})})) { arrived(long,0,false,false); break; }
 }
 function flushCapture() {
   const value = capture.value;

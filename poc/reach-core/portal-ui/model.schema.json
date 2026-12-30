@@ -288,6 +288,16 @@
               "minLength": 1,
               "maxLength": 512
             },
+            "quota": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
             "kind": {
               "type": "string",
               "maxLength": 2048

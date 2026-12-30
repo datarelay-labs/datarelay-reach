@@ -47,15 +47,16 @@ let failedInputs = 0, acknowledgedFailures = 0;
 let unfinished = "";
 const partsOf = text => textParts(text,512) ?? Array.from(text);
 const longText = total => ({total,arrived:0,over:false});
-function arrived(long,count,ok) {
+function arrived(long,count,ok,tried = true) {
   if (!long || long.over) return;
   if (ok) {
     long.arrived += count;
-    if (long.total > 512) status.textContent = long.arrived < long.total ? long.arrived + " of " + long.total + " characters so far." : "All " + long.total + " characters arrived.";
+    status.textContent = long.arrived < long.total ? long.arrived + " of " + long.total + " characters so far." : "All " + long.total + " characters arrived.";
     return;
   }
   long.over = true;
-  unfinished = long.arrived + " of " + long.total + " characters arrived for certain. Look at the picture before you go on.";
+  // Of a text that waited behind a cut one nothing was sent: the cut one is the one to look for.
+  if (tried || !unfinished) unfinished = long.arrived + " of " + long.total + " characters arrived for certain. Look at the picture before you go on.";
   status.textContent = unfinished;
 }
 async function drained(pending) {

@@ -135,6 +135,8 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  for(let i=0;i<300&&await typed()!==whole;i++)await pause(50);
  assert.ok(await typed()===whole,"it arrived as it was");
  assert.equal(await page.locator("#status").textContent(),`All ${length} characters arrived.`);
+ await put("a\nb");
+ await page.waitForFunction(()=>document.getElementById("status").textContent==="All 3 characters arrived.");
  await page.waitForTimeout(500);
  await shot(page,"rdp-02-your-control");
  await page.click("#more");
@@ -188,13 +190,15 @@ test("a long paste whose answer is lost says how much is certain, and the rest i
  await aimed(page);
  const texts=()=>desk.inputs.filter(input=>input.type==="input_text").map(input=>input.text).join(""),had=texts().length;
  desk.mute=3;
- await page.evaluate(()=>{
+ // The one that waits behind it is not sent, and what is known of the first stays on the page.
+ await page.evaluate(()=>{for(const text of ["y".repeat(3000),"z".repeat(2000)]){
   const clipboardData=new DataTransfer();
-  clipboardData.setData("text/plain","y".repeat(3000));
+  clipboardData.setData("text/plain",text);
   document.dispatchEvent(new ClipboardEvent("paste",{clipboardData,cancelable:true}));
- });
+ }});
  await page.waitForFunction(()=>/^1024 of 3000 characters arrived for certain/.test(document.getElementById("status").textContent));
  await page.waitForTimeout(500);
+ assert.match(await page.locator("#status").textContent(),/^1024 of 3000 characters arrived for certain/);
  assert.equal(texts().length-had,3*512,"the third part, which the browser sent again by itself, is there once, and none came after it");
  await context.close();
 });

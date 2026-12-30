@@ -748,7 +748,7 @@ test("Chromium", async (t) => {
             if (m.page === "target" && b.auth) assert.ok(await row.getByText(pills[b.auth] ?? b.auth,{exact:true}).isVisible());
             if (m.page === "target" && b.sessions) await checkDesktop(row,b.sessions[0],"target");
             for (const [key, value] of [...b.lines.entries(),...Object.entries(b.grant ?? {}),...Object.entries(b.evidence ?? {})])
-              assert.ok(text.includes(["created","last_used","expires","at"].includes(key) ? shown(value) : value.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, shown)),value);
+              assert.ok(text.includes(key === "quota" ? `${value[0]} of ${value[1]} files` : ["created","last_used","expires","at"].includes(key) ? shown(value) : value.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, shown)),value);
             if (m.page !== "target") {
               const confirmed = (b.forms ?? []).filter(f => f.confirm);
               assert.deepEqual(await row.locator(".reach-menu form:has(input[required][type=checkbox]) .dr-button--danger").allTextContents(),

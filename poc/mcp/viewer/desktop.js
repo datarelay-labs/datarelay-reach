@@ -69,7 +69,7 @@ function send(action,own,long,count = 0) {
   chain = chain.then(() => (!frees && before !== losses || own !== undefined && own !== line || long?.over ? {status:"NOT_SENT"} : post("input",{epoch:asked,input:action})))
     // No answer: the desktop may have it.
     .catch(() => ({status:"UNKNOWN"})).then(result => {
-      arrived(long,count,result.status === "OK");
+      arrived(long,count,result.status === "OK",result.status !== "NOT_SENT");
       finishInput(result,own);
     });
 }
@@ -346,7 +346,11 @@ async function pull() {
         if (Number(asked) > epoch) await look();
         await present({bytes,type:"image/png",width:null,height:null,over:() => asked !== String(epoch),shown:() => {
           // A picture already on its way when the answer was lost may predate the input.
-          if (waiting && requestedLine === line && seen > revision) { waiting = false; calm(); }
+          if (waiting && requestedLine === line && seen > revision) {
+            waiting = false;
+            // How much of a text is there is what the person needs to go on; their next input takes it away.
+            if (unfinished) complain(unfinished); else calm();
+          }
           revision = seen || revision;
           enable(mine() && !waiting);
           submit.disabled = !mine() || returning;

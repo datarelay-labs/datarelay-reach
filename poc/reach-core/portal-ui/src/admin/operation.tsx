@@ -52,15 +52,19 @@ export function Operation() {
   const { busy, said, setSaid, work } = useWork();
   const [edits, setEdits] = useState<Edit[]>([]);
   // What the next step would do: a change of the settings, or one account that may try again.
-  const [review, setReview] = useState<Review & { hold?: string }>();
+  const [review, setReview] = useState<Review & { hold?: string; generation: number }>();
   const [accepted, setAccepted] = useState<string[]>([]);
   const time = clock();
   if (!state) return <p role={error ? "alert" : "status"}>{error || "Loading the settings…"}</p>;
   const policy = edited(state.policy, edits);
   const decided = (place: string) => (shared(place) ? policy[place] : policy.desktop.targets?.[place] ?? {}) as Values;
 
-  function edit(place: string, key: string, value?: Value) {
-    setEdits([...edits.filter((one) => one.place !== place || one.key !== key), { place, key, value }]);
+  function edit(place: string, key: string, value?: Value, without?: Value) {
+    const others = edits.filter((one) => one.place !== place || one.key !== key);
+    const before = edited(state!.policy, []), had = (shared(place) ? before[place] : before.desktop.targets?.[place] ?? {}) as Values;
+    // What is as it was is no change of this page, and must not undo what somebody else decides meanwhile. A number that is
+    // typed is a decision, even the installed one: it then holds for every desktop. "Use … again" takes it back.
+    setEdits(had[key] === value || (had[key] === undefined && value === without) ? others : [...others, { place, key, value }]);
     setReview(undefined);
     setSaid(null);
   }
@@ -69,10 +73,10 @@ export function Operation() {
     void work(async () => {
       try {
         const result = await write<Review>(`operating/${done ? (hold ? "release" : "save") : "preview"}`,
-          { expected: state!.generation, ...(hold ? { hold } : { policy }), ...(done ? { accepted } : {}) });
+          { expected: done ? review!.generation : state!.generation, ...(hold ? { hold } : { policy }), ...(done ? { accepted } : {}) });
         setAccepted([]);
         if (!done) {
-          setReview({ ...result, hold });
+          setReview({ ...result, hold, generation: state!.generation });
           return;
         }
         setReview(undefined);
@@ -91,15 +95,16 @@ export function Operation() {
 
   function row(place: string, setting: Setting) {
     const own = decided(place), here = setting.key in own;
-    const { without } = setting;
+    // What is decided on this page for all desktops, saved or not, holds for the one that has nothing of its own.
+    const without = shared(place) ? setting.without : policy.desktop[setting.key] as Value ?? setting.without;
     const value = here ? own[setting.key] : without;
-    if (typeof value === "boolean") return <Check key={setting.key} label={setting.label} on={value} disabled={busy} set={(on) => edit(place, setting.key, on)} />;
+    if (typeof value === "boolean") return <Check key={setting.key} label={setting.label} on={value} disabled={busy} set={(on) => edit(place, setting.key, on, without)} />;
     const step = STEP[setting.unit], limits = `${told(setting, setting.least)} to ${told(setting, setting.most)}`;
     return (
       <div className="reach-stack" key={setting.key}>
         <Text label={setting.label + (NAME[setting.unit] ? ` (${NAME[setting.unit]})` : "")} inputMode="numeric" maxLength={9} disabled={busy}
           value={value ? String(Math.round((value / step) * 100) / 100) : ""}
-          hint={`${here ? `${told(setting, value)}, decided here. ` : `${told(setting, value)}, ${shared(place) || without !== state!.desktop.find((one) => one.key === setting.key)?.value ? "as installed" : "as for all desktops"}. `}Allowed: ${limits}.`}
+          hint={`${here ? `${told(setting, value)}, decided here. ` : `${told(setting, value)}, ${shared(place) || without !== (policy.desktop[setting.key] ?? state!.desktop.find((one) => one.key === setting.key)?.without) ? "as installed" : "as for all desktops"}. `}Allowed: ${limits}.`}
           set={(text) => { if (/^\d*$/.test(text)) edit(place, setting.key, Number(text) * step); }} />
         {here && <div className="reach-actions"><Button variant="secondary" disabled={busy} aria-label={`${setting.label}: use ${told(setting, without)} again`} onClick={() => edit(place, setting.key)}>Use {told(setting, without)} again</Button></div>}
       </div>
@@ -156,7 +161,7 @@ export function Operation() {
               </li>
             ))}
           </ul>
-          <div className="reach-actions"><Button variant="secondary" disabled={busy} onClick={() => void load()}>Refresh</Button></div>
+          <div className="reach-actions"><Button variant="secondary" disabled={busy} onClick={() => { setReview(undefined); setAccepted([]); void load(); }}>Refresh</Button></div>
         </Panel>
       )}
       <Panel title="Work and browsers" intro="A smaller number closes nothing that is open. The next one is refused until there is room.">{rows("work", state.work)}</Panel>

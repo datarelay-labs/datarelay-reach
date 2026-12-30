@@ -297,7 +297,7 @@ fn field(default: impl Into<Value>, configured: Option<u64>) -> Field {
     }
 }
 
-/// What the page shows. `without` is what would hold if nothing were decided in this place.
+/// What the page shows. `without` is what would hold if nobody had decided anything, for one desktop or for all.
 fn shown(section: &'static [Known], fields: &Section, without: &Section) -> Value {
     section
         .iter()
@@ -667,9 +667,13 @@ pub(crate) fn read(server: &Server) -> Value {
         .desktops
         .as_ref()
         .map_or_else(Vec::new, |manager| manager.rows());
+    let installed = live
+        .base
+        .resolve(Record::default())
+        .expect("checked at the start");
     let targets: Vec<_> = rows
         .iter()
-        .map(|row| json!({"id": row.id, "alias": row.alias, "settings": shown(&DESKTOP, &now.fields(&row.id, &row.alias), &now.of_one(&row.alias))}))
+        .map(|row| json!({"id": row.id, "alias": row.alias, "settings": shown(&DESKTOP, &now.fields(&row.id, &row.alias), &installed.of_one(&row.alias))}))
         .collect();
     let holds = server.desktops.as_ref().map_or_else(Vec::new, |manager| {
         manager
@@ -767,7 +771,14 @@ impl Review {
             .push(json!({"id": id, "text": text, "scope": scope}));
     }
 
-    fn compare(&mut self, section: &'static [Known], place: &str, old: &Section, new: &Section) {
+    /// `id` tells two desktops of the same name apart, which `place` does not.
+    fn compare(
+        &mut self,
+        section: &'static [Known],
+        (id, place): (&str, &str),
+        old: &Section,
+        new: &Section,
+    ) {
         for (key, after) in new {
             let before = &old[key];
             if before.value == after.value && before.source == after.source {
@@ -800,7 +811,7 @@ impl Review {
                 "max_submissions" | "member_window_s" => "Every person, all desktops".to_owned(),
                 _ => place.to_owned(),
             };
-            self.risk(format!("{place}/{key}/{}", after.value), text, &scope);
+            self.risk(format!("{id}/{key}/{}", after.value), text, &scope);
         }
     }
 
@@ -821,7 +832,7 @@ impl Review {
                     && field.value == next.desktop[key].value;
                 own(old, key) != own(next, key) || field.value != before[key].value && !as_all
             });
-            self.compare(&DESKTOP, &row.alias, &before, &after);
+            self.compare(&DESKTOP, (&row.id, &row.alias), &before, &after);
         }
     }
 
@@ -909,9 +920,19 @@ pub(crate) async fn change(server: &Server, asker: &Asker, action: &str, value: 
             .map_err(|why| Refused::invalid(why.to_string()))?,
     );
     let mut review = Review::default();
-    review.compare(&WORK, "Work and browsers", &old.work, &next.work);
-    review.compare(&DESKTOP, "All desktops", &old.desktop, &next.desktop);
-    review.compare(&FILES, "Files and backups", &old.files, &next.files);
+    review.compare(&WORK, ("work", "Work and browsers"), &old.work, &next.work);
+    review.compare(
+        &DESKTOP,
+        ("desktop", "All desktops"),
+        &old.desktop,
+        &next.desktop,
+    );
+    review.compare(
+        &FILES,
+        ("files", "Files and backups"),
+        &old.files,
+        &next.files,
+    );
     review.single_desktops(&rows, &old, &next);
     let files = next.files();
     if files != old.files() {
@@ -1191,6 +1212,14 @@ mod tests {
         assert_eq!(review.risks.len(), 1);
         let scope = review.risks[0]["scope"].as_str().unwrap();
         assert!(scope.contains(&rows[0].alias), "{scope}");
+        // Two of the same name, each for other people, are two decisions to agree to.
+        let mut namesake = (*rows[0]).clone();
+        namesake.id = "another".into();
+        let namesakes = [rows[0].clone(), Arc::new(namesake)];
+        let mut review = Review::default();
+        review.single_desktops(&namesakes, &old, &next);
+        assert_eq!(review.risks.len(), 2);
+        assert_ne!(review.risks[0]["id"], review.risks[1]["id"]);
     }
 
     #[tokio::test]

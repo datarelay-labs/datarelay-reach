@@ -4711,7 +4711,7 @@ async fn the_person_sees_and_drives_the_desktop_in_their_viewer_and_hands_it_bac
             json!({"status": "NOT_CONTROLLER"})
         );
     }
-    assert_eq!(requests_of(&probe, "input_text").len(), 1);
+    assert_eq!(requests_of(&probe, "input_text").len(), 2);
     assert_ne!(
         drive(
             &h,
@@ -4804,6 +4804,7 @@ async fn a_link_alone_opens_nothing_and_only_the_member_it_was_made_for_can_use_
                 proof: Some(&proof),
                 body: Some(message.clone()),
                 same_origin: false,
+                input: None,
             },
         ),
         (
@@ -6758,7 +6759,7 @@ async fn dispatch_uses_the_rights_and_limits_after_reservation_and_refunds_unsen
     ] {
         let store = Arc::new(OnSave::default());
         let h = harness_with(4, 2, store.clone());
-        let live = crate::operating::Live::installed();
+        let live = crate::operating::Live::installed(Value::Null);
         h.manager.bind_operating(live.clone());
         h.fake.script(Script::standard().answering(|probe| {
             probe.event("error", json!({"code":"AUTH_FAILED"}));

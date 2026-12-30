@@ -15,43 +15,38 @@ export function createDownloadResponses(){
  const responses=new Map();
  const key=url=>createHash("sha256").update(url.split("#",1)[0]).digest("hex");
  // A download has a page and URL but no CDP request ID. Once two requests overlap,
- // neither event order nor expiry can identify which file was announced first.
- let lengths=new WeakMap();
+ // event order does not say which file was announced first: each may have the length of any of them, and no other.
+ // Page -> URL -> what was asked for there. A request is kept until its answer is told, and then ten seconds for its download.
+ let asked=new WeakMap();
+ const tell=(item,bytes)=>Object.assign(item,{told:true,bytes,expires:Date.now()+10000});
  return {
    begin(url,page){
-     let pending=lengths.get(page);
-     if(pending===null)return;
-     if(!pending){
-       pending=new Map();
-       lengths.set(page,pending);
+     const open=asked.get(page)??new Map();
+     asked.set(page,open);
+     const id=key(url),now=Date.now();
+     for(const [at,items] of open){
+       const left=items.filter(item=>item.expires>now);
+       if(left.length)open.set(at,left);else open.delete(at);
      }
-     const id=key(url),previous=pending.get(id);
-     if(previous){
-       previous.count++;
-       previous.ambiguous=true;
-       return previous;
-     }
-     // Never evict an unclaimed response in favour of a newer one at the same URL.
-     if(pending.size>=128){
-       lengths.set(page,null);
-       return;
-     }
-     const item={count:1};
-     pending.set(id,item);
+     const items=open.get(id)??[];
+     // Too much at once to tell apart: for as long as that goes on, nothing of this address is compared.
+     if(items.length>=32){open.set(id,[tell({many:true})]);return;}
+     if(!items.length&&open.size>=128)open.delete(open.keys().next().value);
+     const item={told:false,expires:Infinity};
+     open.set(id,[...items,item]);
      return item;
    },
-   finished(url,page,request){
-     const pending=lengths.get(page),id=key(url);
-     if(request&&pending?.get(id)===request&&--request.count===0)pending.delete(id);
+   // The request ended. One that was handed over is a download, whose length nobody knows if its answer was not seen.
+   finished(url,page,item,handed=false){
+     if(handed){if(item&&!item.told)tell(item);return;}
+     const open=asked.get(page),id=key(url),left=open?.get(id)?.filter(other=>other!==item);
+     if(left?.length)open.set(id,left);else open?.delete(id);
    },
    note(url,type,attachment=false,headers={},request){
      const length=headers["content-length"];
      const bytes=!headers["content-encoding"]&&/^\d+$/u.test(length)?Number(length):undefined;
      const id=key(url),now=Date.now(),previous=responses.get(id);
-     if(request&&attachment){
-       request.bytes=bytes;
-       request.expires=now+10000;
-     }
+     if(request&&attachment)tell(request,bytes);
      if(!mimeValue(type))type=undefined;
      if(type===undefined&&bytes===undefined)return;
      if(responses.size>=128)responses.delete(responses.keys().next().value);
@@ -64,15 +59,22 @@ export function createDownloadResponses(){
      if(!url.startsWith("https:"))return undefined;
      const id=key(url),item=responses.get(id),now=Date.now();
      responses.delete(id);
-     const pending=lengths.get(page),request=pending?.get(id);
-     if(request&&--request.count===0)pending.delete(id);
+     const open=asked.get(page),from=open?.get(id)?.filter(one=>one.expires>now)??[];
+     if(from.length===1&&from[0].told&&!from[0].many)open.delete(id);
      const type=item?.expires>now?item.type:undefined;
-     const bytes=!request?.ambiguous&&request?.expires>now?request.bytes:undefined;
-     return details?{type,bytes}:type;
+     return details?{type,from}:type;
    },
-   clear(){responses.clear();lengths=new WeakMap();}
+   clear(){responses.clear();asked=new WeakMap();}
  };
 }
+
+// Whether a file of this size is one of those that were announced. An answer that has not come cannot be its source, and what
+// was announced without a length cannot be compared. The one that fits is over: a later file is not measured by it.
+export const announced=(from,size)=>{
+ const told=from.filter(item=>item.told),fits=told.find(item=>item.bytes===size);
+ if(fits)fits.expires=0;
+ return !!fits||!told.length||told.some(({bytes})=>bytes===undefined);
+};
 
 // A site may prepare a file for minutes after the click that asked for it, and send it slowly.
 const receiveLimitMs=600_000;
@@ -210,7 +212,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
      if(state.status||!path)return {status:state.status??"DOWNLOAD_CANCELED"};
      const failure=await download.failure?.();
      if(failure)return {status:failure==="canceled"?"DOWNLOAD_CANCELED":"DOWNLOAD_FAILED"};
-     if(response?.bytes!==undefined&&(await stat(path)).size!==response.bytes)return {status:"DOWNLOAD_FAILED"};
+     if(response?.from.length&&!announced(response.from,(await stat(path)).size))return {status:"DOWNLOAD_FAILED"};
      return await artifacts.ingest(path,download.suggestedFilename(),response?.type);
    }catch{
      const failure=await download.failure?.().catch(()=>null);

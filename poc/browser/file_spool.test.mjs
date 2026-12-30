@@ -329,5 +329,11 @@ test("a short download or a browser failure never publishes a finished file",asy
    context.emit("download",{page:()=>page,url:()=>url,path:async()=>path,suggestedFilename:()=>"file",failure:async()=>failure,cancel:async()=>{},delete:async()=>{}});
    assert.deepEqual(await transfer.settle(mark,1000),{downloads:[],failures:["DOWNLOAD_FAILED"],pending:0});
  }
+ // Two at once at one address: which is which is not known, but neither was announced with this length.
+ const both=[responses.begin(url,page),responses.begin(url,page)],mark=transfer.mark();
+ for(const [at,length] of ["4","9"].entries())responses.note(url,"text/plain",true,{"content-length":length},both[at]);
+ for(let n=0;n<2;n++)
+   context.emit("download",{page:()=>page,url:()=>url,path:async()=>path,suggestedFilename:()=>"file",failure:async()=>null,cancel:async()=>{},delete:async()=>{}});
+ assert.deepEqual(await transfer.settle(mark,1000),{downloads:[],failures:["DOWNLOAD_FAILED","DOWNLOAD_FAILED"],pending:0});
  assert.equal(published,0);
 });

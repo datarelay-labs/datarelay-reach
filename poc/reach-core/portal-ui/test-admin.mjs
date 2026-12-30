@@ -273,6 +273,9 @@ test("sign-in and Administration", async (t) => {
       await toggle.uncheck();
       assert.equal(await size.inputValue(),"320");
       await size.fill("1024");
+      // What is put back to what it was is no decision, and does not stand against somebody else's.
+      const works=p.getByLabel("Open Works per person",{exact:true});
+      await works.fill("13"); await p.getByRole("button",{name:"Open Works per person: use 12 again"}).click();
       await p.getByText(/1 GiB, decided here/).waitFor();
       await p.getByText("Jump",{exact:true}).first().click();
       await p.getByLabel("A desktop ends when unused for (minutes)").nth(1).fill("30");

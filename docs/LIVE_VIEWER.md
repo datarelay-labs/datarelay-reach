@@ -53,7 +53,7 @@ To watch and to act are asked for apart, on the server, at every request, and ag
 - Then control moves. What the AI had observed is no longer good, and the pages stay as they are.
 - **A long paste** goes in parts of up to 512 Unicode code points, in order and never cut inside a character. When one does not arrive, the rest is not sent
   and the page says how many characters are there for certain. Lines of a paste stay lines: on a page as text, on a desktop with Enter.
-  While a paste of more than 512 characters goes in, the page counts. A second paste waits for the first.
+  While a paste of several parts goes in, the page counts. A second paste waits for the first.
 - **An input is carried out once.** A browser whose connection breaks before the answer sends the same request again by itself, without
   telling the page. Each input has an identifier (`x-reach-input`), and Reach does not carry out one it has had: the answer is that
   nobody knows, and the person looks first. No answer in time, 502 and 504 are told in the same way.

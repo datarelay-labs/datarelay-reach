@@ -237,6 +237,15 @@ test("a timed out browser write drops dependent text and the next explicit retur
  assert.deepEqual(requests.map(([path])=>path),["input","return"]);
 });
 
+test("a key whose answer is lost may have been taken: it is not called refused, and nothing goes on behind it",async()=>{
+ const script=liveScript.slice(0,liveScript.lastIndexOf("void connect();"))+'show("held"); acknowledgedStream="fixture";';
+ const {element,requests}=viewer(async()=>({ok:false,status:504}),script);
+ for(const key of ["Backspace","Delete"])element("capture").events.keydown({key,keyCode:8,isComposing:false,preventDefault(){}});
+ await new Promise(resolve=>setTimeout(resolve,50));
+ assert.equal(requests.length,1);
+ assert.match(element("status").textContent,/^Reach could not confirm your last input/u);
+});
+
 test("a long paste stops where a part of it did not arrive and says how much is there, and its lines stay lines",async()=>{
  const script=liveScript.slice(0,liveScript.lastIndexOf("void connect();"))+'show("held"); acknowledgedStream="fixture";';
  let sent=0;

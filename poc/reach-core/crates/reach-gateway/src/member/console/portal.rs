@@ -635,13 +635,16 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) ->
             ],
             vec![],
         );
-        block.evidence = Some(serde_json::json!({
+        let mut evidence = serde_json::json!({
             "filename": filename(&file.name, &file.kind, &file.sha, &file.mime), "at": file.at,
             "kind": file.kind, "sha": file.sha, "bytes": file.bytes.to_string(),
             "source": format!("{surface} {name}"), "work": source, "expires": file.expires,
-            "quota":file.quota,
             "retention": if s.work == "member" { "Kept" } else { "Temporary" }
-        }));
+        });
+        if let Some(quota) = file.quota {
+            evidence["quota"] = serde_json::json!(quota);
+        }
+        block.evidence = Some(evidence);
         for (op, label) in [
             ("acquire", "Download"),
             ("retain", "Keep as member evidence"),
@@ -2058,7 +2061,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                         bytes: 123,
                         mime: "image/png".into(),
                         expires: "2027-01-01".into(),
-                        quota: None,
+                        quota: Some((3, 200, 123, 1 << 30)),
                     })
                     .collect())
             })

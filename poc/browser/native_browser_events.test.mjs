@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {EventEmitter} from "node:events";
 import {test} from "node:test";
-import {createDownloadResponses} from "./file_transfer.mjs";
+import {announced,createDownloadResponses} from "./file_transfer.mjs";
 import {observeNativeBrowser,observeNativeDownloadHeaders} from "./native_browser_events.mjs";
 import {sanitizeRequestDiagnostic} from "./request_diagnostics.mjs";
 
@@ -123,7 +123,7 @@ test("an upstream refusal says whether the answer was JSON, HTML, text, empty or
  assert.doesNotMatch(JSON.stringify([events,failures]),/private-value|charset/u);
 });
 
-test("same-address downloads keep each page's length and ignore overlapping requests even after expiry",async t=>{
+test("same-address downloads keep each page's length, and overlapping ones may have any of theirs",async t=>{
  const responses=createDownloadResponses(),url=origin+"/file";
  let now=1000;
  t.mock.method(Date,"now",()=>now);
@@ -138,26 +138,48 @@ test("same-address downloads keep each page's length and ignore overlapping requ
      headers(requestId,length){
        session.emit("Network.responseReceivedExtraInfo",{requestId,statusCode:200,
          headers:{"Content-Disposition":"attachment","Content-Length":String(length),"Content-Type":"text/plain"}});
-       session.emit("Network.loadingFailed",{requestId});
+       session.emit("Network.loadingFailed",{requestId,errorText:"net::ERR_ABORTED"});
      },
-     take:()=>responses.take(url,true,page)?.bytes
+     take:()=>responses.take(url,true,page).from.map(item=>item.bytes),
+     failed(requestId,errorText){session.emit("Network.loadingFailed",{requestId,errorText});},
+     fits:(size)=>announced(responses.take(url,true,page).from,size)
    };
  }
  const a=await tab(),b=await tab();
  a.start("1");b.start("1");
  a.headers("1",3);b.headers("1",7);
- assert.equal(a.take(),3);
- assert.equal(b.take(),7);
+ assert.deepEqual(a.take(),[3]);
+ assert.deepEqual(b.take(),[7]);
  a.start("2");a.headers("2",5);
  now+=10001;
  a.start("3");a.headers("3",9);
- assert.equal(a.take(),undefined);
- assert.equal(a.take(),undefined);
+ assert.deepEqual(a.take(),[9],"the older announcement is over, and is not the length of a later file");
  a.start("4");a.start("5");
  a.headers("5",12);
- assert.equal(a.take(),undefined);
+ assert.equal(a.fits(3),false,"only the one that was answered can be the source");
+ assert.equal(a.fits(12),true);
  a.headers("4",4);
- assert.equal(a.take(),undefined);
+ assert.equal(a.fits(4),true);
  a.start("6");a.headers("6",11);
- assert.equal(a.take(),11);
+ assert.equal(a.fits(4),false,"an answer is good for one file");
+ a.start("6b");a.headers("6b",11);
+ assert.deepEqual(a.take(),[11]);
+ // One that is handed over without an answer has no length anybody knows. One that failed is no file.
+ a.start("7");a.failed("7","net::ERR_ABORTED");
+ assert.equal(a.fits(1),true);
+ now+=10001;
+ a.start("8");a.failed("8","net::ERR_CONNECTION_RESET");
+ a.start("9");a.headers("9",12);
+ assert.equal(a.fits(3),false);
+ // Too many at once cannot be told apart. When they are over, a length counts again.
+ for(let n=0;n<33;n++)a.start("m"+n);
+ a.start("10");a.headers("10",12);
+ assert.deepEqual([3,5].map(a.fits),[true,true]);
+ now+=10001;
+ a.start("11");a.headers("11",12);
+ assert.equal(a.fits(3),false);
+ for(let n=0;n<100;n++){
+   a.start("n"+n);a.headers("n"+n,8);
+   assert.deepEqual(a.take(),[8]);
+ }
 });

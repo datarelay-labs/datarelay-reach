@@ -81,7 +81,7 @@ export type Block = {
     source: string;
     work: string;
     expires: string;
-    quota?: [number, number, number, number] | null;
+    quota?: [number, number, number, number];
     retention: "Kept" | "Temporary";
   };
   badge?: { label: string; tone: Tone };
