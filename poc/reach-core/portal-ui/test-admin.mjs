@@ -246,7 +246,7 @@ test("sign-in and Administration", async (t) => {
 
   await t.test("Operation saves only the reviewed risks and keeps the draft after a stale generation", async () => {
     for (const [width,scheme] of [[390,"dark"],[1366,"light"]]) {
-      const one = (key,label,unit,value,least,most,source="default") => ({key,label,unit,value,default:value,least,most,source});
+      const one = (key,label,unit,value,least,most,source="default") => ({key,label,unit,value,without:value,least,most,source});
       const desktop = [one("enabled","Remote Desktop","switch",true,0,1),one("idle_ms","A desktop ends when unused for","ms",300000,60000,86400000),
         one("lifetime_ms","A desktop ends at the latest after","ms",3600000,60000,86400000),one("max_submissions","Windows sign-ins of one person","count",12,1,200),
         one("member_window_s","Counted over","s",3600,60,86400),one("max_failures","Failed sign-ins of one Windows account","count",2,1,20),
@@ -263,7 +263,7 @@ test("sign-in and Administration", async (t) => {
           [200,{changes:[{place:"All desktops",name:"Remote Desktop",before:"on",after:"off",default:false},{place:"Files and backups",name:"Largest file",before:"320 MiB",after:"1 GiB",default:false}],
             risks:[{id:"ends/1",text:"1 open desktop ends now.",scope:"The people who work there"}]}],
         "POST operating/save":({policy})=>{
-          if(stale){stale=false; report.generation=2; report.policy={...report.policy,generation:2}; return [409,{error:"STALE",message:"Somebody changed the settings meanwhile."}];}
+          if(stale){stale=false; report.generation=2; report.policy={...report.policy,generation:2,work:{work_sessions:5}}; report.work[0].value=5; return [409,{error:"STALE",message:"Somebody changed the settings meanwhile."}];}
           report.policy=policy; return [200,{}];
         },
         "POST operating/release":()=>{report.holds=[]; return [200,{}];},
@@ -288,7 +288,7 @@ test("sign-in and Administration", async (t) => {
         await p.getByText(generation===1?"Somebody changed the settings meanwhile.":"Saved. It holds from now on.").waitFor();
         assert.equal(await toggle.isChecked(),false,"what was decided on the page stays there");
         assert.deepEqual(sent("operating/save").at(-1),{expected:generation,accepted:["ends/1"],
-          policy:{generation,work:{},files:{file_bytes:2**30},desktop:{enabled:false,targets:{d1:{idle_ms:1800000}}}}});
+          policy:{generation,work:generation===1?{}:{work_sessions:5},files:{file_bytes:2**30},desktop:{enabled:false,targets:{d1:{idle_ms:1800000}}}}});
       }
       await p.getByRole("button",{name:"Let it try again…"}).click();
       await p.getByLabel(/If the password is still wrong/).check();

@@ -1285,7 +1285,14 @@ impl Manager {
                     );
                     ledger
                 }
-                Err(_) => lost("unreadable"),
+                Err(_) => {
+                    // Kept at once: another restart does not begin the wait anew.
+                    let ledger = lost("unreadable");
+                    if ledger.save().and_then(|bytes| store.save(bytes)).is_err() {
+                        observe::event("desktop_attempts_unsaved", &[]);
+                    }
+                    ledger
+                }
             },
             Ok(None) => Ledger::default(),
             Err(_) => lost("unavailable"),

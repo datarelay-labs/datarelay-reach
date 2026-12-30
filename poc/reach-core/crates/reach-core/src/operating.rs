@@ -281,32 +281,30 @@ fn known(section: &'static [Known], key: &str) -> &'static Known {
 #[derive(Clone, PartialEq)]
 struct Field {
     value: Value,
-    default: Value,
     /// `administrator`, `core.json` or `default`.
     source: &'static str,
 }
 type Section = BTreeMap<&'static str, Field>;
 
 fn field(default: impl Into<Value>, configured: Option<u64>) -> Field {
-    let default = default.into();
     Field {
-        value: configured.map_or_else(|| default.clone(), Value::from),
+        value: configured.map_or_else(|| default.into(), Value::from),
         source: if configured.is_some() {
             "core.json"
         } else {
             "default"
         },
-        default,
     }
 }
 
-fn shown(section: &'static [Known], fields: &Section) -> Value {
+/// What the page shows. `without` is what would hold if nothing were decided in this place.
+fn shown(section: &'static [Known], fields: &Section, without: &Section) -> Value {
     section
         .iter()
         .filter_map(|Known(key, label, unit, least, most)| {
             let field = fields.get(key)?;
             Some(json!({"key": key, "label": label, "unit": unit.name(), "least": least, "most": most,
-                "value": field.value, "default": field.default, "source": field.source}))
+                "value": field.value, "without": without[key].value, "source": field.source}))
         })
         .collect()
 }
@@ -457,6 +455,7 @@ impl Base {
             targets: BTreeMap::new(),
         };
         times(&result.desktop)?;
+        result.files().agree().map_err(refused)?;
         for (id, values) in &result.record.desktop.targets {
             if id.is_empty() || id.len() > 256 {
                 return Err(refused("There is a desktop this server does not know."));
@@ -630,8 +629,8 @@ impl Live {
 
     /// Settings of a test that needs no server.
     #[cfg(test)]
-    pub fn installed() -> Arc<Self> {
-        let config = json!({"listen": "127.0.0.1:0", "origin": "https://reach.test", "state_dir": "/s", "state_key_file": "/k",
+    pub fn installed(rdp: Value) -> Arc<Self> {
+        let config = json!({"rdp": rdp, "listen": "127.0.0.1:0", "origin": "https://reach.test", "state_dir": "/s", "state_key_file": "/k",
             "members_file": "/m", "node": "/n", "worker_script": "/w", "openssl": "/o"});
         let base = Base::new(&serde_json::from_value(config).unwrap());
         let settings = Arc::new(base.resolve(Record::default()).unwrap());
@@ -670,7 +669,7 @@ pub(crate) fn read(server: &Server) -> Value {
         .map_or_else(Vec::new, |manager| manager.rows());
     let targets: Vec<_> = rows
         .iter()
-        .map(|row| json!({"id": row.id, "alias": row.alias, "settings": shown(&DESKTOP, &now.fields(&row.id, &row.alias))}))
+        .map(|row| json!({"id": row.id, "alias": row.alias, "settings": shown(&DESKTOP, &now.fields(&row.id, &row.alias), &now.of_one(&row.alias))}))
         .collect();
     let holds = server.desktops.as_ref().map_or_else(Vec::new, |manager| {
         manager
@@ -690,7 +689,8 @@ pub(crate) fn read(server: &Server) -> Value {
         .targets
         .retain(|id, _| rows.iter().any(|row| row.id == *id));
     json!({"generation": record.generation, "policy": record, "unreadable": live.unreadable(),
-        "work": shown(&WORK, &now.work), "desktop": shown(&DESKTOP, &now.desktop), "files": shown(&FILES, &now.files),
+        "work": shown(&WORK, &now.work, &live.base.work),
+        "desktop": shown(&DESKTOP, &now.desktop, &live.base.desktop), "files": shown(&FILES, &now.files, &live.base.files),
         "targets": targets, "holds": holds, "available": server.desktops.is_some(), "unknown_until": unknown_until,
         "open_desktops": server.desktops.as_ref().map_or(0, |manager| manager.live_count())})
 }
@@ -804,6 +804,27 @@ impl Review {
         }
     }
 
+    fn single_desktops(&mut self, rows: &[Arc<desktop::Row>], old: &Effective, next: &Effective) {
+        for row in rows {
+            let own = |settings: &Effective, key: &str| {
+                let targets = &settings.record.desktop.targets;
+                targets
+                    .get(&row.id)
+                    .is_some_and(|own| own.contains_key(key))
+            };
+            let before = old.fields(&row.id, &row.alias);
+            let mut after = next.fields(&row.id, &row.alias);
+            // A desktop can have a number of its own from core.json, which a decision for all of them takes the place of. What changes for
+            // it as for all is said once, and everything else here.
+            after.retain(|key, field| {
+                let as_all = before[key].value == old.desktop[key].value
+                    && field.value == next.desktop[key].value;
+                own(old, key) != own(next, key) || field.value != before[key].value && !as_all
+            });
+            self.compare(&DESKTOP, &row.alias, &before, &after);
+        }
+    }
+
     fn journal(&self, txn: &mut Txn, actor: &str) -> io::Result<()> {
         for change in &self.changes {
             let word = |key: &str| change[key].as_str().unwrap_or_default();
@@ -891,17 +912,7 @@ pub(crate) async fn change(server: &Server, asker: &Asker, action: &str, value: 
     review.compare(&WORK, "Work and browsers", &old.work, &next.work);
     review.compare(&DESKTOP, "All desktops", &old.desktop, &next.desktop);
     review.compare(&FILES, "Files and backups", &old.files, &next.files);
-    for row in &rows {
-        let own = |settings: &Effective| settings.record.desktop.targets.get(&row.id).cloned();
-        if own(&old) != own(&next) {
-            review.compare(
-                &DESKTOP,
-                &row.alias,
-                &old.fields(&row.id, &row.alias),
-                &next.fields(&row.id, &row.alias),
-            );
-        }
-    }
+    review.single_desktops(&rows, &old, &next);
     let files = next.files();
     if files != old.files() {
         room(server, old.files(), files, &mut review).await?;
@@ -962,7 +973,6 @@ async fn room(
     files: FileLimits,
     review: &mut Review,
 ) -> Result<(), Refused> {
-    files.agree().map_err(Refused::invalid)?;
     // Only who asks for more room is asked whether there is any: a disk that is short of it must not stand against a smaller limit.
     if files.working_bytes > old.working_bytes || files.vault_bytes > old.vault_bytes {
         let place = server.state_dir.clone();
@@ -1151,6 +1161,38 @@ mod tests {
         assert_eq!(read(&app.platform), before);
     }
 
+    #[test]
+    fn a_decision_for_all_desktops_tells_what_it_weakens_on_one_of_them() {
+        let root = tempfile::tempdir().unwrap();
+        let rows = portal_fixture(root.path())
+            .platform
+            .desktops
+            .as_ref()
+            .unwrap()
+            .rows();
+        let strict = json!({"max_failures": 1});
+        let live = Live::installed(
+            json!({"worker": "/w", "worker_sha256": "b", "directory": "/d", "capacity": 2,
+            "member_capacity": 1, "auth_policy": {"targets": {rows[0].alias.clone(): strict}}}),
+        );
+        let old = live.get();
+        assert_eq!(old.account(&rows[0].id, &rows[0].alias).failures, 1);
+        // For all of them this is the number there was. For this one it is one more.
+        live.decide(json!({"generation": 1, "desktop": {"max_failures": 2, "idle_ms": 60000}}));
+        let next = live.get();
+        assert_eq!(next.account(&rows[0].id, &rows[0].alias).failures, 2);
+        let mut review = Review::default();
+        review.single_desktops(&rows, &old, &next);
+        assert_eq!(review.changes.len(), 1, "{:?}", review.changes);
+        assert_eq!(
+            (&review.changes[0]["before"], &review.changes[0]["after"]),
+            (&json!("1"), &json!("2"))
+        );
+        assert_eq!(review.risks.len(), 1);
+        let scope = review.risks[0]["scope"].as_str().unwrap();
+        assert!(scope.contains(&rows[0].alias), "{scope}");
+    }
+
     #[tokio::test]
     async fn one_account_may_try_again_and_the_others_go_on_waiting() {
         use crate::desktop::policy::{account_key, Policies, Verdict};
@@ -1210,14 +1252,22 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         {
             let app = portal_fixture(root.path());
-            let mut txn = app.platform.store.begin().unwrap();
-            txn.put(
-                journal::NAMESPACE,
-                KEY,
-                br#"{"generation":2,"work":{"member_sites":0}}"#.to_vec(),
-            )
-            .unwrap();
-            txn.commit().unwrap();
+            // Two numbers that are right one by one and wrong together are as unusable as one that is wrong.
+            for (record, usable) in [
+                (r#"{"generation":2,"files":{"backups":7}}"#, true),
+                (
+                    r#"{"generation":2,"files":{"member_bytes":1610612736}}"#,
+                    false,
+                ),
+                (r#"{"generation":2,"work":{"member_sites":0}}"#, false),
+            ] {
+                let mut txn = app.platform.store.begin().unwrap();
+                txn.put(journal::NAMESPACE, KEY, record.into()).unwrap();
+                txn.commit().unwrap();
+                let live = &app.platform.workers.settings.operating;
+                let read = live.validate(&app.platform.store.begin_read().unwrap());
+                assert_eq!(read.is_ok(), usable, "{record}");
+            }
         }
         let app = portal_fixture(root.path());
         let live = &app.platform.workers.settings.operating;

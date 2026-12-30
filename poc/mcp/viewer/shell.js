@@ -27,6 +27,10 @@ let attempt = null;
 const attemptHeaders = () => ({"x-reach-page":page,"x-viewer-attempt":attempt});
 // Reach answers every input within 30 seconds. When nothing came by then the answer is lost, and the queue behind it settles.
 const inputSignal = () => AbortSignal.timeout(35000);
+// When a connection breaks before the answer, the browser sends the request again by itself. Reach knows it by this and does
+// not carry it out twice. No answer from Reach (502 or 504) means the same as none at all: nobody knows.
+const inputId = () => ({"x-reach-input":crypto.randomUUID()});
+const unanswered = response => response.status === 502 || response.status === 504;
 let stopped = false, returning = false, frameUrl, geometry;
 // "offered": the AI is paused and the person has not said yet that they want to use the page. "watching": the AI has control and
 // nothing done here reaches the page. "away": the person has control in another window.
@@ -45,7 +49,11 @@ const partsOf = text => textParts(text,512) ?? Array.from(text);
 const longText = total => ({total,arrived:0,over:false});
 function arrived(long,count,ok) {
   if (!long || long.over) return;
-  if (ok) { long.arrived += count; return; }
+  if (ok) {
+    long.arrived += count;
+    if (long.total > 512) status.textContent = long.arrived < long.total ? long.arrived + " of " + long.total + " characters so far." : "All " + long.total + " characters arrived.";
+    return;
+  }
   long.over = true;
   unfinished = long.arrived + " of " + long.total + " characters arrived for certain. Look at the picture before you go on.";
   status.textContent = unfinished;

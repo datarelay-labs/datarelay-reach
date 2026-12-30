@@ -187,11 +187,14 @@ test("typed text is delivered key by key; only plain text, allowed keys and in-s
   assert.equal(await post({kind:"click",x:639,y:479}),204);
   assert.deepEqual(log.filter(([kind])=>kind==="type").map(([,text])=>text.length),[12,2048]);
   assert.ok(!log.some(([kind])=>kind==="insertText"),"text is typed, not inserted as one block");
+  // A line feed or tab in a pasted text is text. As a key it would send the form or leave the field.
+  for(const text of ["a\nb","tab\there"])assert.equal(await post({kind:"text",text}),204);
+  assert.deepEqual(log.slice(-2),[["insertText"],["insertText"]]);
 
   // Refused, and nothing reaches the product page.
   const before=log.length;
   for(const body of [
-    {kind:"text",text:"a\nb"},{kind:"text",text:"tab\there"},{kind:"text",text:"nul\u0000"},{kind:"text",text:"c1\u0085"},
+    {kind:"text",text:"a\rb"},{kind:"text",text:"a\u001bb"},{kind:"text",text:"nul\u0000"},{kind:"text",text:"c1\u0085"},
     {kind:"text",text:"x".repeat(2049)},{kind:"text",text:5},{kind:"text",text:"ok",extra:1},{kind:"text"},
     {kind:"key",key:"Control+v"},{kind:"key",key:"Control+l"},{kind:"key",key:"F5"},{kind:"key",key:"a"},{kind:"key",key:"Meta+r"},
     {kind:"click",x:640,y:0},{kind:"click",x:0,y:480},{kind:"click",x:-1,y:3},{kind:"click",x:1.5,y:3},

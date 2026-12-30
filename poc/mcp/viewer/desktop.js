@@ -30,8 +30,8 @@ const acts = () => {
 };
 
 async function post(path,body) {
-  const response = await ask(path,{signal:path === "input" ? inputSignal() : undefined,method:"POST",headers:{"content-type":"application/json"},body:body === undefined ? "{}" : JSON.stringify(body)});
-  if (!response.ok) return {status:"VIEWER_UNAVAILABLE"};
+  const response = await ask(path,{signal:path === "input" ? inputSignal() : undefined,method:"POST",headers:{"content-type":"application/json",...(path === "input" ? inputId() : {})},body:body === undefined ? "{}" : JSON.stringify(body)});
+  if (!response.ok) return {status:unanswered(response) ? "UNKNOWN" : "VIEWER_UNAVAILABLE"};
   return response.json();
 }
 
@@ -53,7 +53,7 @@ const lost = () => {
   complain((unfinished || "Some of what you typed may not have arrived.") + " Wait for a new picture before typing again.");
 };
 const finishInput = (result,own) => {
-  if (result.status === "OK") return;
+  if (result.status === "OK" || result.status === "NOT_SENT") return;
   failedInputs++;
   if (own !== undefined && result.status !== "NOT_CONTROLLER") { if (own === line) lost(); return; }
   if (result.status === "UNKNOWN") { lost(); return; }
@@ -66,7 +66,7 @@ function send(action,own,long,count = 0) {
   const asked = epoch, before = losses;
   // To let go of a key or a button is never dropped: the desktop may have the press whose answer was lost.
   const frees = action.action === "up";
-  chain = chain.then(() => (!frees && before !== losses || own !== undefined && own !== line || long?.over ? {status:"OK"} : post("input",{epoch:asked,input:action})))
+  chain = chain.then(() => (!frees && before !== losses || own !== undefined && own !== line || long?.over ? {status:"NOT_SENT"} : post("input",{epoch:asked,input:action})))
     // No answer: the desktop may have it.
     .catch(() => ({status:"UNKNOWN"})).then(result => {
       arrived(long,count,result.status === "OK");
@@ -245,7 +245,7 @@ capture.addEventListener("keyup",event=>{
 function type(value,own) {
   const text = value.replace(/\r\n?/g,"\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g,"");
   const lines = text.split("\n").map(partsOf), total = Array.from(text).length;
-  const long = total > 512 || lines.length > 2 ? longText(total) : undefined;
+  const long = lines.length > 1 || lines[0].length > 1 ? longText(total) : undefined;
   lines.forEach((parts,index)=>{
     for (const part of parts) send({type:"input_text",text:part},own,long,Array.from(part).length);
     if (index < lines.length - 1) send({type:"input_key",action:"press",key:"Enter",modifiers:[]},own,long,1);
@@ -258,7 +258,6 @@ document.addEventListener("paste",event=>{
   release();
   settle();
   calm();
-  line += 1;
   type((event.clipboardData && event.clipboardData.getData("text")) || "",line);
 });
 

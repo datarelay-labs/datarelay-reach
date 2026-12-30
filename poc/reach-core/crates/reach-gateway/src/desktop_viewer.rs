@@ -12,7 +12,7 @@ use crate::{
     desktop_login::{opaque, Target},
     member::{console::escape, MemberAuth},
     private_body,
-    viewer::{attempt, desktop_asset, remember, reply, Attempt, Moved},
+    viewer::{attempt, desktop_asset, remember, reply, Attempt, Inputs, Moved},
 };
 use axum::{
     extract::{Path, Request, State},
@@ -144,6 +144,7 @@ struct Session {
     held: bool,
     /// The desktop is over, and why; kept so that the open page can say it.
     ended: Option<&'static str>,
+    inputs: Arc<Inputs>,
 }
 
 impl Session {
@@ -251,6 +252,7 @@ impl DesktopViewer {
                 generation: 0,
                 held: false,
                 ended: None,
+                inputs: Arc::default(),
             },
         );
         let taken = self
@@ -652,6 +654,7 @@ async fn watch(
                 generation: 0,
                 held: false,
                 ended: None,
+                inputs: Arc::default(),
             },
         );
     }
@@ -1055,6 +1058,14 @@ async fn input(
     };
     if !access.held || !current.held || current.generation != access.generation {
         return data(200, json!({"status": "NOT_CONTROLLER"}));
+    }
+    let inputs = view
+        .book()
+        .sessions
+        .get(&digest(&token))
+        .map(|own| own.inputs.clone());
+    if inputs.is_some_and(|inputs| inputs.again(&parts.headers)) {
+        return data(200, json!({"status": "UNKNOWN"}));
     }
     let status = view
         .backend

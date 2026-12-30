@@ -192,7 +192,7 @@ async function deliver(action) {
   for (let attempt = 0; attempt < 6 && !stopped; attempt++) {
     try {
       const {epoch,viewerStream,preview,long,...inputAction} = action;
-      const headers = {"Content-Type":"application/json"};
+      const headers = {"Content-Type":"application/json",...inputId()};
       if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
       const response = await fetch("input",{signal:inputSignal(),method:"POST",headers,body:JSON.stringify(inputAction)});
       if (response.status === 404 && LIVE) { failedInputs++; void look().catch(() => {}); return false; }
@@ -205,6 +205,7 @@ async function deliver(action) {
         } else status.textContent = "";
         return true;
       }
+      if (unanswered(response)) throw Error("No answer");
       // 412: the server found the picture or its geometry changed since the person aimed. Such a click is never replayed:
       // the person aims again at what is on screen now, and what was typed behind it would land in the wrong place, so it
       // is dropped too. (409 means the server has not yet registered the painted picture; the server re-checks the picture
@@ -216,7 +217,7 @@ async function deliver(action) {
       // A preview is tried once: it is replaced by the next one, and waiting to retry it would only hold up the commit behind it.
       if (response.status !== 409 || action.kind === "compose") break;
     } catch (error) {
-      if (error?.name === "TimeoutError") return holdUntilClick("Reach could not confirm your last input. Check the screen before continuing.");
+      if (error?.name === "TimeoutError" || action.kind === "text") return holdUntilClick("Reach could not confirm your last input. Check the screen before continuing.");
       break;
     }
     await pause(150);

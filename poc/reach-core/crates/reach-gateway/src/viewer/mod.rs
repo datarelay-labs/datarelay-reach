@@ -64,6 +64,30 @@ pub(crate) fn attempt(headers: &HeaderMap) -> Option<Attempt> {
     Some((id("x-reach-page")?, id("x-viewer-attempt")?))
 }
 
+/// The inputs of one viewer that came in. A browser whose connection breaks before the answer sends the same request once more by
+/// itself, and the desktop or page may have taken the first: the page gives each input an identifier, and one that comes again is
+/// not carried out again.
+#[derive(Default)]
+pub(crate) struct Inputs(Mutex<std::collections::VecDeque<Uuid>>);
+
+impl Inputs {
+    pub(crate) fn again(&self, headers: &HeaderMap) -> bool {
+        let id = headers
+            .get("x-reach-input")
+            .and_then(|value| value.to_str().ok()?.parse().ok());
+        let Some(id) = id else { return false };
+        let mut seen = self.0.lock().unwrap();
+        if seen.contains(&id) {
+            return true;
+        }
+        if seen.len() == 256 {
+            seen.pop_front();
+        }
+        seen.push_back(id);
+        false
+    }
+}
+
 pub(crate) fn remember(history: &mut std::collections::VecDeque<Attempt>, attempt: Attempt) {
     if !history.contains(&attempt) {
         if history.len() == 32 {
@@ -155,6 +179,7 @@ struct Entry {
     live: Option<Arc<live::LiveView>>,
     created: Instant,
     reported_ready: Mutex<Option<bool>>,
+    inputs: Inputs,
 }
 
 #[derive(Default)]
@@ -317,6 +342,7 @@ impl Viewer {
             live,
             created: Instant::now(),
             reported_ready: Mutex::new(None),
+            inputs: Inputs::default(),
         });
         leases.entries.insert(id, entry.clone());
         let entries = Arc::downgrade(&self.leases);
@@ -646,6 +672,10 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
         } else {
             driver
         };
+        // What became of the first is not known here, as with a gateway that got no answer.
+        if action == "input" && entry.inputs.again(&parts.headers) {
+            return status(504);
+        }
         let call = match action.as_str() {
             "painted" => DriverCall::Paint(body),
             "switch" => DriverCall::SwitchTab(body),

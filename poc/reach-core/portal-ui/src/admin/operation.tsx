@@ -5,7 +5,7 @@ import { Check, Panel, Text, Told, useArea, useWork } from "./parts";
 import { clock } from "./time";
 
 type Value = number | boolean;
-type Setting = { key: string; label: string; unit: "switch" | "count" | "ms" | "s" | "h" | "bytes"; value: Value; default: Value; least: number; most: number; source: string };
+type Setting = { key: string; label: string; unit: "switch" | "count" | "ms" | "s" | "h" | "bytes"; value: Value; without: Value; least: number; most: number; source: string };
 type Values = Record<string, Value>;
 type Policy = { generation: number; work: Values; files: Values; desktop: Values & { targets?: Record<string, Values> } };
 type State = {
@@ -14,6 +14,8 @@ type State = {
   targets: { id: string; alias: string; settings: Setting[] }[];
   holds: { id: string; alias: string; members: string[]; why: string; until: number; pending: boolean }[];
 };
+/** What was decided on this page: a value, or nothing any more. The rest of the settings is not touched by it. */
+type Edit = { place: string; key: string; value?: Value };
 type Review = { changes: { place: string; name: string; before: string; after: string; default: boolean }[]; risks: { id: string; text: string; scope: string }[] };
 
 /** People write times in minutes and sizes in MiB; the record has milliseconds, seconds and bytes. */
@@ -29,27 +31,36 @@ function told({ unit }: Setting, value: Value): string {
   return `${amount} ${name}${amount === 1 ? "" : "s"}`;
 }
 
+const shared = (place: string): place is "work" | "files" | "desktop" => place === "work" || place === "files" || place === "desktop";
+
+/** The settings the server has now, with what was decided here. Somebody else's change of another setting stays. */
+function edited(policy: Policy, edits: Edit[]): Policy {
+  const next = structuredClone({ ...policy, work: policy.work ?? {}, files: policy.files ?? {}, desktop: policy.desktop ?? {} });
+  for (const { place, key, value } of edits) {
+    const values = (shared(place) ? next[place] : ((next.desktop.targets ??= {})[place] ??= {})) as Values;
+    if (value === undefined) delete values[key];
+    else values[key] = value;
+    if (!shared(place) && !Object.keys(values).length) delete next.desktop.targets![place];
+  }
+  return next;
+}
+
 const SESSIONS = ["idle_ms", "lifetime_ms"], ACCOUNT = ["max_failures", "window_s", "locked_hold_s"], PERSON = ["max_submissions", "member_window_s"];
 
 export function Operation() {
   const { state, error, load } = useArea<State>("operating");
   const { busy, said, setSaid, work } = useWork();
-  const [draft, setDraft] = useState<Policy>();
+  const [edits, setEdits] = useState<Edit[]>([]);
   // What the next step would do: a change of the settings, or one account that may try again.
   const [review, setReview] = useState<Review & { hold?: string }>();
   const [accepted, setAccepted] = useState<string[]>([]);
   const time = clock();
   if (!state) return <p role={error ? "alert" : "status"}>{error || "Loading the settings…"}</p>;
-  const policy = draft ?? { ...state.policy, work: state.policy.work ?? {}, files: state.policy.files ?? {}, desktop: state.policy.desktop ?? {} };
-  const decided = (place: string) => (place === "work" || place === "files" || place === "desktop" ? policy[place] : policy.desktop.targets?.[place] ?? {}) as Values;
+  const policy = edited(state.policy, edits);
+  const decided = (place: string) => (shared(place) ? policy[place] : policy.desktop.targets?.[place] ?? {}) as Values;
 
   function edit(place: string, key: string, value?: Value) {
-    const next = structuredClone(policy);
-    const values = place === "work" || place === "files" || place === "desktop" ? next[place] : ((next.desktop.targets ??= {})[place] ??= {});
-    if (value === undefined) delete (values as Values)[key];
-    else (values as Values)[key] = value;
-    if (next.desktop.targets?.[place] && !Object.keys(next.desktop.targets[place]).length) delete next.desktop.targets[place];
-    setDraft(next);
+    setEdits([...edits.filter((one) => one.place !== place || one.key !== key), { place, key, value }]);
     setReview(undefined);
     setSaid(null);
   }
@@ -58,20 +69,20 @@ export function Operation() {
     void work(async () => {
       try {
         const result = await write<Review>(`operating/${done ? (hold ? "release" : "save") : "preview"}`,
-          { expected: state!.generation, ...(hold ? { hold } : { policy: { ...policy, generation: state!.generation } }), ...(done ? { accepted } : {}) });
+          { expected: state!.generation, ...(hold ? { hold } : { policy }), ...(done ? { accepted } : {}) });
         setAccepted([]);
         if (!done) {
           setReview({ ...result, hold });
           return;
         }
         setReview(undefined);
-        if (!hold) setDraft(undefined);
+        if (!hold) setEdits([]);
         await load();
         return { tone: "success", text: hold ? "The account may try again." : "Saved. It holds from now on." };
       } catch (cause) {
         setReview(undefined);
         setAccepted([]);
-        // Somebody else saved meanwhile: what was typed here stays, on top of the newer settings.
+        // Somebody else saved meanwhile: what was decided here stays, on top of the newer settings, and is looked at once more.
         if (isStale(cause)) await load();
         throw cause;
       }
@@ -80,9 +91,7 @@ export function Operation() {
 
   function row(place: string, setting: Setting) {
     const own = decided(place), here = setting.key in own;
-    // Without a decision here it is what is installed, or for one desktop what all have.
-    const without = place === "work" || place === "files" || place === "desktop" ? (setting.source === "administrator" ? setting.default : setting.value)
-      : (state!.desktop.find((one) => one.key === setting.key)?.value ?? setting.default);
+    const { without } = setting;
     const value = here ? own[setting.key] : without;
     if (typeof value === "boolean") return <Check key={setting.key} label={setting.label} on={value} disabled={busy} set={(on) => edit(place, setting.key, on)} />;
     const step = STEP[setting.unit], limits = `${told(setting, setting.least)} to ${told(setting, setting.most)}`;
@@ -90,7 +99,7 @@ export function Operation() {
       <div className="reach-stack" key={setting.key}>
         <Text label={setting.label + (NAME[setting.unit] ? ` (${NAME[setting.unit]})` : "")} inputMode="numeric" maxLength={9} disabled={busy}
           value={value ? String(Math.round((value / step) * 100) / 100) : ""}
-          hint={`${here ? `${told(setting, value)}, decided here. ` : `${told(setting, value)}, ${place in (policy.desktop.targets ?? {}) || !["work", "files", "desktop"].includes(place) ? "as for all desktops" : "as installed"}. `}Allowed: ${limits}.`}
+          hint={`${here ? `${told(setting, value)}, decided here. ` : `${told(setting, value)}, ${shared(place) || without !== state!.desktop.find((one) => one.key === setting.key)?.value ? "as installed" : "as for all desktops"}. `}Allowed: ${limits}.`}
           set={(text) => { if (/^\d*$/.test(text)) edit(place, setting.key, Number(text) * step); }} />
         {here && <div className="reach-actions"><Button variant="secondary" disabled={busy} aria-label={`${setting.label}: use ${told(setting, without)} again`} onClick={() => edit(place, setting.key)}>Use {told(setting, without)} again</Button></div>}
       </div>
@@ -154,10 +163,10 @@ export function Operation() {
       <Panel title="Files and backups" intro="A smaller size deletes nothing. What is there stays until its own time, and new files are refused until there is room. One person may have at most half of what everybody has.">{rows("files", state.files)}</Panel>
       <Panel title="Save">
         {!review && <>
-          <p>{draft ? "Nothing is changed yet. The next step shows what would be." : "Nothing was changed on this page."}</p>
+          <p>{edits.length ? "Nothing is changed yet. The next step shows what would be." : "Nothing was changed on this page."}</p>
           <div className="reach-actions">
-            <Button disabled={busy || (!draft && !state.unreadable)} onClick={() => step(false)}>Show what changes</Button>
-            <Button variant="secondary" disabled={busy || !draft} onClick={() => { setDraft(undefined); setSaid(null); }}>Discard</Button>
+            <Button disabled={busy || (!edits.length && !state.unreadable)} onClick={() => step(false)}>Show what changes</Button>
+            <Button variant="secondary" disabled={busy || !edits.length} onClick={() => { setEdits([]); setSaid(null); }}>Discard</Button>
           </div>
         </>}
         {review && (

@@ -21,7 +21,7 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 // A desktop as the Core has it: who has control, at which epoch, the picture's revision, and what reached it.
 function desktop(screen){
- const state={owner:"ai",epoch:1,held:false,working:true,idle_s:0,ended:null,inputs:[],refused:0,frames:0,revision:0,shown:"",png:null,delay:0};
+ const state={owner:"ai",epoch:1,held:false,working:true,idle_s:0,ended:null,inputs:[],refused:0,frames:0,revision:0,shown:"",png:null,delay:0,seen:new Set()};
  state.picture=()=>state.making=(async()=>{
   const now=await screen.evaluate(()=>document.body.innerText+document.body.dataset.mark);
   if(now!==state.shown){state.png=await screen.screenshot();state.shown=now;state.revision++;}
@@ -69,7 +69,7 @@ before(async()=>{
    if(Number(searchParams.get("since"))>=desk.revision){response.writeHead(204);return response.end();}
    return send(200,"image/png",desk.png,{"x-frame-revision":String(desk.revision),"x-controller-owner":desk.owner,"x-controller-epoch":String(desk.epoch)});
   }
-  if(action==="input"){const {epoch,input}=JSON.parse(body);return data(200,{status:await desk.input(epoch,input)});}
+  if(action==="input"){const id=request.headers["x-reach-input"];if(desk.seen.has(id))return data(200,{status:"UNKNOWN"});desk.seen.add(id);const {epoch,input}=JSON.parse(body),status=await desk.input(epoch,input);if(input.type==="input_text"&&--desk.mute===0)return request.socket.destroy();return data(200,{status});}
   if(action==="take"){await pause(300);desk.owner="human";desk.epoch++;desk.held=true;return data(200,{status:"OK"});}
   if(action==="return"){desk.owner="ai";desk.epoch++;desk.held=false;return data(200,{status:"OK"});}
   if(action==="leave"){desk.left=true;return data(200,{status:"OK"});}
@@ -124,13 +124,17 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  assert.equal(await typed(),"hello 한글",JSON.stringify([desk.inputs,desk.refused,desk.epoch,await said(page),await page.evaluate(()=>[document.getElementById("status").textContent,document.activeElement?.id])]));
  // A long text from the clipboard: every line of it, in order, no character cut and none twice.
  const line="\ud55c\ud83d\ude00e\u0301\u1112\u1161\u11ab\uac00".repeat(156),paste=[line,"",line,line,line,line,line,line,line].join("\n");
- await page.evaluate(text=>{
+ const put=text=>page.evaluate(text=>{
   const clipboardData=new DataTransfer();
   clipboardData.setData("text/plain",text);
   document.dispatchEvent(new ClipboardEvent("paste",{clipboardData,cancelable:true}));
- },paste);
- for(let i=0;i<300&&await typed()!=="hello \ud55c\uae00"+paste;i++)await pause(50);
- assert.ok(await typed()==="hello \ud55c\uae00"+paste,"it arrived as it was");
+ },text);
+ // A second one while the first is still on its way comes after it, and cuts nothing of it off.
+ await put(paste);await put(" then this");
+ const whole="hello \ud55c\uae00"+paste+" then this",length=Array.from(paste).length;
+ for(let i=0;i<300&&await typed()!==whole;i++)await pause(50);
+ assert.ok(await typed()===whole,"it arrived as it was");
+ assert.equal(await page.locator("#status").textContent(),`All ${length} characters arrived.`);
  await page.waitForTimeout(500);
  await shot(page,"rdp-02-your-control");
  await page.click("#more");
@@ -171,6 +175,27 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  assert.ok(await until(page,view=>view.state==="watching"));
  await desk.screen.setViewportSize({width:1600,height:900});
  assert.deepEqual(faults.filter(text=>!/ERR_INTERNET_DISCONNECTED|Failed to load/u.test(text)),[]);
+ await context.close();
+});
+
+test("a long paste whose answer is lost says how much is certain, and the rest is not sent",async()=>{
+ Object.assign(desk,{owner:"ai",held:false,ended:null,delay:0,left:false});
+ const context=await browser.newContext({viewport:{width:1366,height:768}}),page=await context.newPage();
+ await page.goto(base);
+ await until(page,view=>view.state==="watching"&&view.link==="live");
+ await page.click("#take");
+ assert.ok(await until(page,view=>view.state==="held"));
+ await aimed(page);
+ const texts=()=>desk.inputs.filter(input=>input.type==="input_text").map(input=>input.text).join(""),had=texts().length;
+ desk.mute=3;
+ await page.evaluate(()=>{
+  const clipboardData=new DataTransfer();
+  clipboardData.setData("text/plain","y".repeat(3000));
+  document.dispatchEvent(new ClipboardEvent("paste",{clipboardData,cancelable:true}));
+ });
+ await page.waitForFunction(()=>/^1024 of 3000 characters arrived for certain/.test(document.getElementById("status").textContent));
+ await page.waitForTimeout(500);
+ assert.equal(texts().length-had,3*512,"the third part, which the browser sent again by itself, is there once, and none came after it");
  await context.close();
 });
 

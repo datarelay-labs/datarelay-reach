@@ -708,6 +708,18 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
     assert_eq!(held.headers()["x-reach-view"], "control");
     assert_eq!(state("owner-a").await.1["mine"], true);
     assert_eq!(ask("POST", "input", None, "owner-a").await.status(), 422);
+    // The browser sends an input whose answer was lost once more by itself. The driver is not asked again.
+    let input = uuid::Uuid::new_v4().to_string();
+    for answer in [422, 504] {
+        let request = Request::post(format!("/{}/input", lease.id))
+            .header("x-fixture-owner", "owner-a")
+            .header("origin", "https://fixture.invalid")
+            .header("content-type", "application/json")
+            .header("x-reach-input", &input)
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(app.clone().oneshot(request).await.unwrap().status(), answer);
+    }
     assert_eq!(ask("POST", "leave", None, "owner-a").await.status(), 204);
     assert_eq!(session.left.load(Ordering::Relaxed), 1);
     assert_eq!(ask("POST", "return", None, "owner-a").await.status(), 204);

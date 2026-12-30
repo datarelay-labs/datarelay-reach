@@ -2085,7 +2085,7 @@ async fn an_idle_session_is_closed_by_the_tick_and_a_busy_one_is_not() {
 #[tokio::test]
 async fn remote_desktop_is_turned_off_and_on_while_everything_else_runs() {
     let h = harness(6, 3);
-    let live = crate::operating::Live::installed();
+    let live = crate::operating::Live::installed(Value::Null);
     h.manager.bind_operating(live.clone());
     active(&h, "Jump").await;
     h.login("tester2", "Lab").await;
@@ -2113,7 +2113,7 @@ async fn remote_desktop_is_turned_off_and_on_while_everything_else_runs() {
 #[tokio::test]
 async fn a_new_time_holds_for_open_desktops_and_one_desktop_can_have_its_own() {
     let h = harness(6, 3);
-    let live = crate::operating::Live::installed();
+    let live = crate::operating::Live::installed(Value::Null);
     h.manager.bind_operating(live.clone());
     active(&h, "Jump").await;
     active(&h, "Lab").await;
@@ -4409,6 +4409,7 @@ struct Ask<'a> {
     body: Option<Value>,
     /// A request the page itself makes: from this origin, as fetch says so.
     same_origin: bool,
+    input: Option<&'a str>,
 }
 
 async fn view(h: &Harness, method: &str, path: &str, ask: Ask<'_>) -> Seen {
@@ -4418,6 +4419,9 @@ async fn view(h: &Harness, method: &str, path: &str, ask: Ask<'_>) -> Seen {
     }
     if let Some(proof) = ask.proof {
         request = request.header("x-viewer-proof", proof);
+    }
+    if let Some(input) = ask.input {
+        request = request.header("x-reach-input", input);
     }
     if ask.same_origin {
         request = request
@@ -4485,6 +4489,7 @@ fn asking<'a>(cookie: &'a str, proof: &'a str, body: Option<Value>) -> Ask<'a> {
         proof: Some(proof),
         body,
         same_origin: true,
+        input: None,
     }
 }
 
@@ -4570,6 +4575,25 @@ async fn the_person_sees_and_drives_the_desktop_in_their_viewer_and_hands_it_bac
         requests_of(&probe, "input_text"),
         vec![json!({"text": "a", "controller": controller_of("human", 1)})]
     );
+    // A browser whose connection broke before the answer sends the same request once more by itself. The desktop is asked once.
+    let input = format!("{path}/input");
+    for said in ["OK", "UNKNOWN"] {
+        let ask = Ask {
+            input: Some("6f1d1c9e-3a53-4b52-9a40-0c5c3c1f7a10"),
+            ..asking(
+                &cookie,
+                &proof,
+                Some(json!({"epoch": 1, "input": {"type": "input_text", "text": "z"}})),
+            )
+        };
+        let seen = view(&h, "POST", &input, ask).await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&seen.body).unwrap()["status"],
+            said
+        );
+    }
+    let sent = requests_of(&probe, "input_text");
+    assert_eq!(sent.iter().filter(|input| input["text"] == "z").count(), 1);
     // A page that saw an older epoch, or an input the vocabulary does not have, reaches nothing.
     for (message, said) in [
         (
@@ -4597,7 +4621,7 @@ async fn the_person_sees_and_drives_the_desktop_in_their_viewer_and_hands_it_bac
             json!({"status": said})
         );
     }
-    assert_eq!(requests_of(&probe, "input_text").len(), 1);
+    assert_eq!(requests_of(&probe, "input_text").len(), 2);
     // While the person has the desktop the AI may not act.
     assert_eq!(
         drive(
@@ -5052,6 +5076,29 @@ async fn the_budget_survives_a_restart_of_the_core() {
     let after = harness_with(4, 2, store);
     let wait = after.login("rick", "Jump").await;
     assert_eq!((wait.status, wait.retry_in_s), ("RETRY_LATER", Some(1800)));
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_read_makes_everybody_wait_once_and_not_after_every_restart() {
+    use super::policy::LedgerStore;
+    let store = Arc::new(super::policy::MemoryLedger::default());
+    store.save(b"{ half a rec".to_vec()).unwrap();
+    let h = harness_with(4, 2, store.clone());
+    let wait = h.login("rick", "Jump").await;
+    assert_eq!((wait.status, wait.retry_in_s), ("RETRY_LATER", Some(1800)));
+    // Twenty minutes later Reach starts again: ten are left, not another thirty.
+    advance(20 * MINUTE);
+    let again = Manager::with_ledger(
+        h.targets.clone(),
+        h.fake.clone(),
+        4,
+        2,
+        clock,
+        super::policy::Policies::builtin(),
+        store,
+    );
+    let wait = again.begin_login("rick", &h.row("rick", "Jump")).await;
+    assert_eq!((wait.status, wait.retry_in_s), ("RETRY_LATER", Some(600)));
 }
 
 #[tokio::test]
