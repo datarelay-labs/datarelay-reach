@@ -819,7 +819,7 @@ mod tests {
         let act = shown("browser_act_ref");
         assert_eq!(
             act["properties"]["text"]["description"],
-            "Only for kind type, fill, choose"
+            "Only for kind type, fill, choose, select"
         );
         assert_eq!(act["properties"]["text"]["maxLength"], 10_000);
         assert_eq!(
@@ -973,13 +973,13 @@ mod tests {
         // And one that a call may not have as it is says with what it would be taken.
         let listed = tools("registered_workspace_with_public_context").unwrap();
         let named = |name: &str| listed.iter().find(|tool| tool["name"] == name).unwrap();
-        let select = json!({"revision": "00000000-0000-4000-8000-000000000001", "ref": "00000000-0000-4000-8000-000000000002",
-            "kind": "select", "text": "High"});
+        let click = json!({"revision": "00000000-0000-4000-8000-000000000001", "ref": "00000000-0000-4000-8000-000000000002",
+            "kind": "click", "text": "High"});
         for (name, arguments, field) in [
-            ("browser_act_ref", select.clone(), "text"),
+            ("browser_act_ref", click.clone(), "text"),
             (
                 "browser_batch",
-                json!({"steps": [{"op": "scroll", "args": {"pixels": 5}}, {"op": "act_ref", "args": select}]}),
+                json!({"steps": [{"op": "scroll", "args": {"pixels": 5}}, {"op": "act_ref", "args": click}]}),
                 "steps[1].args.text",
             ),
         ] {
@@ -989,7 +989,7 @@ mod tests {
             assert_eq!(answer["data"]["reason"], "not_allowed_here");
             assert_eq!(
                 answer["data"]["only_for"],
-                json!({"kind": ["type", "fill", "choose"]})
+                json!({"kind": ["type", "fill", "choose", "select"]})
             );
         }
         let mut answer = json!({"status": "INVALID_INPUT", "data": {}});

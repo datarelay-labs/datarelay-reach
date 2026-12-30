@@ -36,6 +36,9 @@ const lookMarginMs=1000;
 const thenFields={interactive:["since"],compact:["since"],content:[],rows:["limit","table_name","match"]};
 // After these there is nothing to look at, or no right to.
 const unseenAfter=new Set(["AUTH_REQUIRED","BROWSER_BUSY","INVALID_INPUT","FORBIDDEN","BROWSER_UNAVAILABLE","DIALOG_PENDING","CANCELLED","ROUTE_UNAVAILABLE"]);
+// A select has options, and "select" with the text of one is what many a client says for picking it: choose, and nothing else. Without a
+// text it presses a tab, an option or a menu item.
+const picksOption=input=>input?.kind==="select"&&Object.getPrototypeOf(input)===Object.prototype&&Object.hasOwn(input,"text")?{...input,kind:"choose"}:input;
 // Steps that put a value into a field and read it back. Several of them in a row are one thing a person does: fill in a form.
 const fieldKinds=new Set(["fill","type","choose","check"]);
 const fieldStep=step=>["act_ref","act_target"].includes(step?.op)&&fieldKinds.has(step.args?.kind)&&!Object.hasOwn(step.args,"expect");
@@ -1418,7 +1421,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
        ![undefined,false].includes(result.data?.outcome_facts?.dispatched)||result.status==="AUTH_REQUIRED")return result;
     return {...result,data:{...result.data,effect:"none"}};
   }
-  const actRef=(...args)=>saysNothingSent(()=>performRef(...args));
+  const actRef=(input,...rest)=>saysNothingSent(()=>performRef(picksOption(input),...rest));
   const actPoint=(...args)=>saysNothingSent(()=>performPoint(...args));
   async function performRef(input,reservation=null,binding=null){
     if(!validProfileAction(input))return invalid();
@@ -1565,6 +1568,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     },reservation,!["download","drag","slide"].includes(input.kind));
   }
   function actTarget(input,reservation=null,observations={results:[],complete:new WeakSet()}){
+    input=picksOption(input);
     if(!validBoundAction(input))return invalid();
     const {target,...rest}=input;
     return actRef({...rest,revision:boundPlaceholder,ref:boundPlaceholder},reservation,{target,...observations});
@@ -2042,6 +2046,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const followed=perform=>async input=>{
     if(!input||Object.getPrototypeOf(input)!==Object.prototype||!Object.hasOwn(input,"then_observe"))return perform(input);
     const {then_observe:then,...args}=input;
+    if(["preview","changes"].includes(then?.view))
+      return {status:"INVALID_INPUT",data:{effect:"none",field:"then_observe.view",reason:"this_is_a_page",allowed:Object.keys(thenFields)}};
     if(!validThen(then))return invalid();
     const result=await perform(args);
     if(unseenAfter.has(result.status)||result.data?.dialog||result.data?.reason==="page_closed"||callEnded()||page.isClosed?.())return result;
@@ -2059,6 +2065,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   function withRevisions(steps){
     let given;
     return steps.map(step=>{
+      const args=["act_ref","act_target"].includes(step?.op)?picksOption(step.args):step?.args;
+      if(args!==step?.args)step={...step,args};
       if(!["act_ref","act_point"].includes(step?.op)||!step.args||Object.getPrototypeOf(step.args)!==Object.prototype)return step;
       if(Object.hasOwn(step.args,"revision")){given=step.args.revision;return step;}
       return given===undefined?step:{...step,args:{revision:given,...step.args}};

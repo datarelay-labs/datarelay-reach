@@ -310,6 +310,20 @@ impl Then {
         }))
     }
 
+    /// The answer to a look that a desktop does not have. The schema is one for pages and desktops, so it cannot say this.
+    fn refusal(rest: &Map<String, Value>) -> BindingReply {
+        let view = rest
+            .get("then_observe")
+            .and_then(|then| then["view"].as_str());
+        if matches!(view, Some("interactive" | "compact" | "content" | "rows")) {
+            return BindingReply::Status(
+                json!({"status": "INVALID_INPUT", "data": {"effect": "none",
+                "field": "then_observe.view", "reason": "this_is_a_desktop", "allowed": ["preview", "changes"]}}),
+            );
+        }
+        status("INVALID_INPUT")
+    }
+
     fn patience(self, usual: Patience) -> Patience {
         let mut patience = usual;
         if let Some(wait) = self.wait_ms {
@@ -742,9 +756,10 @@ impl Desktop {
         name: &str,
         rest: &Map<String, Value>,
     ) -> BindingReply {
+        let refused = Then::refusal(rest);
         let mut rest = rest.clone();
         let Some(then) = Then::take(&mut rest) else {
-            return status("INVALID_INPUT");
+            return refused;
         };
         let act = match name {
             "browser_act_point" => Act::point(&rest),
@@ -794,13 +809,14 @@ impl Desktop {
         row: &Arc<Row>,
         rest: &Map<String, Value>,
     ) -> BindingReply {
+        let refused = Then::refusal(rest);
         let mut rest = rest.clone();
         let (Some(then), Some(steps), true) = (
             Then::take(&mut rest),
             rest.get("steps").and_then(Value::as_array),
             only(&rest, &["steps"]),
         ) else {
-            return status("INVALID_INPUT");
+            return refused;
         };
         if steps.is_empty() || steps.len() > MAX_STEPS {
             return status("INVALID_INPUT");

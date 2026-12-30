@@ -6063,11 +6063,12 @@ async fn a_look_a_desktop_cannot_give_is_refused_before_anything_is_sent() {
             let mut arguments = arguments;
             arguments["site_id"] = json!("Jump");
             arguments["then_observe"] = then.clone();
-            assert_eq!(
-                drive(&h, name, arguments).await["status"],
-                "INVALID_INPUT",
-                "{name} {then}"
-            );
+            let body = drive(&h, name, arguments).await;
+            assert_eq!(body["status"], "INVALID_INPUT", "{name} {then}");
+            if matches!(then["view"].as_str(), Some("interactive" | "compact")) {
+                assert_eq!(body["data"]["allowed"], json!(["preview", "changes"]));
+                assert_eq!(body["data"]["reason"], "this_is_a_desktop");
+            }
         }
     }
     for arguments in [

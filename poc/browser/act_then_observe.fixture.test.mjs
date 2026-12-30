@@ -124,7 +124,31 @@ test("the look takes the compact view as well, and a batch in which nobody named
   assert.equal(refused.status,"INVALID_INPUT");
   assert.deepEqual(refused.data,{effect:"none",step:1,field:"steps[1].args.revision",reason:"the_first_step_that_acts_names_the_revision"});
   for(const steps of [[null],[{op:"act_ref"}],[{op:"act_ref",args:null}]])assert.equal((await call(()=>ui.batch({steps}))).status,"INVALID_INPUT");
+  const desktops=await call(()=>ui.act_ref({revision:seen.revision,...click,then_observe:{view:"preview"}}));
+  assert.deepEqual(desktops,{status:"INVALID_INPUT",data:{effect:"none",field:"then_observe.view",reason:"this_is_a_page",allowed:["interactive","compact","content","rows"]}});
   assert.equal((await log()).length,1,"nothing was sent");
+ });
+});
+
+test("select with the text of an option picks it, and is refused where there is nothing to pick from",{timeout:60000},async()=>{
+ await withPage(async({page,ui,call,refs})=>{
+  await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend",
+    `<label>Level<select id=level><option>Low</option><option>High</option></select></label><div role=tablist><button role=tab aria-selected=false id=tab>Notes</button></div>`));
+  const level=()=>page.evaluate(()=>document.querySelector("#level").value);
+  const seen=await refs(),pick=(name,text)=>({revision:seen.revision,ref:seen.ref(name),kind:"select",...(text?{text}:{})});
+  const one=await call(()=>ui.act_ref(pick("Level","High")));
+  assert.equal(one.data.outcome,"OPTION_CONFIRMED",JSON.stringify(one));
+  assert.equal(await level(),"High");
+  const next=await refs();
+  const many=await call(()=>ui.batch({steps:[{op:"act_ref",args:{revision:next.revision,ref:next.ref("Level"),kind:"select",text:"Low"}},
+    {op:"act_target",args:{target:{role:"combobox",name:"Level"},kind:"select",text:"High"}}]}));
+  assert.equal(many.data.complete,true,JSON.stringify(many));
+  assert.equal(await level(),"High");
+  const last=await refs(),tab={revision:last.revision,ref:last.ref("Notes"),kind:"select"};
+  assert.notEqual((await call(()=>ui.act_ref({...tab,text:"Notes"}))).status,"OK");
+  assert.notEqual((await call(()=>ui.act_ref({...tab,ref:last.ref("Level"),text:"No such level"}))).status,"OK");
+  assert.equal((await call(()=>ui.act_ref({...tab,text:"x".repeat(257)}))).status,"INVALID_INPUT");
+  assert.equal(await level(),"High");
  });
 });
 
