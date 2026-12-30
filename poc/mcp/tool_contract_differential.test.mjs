@@ -514,11 +514,12 @@ test("tools/list advertises the measured contracts across six workspace states",
     [...baseNames, ...artifactNames, ...siteNames]
   ].map((names, index) => index < 4 ? names : [...names].sort()).slice(0, 4).concat([[...baseNames, ...artifactNames, ...siteNames].sort(), [...baseNames, ...artifactNames, ...siteNames].sort()]));
   // Since 2026-12-29 `ready` may name a frame, an action may bring the look after it (`then_observe`), and a batch takes eight steps.
+  // Since 2026-12-30 a text of up to 10,000 characters is taken everywhere, and the batch names each step it takes.
   const resultExpectationDigests = {
-    browser_act_ref: "d3ab93e1f2",
+    browser_act_ref: "74d1a4b57a",
     browser_act_point: "06771d7e1c",
     browser_navigate: "4a25c72000",
-    browser_batch: "d87c2a9fa5"
+    browser_batch: "9d16015e68"
   };
   for (const {toolDigests} of Object.values(states)) {
     assert.deepEqual(Object.fromEntries(toolDigests
