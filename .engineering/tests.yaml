@@ -645,7 +645,7 @@ scenarios:
 
   - id: POC-NATIVE-PROCESS-001
     cost: medium
-    estimated_seconds: 120
+    estimated_seconds: 150
     timeout_seconds: 300
     agent_default: false
     scope: integration
@@ -658,7 +658,7 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_schedule_runs_through_real_worker_and_durable_ledger -- --ignored --test-threads=1"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_schedule_runs_through_real_worker_and_durable_ledger -- --ignored --test-threads=1 --skip ledger_after_"
     invariants:
       - "Loopback-only synthetic DP and isolated fixture catalog; production build and TLS verification unchanged"
       - "Real Rust Core, state transaction, lease, Node Worker IPC and Chromium restored HttpOnly session execute one exact ATH schedule change"
@@ -668,20 +668,39 @@ scenarios:
       - "Both creation kinds: post-commit POST 503 without assigned ID stays PENDING even after trusted retirement and Core restart; 503 on exact-ID GET after successful POST retains encrypted ID and permits read-only settlement after restart; independently count exactly one POST per case"
       - "Exact readback settles the authenticated ledger; repeated request sends no second PUT and the Worker is closed"
       - "Private inactive ATH definition edit binds the observed whole-object revision and original name/threshold, keeps the query and inactive actionless scope, refuses stale revisions and duplicate requests, and verifies exactly one PUT plus the new name and threshold"
+      - "A pre-handoff pinned Native execution stays invalid after the Core control transition; fresh execution can read; real Native Preview runtime refuses omitted Work, foreign Work and foreign page before one exact authorized upstream read"
+      - "Fixed-account preview refuses a foreign saved-query before POST, refuses a foreign result without returning data, and refuses same-account tenant identity drift before POST; no additional mutation; Core independently validates the public result shape and request identity"
+      - "Actual Core/Worker deadline expires with held post-commit response without caller cancellation; no local completion is inferred; confirmed retirement and readback settle with one total PUT"
+    release_gate: false
+
+  - id: POC-NATIVE-PROCESS-002
+    cost: medium
+    estimated_seconds: 170
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Private Native API execution that is interrupted after it was committed
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_schedule_runs_through_real_worker_and_durable_ledger_after_ -- --ignored --test-threads=1"
+    invariants:
       - "Post-commit 503 and failed readback stay pending; after Core reassembly and a replacement Worker lease, owner discovery and exact read-only reconciliation settle with one total PUT"
       - "After post-commit 503 and restart, eight observed nonmatching action, assignment, scope and definition readbacks remain PENDING with no terminal receipt; only restored exact witness settles, one total PUT"
       - "Forced loss of the original Worker after upstream commit and before its reply remains pending until actual child/profile reap and closed drained proxy are confirmed; a new Worker reconciles without a second PUT"
       - "Actual caller cancellation after upstream commit leaves the dispatched row pending without quiescence until confirmed allocation retirement; replacement readback settles with one total PUT"
       - "Explicit named Work close after committed PUT returns work_session_ended; another same-member fixed-account Work remains readable, cannot recover foreign intent, and cannot dispatch the still-reserved target; one total PUT"
-      - "A pre-handoff pinned Native execution stays invalid after the Core control transition; fresh execution can read; real Native Preview runtime refuses omitted Work, foreign Work and foreign page before one exact authorized upstream read"
-      - "Fixed-account preview refuses a foreign saved-query before POST, refuses a foreign result without returning data, and refuses same-account tenant identity drift before POST; no additional mutation; Core independently validates the public result shape and request identity"
       - "Hard Core subprocess loss after committed PUT but before closure evidence keeps original intent PENDING and new same-target change TARGET_BUSY even after a replacement Worker opens; one total PUT; isolated fixture cleanup is not a recovery receipt"
-      - "Actual Core/Worker deadline expires with held post-commit response without caller cancellation; no local completion is inferred; confirmed retirement and readback settle with one total PUT"
     release_gate: false
 
   - id: POC-NATIVE-CREATION-INTERRUPT-001
     cost: medium
-    estimated_seconds: 220
+    estimated_seconds: 170
     timeout_seconds: 300
     agent_default: false
     scope: integration
@@ -694,23 +713,42 @@ scenarios:
       - preflight
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_creation_ -- --ignored --test-threads=1"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_creation_interruption_ -- --ignored --test-threads=1"
     invariants:
       - "Both private creation kinds use an isolated HTTPS loopback fixture and independently witness exactly one valid POST before interrupting the effect"
       - "Actual Worker loss, caller cancellation and deadline before assigned-ID receipt stay PENDING, even after trusted retirement and Core reassembly; no successful settlement or replay"
       - "Hard Core subprocess loss keeps original creation PENDING without quiescence or assigned ID; isolated fixture cleanup never proves application recovery"
       - "Replacement session retains authenticated original intent, rejects repeated creation and does not emit a second POST; no public write promotion"
+      - "Native history rollback boundary: pre-ack backup refused after v7 acknowledgement; identical-history restore allowed; exact binary authenticates without provisioning; mocked deployment refuses incompatible downgrade or Node fallback without discarding ledger"
+      - "Compound historical query and ATH preview reuse build-bound profile decoder, reject missing/wrong profile and nonmatching samples, and count only exact read-only query bodies before any creation effect"
+      - "Saved-query name-only durable PUT binds original and desired complete definition revisions; exact one effect; normal settlement, response-loss recovery, extra predicate drift remains pending, and linked watcher unchanged"
+      - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
+    release_gate: false
+
+  - id: POC-NATIVE-CREATION-001
+    cost: medium
+    estimated_seconds: 110
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: Private Native creation, concurrent admission and revision-pinned clones
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && cd ../reach-core && cargo test --locked -p reach-core --lib private_native_creation_ -- --ignored --test-threads=1 --skip creation_interruption_"
+    invariants:
       - "Separate Reach members and distinct authenticated DP accounts in the same tenant receive the same preflight snapshot before concurrent creation; one durable admission, one POST, competing TARGET_BUSY, and foreign recovery denied for both creation kinds"
       - "Fixture-only build-pinned compound query compiles nested AND/OR into exact native POST; independent Core checks original typed parameters, profile revision and body; semantic readback permits only Boolean ordering changes; no duplicate POST or production capability promotion"
       - "Revision-pinned inactive actionless ATH clone rejects stale source or divergent threshold, independently reads new ID and unchanged source, records one POST and zero PUTs, and refuses replay or duplicate destination name"
       - "Inactive ATH query replacement validates old query reference and whole-object revision, pins destination query revision, reads exact new reference without changing other fields, and refuses wrong baseline and replay with exactly one PUT"
       - "Private manual ATH run inspection pins original definition and query revisions, builds exact candidate body, rejects stale revision, and emits zero POST/PUT requests; no effect grant or causal history settlement"
       - "Private durable manual run uses exact one-shot POST; normal acknowledgement persists unverified, lost response with advanced history remains pending, no replay or competing watcher effect; mixed creation/manual ledger records remain recoverable"
-      - "Native history rollback boundary: pre-ack backup refused after v7 acknowledgement; identical-history restore allowed; exact binary authenticates without provisioning; mocked deployment refuses incompatible downgrade or Node fallback without discarding ledger"
       - "Private revision-pinned historical test/ATH preview verifies exact original query and watcher revisions, rejects stale inputs before querying and drift during testing, and independently counts read-only test requests separately from all mutations"
-      - "Compound historical query and ATH preview reuse build-bound profile decoder, reject missing/wrong profile and nonmatching samples, and count only exact read-only query bodies before any creation effect"
-      - "Saved-query name-only durable PUT binds original and desired complete definition revisions; exact one effect; normal settlement, response-loss recovery, extra predicate drift remains pending, and linked watcher unchanged"
-      - "Private query dependency analysis classifies known references, other observed references and unresolved definitions; original query and watcher revisions rechecked; no completeness assertion or effect"
     release_gate: false
 
   - id: POC-NATIVE-WORK-TENANT-001

@@ -1188,7 +1188,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    let locator=namedRole(base,role,name);
    // Controls that carry the requested name, offered or not: a name shared with a control that is never offered (a
    // credential or hidden field) is still not unique, so it is never resolved to the other one.
-   const named=await search(locator);
+   const exact=locator,named=await search(exact);
    if(named===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    // Ligature candidates need an exact normalized comparison against their actual ARIA name below.
    const hasIcons=entry.frame.locator("span,i,[role=img]");
@@ -1202,7 +1202,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(iconsPossible)locator=locator.or(iconCandidates);
    if(["combobox","listbox","textbox","slider"].includes(role))locator=locator.or(base.getByRole(role,{name:"",exact:true}));
    if(role==="combobox")locator=locator.or(base.getByRole(role).and(base.locator("[title]")));
-   const countCandidates=await search(locator);
+   // Where nothing was added to the question, its answer is known: on a page of thousands of cells it takes a second.
+   const countCandidates=locator===exact?named:await search(locator);
    if(countCandidates===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
    if(countCandidates>128)return refuse("TARGET_AMBIGUOUS","candidate_limit",countCandidates);
    let total=0;

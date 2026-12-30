@@ -64,7 +64,7 @@ fn nonce(index: u64) -> [u8; 12] {
 
 /// How much of a large file may wait for the disk. Whoever saves something small meanwhile waits for what is there, on a file
 /// system that writes all of it out together: without this, for the whole file of somebody else.
-const UNWRITTEN: u64 = 16 << 20;
+const UNWRITTEN: u64 = 4 << 20;
 
 fn part_path(to: &Path) -> PathBuf {
     let mut name: OsString = to.as_os_str().to_owned();

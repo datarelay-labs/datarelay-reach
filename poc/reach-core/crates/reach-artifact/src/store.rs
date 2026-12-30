@@ -3043,7 +3043,7 @@ fn copy_verified(from: &Path, to: &Path, expected: &str) -> Result<(), &'static 
             target.write_all(&buffer[..read])?;
             unwritten += read;
             // Whoever saves something small meanwhile waits for what is not on the disk yet: that is never the whole file.
-            if unwritten >= 16 << 20 {
+            if unwritten >= 4 << 20 {
                 target.sync_data()?;
                 unwritten = 0;
             }
