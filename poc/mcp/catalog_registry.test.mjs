@@ -27,6 +27,9 @@ test("catalog tampering cannot promote a discovered route or change verified pat
   (r,d)=>{d.entries[0].route=d.entries[1].route;},
   (r,d)=>{r.operations[0].path="/system_info";},
   (r,d)=>{r.operations.push({...r.operations[0],id:"system.info"});},
+  // The build of the catalog is one the release ships an approval for.
+  (r,d)=>{r.build_sha256=d.build_sha256="a".repeat(64);},
+  r=>{r.build_sha256=r.build_sha256.toUpperCase();},
   (r,d)=>{d.build_sha256="a".repeat(64);},
   (r,d)=>{d.entries=d.entries.filter(e=>e.area!=="ids");}
  ]){

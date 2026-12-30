@@ -18,7 +18,7 @@ test("designated synthetic accounts, projected tenant list and explicit own/fore
    if(u.pathname==="/api/tenants"){
       expect(u.searchParams.get("fields")).toBe("cust_name,cust_id");
       if(denyList)return respond(403,{});
-      return respond(200,{data:who==="mcp-tenant"&&!leak?[A]:[A,B]});
+      return respond(200,{data:who==="mcp-tenant"&&!leak?[A]:[{cust_name:"root_tenant",cust_id:""},A,B]});
    }
    if(u.pathname==="/api/tenants/fixture-A")return respond(200,{data:A});
    if(u.pathname==="/api/tenants/fixture-B")return who==="mcp-tenant"&&!leak?respond(403,{}):respond(200,{data:B});

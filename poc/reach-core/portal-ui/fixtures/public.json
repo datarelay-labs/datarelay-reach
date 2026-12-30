@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "page": "public",
+  "title": "DataRelay Reach",
+  "nav": [],
+  "html": "<main><h1>DataRelay Reach</h1>\n<p>Reach lets invited members use an AI client with applications they can access. You sign in to each target and decide when to return control.</p>\n<h2>Get started</h2>\n<ol>\n<li>Sign in to Reach with your invitation and register an application.</li>\n<li>Sign in to the target in the trusted viewer.</li>\n<li>Connect your AI client and review its Work in Reach.</li>\n</ol>\n<p><a href=\"/reach/docs\">Setup and client guides</a></p>\n<a href=\"/native-login/member\">Member sign-in</a></main>"
+}
