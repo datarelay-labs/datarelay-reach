@@ -64,7 +64,7 @@
   "poc/reach-core/crates/reach-core/src/platform.rs": "a3196d33239e6bb5e3107efa955033979fed64add07f926677edfe5619406471",
   "poc/reach-core/crates/reach-core/src/alerts.rs": "75b11e8c84b51e8f28525cad84ed3361f9365be02ad2ded2de8c44ec1df08ab9",
   "poc/reach-core/crates/reach-core/src/support.rs": "d90a8b548c293b8b4f64aeb8e8214a5eb5f58852795f16d300e7f1ce28654b69",
-  "poc/reach-core/crates/reach-core/src/operating.rs": "0aef0a2b906ced8b525ff0fbd4ed4f769db8fc81a1028c082bac506e22c1f510"
+  "poc/reach-core/crates/reach-core/src/operating.rs": "8406089b1cd4b31155862040e3d773bfc5600e933d2b8d7c400b143dbf54ad98"
  },
  "at_least": {
   "J09.01-b": {"works": 10},

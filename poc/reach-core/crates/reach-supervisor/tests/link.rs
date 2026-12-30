@@ -1089,6 +1089,9 @@ fn a_refused_input_keeps_its_reason_and_a_browser_worker_cannot_send_a_descripti
                     "REJECTED",
                     Some(json!({"reason": "NOT_CONTROLLER"})),
                 ),
+                "input_text" | "input_key" => {
+                    out.respond(msg.id, "UNKNOWN", Some(msg.payload["args"].clone()))
+                }
                 "refuse" => out.respond(msg.id, "BAD_THING", Some(json!({"reason": "leak"}))),
                 _ => {}
             },
@@ -1098,7 +1101,19 @@ fn a_refused_input_keeps_its_reason_and_a_browser_worker_cannot_send_a_descripti
     let reply = handle.request("input", json!({}), opts(2000));
     assert_eq!(reply.status, "REJECTED");
     assert_eq!(reply.result, Some(json!({"reason": "NOT_CONTROLLER"})));
-    // Only a rejected input keeps what the worker said; every other failure is a bare status.
+    let prefix = json!({"typed":8});
+    let reply = handle.request("input_text", prefix.clone(), opts(2000));
+    assert_eq!(reply.status, "UNKNOWN");
+    assert_eq!(reply.result, Some(prefix.clone()));
+    for (operation, result) in [
+        ("input_key", prefix),
+        ("input_text", json!({"typed":-1})),
+        ("input_text", json!({"typed":8,"extra":"leak"})),
+    ] {
+        let reply = handle.request(operation, result, opts(2000));
+        assert_eq!(reply.status, "UNKNOWN");
+        assert!(reply.result.is_none());
+    }
     let reply = handle.request("refuse", json!({}), opts(2000));
     assert_eq!(reply.status, "BAD_THING");
     assert!(reply.result.is_none());

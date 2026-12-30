@@ -188,6 +188,9 @@ enum Command {
         certificate_sha256: String,
     },
     Disconnect {},
+    ReleaseHeld {
+        controller: Option<Controller>,
+    },
     InputPointer {
         controller: Option<Controller>,
         desktop_size: Option<[u32; 2]>,
@@ -363,6 +366,7 @@ const MAX_ZOOM: u8 = 4;
 
 fn valid_input(command: &Command) -> bool {
     match command {
+        Command::ReleaseHeld { controller } => controller.is_some_and(|c| c.owner == Owner::Ai),
         Command::InputPointer {
             action,
             x,

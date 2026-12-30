@@ -48,6 +48,7 @@ const MODIFIERS: [&str; 4] = ["Alt", "Control", "Meta", "Shift"];
 /// built, so a value of this type is always something the worker accepts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Input {
+    ReleaseHeld,
     Pointer {
         action: &'static str,
         x: u64,
@@ -207,6 +208,7 @@ impl Input {
     /// The worker operation this input is.
     pub(crate) fn operation(&self) -> &'static str {
         match self {
+            Self::ReleaseHeld => "release_held",
             Self::Pointer { .. } => "input_pointer",
             Self::Key { .. } => "input_key",
             Self::Text(_) => "input_text",
@@ -217,6 +219,7 @@ impl Input {
     pub(crate) fn args(&self, controller: Controller) -> Value {
         let mut args = Map::new();
         match self {
+            Self::ReleaseHeld => {}
             Self::Pointer {
                 action,
                 x,

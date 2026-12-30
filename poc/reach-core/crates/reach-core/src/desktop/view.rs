@@ -96,6 +96,9 @@ impl Backend for ViewBackend {
                 return Err("BUSY");
             }
             let _taking = Taking(entry.clone());
+            if let Some(input) = &entry.session().ai_input {
+                input.stop_and_wait();
+            }
             let until = tokio::time::Instant::now() + Duration::from_secs(60);
             while entry.asked.load(Ordering::SeqCst) > 0 {
                 tokio::select! {
