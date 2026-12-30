@@ -36,7 +36,7 @@ Four things are kept apart, on the pages as well as in the server:
 | `groups?group=`, `groups/capability`, `groups/end-work`, `groups/disconnect` | refused | the own group | all |
 | `groups/create`, `groups/delete` | refused | refused | yes |
 | `audit` | refused | what concerns the own group | all |
-| `timezone` (server), `network`, `retention`, `backup`, `health`, `alerts`, `support` | refused | refused | yes, with the password again where it changes something |
+| `timezone` (server), `network`, `retention`, `backup`, `health`, `alerts`, `support`, `capacity`, `operating` | refused | refused | yes, with the password again where it changes something |
 
 No role shows somebody else's password, saved sign-in, screen or file. Whoever administers a group sees that an application is
 registered and that a Work is open, and can end it.
@@ -104,7 +104,7 @@ has to be moved, and nobody is signed out:
 factors, ended connections and the record of native changes stay as they are. What a release does not know it would pass
 over, and what was withdrawn would be open again. That is prevented in three places:
 
-- Whoever sets a restriction (the networks and the applications of *Application access*, the desktops and their networks,
+- Whoever sets a restriction (the networks and the applications of *Application access*, the desktops and their networks, *Operation*,
   the review after a recovery) leaves its name in the state, in the same step. A release that does not honour one of the
   names does not start on that state, and does not restore a backup over it.
 - `rollback-core.sh --previous-release` and a deploy that failed ask the release before whether it honours them. One that
@@ -214,8 +214,8 @@ themselves.
   accounts and second factors, memberships, registered sites, desktops and pins. It intersects saved desktop networks and
   application access with the current ones. An older snapshot can be used after another product change. Damaged access state can prevent restore.
 - **Backup files.** Format 2 wraps the state key and seals the snapshot with Argon2id and AES-256-GCM.
-  Choose a passphrase of 12 to 128 characters. Keep it separately. Download needs a browser with the File System Access API.
-  The server transfers encrypted parts in order. Import verifies the file before listing it. Format 1 is refused.
+  Choose a passphrase of 12 to 128 characters. Keep it separately. The file goes in parts; a part whose answer was lost is asked
+  for again, and a file that did not arrive whole is not saved. Import verifies the file before listing it. Format 1 is refused.
   Evidence, retired Native segments, external configuration, the roster and edge credentials need separate protection.
   A local snapshot alone does not replace a portable export.
 - **Recovery review.** The platform administrator who exported the snapshot must be present and enabled in it.
@@ -223,7 +223,7 @@ themselves.
   desktop data. After checking access, post `{"id":"member-id"}` to `backup/review`. Disabled accounts stay disabled.
   The `backup/trial` action takes a backup ID and restores its metadata in isolation. This does not test a new machine.
 - **Retention** deletes audit entries and backups after a number of days. Both are off until somebody turns them on.
-  Files of Work have fixed times of their own.
+  How long files of Work are kept is set under [Operation](#operation).
 - **Audit** can be searched by action, kind and result. A Group Administrator sees what concerns the own group.
 - **Capacity** shows workers and waiting places by account and class, the last refusal, memory and open files.
   A Platform Administrator can preview a limit, confirm their password and save it. Refresh after a stale-generation
@@ -241,6 +241,62 @@ themselves.
   audit entries. It holds no password, key, token or webhook address, no registered application and nothing of Work.
 - **Display timezone** is a default of the server and a choice of each person. Every page shows its times in it, with the offset;
   a time that was not recorded is shown as *Unknown* or *Not yet*. Records, the API and what AI clients get stay in UTC.
+
+## Operation
+
+What used to be settings of the installation file is on one page: Remote Desktop, sign-ins to Windows, Work and browsers, files and
+backups. A Platform Administrator changes it with the password again. It holds at once, and Reach does not start again. *Show what
+changes* names every change and what it means; a change that ends something or makes a protection weaker is saved only after each of
+these points was ticked. Everything on the page is saved together or not at all. When somebody else saved meanwhile, nothing is
+written, and what was typed stays on the page. Audit has every change with the value before and after, and the points that were accepted.
+
+**Remote Desktop on and off.** Turned off, nobody can open a desktop, and open ones end; the page says how many. Browsers, Native API
+and AI connections go on. Registered desktops, networks and rights stay as they are and hold again when it is turned on.
+
+**How long a desktop stays open.** 5 minutes without use and 60 minutes in all, as installed; up to 24 hours. Use is what the AI or the
+person does there. Looking at it in the viewer is not, so a forgotten page keeps no desktop open. Afterwards the person signs in to
+Windows again. A shorter time ends desktops that are over it at once.
+
+**Sign-ins to Windows.** Three things can refuse one, and they are counted apart:
+
+| What | Counted for | As installed |
+|---|---|---|
+| Windows refused the password | The Windows account, for everybody who uses it. An account of a domain counts on all desktops, one of a single computer only there | 2 in 30 minutes, then no password is sent until the oldest is 30 minutes old |
+| Windows says that the account is locked | The same account | No password is sent for 30 minutes |
+| Too many sign-ins | One person of Reach, on all desktops. Nobody else waits | 12 in an hour |
+
+These numbers protect the Windows account: a domain commonly locks one after a few wrong passwords, for everybody and everywhere, and
+Windows does not tell Reach how many are left. People who share an account share this protection. Allow more only when you know what the
+domain allows. *Accounts that wait* shows what is held up now, who tried last and until when; it never shows the account, which Reach does not
+keep. *Let it try again* ends the wait of one account, and of no other. Have the password checked first.
+
+An update or a restart changes none of these counts. If the record cannot be read, accounts wait once for the time of the account window,
+because Reach cannot know what Windows has counted; a damaged entry holds up the one account it is about.
+
+**One desktop** can have times and account limits of its own. They follow it when it is renamed and go when it is deleted.
+
+**Files and backups.** The room of one person and the room of everybody are apart, and one person may have at most half of what everybody
+has, so nobody can fill the server alone. More than the disk has room for is refused; more than 70 % of it has to be accepted. A part of
+the disk always stays free for Reach itself. A smaller number deletes nothing. When something has to give way for a new kept file, it is
+what Reach kept by itself after a download, only of the same person, and the answer names it. What somebody asked to
+keep stays until its time.
+
+If the record of this page is damaged, Remote Desktop is off until the page is saved again, the rest works as installed, and System Health
+says so. It is never taken for “no limits”.
+
+What still needs a restart, and why, is listed in [LIMITS](LIMITS.md#what-needs-a-restart).
+
+## What an AI may change in a product
+
+There are two ways to a product, and they decide differently. That is intended.
+
+- **Native API:** Reach itself knows what a call changes. It writes only what the operator allowed for a tenant (`native_write_tenants`,
+  `native_change_actions`), after a person approved this one change, and once.
+- **Browser and Remote Desktop:** Reach sees a page or a screen and cannot know what a button does. What the AI may do there is what the
+  account may do that the person signed in with. The AI is told to ask before it changes something, but nothing in Reach enforces that.
+
+So give an account that only reads where only reading is wanted, or take the function Browser or RDP from the user or the group. The person can watch
+in the Live Viewer and take control at any moment.
 
 ## Compared with Control and the Foundation
 

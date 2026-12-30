@@ -274,6 +274,7 @@ const endings = {
   access:["No access","Your account may no longer use this " + what + ". Your Reach administrator can tell you why."],
   returned:["Control returned","Your AI client goes on from here. You can close this tab."],
   lost:["Disconnected","The connection to the " + what + " ended by itself. Ask your AI client to open it again."],
+  turned_off:["Remote Desktop is turned off by an administrator.","You can close this tab."],
   restart:["Reach is restarting","Open Reach again in a minute."],
   gone:["This viewer has ended","The session is over, or you are signed out of Reach. Open Reach to see what is open."]
 };

@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use std::{
     fs, io,
     io::{Read, Seek, Write},
-    os::unix::fs::DirBuilderExt,
+    os::unix::fs::{DirBuilderExt, FileExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -35,7 +35,7 @@ pub(crate) type Answer = Result<Value, Refused>;
 
 const DAY: u64 = 86_400_000;
 /// How many backups are kept on the server at most.
-const BACKUPS: usize = 50;
+pub(crate) const BACKUPS: usize = 50;
 
 /// Somebody who runs commands on the server administers it as `operator`; what happens by itself is told as `reach`.
 const ITSELF: &str = "reach";
@@ -96,9 +96,105 @@ pub(crate) struct Upload {
     owner: String,
     file: fs::File,
     offset: u64,
+    last: Option<u64>,
+    complete: bool,
     download: bool,
     backup: String,
     at: Instant,
+}
+
+impl Upload {
+    fn part(&mut self, at: u64) -> Answer {
+        if self.last != Some(at) && (self.complete || self.offset != at) {
+            return Err(Refused::conflict(
+                "Ask for the next part or repeat the last part.",
+            ));
+        }
+        let bytes = self
+            .file
+            .metadata()
+            .map_err(|_| unavailable("Backup unavailable."))?
+            .len();
+        let mut part = vec![0; (bytes - at).min(120_000) as usize];
+        self.file
+            .read_exact_at(&mut part, at)
+            .map_err(|_| unavailable("Backup unavailable."))?;
+        self.last = Some(at);
+        self.offset = at + part.len() as u64;
+        self.at = Instant::now();
+        self.complete = self.offset == bytes;
+        Ok(json!({"download":self.id,"at":self.offset,"bytes":bytes,"data":STANDARD.encode(part)}))
+    }
+
+    fn receive(&mut self, at: u64, part: &[u8], directory: &Path) -> Answer {
+        if self.last == Some(at) {
+            let mut previous = vec![0; part.len()];
+            if at.checked_add(part.len() as u64) != Some(self.offset)
+                || self.file.read_exact_at(&mut previous, at).is_err()
+                || previous != part
+            {
+                return Err(Refused::conflict(
+                    "This part differs from the one received. Send the same bytes again.",
+                ));
+            }
+        } else {
+            if self.offset != at {
+                return Err(Refused::conflict(
+                    "A part is missing. Send the next part in order.",
+                ));
+            }
+            if !crate::file_limits::fits(directory, part.len() as u64) {
+                return Err(unavailable(
+                    "Disk space is low. Free space before uploading.",
+                ));
+            }
+            if self.file.write_all_at(part, at).is_err() {
+                self.file
+                    .set_len(at)
+                    .map_err(|_| unavailable("Cannot discard the partial upload."))?;
+                return Err(unavailable(
+                    "Cannot write the upload. Check the free disk space.",
+                ));
+            }
+            self.last = Some(at);
+            self.offset += part.len() as u64;
+        }
+        self.at = Instant::now();
+        Ok(json!({"upload": self.id, "received": self.offset}))
+    }
+}
+
+#[test]
+fn a_lost_backup_reply_can_be_requested_again_in_either_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut u = Upload {
+        id: "transfer".into(),
+        owner: "owner".into(),
+        file: tempfile::tempfile_in(dir.path()).unwrap(),
+        offset: 0,
+        last: None,
+        complete: false,
+        download: false,
+        backup: String::new(),
+        at: Instant::now(),
+    };
+    let first = vec![1; 120000];
+    assert!(u.receive(0, &first, dir.path()).is_ok());
+    let sent = u.receive(120000, b"end", dir.path()).ok().unwrap();
+    assert!(u.receive(120000, b"bad", dir.path()).is_err());
+    assert_eq!(u.receive(120000, b"end", dir.path()).ok().unwrap(), sent);
+    assert_eq!(u.file.metadata().unwrap().len(), 120003);
+    u.offset = 0;
+    u.last = None;
+    u.download = true;
+    let part = u.part(0).ok().unwrap();
+    assert_eq!(u.part(0).ok().unwrap(), part);
+    assert!(u.part(1).is_err());
+    let last = u.part(120000).ok().unwrap();
+    assert_eq!(last["data"], STANDARD.encode(b"end"));
+    assert!(u.complete);
+    assert_eq!(u.part(120000).ok().unwrap(), last);
+    assert!(u.part(0).is_err());
 }
 
 /// So long a restore waits for the calls under way. The longest one is given up by its client before that.
@@ -348,7 +444,13 @@ fn take(
     let created = crate::now();
     let id = format!("b{created}");
     let place = directory.join(&id);
-    store.snapshot_backup_checked(&place, check)?;
+    store.snapshot_backup_checked(&place, |txn| {
+        check(txn)?;
+        if !crate::file_limits::fits(directory, txn.snapshot_bytes()) {
+            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        Ok(())
+    })?;
     let (bytes, files) = size(&place)?;
     let backup = Backup {
         id: id.clone(),
@@ -612,7 +714,15 @@ fn ask_restore(state_dir: &Path, job: &Restore) -> Result<(), Refused> {
 impl Server {
     fn check(&self) -> impl FnOnce(&reach_state::Txn) -> io::Result<()> + Send + 'static {
         let (key, mode) = (self.key.clone(), self.mode.clone());
-        move |txn| migrate::verify_startup_history(&mode, &key, txn)
+        let operating = self.workers.settings.operating.clone();
+        move |txn| {
+            operating.validate(txn)?;
+            migrate::verify_startup_history(&mode, &key, txn)
+        }
+    }
+
+    pub(crate) fn backup_count(&self) -> usize {
+        list(&backups_dir(&self.state_dir)).len()
     }
 
     pub(crate) async fn backups(&self) -> Answer {
@@ -622,6 +732,7 @@ impl Server {
         let desktops = crate::desktop::recovery_desktops(&self.store)
             .map_err(|_| unavailable("Cannot inspect desktop access."))?;
         let (directory, state) = (backups_dir(&self.state_dir), self.state_dir.clone());
+        let limit = self.workers.evidence().limits.get().backups;
         apart(move || {
             let rows: Vec<_> = list(&directory)
                 .into_iter()
@@ -643,7 +754,7 @@ impl Server {
             let current = job.filter(Restore::open).map(|job| {
                 json!({"job": job.id, "id": job.backup, "actor": job.actor, "asked": iso(job.asked), "state": job.state})
             });
-            json!({"contents":crate::parcel::contents(),"recovery_desktops":desktops,"recovery_review":review,"backups": rows, "limit": BACKUPS, "lastRestore": last, "restore": current,
+            json!({"contents":crate::parcel::contents(),"recovery_desktops":desktops,"recovery_review":review,"backups": rows, "limit": limit, "lastRestore": last, "restore": current,
                 "waiting": waiting, "directory": directory.display().to_string()})
         })
         .await
@@ -692,8 +803,9 @@ impl Server {
             }
             "create" => {
                 let (store, check, actor) = (self.store.clone(), self.check(), asker.id.clone());
+                let limits = self.workers.evidence().limits.clone();
                 let made = apart(move || {
-                    if list(&directory).len() >= BACKUPS {
+                    if list(&directory).len() >= limits.get().backups {
                         return Err("The server keeps no more backups. Delete one first.");
                     }
                     take(&store, &directory, &actor, "manual", check).map_err(|error| {
@@ -788,6 +900,14 @@ impl Server {
             .into_iter()
             .find(|b| valid_backup(&input.id) && b.id == input.id)
             .ok_or_else(|| Refused::conflict("This backup is not there any more."))?;
+        if !crate::file_limits::fits(
+            &directory,
+            backup.bytes + backup.bytes / 100 + backup.files * 8192 + 65536,
+        ) {
+            return Err(unavailable(
+                "Disk space is low. Free space before exporting a backup.",
+            ));
+        }
         let backup_id = backup.id.clone();
         let name = format!(
             "reach-backup-{}-{}.reachbackup",
@@ -814,10 +934,9 @@ impl Server {
         let id = uuid::Uuid::new_v4().to_string();
         {
             let mut slot = self.upload.lock().unwrap();
-            if slot
-                .as_ref()
-                .is_some_and(|u| u.owner != asker.id && u.at.elapsed() <= UPLOAD_TIME)
-            {
+            if slot.as_ref().is_some_and(|u| {
+                !u.complete && u.owner != asker.id && u.at.elapsed() <= UPLOAD_TIME
+            }) {
                 return Err(Refused::conflict(
                     "Another administrator is transferring a backup.",
                 ));
@@ -827,6 +946,8 @@ impl Server {
                 owner: asker.id.clone(),
                 file,
                 offset: 0,
+                last: None,
+                complete: false,
                 download: true,
                 backup: backup_id,
                 at: Instant::now(),
@@ -842,29 +963,13 @@ impl Server {
         let transfer = slot
             .as_mut()
             .filter(|u| {
-                u.download
-                    && u.owner == asker.id
-                    && u.id == id
-                    && u.offset == at
-                    && u.at.elapsed() <= UPLOAD_TIME
+                u.download && u.owner == asker.id && u.id == id && u.at.elapsed() <= UPLOAD_TIME
             })
             .ok_or_else(|| Refused::conflict("Start the download again."))?;
-        let bytes = transfer
-            .file
-            .metadata()
-            .map_err(|_| unavailable("Backup unavailable."))?
-            .len();
-        let mut part = vec![0; (bytes - at).min(120_000) as usize];
-        transfer
-            .file
-            .read_exact(&mut part)
-            .map_err(|_| unavailable("Backup unavailable."))?;
-        transfer.offset += part.len() as u64;
-        transfer.at = Instant::now();
-        let next = transfer.offset;
-        if next == bytes {
+        let was_complete = transfer.complete;
+        let result = transfer.part(at)?;
+        if transfer.complete && !was_complete {
             let backup = transfer.backup.clone();
-            *slot = None;
             drop(slot);
             self.note(
                 &asker.id,
@@ -875,7 +980,7 @@ impl Server {
                 "Transferred the final part of the sealed backup".into(),
             );
         }
-        Ok(json!({"download":id,"at":next,"bytes":bytes,"data":STANDARD.encode(part)}))
+        Ok(result)
     }
 
     /// One part of a file. They come in their order, and what somebody began nobody else goes on with.
@@ -892,7 +997,10 @@ impl Server {
         }
         match &input.upload {
             None => {
-                if slot.as_ref().is_some_and(|up| up.owner != asker.id) {
+                if slot
+                    .as_ref()
+                    .is_some_and(|up| !up.complete && up.owner != asker.id)
+                {
                     return Err(Refused::conflict(
                         "Another administrator is bringing a file in. Try again in a few minutes.",
                     ));
@@ -903,6 +1011,8 @@ impl Server {
                     file: tempfile::tempfile_in(&self.state_dir)
                         .map_err(|_| unavailable("Cannot stage the upload."))?,
                     offset: 0,
+                    last: None,
+                    complete: false,
                     download: false,
                     backup: String::new(),
                     at: Instant::now(),
@@ -920,19 +1030,7 @@ impl Server {
         let Some(upload) = slot.as_mut() else {
             return Err(Refused::conflict("Choose the file again."));
         };
-        if upload.offset != input.at as u64 {
-            *slot = None;
-            return Err(Refused::conflict(
-                "A part of the file is missing. Choose it again.",
-            ));
-        }
-        if upload.file.write_all(&part).is_err() {
-            *slot = None;
-            return Err(unavailable("Cannot write the upload."));
-        }
-        upload.offset += part.len() as u64;
-        upload.at = Instant::now();
-        Ok(json!({"upload": upload.id, "received": upload.offset}))
+        upload.receive(input.at as u64, &part, &self.state_dir)
     }
 
     /// Makes the file that came in a backup of this server. Nothing of the state changes: putting it back is the next step.
@@ -955,9 +1053,26 @@ impl Server {
         let (directory, store) = (backups_dir(&self.state_dir), self.store.clone());
         let key = self.workers.settings.state_key.clone();
         let (auth, asked) = (self.auth.clone(), asker.id.clone());
+        let limits = self.workers.evidence().limits.clone();
+        if !bytes
+            .metadata()
+            .is_ok_and(|m| crate::file_limits::fits(&self.state_dir, m.len()))
+        {
+            return Err(unavailable(
+                "Disk space is low. Free space before importing.",
+            ));
+        }
         let made = apart(move || {
             let still = || auth.server_admin(&asked);
-            import_checked(&store, &directory, &bytes, &input.passphrase, &key, still)
+            import_checked(
+                &store,
+                &directory,
+                &bytes,
+                &input.passphrase,
+                &key,
+                limits.get().backups,
+                still,
+            )
         })
         .await?;
         let (good, target, text) = match &made {
@@ -1033,7 +1148,7 @@ fn bring_in(
     passphrase: &str,
     key: &[u8; 32],
 ) -> Result<(Backup, bool), &'static str> {
-    import_checked(store, directory, bytes, passphrase, key, || true)
+    import_checked(store, directory, bytes, passphrase, key, BACKUPS, || true)
 }
 
 /// Takes a backup file in. Opening it takes a while, so whether the person may do this is asked again before it is listed.
@@ -1043,10 +1158,11 @@ fn import_checked(
     bytes: impl Read,
     passphrase: &str,
     key: &[u8; 32],
+    limit: usize,
     authorized: impl FnOnce() -> bool,
 ) -> Result<(Backup, bool), &'static str> {
     const IO: &str = "The file could not be written. Look at the free space of the server.";
-    if list(directory).len() >= BACKUPS {
+    if list(directory).len() >= limit {
         return Err("The server keeps no more backups. Delete one first.");
     }
     fs::DirBuilder::new()
@@ -1439,7 +1555,7 @@ impl Server {
 
 // ---- health
 
-fn free(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn free(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: the path is a terminated string and `stat` is plain data the call fills.
@@ -1518,6 +1634,15 @@ impl Server {
                 "The state it is kept in cannot be read. What was allowed last stays in force, and nothing can be changed. Restore a backup, or look at the disk.",
             ));
         }
+        if self.workers.settings.operating.unreadable() {
+            metrics.push(metric(
+                "operating",
+                "Operation",
+                Some("Not readable".into()),
+                "bad",
+                "What was decided on the page Operation cannot be read. Remote Desktop is off, everything else goes on as installed. Decide again there, or restore a backup.",
+            ));
+        }
         if self.auth.sign_ins_unsaved_since().is_some() {
             metrics.push(metric(
                 "sign_ins",
@@ -1528,14 +1653,24 @@ impl Server {
             ));
         }
         let space = free(&self.state_dir);
+        let evidence = self.workers.evidence();
+        let quotas = space.map(|(free, total)| {
+            evidence.limits.get().check(
+                crate::file_limits::Disk { free, total },
+                crate::file_limits::Held {
+                    working: self.workers.artifact_usage().held_bytes(),
+                    kept: evidence.usage().sealed_bytes(),
+                },
+            )
+        });
         metrics.push(metric(
             "disk",
             "Free space for the state",
             space.map(|(free, all)| format!("{} of {}", gigabytes(free), gigabytes(all))),
             space.map_or("unknown", |(free, all)| {
-                grade(free < 1_000_000_000 || free * 50 < all, free * 10 < all)
+                grade(free < 1_000_000_000 || free * 50 < all || matches!(quotas,Some(Err(_))), free * 10 < all || matches!(quotas,Some(Ok(ref risks)) if !risks.is_empty()))
             }),
-            "Below 10 % is worth a look, below 2 % or 1 GB nothing may be saved any more.",
+            "Check free space and file quotas. Leave at least 2 GB or 5% of the disk free, whichever is larger.",
         ));
         let lock = reach_state::lock_stats::snapshot();
         let uses = lock.exclusive + lock.shared;
@@ -1674,7 +1809,16 @@ impl Server {
         let engines = self
             .engines
             .iter()
-            .map(|(name, on)| format!("{name} {}", if *on { "on" } else { "off" }))
+            .map(|(name, on)| {
+                format!(
+                    "{name} {}",
+                    if *on && (*name != "RDP" || self.workers.settings.operating.get().enabled()) {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let mut facts = vec![
@@ -1698,7 +1842,14 @@ impl Server {
 
 impl Platform for Server {
     fn offers(&self) -> Vec<&'static str> {
-        let mut areas = vec!["retention", "backup", "health", "capacity", "support"];
+        let mut areas = vec![
+            "retention",
+            "backup",
+            "health",
+            "capacity",
+            "support",
+            "operating",
+        ];
         if self.curl.is_some() {
             areas.push("alerts");
         }
@@ -1711,6 +1862,7 @@ impl Platform for Server {
     fn read<'a>(&'a self, area: &'a str) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             match area {
+                "operating" => Ok(crate::operating::read(self)),
                 "capacity" => Ok(self.workers.settings.supervisor.scheduler().report()),
                 "network" => self.network().await,
                 "retention" => self.retention().await,
@@ -1731,6 +1883,7 @@ impl Platform for Server {
     ) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             match area {
+                "operating" => crate::operating::change(self, asker, action, input).await,
                 "capacity" if action == "preview" => {
                     crate::admission::change(self, asker, action, input).await
                 }
@@ -1996,7 +2149,16 @@ mod tests {
         .is_err());
         assert!(bring_in(&store, &directory, &b"something else"[..], pass, &[2; 32]).is_err());
         assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-        assert!(import_checked(&store, &directory, &file[..], pass, &[2; 32], || false).is_err());
+        assert!(import_checked(
+            &store,
+            &directory,
+            &file[..],
+            pass,
+            &[2; 32],
+            BACKUPS,
+            || false
+        )
+        .is_err());
         assert!(list(&directory).is_empty());
         let (backup, fits) = bring_in(&store, &directory, &file[..], pass, &[2; 32]).unwrap();
         assert!(fits);

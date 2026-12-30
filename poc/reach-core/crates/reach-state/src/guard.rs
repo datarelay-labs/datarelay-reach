@@ -11,13 +11,19 @@ const NS: &str = "state-guard";
 const KEY: &str = "key";
 
 /// The restrictions this release honours. A name is never taken out again; a new kind of restriction adds one.
-const HONOURED: [&str; 3] = ["application-access", "desktop-networks", "recovery-review"];
+const HONOURED: [&str; 4] = [
+    "application-access",
+    "desktop-networks",
+    "operating",
+    "recovery-review",
+];
 
-/// The files that hold nothing but restrictions: writing one is setting one.
+/// The files that hold restrictions: writing one is setting one.
 pub(crate) fn set_by(namespace: &str, key: &str) -> Option<&'static str> {
     match (namespace, key) {
         ("access", "applications.json") => Some("application-access"),
         ("desktops", "registered.json") => Some("desktop-networks"),
+        ("administration", "operating.json") => Some("operating"),
         _ => None,
     }
 }

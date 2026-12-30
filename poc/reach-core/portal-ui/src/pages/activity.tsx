@@ -83,7 +83,9 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   if (evidence) return (
     <>
       <div>{evidence.source} · {evidence.work}</div>
-      <div>{evidence.kind} · {size(Number(evidence.bytes))} ({evidence.bytes} bytes) · {time(evidence.at)} · Kept until {time(evidence.expires)}</div>
+      <div>{evidence.kind} · {size(Number(evidence.bytes))} ({evidence.bytes} bytes) · {time(evidence.at)} · Expires {time(evidence.expires)}</div>
+      <div>{evidence.retention === "Kept" ? "Available after Work ends. Signing out removes it." : "Removed when Work ends or the server restarts."}</div>
+      {evidence.quota && <div>Your kept files · {evidence.quota[0]} of {evidence.quota[1]} files · {size(evidence.quota[2])} of {size(evidence.quota[3])}</div>}
       <details>
         <summary>SHA-256 <code title={evidence.sha}>{evidence.sha.slice(0,12)}</code></summary>
         <code className="reach-digest">{evidence.sha}</code>

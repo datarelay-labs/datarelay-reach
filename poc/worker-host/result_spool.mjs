@@ -9,7 +9,7 @@ const mediaType="application/json";
 const maxBytes=4*1024*1024;
 const fileMediaType="application/octet-stream";
 // The largest artifact the Core takes over in one export: the per-file limit of the artifact store.
-export const maxExportBytes=320*1024*1024;
+export const maxExportBytes=2**31;
 const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
 
 export async function publishResult(directory,result,generation,maxPayload=MAX_PAYLOAD){

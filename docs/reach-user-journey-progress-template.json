@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "92f0d99f53e5a59d2f4be1e5823653e867b85466b46e93221af710905ec0177b",
+ "plan_sha256": "18bce81d73196c203ef3451ff50da3cae8bbb0304992e79bf9ef6fe87f4fec73",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -314,6 +314,9 @@
   {"cell": "J07-07-D_ANY_WIN", "assertion": "J07.07-d", "client": "ANY", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J07-07-E_PERSON_DEV", "assertion": "J07.07-e", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J07-07-F_PERSON_DEV", "assertion": "J07.07-f", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-G_PERSON_DEV", "assertion": "J07.07-g", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-H_PERSON_DEV", "assertion": "J07.07-h", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
+  {"cell": "J07-07-I_PERSON_DEV", "assertion": "J07.07-i", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J07-07-Z_ANY_DEV", "assertion": "J07.07-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "TEAM", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J07-02-A_CHATGPT_WIN", "assertion": "J07.02-a", "client": "CHATGPT", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN", "CHATGPT"], "status": "NOT_RUN"},
   {"cell": "J07-02-A_CLAUDE_WIN", "assertion": "J07.02-a", "client": "CLAUDE", "target": "WIN", "level": "L3", "mandatory": true, "needs": ["SERVED", "WIN"], "status": "NOT_RUN"},
@@ -415,6 +418,8 @@
   {"cell": "J09-01-E_ANY_DEV", "assertion": "J09.01-e", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-C_PERSON_DEV", "assertion": "J09.01-c", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-D_PERSON_DEV", "assertion": "J09.01-d", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
+  {"cell": "J09-01-H_PERSON_DEV", "assertion": "J09.01-h", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
+  {"cell": "J09-01-I_PERSON_DEV", "assertion": "J09.01-i", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-F_ANY_DEV", "assertion": "J09.01-f", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-G_TECH_FIX", "assertion": "J09.01-g", "client": "TECH", "target": "FIX", "level": "L2", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},
   {"cell": "J09-01-Z_ANY_DEV", "assertion": "J09.01-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "QUIET"], "status": "NOT_RUN"},

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button } from "@datarelay-labs/foundation";
 import type { Admin } from "../model";
-import { read, write } from "./api";
+import { Lost, read, write } from "./api";
 import { Check, Facts, Field, Panel, submitted, Sure, Text, Told, useArea, useWork } from "./parts";
 import { clock, size } from "./time";
 
@@ -23,6 +23,17 @@ function saveAs(name: string, file: Blob) {
   link.click();
   // The browser has taken the file over by then.
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+}
+
+/** A part of a file whose answer was lost is asked for once more: the server gives the last one again. */
+async function again<T>(ask: () => Promise<T>): Promise<T> {
+  for (let left = 3; ; left -= 1) {
+    try {
+      return await ask();
+    } catch (cause) {
+      if (!(cause instanceof Lost) || left === 0) throw cause;
+    }
+  }
 }
 
 export function Backup({ admin }: { admin: Admin }) {
@@ -114,7 +125,7 @@ export function Backup({ admin }: { admin: Admin }) {
                         for (;;) {
                           parts.push(new Blob([Uint8Array.from(atob(part.data), (c) => c.charCodeAt(0))]));
                           if (part.at >= part.bytes) break;
-                          part = await write<Part>("backup/export", { download: part.download, at: part.at });
+                          part = await again(() => write<Part>("backup/export", { download: part.download, at: part.at }));
                         }
                         const file = new Blob(parts, { type: "application/octet-stream" });
                         if (file.size !== part.bytes) throw new Error("The file did not arrive whole. Nothing was saved; download it again.");
@@ -177,7 +188,9 @@ function BringIn({ loaded, time, full }: { loaded: () => Promise<unknown>; time:
 
     let upload: string | null = null;
     for (let at = 0; at < file.size || at === 0; at += PART) {
-      const done: { upload: string } = await write("backup/upload", { upload, at, data: encoded(new Uint8Array(await file.slice(at, at + PART).arrayBuffer())) });
+      const data = encoded(new Uint8Array(await file.slice(at, at + PART).arrayBuffer()));
+      const send = (): Promise<{ upload: string }> => write("backup/upload", { upload, at, data });
+      const done: { upload: string } = await (upload ? again(send) : send());
       upload = done.upload;
     }
     const { imported } = await write<{ imported: { created: string; fits: boolean } }>("backup/import", { upload, passphrase });

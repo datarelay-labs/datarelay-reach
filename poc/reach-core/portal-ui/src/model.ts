@@ -81,6 +81,7 @@ export type Block = {
     source: string;
     work: string;
     expires: string;
+    quota?: [number, number, number, number] | null;
     retention: "Kept" | "Temporary";
   };
   badge?: { label: string; tone: Tone };
@@ -96,12 +97,12 @@ export type Task = {
 };
 /** Who administers what here. The server asks again for every call; this only decides what is shown. */
 export type Admin = {
-  task: "hub" | "https" | "users" | "groups" | "password" | "mfa" | "sessions" | "timezone" | "network" | "application-access" | "desktop-networks" | "retention" | "backup" | "audit" | "capacity" | "health";
+  task: "hub" | "https" | "users" | "groups" | "password" | "mfa" | "sessions" | "timezone" | "network" | "application-access" | "desktop-networks" | "retention" | "backup" | "audit" | "capacity" | "operating" | "health";
   authority: "server" | "team" | "none";
   role: string;
   team?: string;
   timezone?: string;
-  offers: ("network" | "retention" | "backup" | "capacity" | "health" | "support" | "alerts" | "desktops")[];
+  offers: ("network" | "retention" | "backup" | "capacity" | "operating" | "health" | "support" | "alerts" | "desktops")[];
 };
 export type Model = {
   version: 1;

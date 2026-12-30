@@ -21,6 +21,14 @@ def constant(path, name, seen=()):
 
 
 class Limits(unittest.TestCase):
+    def test_every_core_setting_says_when_it_changes(self):
+        source = (CRATES / "reach-core/src/config.rs").read_text()
+        config = source.split("pub struct Config {", 1)[1].split("\n}", 1)[0]
+        table = (REPO / "docs/LIMITS.md").read_text().split("## What needs a restart", 1)[1].split("\n## ", 1)[0]
+        for field in re.findall(r"^    pub(?:\(crate\))? (\w+):", config, re.M):
+            if field != "source":
+                self.assertIn(f"`{field}`", table)
+
     def test_browser_and_desktop_text_limits(self):
         page = (REPO / "docs/UNIVERSAL_BROWSER.md").read_text()
         policy = (REPO / "poc/browser/universal_policy.mjs").read_text()

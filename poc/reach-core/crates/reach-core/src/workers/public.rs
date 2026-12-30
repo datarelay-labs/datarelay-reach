@@ -310,7 +310,11 @@ impl Workers {
             let mut public = self.public.lock().await;
             let keys: Vec<_> = public
                 .iter()
-                .filter(|(_, entry)| entry.idle(self.settings.idle))
+                .filter(|(_, entry)| {
+                    entry.idle(Duration::from_millis(
+                        self.settings.operating.get().work("idle_ms"),
+                    ))
+                })
                 .map(|(key, _)| key.clone())
                 .collect();
             keys.iter().filter_map(|key| public.remove(key)).collect()

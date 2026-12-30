@@ -70,7 +70,9 @@ pub fn check_config(config: &Config) -> io::Result<CheckReport> {
     let _auth = MemberAuth::new(member::Config::new(config.origin.clone()), &roster.members)
         .map_err(invalid)?;
     match (&roster.desktop, &config.rdp) {
-        (Some(raw), Some(runtime)) => {
+        (raw, Some(runtime)) => {
+            let empty = crate::config::DesktopRoster::default();
+            let raw = raw.as_ref().unwrap_or(&empty);
             let targets = desktop::Targets::new(raw, &roster.members)?;
             desktop::Policies::from_config(runtime.auth_policy.as_ref(), Some(&targets.aliases()))?;
             desktop_runtime(runtime)?;

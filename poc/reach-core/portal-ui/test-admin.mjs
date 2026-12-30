@@ -244,6 +244,61 @@ test("sign-in and Administration", async (t) => {
     await close(p);
   });
 
+  await t.test("Operation saves only the reviewed risks and keeps the draft after a stale generation", async () => {
+    for (const [width,scheme] of [[390,"dark"],[1366,"light"]]) {
+      const one = (key,label,unit,value,least,most,source="default") => ({key,label,unit,value,default:value,least,most,source});
+      const desktop = [one("enabled","Remote Desktop","switch",true,0,1),one("idle_ms","A desktop ends when unused for","ms",300000,60000,86400000),
+        one("lifetime_ms","A desktop ends at the latest after","ms",3600000,60000,86400000),one("max_submissions","Windows sign-ins of one person","count",12,1,200),
+        one("member_window_s","Counted over","s",3600,60,86400),one("max_failures","Failed sign-ins of one Windows account","count",2,1,20),
+        one("window_s","Failed sign-ins are counted over","s",1800,60,86400),one("locked_hold_s","Wait after Windows says that an account is locked","s",1800,60,86400)];
+      const report = {generation:1,policy:{generation:1,desktop:{},work:{},files:{}},unreadable:false,available:true,open_desktops:1,desktop,
+        targets:[{id:"d1",alias:"Jump",settings:desktop.slice(1).filter(({key})=>!key.startsWith("m")||key==="max_failures")}],
+        holds:[{id:"h1",alias:"Jump",members:["kim"],why:"failures",until:Date.UTC(2027,0,1),pending:false}],
+        work:[one("work_sessions","Open Works per person","count",12,1,64),one("work_idle_ms","A Work ends when unused for","ms",86400000,600000,2592000000)],
+        files:[one("file_bytes","Largest file","bytes",320*2**20,16*2**20,2*2**30),one("kept_hours","Files are kept for","h",24,1,720)]};
+      let stale=true;
+      start(model("operating",{offers:["operating"]}), {
+        "GET operating":()=>[200,report],
+        "POST operating/preview":({hold})=>hold?[200,{changes:[],risks:[{id:"release/h1",text:"If the password is still wrong, Windows may lock the account.",scope:"Jump"}]}]:
+          [200,{changes:[{place:"All desktops",name:"Remote Desktop",before:"on",after:"off",default:false},{place:"Files and backups",name:"Largest file",before:"320 MiB",after:"1 GiB",default:false}],
+            risks:[{id:"ends/1",text:"1 open desktop ends now.",scope:"The people who work there"}]}],
+        "POST operating/save":({policy})=>{
+          if(stale){stale=false; report.generation=2; report.policy={...report.policy,generation:2}; return [409,{error:"STALE",message:"Somebody changed the settings meanwhile."}];}
+          report.policy=policy; return [200,{}];
+        },
+        "POST operating/release":()=>{report.holds=[]; return [200,{}];},
+      });
+      const p=await open(PORTAL+"administration/operating",{width,scheme});
+      const toggle=p.getByLabel("Remote Desktop",{exact:true}), size=p.getByLabel("Largest file (MiB)");
+      await toggle.uncheck();
+      assert.equal(await size.inputValue(),"320");
+      await size.fill("1024");
+      await p.getByText(/1 GiB, decided here/).waitFor();
+      await p.getByText("Jump",{exact:true}).first().click();
+      await p.getByLabel("A desktop ends when unused for (minutes)").nth(1).fill("30");
+      for (const generation of [1,2]) {
+        await p.getByRole("button",{name:"Show what changes"}).click();
+        const save=p.getByRole("button",{name:"Save",exact:true});
+        await save.waitFor();
+        assert.ok(await save.isDisabled());
+        await p.getByLabel(/1 open desktop ends now/).check();
+        assert.ok(await fits(p));
+        if (generation===1&&process.env.REACH_SHOTS) await p.screenshot({path:`${process.env.REACH_SHOTS}/operation-${width}.png`,fullPage:true});
+        await save.click();
+        await p.getByText(generation===1?"Somebody changed the settings meanwhile.":"Saved. It holds from now on.").waitFor();
+        assert.equal(await toggle.isChecked(),false,"what was decided on the page stays there");
+        assert.deepEqual(sent("operating/save").at(-1),{expected:generation,accepted:["ends/1"],
+          policy:{generation,work:{},files:{file_bytes:2**30},desktop:{enabled:false,targets:{d1:{idle_ms:1800000}}}}});
+      }
+      await p.getByRole("button",{name:"Let it try again…"}).click();
+      await p.getByLabel(/If the password is still wrong/).check();
+      await p.getByRole("button",{name:"Let it try again",exact:true}).click();
+      await p.getByText("The account may try again.").waitFor();
+      assert.deepEqual(sent("operating/release").at(-1),{expected:2,hold:"h1",accepted:["release/h1"]});
+      await close(p);
+    }
+  });
+
   await t.test("capacity previews the generation and saves only the reviewed limits", async () => {
     const policy = {generation:1,total:10,browser_floor:1,desktop_floor:2,personal:4,personal_desktops:1,places:2};
     const line = {held:{alice:1},waiting:[{person:"bob",place:1,wait_ms:320,reason:"class_full"}]};

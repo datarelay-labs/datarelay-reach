@@ -3,7 +3,7 @@ import {browserOutcomeReason} from "./browser_outcome_reason.mjs";
 import {lstat,readdir} from "node:fs/promises";
 import {join} from "node:path";
 import {createSessionStateStore} from "../browser/session_state.mjs";
-import {fileChunk as artifactChunkLimit,fileLimits,mimeValue} from "../browser/file_spool.mjs";
+import {fileChunk as artifactChunkLimit,mimeValue} from "../browser/file_spool.mjs";
 // Private in-process SDK feasibility probe. No listener or session export.
 import {createHash,randomUUID} from "node:crypto";
 import {Server} from "@modelcontextprotocol/sdk/server/index.js";
@@ -22,7 +22,7 @@ const artifactLifetimeDescription="Successful reads refresh the idle lifetime wi
 const artifactTools=[
  {name:"artifact_fetch",description:"Fetch original bytes. Set limit to 1–512 KiB in bytes (default 512 KiB). Start at offset 0, base64-decode each blob, verify chunk_sha256, append in order and pass next_offset as offset until complete. Verify the joined bytes against sha256. Use artifact_view to see PNG/JPEG images. "+artifactLifetimeDescription,
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"},
-     offset:{type:"integer",minimum:0,maximum:Math.max(8388608,fileLimits.file-1)},
+     offset:{type:"integer",minimum:0,maximum:2**31-1},
      limit:{type:"integer",minimum:artifactChunkMin,maximum:artifactChunkLimit}},required:["id"],additionalProperties:false}},
  {name:"artifact_view",description:"View a saved PNG or JPEG if it fits the preview limit. Use artifact_fetch for the original bytes. "+artifactLifetimeDescription,
    inputSchema:{type:"object",properties:{id:{type:"string",format:"uuid"}},required:["id"],additionalProperties:false}}

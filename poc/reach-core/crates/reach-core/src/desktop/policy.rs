@@ -47,6 +47,7 @@ pub(crate) struct AccountLimit {
 /// allowance of submissions, which is about abuse and not about any one account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policies {
+    longest_override: u64,
     default: AccountLimit,
     targets: HashMap<String, AccountLimit>,
     pub member_submissions: u32,
@@ -72,6 +73,7 @@ fn resolve(base: AccountLimit, config: &AccountPolicyConfig) -> io::Result<Accou
 impl Policies {
     pub(crate) fn builtin() -> Self {
         Self {
+            longest_override: 0,
             default: AccountLimit {
                 failures: DEFAULT_FAILURES,
                 window_ms: DEFAULT_WINDOW_S * 1000,
@@ -134,17 +136,23 @@ impl Policies {
             .unwrap_or(self.default)
     }
 
+    pub(crate) fn include(&mut self, limit: AccountLimit) {
+        self.longest_override = self
+            .longest_override
+            .max(limit.window_ms)
+            .max(limit.hold_ms);
+    }
     /// The longest time a record is of use to any desktop.
     fn longest_window_ms(&self) -> u64 {
         self.targets
             .values()
             .map(|limit| limit.window_ms.max(limit.hold_ms))
-            .chain([
-                self.default.window_ms.max(self.default.hold_ms),
-                self.member_window_ms,
-            ])
-            .max()
-            .unwrap_or(self.member_window_ms)
+            .fold(
+                self.longest_override
+                    .max(self.default.window_ms)
+                    .max(self.default.hold_ms),
+                u64::max,
+            )
     }
 }
 
@@ -323,10 +331,16 @@ struct Attempt {
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Record {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    unknown_until: u64,
     /// The failures, and the attempts still unanswered, which count as failures until they are answered. Oldest first.
     failures: Vec<Attempt>,
     /// Until when a lockout the target reported is honoured.
     locked_until: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// The attempt that was reserved; settling it says how it ended.
@@ -343,8 +357,10 @@ pub(crate) struct Budget {
     pub window_s: u64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Ledger {
+    #[serde(default)]
+    version: u32,
     accounts: BTreeMap<String, Record>,
     /// When each member submitted credentials.
     members: BTreeMap<String, Vec<u64>>,
@@ -356,6 +372,10 @@ pub(crate) struct Ledger {
     /// Until when nothing is tried, because an earlier record was lost.
     #[serde(default)]
     unknown_until: u64,
+}
+
+fn hold_id(key: &str, record: &Record) -> String {
+    hex(&Sha256::digest(serde_json::to_vec(&(key, record)).unwrap()))
 }
 
 fn live(times: &[u64], window_ms: u64, now: u64) -> Vec<u64> {
@@ -370,7 +390,7 @@ fn live(times: &[u64], window_ms: u64, now: u64) -> Vec<u64> {
 fn room(times: &[u64], allowance: u32, window_ms: u64, now: u64) -> Option<u64> {
     let times = live(times, window_ms, now);
     let allowance = allowance as usize;
-    (times.len() >= allowance).then(|| times[times.len() - allowance] + window_ms)
+    (times.len() >= allowance).then(|| times[times.len() - allowance].saturating_add(window_ms))
 }
 
 impl Record {
@@ -400,12 +420,97 @@ impl Ledger {
         })
     }
 
-    pub(crate) fn load(bytes: &[u8]) -> io::Result<Self> {
-        serde_json::from_slice(bytes).map_err(|_| invalid("invalid desktop attempt record"))
+    #[cfg(test)]
+    fn load(bytes: &[u8]) -> io::Result<Self> {
+        Self::restore(bytes, &Policies::builtin(), 0)
+    }
+
+    pub(crate) fn restore(bytes: &[u8], policies: &Policies, now: u64) -> io::Result<Self> {
+        let bad = || invalid("invalid desktop attempt record");
+        let mut data: serde_json::Value = serde_json::from_slice(bytes)?;
+        let legacy = data.get("version").is_none() && data.get("made").is_none();
+        if data.get("version").is_some_and(|v| v != 1) {
+            return Err(bad());
+        }
+        let accounts = data["accounts"].as_object_mut().ok_or_else(bad)?;
+        let entries = std::mem::take(accounts);
+        let mut ledger: Self = serde_json::from_value(data)?;
+        for (key, mut entry) in entries {
+            if legacy {
+                if let Some(times) = entry.get_mut("failures").and_then(|v| v.as_array_mut()) {
+                    for time in times {
+                        if let Some(at) = time.as_u64() {
+                            ledger.made = ledger.made.checked_add(1).ok_or_else(bad)?;
+                            *time = serde_json::to_value(Attempt {
+                                id: ledger.made,
+                                at,
+                                pending: false,
+                            })?;
+                        }
+                    }
+                }
+            }
+            let mut record: Record = serde_json::from_value(entry).unwrap_or_else(|_| Record {
+                unknown_until: now.saturating_add(policies.longest_window_ms()),
+                ..Record::default()
+            });
+            for attempt in &mut record.failures {
+                attempt.pending = false;
+                ledger.made = ledger.made.max(attempt.id);
+            }
+            ledger.accounts.insert(key, record);
+        }
+        if ledger.made == u64::MAX {
+            return Err(bad());
+        }
+        Ok(ledger)
     }
 
     pub(crate) fn save(&self) -> io::Result<Vec<u8>> {
-        Ok(serde_json::to_vec(self)?)
+        let mut data = serde_json::to_value(self)?;
+        data["version"] = 1.into();
+        Ok(serde_json::to_vec(&data)?)
+    }
+
+    pub(crate) fn holds(
+        &self,
+        rows: &[std::sync::Arc<super::Row>],
+        settings: &crate::operating::Effective,
+        now: u64,
+    ) -> Vec<serde_json::Value> {
+        let mut holds = BTreeMap::new();
+        for (pair, key) in &self.last {
+            let Some((member, target)) = pair.split_once('\0') else {
+                continue;
+            };
+            let Some(row) = rows.iter().find(|row| row.id == target) else {
+                continue;
+            };
+            let Some(wait) = self.account_wait(key, settings.account(target, &row.alias), now)
+            else {
+                continue;
+            };
+            if wait.why == Why::Unknown {
+                continue;
+            }
+            let record = &self.accounts[key];
+            let id = hold_id(key, record);
+            let h=holds.entry((target,key)).or_insert_with(||serde_json::json!({"id":id,"alias":row.alias,"members":[],"why":wait.why.name(),"until":wait.until,"pending":record.failures.iter().any(|a|a.pending)}));
+            h["members"].as_array_mut().unwrap().push(member.into());
+        }
+        holds.into_values().collect()
+    }
+
+    pub(crate) fn release(&mut self, txn: &mut reach_state::Txn, id: &str) -> io::Result<()> {
+        let key = self
+            .accounts
+            .iter()
+            .find(|(key, r)| hold_id(key, r) == id && !r.failures.iter().any(|a| a.pending))
+            .map(|(k, _)| k.clone())
+            .ok_or_else(|| invalid("Hold changed"))?;
+        self.accounts.remove(&key);
+        self.last.retain(|_, k| *k != key);
+        txn.put(NAMESPACE, FILE, self.save()?)
     }
 
     pub(crate) fn accounts(&self) -> usize {
@@ -428,6 +533,12 @@ impl Ledger {
 
     fn account_wait(&self, key: &str, limit: AccountLimit, now: u64) -> Option<Wait> {
         let record = self.accounts.get(key)?;
+        if record.unknown_until > now {
+            return Some(Wait {
+                until: record.unknown_until,
+                why: Why::Unknown,
+            });
+        }
         if record.locked_until > now {
             return Some(Wait {
                 until: record.locked_until,
@@ -549,8 +660,9 @@ impl Ledger {
                 .failures
                 .retain(|attempt| attempt.at.saturating_add(longest) > now);
         }
-        self.accounts
-            .retain(|_, record| !record.failures.is_empty() || record.locked_until > now);
+        self.accounts.retain(|_, record| {
+            !record.failures.is_empty() || record.locked_until > now || record.unknown_until > now
+        });
         for times in self.members.values_mut() {
             times.retain(|at| at.saturating_add(policies.member_window_ms) > now);
         }
@@ -821,6 +933,50 @@ mod tests {
         let _under_way = attempt(&mut ledger);
         let again = Ledger::load(&ledger.save().unwrap()).unwrap();
         assert_eq!(again.budget(&key, limit(), T0).left, 0);
+    }
+
+    #[test]
+    fn upgrading_keeps_each_members_and_accounts_exact_wait() {
+        let bytes = br#"{"accounts":{"a":{"failures":[100,100],"locked_until":0},"b":{"failures":[130],"locked_until":900000}},"members":{"busy":[101,102,103,104,105,106,107,108,109,110,111,112]},"last":{"one\u0000desk":"a","two\u0000desk":"b"}}"#;
+        let p = Policies::builtin();
+        let ledger = Ledger::restore(bytes, &p, 200).unwrap();
+        let saved = ledger.save().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&saved).unwrap()["version"],
+            1
+        );
+        for l in [ledger, Ledger::restore(&saved, &p, 200).unwrap()] {
+            assert_eq!(l.made, 3);
+            for (member, desktop, expected) in [
+                ("one", "desk", Some((Why::Failures, 1800100))),
+                ("two", "desk", Some((Why::Locked, 900000))),
+                ("busy", "other", Some((Why::Member, 3600101))),
+                ("one", "other", None),
+                ("other", "desk", None),
+            ] {
+                assert_eq!(
+                    l.form_wait(member, desktop, limit(), &p, 200)
+                        .map(|w| (w.why, w.until)),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_broken_account_only_holds_that_account_for_the_account_window() {
+        let p = Policies::builtin();
+        let bytes = br#"{"accounts":{"a":null,"b":{"failures":[10],"locked_until":0}},"members":{},"last":{"one\u0000desk":"a","two\u0000desk":"b"}}"#;
+        let ledger = Ledger::restore(bytes, &p, T0).unwrap();
+        assert_eq!(
+            ledger.form_wait("one", "desk", limit(), &p, T0),
+            Some(Wait {
+                why: Why::Unknown,
+                until: T0 + 30 * MIN
+            })
+        );
+        assert_eq!(ledger.form_wait("two", "desk", limit(), &p, T0), None);
+        assert_eq!(Ledger::lost(&p, T0).unknown_until(), T0 + 30 * MIN);
     }
 
     #[test]

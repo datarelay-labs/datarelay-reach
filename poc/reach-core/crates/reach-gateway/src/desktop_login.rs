@@ -98,7 +98,11 @@ pub enum Issue {
 }
 
 /// The implementation owns target authorization, worker state, and credential delivery.
+pub const OFF: &str = "Remote Desktop is turned off by an administrator.";
 pub trait Backend: Send + Sync {
+    fn enabled(&self) -> bool {
+        true
+    }
     fn begin<'a>(&'a self, member: &'a str, target: &'a Target) -> BoxFuture<'a, Outcome>;
     /// Whether a sign-in could begin now, answered without starting anything: no worker, no connection and no slot. The
     /// link and the form are given on this answer; the resources are asked for by `begin`, when the person submits.
@@ -386,6 +390,9 @@ async fn dispatch(
     uri: OriginalUri,
     request: Request,
 ) -> Response {
+    if !login.backend.enabled() {
+        return page(403, &format!("<h1>{OFF}</h1>"));
+    }
     let token = rest.strip_suffix('/').unwrap_or(&rest);
     if token.contains('/') {
         return invalid();
@@ -734,6 +741,7 @@ async fn attempt(
         | "NOT_AUTHENTICATING"
         | "NOT_IMPLEMENTED"
         | "SESSION_BUSY"
+        | "DESKTOP_OFF"
         | "RETRY_LATER"
         | "CLEANUP_FAILED" => result.status,
         _ => "CONNECT_FAILED",
@@ -846,7 +854,8 @@ fn result_html(
         "CAPACITY_WAIT"=>"Worker capacity is busy. No password was tried.",
         "SESSION_LIMIT" => "There is no free session for this sign-in right now.",
         "CANCELLED" => "This sign-in is no longer open: the work that asked for it has ended, or the desktop was closed.",
-        "RETRY_LATER" => "Reach is holding sign-in attempts for now. No password was tried.",
+        "DESKTOP_OFF" => OFF,
+        "RETRY_LATER" => "Reach is waiting for earlier attempts to expire. After recovery or a damaged record, Reach waits because Windows may have locked the account. No password was tried.",
         _ => "The sign-in did not complete.",
     };
     let title = match code {

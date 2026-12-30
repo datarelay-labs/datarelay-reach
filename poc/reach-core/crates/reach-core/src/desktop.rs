@@ -904,6 +904,7 @@ struct Session {
     last_resize: Option<u64>,
     /// Whose session it is, for the lines the journal keeps of it.
     member: String,
+    target_id: String,
     alias: String,
     /// The address it was connected to. A name may lead elsewhere later; what is open is judged by this.
     address: Option<String>,
@@ -979,7 +980,7 @@ impl Entry {
     fn new(
         last_result: Option<&'static str>,
         now: u64,
-        (member, alias): (&str, &str),
+        (member, alias, target_id): (&str, &str, &str),
         clock: fn() -> u64,
         sink: observe::Sink,
     ) -> Arc<Self> {
@@ -1008,6 +1009,7 @@ impl Entry {
                 last_resize: None,
                 member: member.to_owned(),
                 alias: alias.to_owned(),
+                target_id: target_id.to_owned(),
                 address: None,
                 clock,
                 sink,
@@ -1108,10 +1110,11 @@ pub(crate) struct Manager {
     member_capacity: usize,
     clock: fn() -> u64,
     /// The time of day, for the failed-attempt record (which outlives the process).
-    wall: fn() -> u64,
+    pub(crate) wall: fn() -> u64,
+    operating: std::sync::OnceLock<Arc<crate::operating::Live>>,
     policies: Policies,
     record_key: [u8; 32],
-    ledger: Mutex<Ledger>,
+    pub(crate) ledger: Mutex<Ledger>,
     store: Arc<dyn LedgerStore>,
     auth_wait_ms: std::sync::atomic::AtomicU64,
     /// The time a session may go unused and the time it may last.
@@ -1131,11 +1134,8 @@ pub(crate) struct Manager {
 }
 
 /// What was tried on a server that is recovered elsewhere is not known there: see `policy::forget`.
-pub(crate) fn forget_attempts(
-    txn: &mut reach_state::Txn,
-    limits: Option<&crate::config::AuthPolicyConfig>,
-) -> io::Result<()> {
-    policy::forget(txn, &Policies::from_config(limits, None)?, epoch_ms())
+pub(crate) fn forget_attempts(txn: &mut reach_state::Txn, limits: &Policies) -> io::Result<()> {
+    policy::forget(txn, limits, epoch_ms())
 }
 
 impl Manager {
@@ -1163,13 +1163,44 @@ impl Manager {
         )
     }
 
+    pub(crate) fn bind_operating(&self, live: Arc<crate::operating::Live>) {
+        assert!(self.operating.set(live).is_ok());
+    }
+    pub(crate) fn enabled(&self) -> bool {
+        self.operating.get().is_none_or(|s| s.get().enabled())
+    }
+    fn times(&self, id: &str) -> (u64, u64) {
+        self.operating
+            .get()
+            .map_or_else(|| *self.limits.lock().unwrap(), |s| s.get().times(id))
+    }
+    pub(crate) fn rows(&self) -> Vec<Arc<Row>> {
+        self.targets.all()
+    }
+    pub(crate) fn review<T>(
+        &self,
+        next: &crate::operating::Effective,
+        apply: impl FnOnce(usize) -> T,
+    ) -> T {
+        let inner = self.lock();
+        let now = (self.clock)();
+        let count = inner
+            .sessions
+            .values()
+            .filter(|e| {
+                let s = e.session();
+                let (idle, life) = next.times(&s.target_id);
+                s.state != "disconnected"
+                    && (!next.enabled()
+                        || now.saturating_sub(s.started) >= life
+                        || now.saturating_sub(s.touched) >= idle)
+            })
+            .count();
+        apply(count)
+    }
+    #[cfg(test)]
     pub(crate) fn limit_sessions(&self, idle_ms: Option<u64>, lifetime_ms: Option<u64>) {
         *self.limits.lock().unwrap() = (idle_ms.unwrap_or(IDLE), lifetime_ms.unwrap_or(LIFETIME));
-    }
-
-    /// How long a desktop nobody touches stays open.
-    pub(crate) fn idle_ms(&self) -> u64 {
-        self.limits.lock().unwrap().0
     }
 
     #[cfg(test)]
@@ -1246,7 +1277,7 @@ impl Manager {
             ledger
         };
         let ledger = match store.load() {
-            Ok(Some(bytes)) => match Ledger::load(&bytes) {
+            Ok(Some(bytes)) => match Ledger::restore(&bytes, &policies, wall()) {
                 Ok(ledger) => {
                     observe::event(
                         "desktop_attempts_loaded",
@@ -1266,6 +1297,7 @@ impl Manager {
             member_capacity,
             clock,
             wall,
+            operating: Default::default(),
             policies,
             record_key,
             ledger: Mutex::new(ledger),
@@ -1330,6 +1362,9 @@ impl Manager {
     pub(crate) fn check_login(&self, member: &str, row: &Arc<Row>) -> Outcome {
         let key = (member.to_owned(), row.key());
         let inner = self.lock();
+        if !self.enabled() {
+            return outcome("DESKTOP_OFF");
+        }
         if inner.shutdown || !self.targets.allows(member, row) {
             return outcome("CONNECT_FAILED");
         }
@@ -1433,7 +1468,7 @@ impl Manager {
             return Standing::Taking;
         }
         let working = entry.asked.load(Ordering::Acquire) > 0;
-        let (idle, lifetime) = *self.limits.lock().unwrap();
+        let (idle, lifetime) = self.times(&row.id);
         let now = (self.clock)();
         let session = entry.session();
         if session.state == "disconnected" || session.cancelled {
@@ -1441,6 +1476,7 @@ impl Manager {
                 Some("idle" | "prepared_idle") => "idle",
                 Some("lifetime") => "expired",
                 Some("closed") => "closed",
+                Some("turned_off") => "turned_off",
                 Some("core_shutdown") => "restart",
                 _ => "lost",
             });
@@ -1480,12 +1516,17 @@ impl Manager {
     /// account on this desktop, that account's. Nothing is tried here, so nothing is counted.
     fn gate(&self, member: &str, row: &Row) -> Option<Outcome> {
         let now = (self.wall)();
-        let limit = self.policies.account(&row.alias);
-        let wait =
-            self.ledger
-                .lock()
-                .unwrap()
-                .form_wait(member, &row.id, limit, &self.policies, now)?;
+        let current = self.operating.get().map(|s| s.get());
+        let policies = current.as_ref().map_or(&self.policies, |s| s.policies());
+        let limit = current.as_ref().map_or_else(
+            || policies.account(&row.alias),
+            |s| s.account(&row.id, &row.alias),
+        );
+        let wait = self
+            .ledger
+            .lock()
+            .unwrap()
+            .form_wait(member, &row.id, limit, policies, now)?;
         Some(Outcome {
             status: "RETRY_LATER",
             capacity: None,
@@ -1518,7 +1559,12 @@ impl Manager {
         verdict: Verdict,
         status: &str,
     ) -> Budget {
-        let limit = self.policies.account(&row.alias);
+        let current = self.operating.get().map(|s| s.get());
+        let policies = current.as_ref().map_or(&self.policies, |s| s.policies());
+        let limit = current.as_ref().map_or_else(
+            || policies.account(&row.alias),
+            |s| s.account(&row.id, &row.alias),
+        );
         let now = (self.wall)();
         let (budget, kept) = {
             let mut ledger = self.ledger.lock().unwrap();
@@ -1747,6 +1793,9 @@ impl Manager {
         let key = (member.to_owned(), row.key());
         let (entry, previous) = {
             let mut inner = self.lock();
+            if !self.enabled() {
+                return outcome("DESKTOP_OFF");
+            }
             if inner.shutdown || !self.targets.allows(member, row) {
                 return outcome("CONNECT_FAILED");
             }
@@ -1772,7 +1821,7 @@ impl Manager {
             let entry = Entry::new(
                 last,
                 (self.clock)(),
-                (member, &row.alias),
+                (member, &row.alias, &row.id),
                 self.clock,
                 self.sink(),
             );
@@ -1991,6 +2040,9 @@ impl Manager {
         };
         let (entry, live) = {
             let inner = self.lock();
+            if !self.enabled() {
+                return outcome("DESKTOP_OFF");
+            }
             if inner.shutdown || !self.targets.allows(member, row) {
                 return outcome("NOT_AUTHENTICATING");
             }
@@ -2010,11 +2062,16 @@ impl Manager {
             };
             (entry, live)
         };
-        let limit = self.policies.account(&row.alias);
+        let current = self.operating.get().map(|s| s.get());
+        let policies = current.as_ref().map_or(&self.policies, |s| s.policies());
+        let limit = current.as_ref().map_or_else(
+            || policies.account(&row.alias),
+            |s| s.account(&row.id, &row.alias),
+        );
         let reserved = {
             let mut ledger = self.ledger.lock().unwrap();
             let now = (self.wall)();
-            match ledger.reserve(member, &row.id, &account, limit, &self.policies, now) {
+            match ledger.reserve(member, &row.id, &account, limit, policies, now) {
                 Ok(reservation) => match self.keep(&ledger) {
                     Ok(()) => Ok(reservation),
                     Err(_) => {
@@ -2308,7 +2365,6 @@ impl Manager {
     /// Closes sessions that sat idle or lived past their lifetime.
     pub(crate) async fn tick(self: &Arc<Self>) {
         let now = (self.clock)();
-        let (idle, lifetime) = *self.limits.lock().unwrap();
         self.close_ended().await;
         self.retire_left().await;
         let expired: Vec<Arc<Entry>> = self
@@ -2317,20 +2373,24 @@ impl Manager {
             .values()
             .filter(|entry| {
                 let session = entry.session();
-                session.live.is_some()
-                    && session.state != "disconnected"
-                    && (now.saturating_sub(session.touched) >= idle
+                let (idle, lifetime) = self.times(&session.target_id);
+                session.state != "disconnected"
+                    && (!self.enabled()
+                        || now.saturating_sub(session.touched) >= idle
                         || now.saturating_sub(session.started) >= lifetime)
             })
             .cloned()
             .collect();
         for entry in expired {
+            let _order = entry.order.lock().await;
             {
                 let mut session = entry.session();
                 session.cancelled = true;
                 // One word for which clock ran out: the session's life, or the time nobody touched it (a worker that
                 // sat waiting for credentials is told apart from a signed-in desktop that was left alone).
-                let reason = if now.saturating_sub(session.started) >= lifetime {
+                let reason = if !self.enabled() {
+                    "turned_off"
+                } else if now.saturating_sub(session.started) >= self.times(&session.target_id).1 {
                     "lifetime"
                 } else if session.state == "auth_required" {
                     "prepared_idle"
@@ -2467,7 +2527,13 @@ impl Backend {
     }
 }
 
+fn off() -> Value {
+    json!({"status":"DESKTOP_OFF","message":desktop_login::OFF})
+}
 impl desktop_login::Backend for Backend {
+    fn enabled(&self) -> bool {
+        self.manager.enabled()
+    }
     fn begin<'a>(
         &'a self,
         member: &'a str,
@@ -2570,6 +2636,9 @@ impl Desktop {
     }
 
     pub(crate) async fn tool(&self, member: &str, name: &str, arguments: &Value) -> Value {
+        if !self.manager.enabled() {
+            return off();
+        }
         let invalid_input = || json!({"status": "INVALID_INPUT"});
         let empty = arguments.is_null() || arguments.as_object().is_some_and(|map| map.is_empty());
         if !self
@@ -2671,7 +2740,7 @@ mod drive;
 mod frame;
 mod mcp;
 pub(crate) mod networks;
-mod policy;
+pub(crate) mod policy;
 mod registry;
 mod steps;
 pub(crate) use registry::{carry_access, recovery_desktops};

@@ -53,7 +53,7 @@ def digest(value):
 
 
 # The files that answer the areas only a Platform Administrator has.
-SERVER_AREAS = ("platform.rs", "alerts.rs", "support.rs")
+SERVER_AREAS = ("platform.rs", "alerts.rs", "support.rs", "operating.rs")
 
 
 def cut(source, start, end, what):
@@ -143,6 +143,8 @@ def administration():
             raise PlanError(f"changes of the server: none found for {area}")
         out |= {f"write {area}/{n}" for n in names}
     out |= {f"write {a}/{n}" for a, n in re.findall(r'"([a-z]+)" if action == "([a-z-]+)" =>', platform)}
+    for area, module in re.findall(r'"([a-z]+)" => crate::([a-z_]+)::change\(self, asker, action, input\)', platform):
+        out |= {f"write {area}/{n}" for n in arms(cut(text(CORE + module + ".rs"), "    match action {", "\n    }\n", f"changes of {area}"), 8)}
     if {a for a in offers if a != "health"} != {x[6:].split("/")[0] for x in out if x.startswith("write ")} & offers:
         raise PlanError("changes of the server: an area whose changes are not read")
     return sorted(out)

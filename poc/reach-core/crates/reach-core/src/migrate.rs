@@ -104,6 +104,7 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
         &key,
         backup,
         Files {
+            config,
             desktop: roster.desktop.as_ref(),
             access: &config.policy(&roster)?,
         },
@@ -112,6 +113,7 @@ pub fn restore_state(config: &Config, backup: &Path) -> io::Result<()> {
 
 /// What the configuration files say of the things that are followed from there.
 pub(crate) struct Files<'a> {
+    pub config: &'a Config,
     pub desktop: Option<&'a crate::config::DesktopRoster>,
     pub access: &'a reach_netproxy::PolicyConfig,
 }
@@ -128,7 +130,10 @@ pub(crate) fn restore_into(
     store.restore_preserving_native(
         backup,
         key,
-        |txn| verify_startup_history(mode, key, txn),
+        |txn| {
+            crate::operating::verify(files.config, txn)?;
+            verify_startup_history(mode, key, txn)
+        },
         |now, restored| keep_what_was_ended(&grants, now, restored, &files),
     )?;
     retire_registrations(store)
@@ -195,6 +200,7 @@ pub fn backup_state(config: &Config, backup: &Path) -> io::Result<()> {
     instance
         .open_metadata(false)?
         .snapshot_backup_checked(backup, |txn| {
+            crate::operating::verify(config, txn)?;
             verify_startup_history(&config.state_startup, &key, txn)
         })
 }
@@ -378,8 +384,8 @@ pub fn recover(config: &Config, file: &Path, pass: &str) -> io::Result<()> {
         )?;
         let members = reach_gateway::member::accounts::people(txn)?;
         sign_ins = reseal_sign_ins(txn, &members, &key, &new_key)?;
-        let limits = config.rdp.as_ref().and_then(|rdp| rdp.auth_policy.as_ref());
-        crate::desktop::forget_attempts(txn, limits)?;
+        let limits = crate::operating::verify(config, txn)?;
+        crate::desktop::forget_attempts(txn, &limits)?;
         for ns in [
             "oauth",
             "grant-display",

@@ -366,12 +366,15 @@ c POS PO P DEV O | PH-FR-05 RDP-FR-07 | A network is allowed, changed and taken 
 d POS RD 1 WIN M | RDP-FR-07 PH-T03 | While a network is added, the open desktop, a browser and a Native API read of other Works go on without a new sign-in
 e NEG PO P DEV O | PH-T01 RDP-FR-01 | An address of this server, all addresses, a network with bits of a host and a word are refused before anything is kept, and the networks stay as they were
 f REC PO P DEV O | RESTART-01 RDP-FR-07 | A network that was taken away ends only the sessions there, is refused at the next sign-in, and is still away after a restart of the service
+g POS PO P DEV O | PH-FR-05 RDP-FR-07 | In Operation Remote Desktop is turned off and on again: the page tells first how many end, they end with that reason, a browser and a Native API read go on, and the process of the Core stays the same
+h POS PO P DEV O | RDP-FR-07 NR-T06 | A shorter idle time for all desktops and a longer one for a single desktop hold at once; a viewer that only watches keeps neither open
+i REC PO P DEV O | RDP-FR-02 PH-T03 | Two wrong passwords hold one Windows account; another person with another account signs in meanwhile; letting the one account try again needs its risk confirmed and ends no other wait
 """)
 step("J07.02","LIVE","rdp","J07.01","SERVED WIN","dev-core:S rdp:X human:X","work desktop winfile","calls=55 human=5","""
-a POS RD B WIN M | NR-T03 RDP-FR-04 RW-02 | A small job in a disposable application: type Korean, English, symbols and 500 characters, search, correct, select, copy; the text read from the screen equals the text asked for
+a POS RD B WIN M | NR-T03 RDP-FR-04 RW-02 | A small job in a disposable application: type Korean, English, symbols and 2,000 characters over several lines, search, correct, select, copy; the text read from the screen equals the text asked for
 b POS RD 1 WIN M | NR-T03 RW-01 RW-02 | Click, double and right click, drag, wheel at the pointer, chords such as Control+a and Meta+r do what Windows does with them
 c POS RD 1 WIN M | RW-02 NR-T03 | With the Korean IME on, composed text and shortcuts arrive right; AltGr on a layout that has it
-d NEG RD 1 WIN M | NR-T03 RDP-FR-04 | An input that cannot be confirmed answers unknown and is not repeated; a point of an old picture is refused
+d NEG RD 1 WIN M | NR-T03 RDP-FR-04 | An input that cannot be confirmed answers unknown and is not repeated, a text that was cut short says how far it came; a point of an old picture or of another screen size is refused
 e REC RD 1 WIN M | NR-T03 | A wrong entry is undone and nothing is saved outside the test file
 f POS RD 1 WIN M | NR-T03 RDP-FR-04 | The same job with the look in the answer of each step and with its steps in one batch: every picture shows what the step did, small text is read in a part of its own, and the text on the screen is right
 g NEG RD 1 WIN M | NR-T02 NR-T03 RDP-FR-03 | A person who takes control in the middle of a batch ends it: the answer names the steps that were sent, and nothing after them reaches the desktop
@@ -465,6 +468,8 @@ b MEA BR 1 AIO+APAC+DOCS MW | W11 | One member with 2, 5 and 10 Works, each on i
 e NEG BR 1 DEV MN | ARCH-11 S06 U07 | CAPACITY_WAIT gives reason, place and retry_after_s under both floors and a personal limit. The portal agrees. Cancellation frees a place and no running session ends
 c POS PO P DEV M | U07 S06 | Administration Capacity shows memory, files, class and account use and waiters. Confirm the password, preview, save against the generation, check audit, restore and read back
 d NEG PO P DEV M | U07 S06 | A non-platform administrator, a stale generation and floors above total are refused. Lowering the total preserves sessions
+h POS PO P DEV O | U07 S06 AL-10 | Operation sets the largest file, the room of one person and of everybody and the number of backups: more than the disk holds is refused with the numbers, a smaller one deletes nothing, and it holds without a restart and after one
+i NEG PO P DEV AM | PH-T01 PH-T02 S06 | Operation is neither offered nor answered to a Group Administrator or a User; a stale generation keeps what was typed, a value outside its range is refused with the range, and nothing is saved in part
 f REC BR 1 DEV MN | U07 T10 | Five minutes after the last close no browser, process, directory or lease of the run is left
 g MEA BR T FIX M | ARCH-02 ARCH-03 ARCH-04 ARCH-05 ARCH-06 ARCH-08 | The fixture measures with their fixed limits, run apart from any other load
 """)
@@ -660,7 +665,7 @@ CHANGE_ROUTE = {
 PORTAL_PAGES = {
 "overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b", "target": "J07.01-a",
 "team": "J08.02-a", "password": "J08.01-a", "factor": "J08.07-f", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
-"administration/users": "J08.01-a J08.01-b", "administration/groups": "J08.02-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/capacity": "J09.01-c J09.01-d", "administration/health": "J08.07-d",
+"administration/users": "J08.01-a J08.01-b", "administration/groups": "J08.02-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/capacity": "J09.01-c J09.01-d", "administration/operating": "J07.07-g J07.07-h J07.07-i J09.01-h J09.01-i", "administration/health": "J08.07-d",
 "administration/network": "J09.10-a J09.10-c", "administration/desktop-networks": "J07.07-c J07.07-b", "administration/application-access": "J01.09-c J01.09-b", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
 }
 PORTAL_ACTIONS = {
@@ -673,7 +678,7 @@ PORTAL_ACTIONS = {
 # Each area of the JSON interface of Administration that is read, and each change that is sent to it.
 ADMIN_API = {
 "read password": "J08.07-c", "read users": "J08.01-a", "read groups": "J08.02-a", "read sessions": "J08.07-c", "read audit": "J08.07-d", "read timezone": "J08.07-c", "read mfa": "J08.07-f",
-"read desktops": "J07.07-a J07.07-b", "read desktop-networks": "J07.07-c J07.07-b", "read network": "J09.10-a", "read retention": "J09.11-b", "read backup": "J09.11-a", "read capacity": "J09.01-c J09.01-d", "read health": "J08.07-d", "read alerts": "J09.11-e",
+"read desktops": "J07.07-a J07.07-b", "read desktop-networks": "J07.07-c J07.07-b", "read network": "J09.10-a", "read retention": "J09.11-b", "read backup": "J09.11-a", "read capacity": "J09.01-c J09.01-d", "read operating": "J07.07-g J09.01-h J09.01-i", "read health": "J08.07-d", "read alerts": "J09.11-e",
 "write password": "J08.07-c", "write confirm": "J09.11-b", "write users/preview": "J08.01-a", "write users/apply": "J08.01-a J08.01-b", "write groups/create": "J08.02-a", "write groups/delete": "J08.02-a",
 "write groups/capability": "J08.02-e J08.02-a", "write groups/end-work": "J08.01-b", "write groups/disconnect": "J08.01-b",
 "write applications/add": "J01.01-b", "write applications/change": "J01.08-a", "write applications/test": "J01.08-e",
@@ -689,7 +694,7 @@ ADMIN_API = {
 "write network/preview": "J09.10-a J09.10-b", "write network/save": "J09.10-a", "write network/apply": "J09.10-a", "write network/confirm": "J09.10-a J09.10-d", "write network/restore": "J09.10-c", "write network/forget": "J09.10-d",
 "write network/import": "J09.10-e", "write network/make": "J09.10-e", "write network/issue": "J09.10-e", "write network/renew": "J09.10-e",
 "write backup/create": "J09.11-a", "write backup/delete": "J09.11-b", "write backup/restore": "J09.11-a J09.11-c", "write backup/export": "J09.11-d", "write backup/upload": "J09.11-d", "write backup/import": "J09.11-d", "write backup/trial": "J09.11-f", "write backup/review": "J09.11-g", "write retention/archive": "J09.11-f",
-"write capacity/preview": "J09.01-c J09.01-d", "write capacity/save": "J09.01-c J09.01-d", "write retention/save": "J09.11-b", "write retention/run": "J09.11-b", "write alerts/save": "J09.11-e", "write alerts/test": "J09.11-e", "write support/make": "J09.11-e",
+"write capacity/preview": "J09.01-c J09.01-d", "write capacity/save": "J09.01-c J09.01-d", "write operating/preview": "J07.07-g J09.01-h", "write operating/save": "J07.07-g J07.07-h J09.01-h J09.01-i", "write operating/release": "J07.07-i", "write retention/save": "J09.11-b", "write retention/run": "J09.11-b", "write alerts/save": "J09.11-e", "write alerts/test": "J09.11-e", "write support/make": "J09.11-e",
 "write sessions/revoke": "J08.07-c", "write timezone": "J08.07-c", "write mfa/start": "J08.07-f", "write mfa/confirm": "J08.07-f", "write mfa/reset": "J08.07-g",
 }
 OPERATOR_COMMANDS = {

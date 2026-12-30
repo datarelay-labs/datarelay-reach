@@ -84,6 +84,9 @@ pub enum Frame {
 /// What the viewer needs from the Core. The implementation decides whether the member may use the desktop and
 /// whether the desktop is there; the viewer never sees the worker.
 pub trait Backend: Send + Sync {
+    fn enabled(&self) -> bool {
+        true
+    }
     /// The desktop the member may look at by this name, if it is open.
     fn target(&self, member: &str, id: &str) -> Option<Target>;
     fn standing(&self, member: &str, target: &Target) -> Standing;
@@ -225,6 +228,9 @@ impl DesktopViewer {
     /// Takes the desktop for the person and makes the link they use. `Err` is the fixed code why control did not
     /// move; nothing is left behind then.
     pub async fn issue(&self, member: &str, target: Target) -> Result<Issued, &'static str> {
+        if !self.backend.enabled() {
+            return Err("DESKTOP_OFF");
+        }
         let fingerprint = self.auth.desktop_access(member).ok_or("CANCELLED")?;
         let token = random().ok_or("VIEWER_UNAVAILABLE")?;
         // The link is on the books before control moves: a desktop the person holds without any viewer is one they left, and an AI
@@ -601,6 +607,9 @@ async fn watch(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
+    if !view.backend.enabled() {
+        return page(403, PLAIN_CSP, crate::desktop_login::OFF);
+    }
     let Some((member, _)) = view.auth.lookup_browser(request.headers()) else {
         return page(200, PLAIN_CSP, "<h1>Sign in to Reach first</h1><p>Then open the desktop again.</p><p><a href=\"/native-login/member/portal\">Open Reach</a></p>");
     };
@@ -870,6 +879,9 @@ async fn open(
     request: Request,
 ) -> Response {
     let headers = request.headers();
+    if !view.backend.enabled() {
+        return page(403, PLAIN_CSP, crate::desktop_login::OFF);
+    }
     let session = view.auth.lookup_browser(headers);
     if !opaque(&token) {
         return invalid();

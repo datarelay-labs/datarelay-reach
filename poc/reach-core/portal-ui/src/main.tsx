@@ -52,6 +52,7 @@ const purposes: Record<Admin["task"], string> = {
   audit: "Who did what, and what was refused.",
   health: "Whether this server and its parts work.",
   capacity: "Workers, waiting people and limits.",
+  operating: "Remote Desktop, sign-ins, Work and browsers.",
 };
 
 function TrustedHtml({

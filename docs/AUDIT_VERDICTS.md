@@ -1,8 +1,8 @@
-# Verdict on every audit item (2026-12-29)
+# Verdict on every audit item (2026-12-30)
 
 The owner's audit of 2026-12-29 names 151 items of Reach, beside the work on the viewer (UI-R01) and the least version of Node.js. This page has one row for each. [FOUNDATION_REWORK](FOUNDATION_REWORK.md) has the design behind them, [LIMITS](LIMITS.md) what stays as it is, [AUDIT_REMEDIATION](AUDIT_REMEDIATION.md) the earlier register.
 
-128 REPAIRED, 14 LIMIT, 4 PARTLY, 4 SCOPE, 1 NO DEFECT.
+133 REPAIRED, 10 LIMIT, 3 PARTLY, 4 SCOPE, 1 NO DEFECT.
 
 - **REPAIRED**: the cause is gone and the test in the last column shows what holds now. It says nothing about a real product, a real Windows or a new server, unless the row does.
 - **PARTLY**: repaired as far as a test can show it. What is left is named in the row.
@@ -134,8 +134,8 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 
 | ID | What was found | Verdict | What was done | Shown by |
 |---|---|---|---|---|
-| R12 | Sessions and their ends | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md) |
-| R14 | Native API and Browser follow different rules for writing | LIMIT | Native API has approvals of its own; in the Browser the target's rights decide | [LIMITS](LIMITS.md), `build_approval.test.mjs` |
+| R12 | Sessions and their ends | REPAIRED | How long a desktop, a browser and a Work stay open is set in Administration, Operation, for all desktops or for one, and holds at once. To watch keeps nothing open ([Operation](ADMINISTRATION.md#operation)) | `a_new_time_holds_for_open_desktops_and_one_desktop_can_have_its_own`, `only_the_reviewed_risks_apply_and_the_same_sparse_settings_return_after_restart` |
+| R14 | Native API and Browser follow different rules for writing | LIMIT | Intended. Native API knows what a call changes and has approvals of its own; in the Browser the target's rights decide. Administrators read what follows from it in [ADMINISTRATION](ADMINISTRATION.md#what-an-ai-may-change-in-a-product) | `build_approval.test.mjs` |
 | R17 | What one browser call can do | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md) |
 | R20 | What one Native question can cover | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md), `native_lookup.test.mjs` |
 | R03 | A restart interrupts for a moment | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md), [REACH_OPERATIONS](REACH_OPERATIONS.md) |
@@ -143,20 +143,20 @@ What ran on the pinned candidate, and what did not run, is in the report of that
 | R3-05 | Sign-ins to the portal have a fixed end | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md) |
 | R18 | What an administrator's change ends | LIMIT | It is shown before it is done | [LIMITS](LIMITS.md), [ADMINISTRATION](ADMINISTRATION.md) |
 | R19 | What the alerts and records cover | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md) |
-| B03 | Nothing is deleted by age until somebody says so | LIMIT | Shown in Administration, also what was sent to products | [LIMITS](LIMITS.md) |
-| B07 | Attempts at a shared desktop account are counted together | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md) |
+| B03 | Nothing is deleted by age until somebody says so | REPAIRED | That stays, so nothing is lost unasked. The number of backups, the room for files and their time are set in Administration; one that is full or has no disk left refuses aloud, before anything is written, and System Health warns before. A backup file goes on after a lost answer | `a_lost_backup_reply_can_be_requested_again_in_either_direction`, `what_does_not_fit_is_refused_with_the_range_and_changes_nothing`, `turning_retention_off_before_removal_keeps_the_backup` |
+| B07 | Attempts at a shared desktop account are counted together | REPAIRED | Together is right, because Windows locks the account for everybody. Now the numbers and times can be changed, an administrator sees which accounts wait and lets one try again, and an update no longer makes everybody wait: the record of the version before is read, and one damaged entry holds up one account | `upgrading_keeps_each_members_and_accounts_exact_wait`, `one_broken_account_only_holds_that_account_for_the_account_window`, `one_account_may_try_again_and_the_others_go_on_waiting` |
 | R13 | What a desktop worker may use | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md) |
 | R15 | Private addresses are closed until they are allowed | REPAIRED | Application access: `access.rs`, `live.rs` | `access/tests.rs`, `test-admin.mjs` |
 | R11 | Works of a person share the sign-in of a site | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md) |
-| R16 | Sizes of files and evidence | LIMIT | It stays as it is, and is told | [LIMITS](LIMITS.md) |
-| R4-01 | The documents named other sizes for text | REPAIRED | [UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md): 10,000 characters for both | `test_browser_and_desktop_text_limits` |
+| R16 | Sizes of files and evidence | REPAIRED | Set in Administration, Operation, up to 2 GiB for one file and never beyond the disk. The room of a person and of everybody are apart, and a refusal says whose is full | `changing_the_quota_and_lifetime_leaves_old_files_and_other_people_alone`, `quotas_leave_a_reserve_and_one_person_cannot_take_more_than_half`, `a_gibibyte_keep_does_not_delay_another_members_list_or_keep` |
+| R4-01 | The documents named other sizes for text | REPAIRED | One limit, 10,000 characters, for `fill`, `type`, a desktop and a batch ([UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md)). Long text goes in parts, and one that did not arrive whole says how far it came; nothing is sent again by itself | `test_browser_and_desktop_text_limits`, `a long text goes in at the caret in order, and a stop in it is told to the character and never repaired by itself`, `desktop_text_counts_the_confirmed_prefix_and_never_replays_a_lost_part` |
 
 ## Scope (8)
 
 | ID | What was found | Verdict | What was done | Shown by |
 |---|---|---|---|---|
 | R01 | Changes of networks without a restart | REPAIRED | For desktops and for applications. What a restart is still for is in [LIMITS](LIMITS.md) | `access/tests.rs`, `public_soc_opened_for_one_work` |
-| R02 | Settings that are read at the start | PARTLY | How many work at once, networks, names, certificates, builds and writes change while it runs | The rest is in [LIMITS](LIMITS.md) |
+| R02 | Settings that are read at the start | REPAIRED | Everything an administrator decides holds while Reach runs, Remote Desktop on and off, too. Only sockets, paths, keys and the programs themselves are read at the start; each is listed with its reason ([LIMITS](LIMITS.md#what-needs-a-restart)) | `remote_desktop_is_turned_off_and_on_while_everything_else_runs`, `test_every_core_setting_says_when_it_changes`, `settings_that_cannot_be_read_turn_remote_desktop_off_until_somebody_decides_again` |
 | R06 | The key of the state could not be replaced: a recovery wrote the former one back, and a wrong key deleted evidence | REPAIRED | `migrate.rs` `recover`, `reach-state/src/rekey.rs`, `guard.rs`, `mfa.rs`: a recovery makes a new key and seals everything again under it; with another key the Core does not start and removes nothing. Procedure for a lost and for a leaked key in [REACH_OPERATIONS](REACH_OPERATIONS.md#6-encryption-key-management) | `empty_machine_recovery_quarantines_roster_and_keeps_the_floor`, `a_new_key_keeps_every_record_and_still_refuses_a_second_change_of_an_uncertain_target`, `a_factor_goes_under_a_new_key_without_its_recovery_codes`, `a_wrong_key_and_an_unknown_restriction_stop_the_start_before_anything_is_touched` |
 | R07 | An older release passed over restrictions it does not know, and going back to fewer security fixes was not refused | REPAIRED | `guard.rs`: a restriction leaves its name in the state, and a release that does not honour it does not start on it. `deploy-lib.sh`, `rollback-core.sh`: the release before is asked first; fewer security fixes only on the word of the operator. `reach-install`: an update that had come up is finished and not taken back. Accounts, second factors, ended connections and the record of changes always stay as they are now | `a_wrong_key_and_an_unknown_restriction_stop_the_start_before_anything_is_touched`, `what_was_ended_after_the_backup_stays_ended`, `an_unreadable_grant_store_never_revives_backup_connections`, `test-deploy.sh` (what was withdrawn stays withdrawn), `test-install.sh` (updated again after it had come up) |
 | B08 | RDS Broker and other modes of RDP | SCOPE | Not supported | [LIMITS](LIMITS.md) |

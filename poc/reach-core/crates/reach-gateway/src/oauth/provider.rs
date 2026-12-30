@@ -45,6 +45,7 @@ pub struct EnrollmentConfig {
     pub max_grants: usize,
     /// How many of them one member may hold, so that nobody takes the others' places.
     pub max_grants_per_member: usize,
+    pub member_limit: Option<Arc<dyn Fn() -> usize + Send + Sync>>,
     pub grant_idle: Duration,
     pub grant_lifetime: Duration,
     pub approval_timeout: Duration,
@@ -62,6 +63,7 @@ impl EnrollmentConfig {
             callbacks,
             max_grants: 4,
             max_grants_per_member: usize::MAX,
+            member_limit: None,
             grant_idle: Duration::from_secs(86_400),
             grant_lifetime: Duration::from_secs(172_800),
             approval_timeout: Duration::from_secs(60),
@@ -912,7 +914,7 @@ impl Enrollment {
                 .values()
                 .filter(|grant| owner_of(&grant.record.extra).as_ref() == Some(&member))
                 .count();
-            if held >= self.config.max_grants_per_member {
+            if held >= self.member_limit() {
                 return Err(MEMBER_CAPACITY);
             }
         }
@@ -1605,11 +1607,17 @@ impl Enrollment {
             .account_count()
             .map_or(20, |n| n.saturating_mul(3).clamp(20, MAX_GRANTS))
     }
+    fn member_limit(&self) -> usize {
+        self.config
+            .member_limit
+            .as_ref()
+            .map_or(self.config.max_grants_per_member, |limit| limit())
+    }
     fn connection_limit(&self) -> usize {
         self.runtime
             .account_count()
             .map_or(self.config.max_grants, |n| {
-                n.saturating_mul(self.config.max_grants_per_member)
+                n.saturating_mul(self.member_limit())
                     .min(self.config.max_grants)
             })
     }
@@ -1629,7 +1637,7 @@ impl Enrollment {
             })
             .count();
         // What the person can do something about comes first.
-        if held >= self.config.max_grants_per_member {
+        if held >= self.member_limit() {
             return Some(Full::Member(held));
         }
         (!self.config.allow_replacement && state.grants.len() >= self.connection_limit())

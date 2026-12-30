@@ -101,20 +101,15 @@ pub(crate) struct Settings {
     pub artifact_root: PathBuf,
     /// Where what members asked to keep is put, sealed, so that it outlives a restart of the Core.
     pub evidence_root: PathBuf,
-    pub idle: Duration,
+    pub operating: Arc<crate::operating::Live>,
     pub headless: bool,
     pub native_reads: bool,
     #[cfg(test)]
     pub(crate) native_dormant: bool,
     pub(crate) native_builds: Arc<crate::native_builds::NativeBuilds>,
     pub(crate) native_writes: Arc<crate::native_writes::NativeWrites>,
-    /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
-    pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
     pub session_periodic_ms: u64,
-    /// How many registered sites one member may have open at once (the Node `capacity`, three). Opening one more
-    /// closes the least recently used, with its sign-in saved.
-    pub site_capacity: usize,
 }
 
 /// The browser to close for room, from (key, ended, the AI has it, last used): one that has already ended first, else the
@@ -276,7 +271,11 @@ enum Admission {
 /// Only this Work may recycle an idle page at its own site limit.
 /// The account limit belongs to the scheduler, across Works and groups.
 fn admit(slots: &[Slot], others_in_work: usize, work_capacity: usize) -> Admission {
-    if slots.iter().filter(|slot| slot.own).count() + others_in_work < work_capacity {
+    let held = slots.iter().filter(|slot| slot.own).count() + others_in_work;
+    if held > work_capacity {
+        return Admission::Full("work_session_sites");
+    }
+    if held < work_capacity {
         return Admission::Room;
     }
     slots
@@ -486,6 +485,9 @@ impl Place {
                     .keep_download(store, &self.member, &self.site, &self.work, &id);
             match kept.data {
                 Some(kept_as) if kept.status == "OK" => {
+                    if let Some(removed) = kept_as.get("removed") {
+                        data.insert("removed".into(), removed.clone());
+                    }
                     data.insert("expires_at".into(), kept_as["expires_at"].clone());
                     data.insert("preserved".into(), json!("member"));
                 }
@@ -1024,6 +1026,7 @@ impl Workers {
             )),
         );
         // What a previous run kept is taken back before anything is served.
+        usage.set_policy(evidence.limits.clone());
         evidence.restore();
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -1507,7 +1510,11 @@ impl Workers {
                     })
                     .unzip();
                 let (others_in_work, _) = self.reserved.others(member, work, &own);
-                match admit(&slots, others_in_work, self.settings.site_capacity) {
+                match admit(
+                    &slots,
+                    others_in_work,
+                    self.settings.operating.get().work("member_sites") as usize,
+                ) {
                     Admission::Room => {
                         return Ok(seat.unwrap_or_else(|| self.reserved.reserve(&own)));
                     }
@@ -1632,7 +1639,7 @@ impl Workers {
             &self.settings.state_key,
             member,
             site,
-            self.settings.session_max_age_ms,
+            self.settings.operating.get().work("max_age_ms"),
         )
         .unwrap_or(Saved::Ended("unreadable"));
         // Control given back on a site that keeps nothing leaves an empty record: no sign-in that could have ended.
@@ -1697,7 +1704,7 @@ impl Workers {
             &lease.member,
             work,
             &site,
-            settings.session_max_age_ms,
+            settings.operating.get().work("max_age_ms"),
         )
         .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
@@ -1752,6 +1759,7 @@ impl Workers {
             json!({ "port": proxy.address().port(), "username": username, "password": password })
         };
 
+        let file_limits = self.evidence.limits.worker();
         let (worker, ready, browser, restore_report) = tokio::task::spawn_blocking(move || {
             let worker = supervisor.spawn_admitted(WorkerKind::Browser, &member, WorkerLimits {
                 hello_timeout: Duration::from_secs(10),
@@ -1764,7 +1772,7 @@ impl Workers {
                 spawn_failure(&error)
             })?;
             let mut args = json!({
-                "kind":"registered", "origin":target.origin, "pin":target.pin,
+                "fileLimits":file_limits,"kind":"registered", "origin":target.origin, "pin":target.pin,
                 "connectAddress":target.connect_address,
                 "nativeCertificateException":target.source == reach_netproxy::policy::Source::Operator,
                 "headless":headless, "timezoneId":zone, "loginTtlMs":LOGIN_TTL.as_millis() as u64, "sessionTtlMs":86_400_000, "idleTtlMs":null,
@@ -2234,8 +2242,9 @@ impl Workers {
             None
         };
         let in_flight = pin.clone();
-        let outcome =
-            Self::call_on_worker(worker, control.clone(), call, operation_guard, in_flight).await;
+        let outcome = self
+            .call_on_worker(worker, control.clone(), call, operation_guard, in_flight)
+            .await;
         if let Some(pin) = pin {
             if !pin.current(self).await {
                 return PageOutcome::Bare(
@@ -2264,6 +2273,7 @@ impl Workers {
     /// One page operation on an already routed worker. The caller keeps the operation accounted (a guard for an
     /// unpinned call, the in-flight allocation for a pinned one) until the worker has answered.
     async fn call_on_worker(
+        &self,
         worker: Arc<WorkerHandle>,
         control: Arc<Control>,
         call: PageCall,
@@ -2308,9 +2318,10 @@ impl Workers {
         });
         let page = call.page.clone();
         let deadline_ms = call.deadline_ms;
+        let file_limits = self.evidence.limits.worker();
         let outcome = tokio::task::spawn_blocking(move || {
             let _running = (operation_guard, in_flight);
-            let args = json!({"pageId": call.page, "input": call.input});
+            let args = json!({"fileLimits":file_limits,"pageId": call.page, "input": call.input});
             // A long text (a query, a rule, a comment) does not fit a control frame. It is handed over as a file in the worker's
             // own directory, as a large answer comes back.
             let staged = (call.input.is_object()
@@ -2318,7 +2329,9 @@ impl Workers {
             .then(|| worker.stage_state(&call.input).ok())
             .flatten();
             let args = match &staged {
-                Some(handle) => json!({"pageId": args["pageId"], "inputSpool": handle}),
+                Some(handle) => {
+                    json!({"fileLimits":file_limits,"pageId": args["pageId"], "inputSpool": handle})
+                }
                 None => args,
             };
             let reply = request_with(&worker, &operation, args, deadline_ms, Some(cancel));
@@ -2678,8 +2691,8 @@ impl Workers {
                     Some("login_wait_expired".to_owned())
                 } else if entry.control.last_activity.lock().unwrap().elapsed()
                     >= idle_limit(
-                        self.settings.idle,
-                        Duration::from_millis(self.settings.session_max_age_ms),
+                        Duration::from_millis(self.settings.operating.get().work("idle_ms")),
+                        Duration::from_millis(self.settings.operating.get().work("max_age_ms")),
                         entry.control.replaceable(),
                     )
                     && !entry.control.running()

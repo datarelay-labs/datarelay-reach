@@ -608,7 +608,15 @@ impl Workers {
             },
         };
         match tokio::task::block_in_place(|| {
-            origins::record_with_limit(store, &origin, now(), policy.uncertain_limit)
+            origins::record_with_limit(
+                store,
+                &origin,
+                now(),
+                self.settings
+                    .operating
+                    .get()
+                    .work("native_uncertain_per_person") as usize,
+            )
         }) {
             Ok(Recorded::Kept) => {}
             Ok(Recorded::NoRoom) => {
