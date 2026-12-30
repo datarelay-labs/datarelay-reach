@@ -939,3 +939,74 @@ fn a_download_makes_room_only_when_what_it_makes_room_for_is_safe() {
     assert_eq!(vault.items("alice", "").len(), 1);
     assert_eq!(files_under(&root).len(), 2);
 }
+
+#[test]
+fn changing_the_quota_and_lifetime_leaves_old_files_and_other_people_alone(){
+ let dir=tempfile::tempdir().unwrap();
+ let root=dir.path().join("evidence");
+ let (vault,usage)=vault_over(&root);
+ let mut alice=session(dir.path(),&usage,"alice");
+ let mut bob=session(dir.path(),&usage,"bob");
+ let (old,_)=page(&mut alice,1);
+ assert_eq!(vault.keep(&mut alice,"alice","s",&old).status,"OK");
+ let mut limits=vault.limits.get();
+ limits.kept_hours=1;
+ limits.kept_files=1;
+ vault.limits.apply(limits);
+ let (next,_)=page(&mut alice,2);
+ let refused=vault.keep(&mut alice,"alice","s",&next);
+ assert_eq!(refused.status,"ARTIFACT_LIMIT");
+ assert_eq!(refused.data.unwrap()["held_bytes"],20000);
+ let (short,_)=page(&mut bob,3);
+ assert_eq!(vault.keep(&mut bob,"bob","s",&short).status,"OK");
+ assert_eq!(vault.items("alice","")[0]["id"],old);
+ drop(vault);
+ let (again,_)=vault_over(&root);
+ let restored=again.restore_at(now() as i64+7_200_000);
+ assert_eq!((restored.kept,restored.discarded),(1,1));
+ assert_eq!(again.items("alice","")[0]["id"],old);
+ assert!(again.items("bob","").is_empty());
+}
+
+#[test]
+#[ignore = "writes and seals a GiB on disk"]
+fn a_gibibyte_keep_does_not_delay_another_members_list_or_keep(){
+ use std::time::{Duration,Instant};
+ let dir=tempfile::tempdir().unwrap();
+ let (vault,usage)=vault_over(&dir.path().join("evidence"));
+ let mut l=vault.limits.get();
+ let size=1u64<<30;
+ l.file_bytes=size;l.browser_bytes=size;l.member_bytes=size;l.working_bytes=2*size;l.kept_bytes=size;
+ vault.limits.apply(l);
+ let mut alice=super::tests::spooled(&dir.path().join("alice"),&usage);
+ let mut bob=session(dir.path(),&usage,"bob");
+ let (small,_)=page(&mut bob,8);
+ let path=dir.path().join("zeros");
+ let source=fs::File::create(&path).unwrap();
+ source.set_len(size+1).unwrap();
+ let refused=alice.ingest(&path,"too-big.bin",None);
+ assert_eq!(refused.status,"FILE_TOO_LARGE");
+ assert_eq!(refused.data.unwrap()["limit_bytes"],size);
+ source.set_len(size).unwrap();
+ let mut hash=Sha256::new();
+ for _ in 0..1024{hash.update(vec![0;MIB]);}
+ let sha=format!("{:x}",hash.finalize());
+ let saved=alice.ingest(&path,"big.bin",None).data.unwrap();
+ assert_eq!(saved["sha256"],sha);
+ let id=saved["id"].as_str().unwrap();
+ thread::scope(|scope|{
+ let saving=scope.spawn(||vault.keep(&mut alice,"alice","s",id));
+ let start=Instant::now();
+ while *vault.pending.lock().unwrap()==0{
+ assert!(!saving.is_finished()&&start.elapsed()<Duration::from_secs(10));
+ thread::sleep(Duration::from_millis(1));
+ }
+ let start=Instant::now();
+ assert!(vault.items("bob","").is_empty());
+ assert_eq!(vault.keep(&mut bob,"bob","s",&small).status,"OK");
+ assert_eq!(vault.items("bob","").len(),1);
+ eprintln!("Other member listed and kept in {:?}",start.elapsed());
+ assert!(start.elapsed()<Duration::from_millis(500));
+ assert_eq!(saving.join().unwrap().data.unwrap()["sha256"],sha);
+ });
+}

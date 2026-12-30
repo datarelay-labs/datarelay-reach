@@ -8,6 +8,7 @@ mod check;
 mod config;
 mod desktop;
 mod evidence;
+mod file_limits;
 mod migrate;
 mod native;
 mod native_builds;

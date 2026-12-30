@@ -45,7 +45,7 @@ export function observeNativeBrowser(context,{origin,publicContext=false,mode,la
    const request=response.request(),status=response.status(),url=response.url();
    if(mode()==="AI"&&status>=200&&status<300&&(publicContext?publicWebUrl(url):sameOrigin(url,origin))){
      const headers=response.headers();
-     downloadResponses.note(url,headers["content-type"],attachment(headers["content-disposition"]));
+     downloadResponses.note(url,headers["content-type"],attachment(headers["content-disposition"]),headers);
    }
    // Preserve native authorization denials and server errors in tool results.
    if(status>=400)record(request,"upstream","http",status,replyKind(response.headers()?.["content-type"]));
@@ -80,7 +80,7 @@ export async function observeNativeDownloadHeaders(context,page,{origin,publicCo
    const url=requests.get(requestId);
    if(!url||mode()!=="AI"||statusCode<200||statusCode>=300)return;
    const lower=Object.fromEntries(Object.entries(headers).map(([name,value])=>[name.toLowerCase(),value]));
-   downloadResponses.note(url,lower["content-type"],attachment(lower["content-disposition"]));
+   downloadResponses.note(url,lower["content-type"],attachment(lower["content-disposition"]),lower);
  });
  for(const event of ["Network.loadingFinished","Network.loadingFailed"])
    session.on(event,({requestId})=>requests.delete(requestId));

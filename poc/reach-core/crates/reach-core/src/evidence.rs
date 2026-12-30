@@ -69,7 +69,7 @@ pub(crate) type MemberEvidence = Arc<Mutex<ArtifactStore<VaultEnv>>>;
 pub(crate) struct Durable {
     root: PathBuf,
     sealer: Arc<ChunkSealer>,
-    cap: u64,
+    cap: Option<u64>,
 }
 
 impl Durable {
@@ -77,14 +77,14 @@ impl Durable {
         Durable {
             root,
             sealer: Arc::new(ChunkSealer::new(state_key)),
-            cap: VAULT_BYTES,
+            cap: None,
         }
     }
 
     /// Less room than the default (for a test of what happens when it is full).
     #[cfg(test)]
     pub(crate) fn with_cap(mut self, cap: u64) -> Durable {
-        self.cap = cap;
+        self.cap = Some(cap);
         self
     }
 }
@@ -103,7 +103,8 @@ pub(crate) struct EvidenceVault {
     /// Where kept evidence is put on disk; without it only what fits in memory can be kept, and nothing outlives the process.
     durable: Option<Durable>,
     members: Mutex<HashMap<String, MemberEvidence>>,
-    /// One artifact at a time is taken in, so that the room left on disk is judged against what is really there.
+    pub limits: Arc<crate::file_limits::Files>,
+    pending: Mutex<u64>,
     gate: Mutex<()>,
     /// What a start found and could not read: whose directory it is in, and where it is.
     unread: Mutex<Vec<(String, PathBuf)>>,
@@ -112,7 +113,13 @@ pub(crate) struct EvidenceVault {
 
 impl EvidenceVault {
     pub(crate) fn new(usage: Arc<SharedUsage>, durable: Option<Durable>) -> Arc<EvidenceVault> {
+        let limits=Arc::<crate::file_limits::Files>::default();
+        if let Some(cap)=durable.as_ref().and_then(|d|d.cap){
+            limits.apply(crate::file_limits::FileLimits{vault_bytes:cap,..Default::default()});
+        }
+        usage.set_policy(limits.clone());
         Arc::new(EvidenceVault {
+            limits,pending:Default::default(),
             usage,
             durable,
             members: Default::default(),
@@ -182,15 +189,6 @@ impl EvidenceVault {
             .into_iter()
             .filter(|item| site.is_empty() || item["site_id"] == site)
             .collect()
-    }
-
-    /// How much sealed evidence is on disk for all members.
-    fn held_bytes(&self) -> u64 {
-        let stores: Vec<MemberEvidence> = self.members.lock().unwrap().values().cloned().collect();
-        stores
-            .iter()
-            .map(|store| store.lock().unwrap().capture_usage().file_bytes)
-            .sum()
     }
 
     /// Writes the sealed record that commits a kept artifact. Until it is there the artifact is not kept: a start of the Core
@@ -268,7 +266,6 @@ impl EvidenceVault {
     }
 
     fn take_in(&self, evidence: Evidence, member: &str, site: &str, work: &str, id: &str) -> Reply {
-        let _one_at_a_time = self.gate.lock().unwrap();
         if let Some(durable) = &self.durable {
             // What is left of an earlier sign-out goes first: nothing new is put where everything is to be deleted.
             let directory = member_dir(member);
@@ -282,24 +279,34 @@ impl EvidenceVault {
             }
         }
         let store = self.store(member);
-        let over = self.durable.as_ref().map_or(0, |durable| {
-            (self.held_bytes() + evidence.size()).saturating_sub(durable.cap)
-        });
         let mut vault = store.lock().unwrap();
+        let size=evidence.size();
+        let limits=self.limits.get();
+        let mut pending=self.pending.lock().unwrap();
+        let held=self.usage.sealed_bytes();
+        let cap=limits.vault_bytes;
+        let over=(held+*pending+size).saturating_sub(cap);
+        let usage=vault.capture_usage();
+        let personal=usage.bytes+usage.file_bytes;
+        let items=usage.items+usage.file_items;
+        let reduced=personal>limits.kept_bytes||items>limits.kept_files as u64||held>cap;
         // The oldest downloads kept without being asked for make room. They go only when the new one is safe: when it cannot be
         // kept, nothing was lost for it.
         let spared = vault.room_for_evidence(id, evidence.size(), over, |item| {
-            item.get("kept").is_some_and(|kept| kept == DOWNLOAD)
+            !reduced && item.get("kept").is_some_and(|kept| kept == DOWNLOAD)
         });
         let Some(spared) = spared else {
-            return Reply::refused(if over > 0 {
-                "FILE_QUOTA"
-            } else {
-                "ARTIFACT_LIMIT"
-            });
+            let (status,quota,used,limit)=if over>0 {("FILE_QUOTA","server",held,cap)}else{("ARTIFACT_LIMIT","member",personal,limits.kept_bytes)};
+            return Reply{status,data:Some(json!({"quota":quota,"held_bytes":used,"limit_bytes":limit,"held_files":items,"limit_files":limits.kept_files,"action":"Delete kept files or wait for them to expire."}))};
         };
         let new = !vault.has(id);
+        if new && self.durable.as_ref().is_some_and(|d| d.root.is_dir() && !crate::file_limits::fits(&d.root,*pending+size+size/100+65536)){
+            return Reply::refused("DISK_FULL");
+        }
+        *pending+=size;
+        drop(pending);
         let mut reply = vault.accept_work_evidence(evidence, site, work, &spared);
+        *self.pending.lock().unwrap()-=size;
         if reply.status != "OK" {
             return reply;
         }
@@ -309,13 +316,16 @@ impl EvidenceVault {
             }
             return Reply::refused(status);
         }
+        let mut removed=Vec::new();
         for oldest in &spared {
             // One whose record stays would come back at the next start, so it is not given up here either.
             if self.uncommit(member, oldest).is_ok() {
+                if let Some(record)=vault.evidence_record(oldest){removed.push(json!({"id":oldest,"name":record["metadata"]["name"]}));}
                 vault.discard(oldest);
             }
         }
         if let Some(Value::Object(data)) = reply.data.as_mut() {
+            if !removed.is_empty(){data.insert("removed".into(),json!(removed));}
             data.insert("preserved".into(), json!("member"));
         }
         reply
@@ -590,7 +600,7 @@ impl EvidenceVault {
                 // Already kept (or nothing): the answer says where it is.
                 let mut reply = kept.lock().unwrap().retain(&id);
                 if let Some(Value::Object(data)) = reply.data.as_mut() {
-                    data.insert("preserved".into(), json!("member"));
+            data.insert("preserved".into(), json!("member"));
                 }
                 ArtifactAnswer::Reply(reply)
             })),
@@ -611,6 +621,7 @@ impl EvidenceVault {
         let mut members = self.members.lock().unwrap();
         let mut gone = Vec::new();
         members.retain(|member, store| {
+            if Arc::strong_count(store)>1{return true;}
             let mut store = store.lock().unwrap();
             store.tick();
             // A member holds something while a picture is in memory or a file is on disk.
@@ -628,7 +639,8 @@ impl EvidenceVault {
 
     /// The member signed out: nothing of theirs is kept.
     pub(crate) fn forget(&self, member: &str) {
-        if let Some(store) = self.members.lock().unwrap().remove(member) {
+        let removed=self.members.lock().unwrap().remove(member);
+        if let Some(store) = removed {
             store.lock().unwrap().close();
         }
         let Some(durable) = &self.durable else {
@@ -695,10 +707,8 @@ impl EvidenceVault {
 
     /// Every member's evidence: for an operator, with the member only as a short digest.
     pub(crate) fn report(&self) -> Vec<(String, StoreUsage)> {
-        self.members
-            .lock()
-            .unwrap()
-            .iter()
+        let members=self.members.lock().unwrap().clone();
+        members.iter()
             .map(|(member, store)| (digest(member), store.lock().unwrap().capture_usage()))
             .collect()
     }
@@ -1125,7 +1135,9 @@ pub(crate) mod tests {
         }
         let mut live = session(&usage, "alice");
         let wanted = take(&mut live, 9);
-        assert_eq!(vault.keep(&mut live, "alice", "s", &wanted).status, "OK");
+        let answer=vault.keep(&mut live,"alice","s",&wanted);
+        assert_eq!(answer.status,"OK");
+        assert_eq!(answer.data.unwrap()["removed"],json!([{"id":first,"name":"report.csv"}]));
         let held = vault.items("alice", "");
         assert_eq!(held.len(), reach_artifact::MAX_EVIDENCE_ITEMS);
         assert!(held.iter().any(|item| item["id"] == wanted.as_str()));

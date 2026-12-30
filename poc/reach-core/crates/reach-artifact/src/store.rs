@@ -97,10 +97,18 @@ pub trait Env {
     fn authenticated(&self) -> bool;
 }
 
+pub trait FilePolicy: Send + Sync {
+ fn limits(&self)->Limits;
+ fn kept(&self)->(usize,u64);
+ fn fits(&self,path:&Path,bytes:u64)->bool;
+}
+
 /// Byte counters shared by every store in the process (`globalFileBytes`, `attachmentBytes`).
 #[derive(Default)]
 pub struct SharedUsage {
+ policy: std::sync::OnceLock<Arc<dyn FilePolicy>>,
     global_file_bytes: AtomicU64,
+    sealed_bytes: AtomicU64,
     attachment_bytes: AtomicU64,
     /// Browser downloads that are still in a download directory, across every spool.
     temporary: Mutex<HashMap<PathBuf, u64>>,
@@ -135,6 +143,9 @@ fn delete_directory(directory: &Path) -> bool {
 }
 
 impl SharedUsage {
+ pub fn set_policy(&self, policy:Arc<dyn FilePolicy>){assert!(self.policy.set(policy).is_ok());}
+ fn kept(&self)->(usize,u64){self.policy.get().map_or((MAX_EVIDENCE_ITEMS,MAX_EVIDENCE_BYTES),|p|p.kept())}
+
     /// Pictures held in memory now (Browser captures and desktop pictures).
     pub fn capture_bytes(&self) -> u64 {
         self.capture_bytes.load(Ordering::SeqCst)
@@ -234,6 +245,7 @@ impl SharedUsage {
     }
 
     /// File bytes held by every store now.
+    pub fn sealed_bytes(&self)->u64{self.sealed_bytes.load(Ordering::SeqCst)}
     pub fn held_bytes(&self) -> u64 {
         self.global_file_bytes.load(Ordering::SeqCst)
     }
@@ -484,6 +496,7 @@ impl Entry {
 
 fn refresh(entry: &mut Entry, limits: &Limits, now: i64) {
     let expires = if entry.retention == Retention::Pinned {
+        if entry.expires_at != i64::MIN {return;}
         entry.created + limits.pinned_lifetime
     } else {
         (entry.created + limits.max_lifetime)
@@ -560,6 +573,7 @@ pub fn download_failure(said: &Value) -> &'static str {
         "DOWNLOAD_CANCELED",
         "FILE_TOO_LARGE",
         "FILE_QUOTA",
+        "DISK_FULL",
         "ARTIFACT_LIMIT",
     ]
     .into_iter()
@@ -581,7 +595,7 @@ const STORE_FIELDS: &[&str] = &[
 ];
 
 /// Copy exactly `size` bytes from `source` to `sink`. A source that is short, long or fails is `DOWNLOAD_FAILED`; a sink
-/// that fails with "no space" is `FILE_QUOTA`, any other sink failure `DOWNLOAD_FAILED`.
+/// that fails with "no space" is `DISK_FULL`, any other sink failure `DOWNLOAD_FAILED`.
 fn pump(
     source: &mut dyn Read,
     size: u64,
@@ -613,7 +627,7 @@ fn pump(
 
 fn storage_error(error: &std::io::Error, fallback: &'static str) -> &'static str {
     if error.raw_os_error() == Some(28) {
-        "FILE_QUOTA"
+        "DISK_FULL"
     } else {
         fallback
     }
@@ -766,6 +780,13 @@ impl<E: Env> ArtifactStore<E> {
         )
     }
 
+    fn limits(&self)->Limits{
+        let Some(policy)=self.shared.policy.get() else{return self.limits.clone()};
+        let mut l=policy.limits();
+        if self.origin.starts_with("rdp:"){l.file=l.file.min(self.limits.file);l.binding=l.binding.min(self.limits.binding);}
+        l
+    }
+
     fn now(&self) -> i64 {
         self.env.now_ms()
     }
@@ -852,6 +873,7 @@ impl<E: Env> ArtifactStore<E> {
     }
 
     fn remove_file(&mut self, entry: &Entry) {
+        if entry.sealed {SharedUsage::sub(&self.shared.sealed_bytes,entry.reserved);}
         if entry.on_disk() {
             if let Some(directory) = &entry.directory {
                 self.drop_disk(directory, entry.reserved, true);
@@ -1008,19 +1030,40 @@ impl<E: Env> ArtifactStore<E> {
         enough(self)
     }
 
+    fn refusal(&self,status:&'static str,bytes:u64)->Reply{
+        let mut reply=Reply::status(status);
+        if self.shared.policy.get().is_none(){return reply;}
+        let l=self.limits();
+        let personal=self.owner.as_deref().map_or(0,|m|self.shared.owner_bytes(m));
+        reply.data=match status{
+            "FILE_TOO_LARGE"=>Some(json!({"limit_bytes":l.file})),
+            "FILE_QUOTA"=>{
+                let (quota,held,limit)=if personal+bytes>l.member{("member",personal,l.member)}
+                else if self.file_bytes+bytes>l.binding{("browser",self.file_bytes,l.binding)}
+                else{("server",self.shared.held_bytes(),l.global)};
+                Some(json!({"quota":quota,"held_bytes":held,"limit_bytes":limit,"action":"Delete working files or wait for them to expire."}))
+            }
+            _=>None,
+        };
+        reply
+    }
+
     /// Reserves `bytes` for a file whose current reservation is `reserved`; the caller records the reservation.
     fn reserve(&mut self, reserved: u64, bytes: u64, path: Option<&Path>) -> &'static str {
-        if bytes + reserved > self.limits.file {
+        if bytes + reserved > self.limits().file {
             return "FILE_TOO_LARGE";
         }
         let shared = self.shared.clone();
+        if let (Some(policy),Some(spool))=(shared.policy.get(),&self.spool){
+        if !policy.fits(&spool.directory,bytes){return "DISK_FULL";}
+        }
         let _reserving = shared.reserving.lock();
         let (temp_binding, temp_global) = self
             .spool
             .as_ref()
             .map_or((0, 0), |spool| spool.usage(path));
         let (binding, global, member) =
-            (self.limits.binding, self.limits.global, self.limits.member);
+            (self.limits().binding, self.limits().global, self.limits().member);
         let held_by_member = move |store: &Self| {
             store
                 .owner
@@ -1033,6 +1076,7 @@ impl<E: Env> ArtifactStore<E> {
                     <= global
                 && held_by_member(store) + bytes <= member
         };
+        if self.file_bytes>binding || held_by_member(self)>member || shared.held_bytes()>global{return "FILE_QUOTA";}
         if !fits(self)
             && !self.reclaim(&fits, &move |store, freed, _| {
                 store.file_bytes.saturating_sub(freed) + temp_binding + bytes <= binding
@@ -1105,7 +1149,8 @@ impl<E: Env> ArtifactStore<E> {
         name: &str,
         retention: Retention,
     ) -> Result<usize, Reply> {
-        let items = self.limits.items;
+        let items = self.limits().items;
+        if self.file_items > items{return Err(Reply::status("ARTIFACT_LIMIT"));}
         if self.file_items >= items
             && !self.reclaim(
                 &move |store| store.file_items < items,
@@ -1152,7 +1197,7 @@ impl<E: Env> ArtifactStore<E> {
             sealed: false,
         };
         self.file_items += 1;
-        refresh(&mut entry, &self.limits, now);
+        refresh(&mut entry, &self.limits(), now);
         self.entries.push(entry);
         Ok(self.entries.len() - 1)
     }
@@ -1296,7 +1341,7 @@ impl<E: Env> ArtifactStore<E> {
             upload: None,
             sealed: false,
         };
-        refresh(&mut entry, &self.limits, now);
+        refresh(&mut entry, &self.limits(), now);
         self.total += bytes.len() as u64;
         self.track(&entry, true);
         let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
@@ -1388,9 +1433,9 @@ impl<E: Env> ArtifactStore<E> {
             return Reply::status("AUTH_REQUIRED");
         }
         let limit = if contract.kind == "image" {
-            (MAX_CAPTURE_BYTES as u64).min(self.limits.file)
+            (MAX_CAPTURE_BYTES as u64).min(self.limits().file)
         } else {
-            self.limits.file
+            self.limits().file
         };
         if self.spool.is_none()
             || !is_mime_value(&contract.mime_type)
@@ -1475,7 +1520,7 @@ impl<E: Env> ArtifactStore<E> {
             let batch = self.next_batch;
             return Reply::ok(self.save_memory(png, "capture", fields, batch));
         }
-        if png.len() as u64 > self.limits.file.min(64 * 1024 * 1024) {
+        if png.len() as u64 > self.limits().file.min(64 * 1024 * 1024) {
             return Reply::status("ARTIFACT_LIMIT");
         }
         if self.spool.is_none() {
@@ -1511,7 +1556,7 @@ impl<E: Env> ArtifactStore<E> {
             }
             let status = self.reserve(0, bytes, None);
             if status != "OK" {
-                return Ok(Reply::status(status));
+                return Ok(self.refusal(status,bytes));
             }
             self.set_reserved(&id, bytes);
             if chunks.is_empty() {
@@ -1629,8 +1674,10 @@ impl<E: Env> ArtifactStore<E> {
             return refuse(self, "INVALID_INPUT");
         };
         let (total, offset) = (total as u64, offset as u64);
-        if total > self.limits.file || data.len() as u64 > FILE_CHUNK.div_ceil(3) * 4 {
-            return refuse(self, "FILE_TOO_LARGE");
+        if total > self.limits().file || data.len() as u64 > FILE_CHUNK.div_ceil(3) * 4 {
+            let mut reply=refuse(self,"FILE_TOO_LARGE");
+            if self.shared.policy.get().is_some(){reply.data.get_or_insert(json!({}))["limit_bytes"]=json!(self.limits().file);}
+            return reply;
         }
         let decoded = STANDARD.decode(data).ok();
         let lenient = data
@@ -1641,7 +1688,9 @@ impl<E: Env> ArtifactStore<E> {
             / 4;
         let length = decoded.as_ref().map_or(lenient, Vec::len) as u64;
         if length > FILE_CHUNK || offset + length > total {
-            return refuse(self, "FILE_TOO_LARGE");
+            let mut reply=refuse(self,"FILE_TOO_LARGE");
+            if self.shared.policy.get().is_some(){reply.data.get_or_insert(json!({}))["limit_bytes"]=json!(self.limits().file);}
+            return reply;
         }
         let bytes = match decoded {
             Some(bytes) if STANDARD.encode(&bytes) == data && (!bytes.is_empty() || total == 0) => {
@@ -1699,7 +1748,7 @@ impl<E: Env> ArtifactStore<E> {
                 let status = self.reserve(0, total, None);
                 if status != "OK" {
                     self.remove(&id, None);
-                    return Reply::status(status);
+                    return self.refusal(status,total);
                 }
                 if let Some(at) = self.position(&id) {
                     self.entries[at].reserved += total;
@@ -1760,7 +1809,7 @@ impl<E: Env> ArtifactStore<E> {
         let size = info.len();
         let status = self.reserve(0, size, Some(path));
         if status != "OK" {
-            return Reply::status(status);
+            return self.refusal(status,size);
         }
         self.set_reserved(id, size);
         if let Some(spool) = self.spool.as_ref() {
@@ -2041,7 +2090,7 @@ impl<E: Env> ArtifactStore<E> {
             }
             let status = self.reserve(0, size, None);
             if status != "OK" {
-                return Ok(Reply::status(status));
+                return Ok(self.refusal(status,size));
             }
             self.set_reserved(&id, size);
             if size == 0 {
@@ -2109,7 +2158,7 @@ impl<E: Env> ArtifactStore<E> {
         }
         let limit = options.limit.unwrap_or(FILE_CHUNK);
         let evict_delivered = self.evict_delivered;
-        let limits = self.limits.clone();
+        let limits = self.limits();
         let sealer = self.sealer.clone();
         let owner = self.owner.clone();
         let entry = &mut self.entries[index];
@@ -2258,7 +2307,7 @@ impl<E: Env> ArtifactStore<E> {
             if pinned >= MAX_PINNED_ITEMS {
                 return Reply::status("ARTIFACT_LIMIT");
             }
-            let limits = self.limits.clone();
+            let limits = self.limits();
             let held = self.entries[at]
                 .data
                 .as_ref()
@@ -2266,6 +2315,7 @@ impl<E: Env> ArtifactStore<E> {
             SharedUsage::add(&self.shared.pinned_bytes, held);
             let entry = &mut self.entries[at];
             entry.retention = Retention::Pinned;
+            entry.expires_at=i64::MIN;
             refresh(entry, &limits, now);
             if let Some(meta) = entry.metadata.as_mut() {
                 meta.insert("retained".into(), Value::Bool(true));
@@ -2337,7 +2387,7 @@ impl<E: Env> ArtifactStore<E> {
         let mut held = self.total + self.file_bytes;
         let (mut spared, mut freed) = (Vec::new(), 0);
         let mut oldest = kept.filter(|(_, metadata)| spare(metadata));
-        while items >= MAX_EVIDENCE_ITEMS || held + size > MAX_EVIDENCE_BYTES || freed < over {
+        while items >= self.shared.kept().0 || held + size > self.shared.kept().1 || freed < over {
             let (entry, _) = oldest.next()?;
             let bytes = entry.data.as_ref().map_or(entry.size, |d| d.len() as u64);
             items -= 1;
@@ -2381,7 +2431,7 @@ impl<E: Env> ArtifactStore<E> {
             .map(|held| held.data.as_ref().map_or(held.size, |d| d.len() as u64))
             .sum();
         let held = (self.total + self.file_bytes).saturating_sub(leaving);
-        if items >= MAX_EVIDENCE_ITEMS || held + size > MAX_EVIDENCE_BYTES {
+        if items >= self.shared.kept().0 || held + size > self.shared.kept().1 {
             return Reply::status("ARTIFACT_LIMIT");
         }
         if self.sealer.is_some() {
@@ -2413,7 +2463,7 @@ impl<E: Env> ArtifactStore<E> {
                 meta.insert("work_session".into(), Value::String(work.to_owned()));
             }
         }
-        refresh(&mut entry, &self.limits, now);
+        refresh(&mut entry, &self.limits(), now);
         if entry.data.is_some() {
             self.total += size;
             self.track(&entry, true);
@@ -2529,6 +2579,7 @@ impl<E: Env> ArtifactStore<E> {
         entry.leaf = leaf;
         entry.reserved = size;
         entry.size = size;
+        SharedUsage::add(&self.shared.sealed_bytes,size);
         entry.sealed = true;
         Ok(())
     }
@@ -2633,6 +2684,7 @@ impl<E: Env> ArtifactStore<E> {
             upload: None,
             sealed: true,
         };
+        SharedUsage::add(&self.shared.sealed_bytes,size);
         self.charge(size);
         self.file_items += 1;
         self.entries.push(entry);
@@ -2672,7 +2724,7 @@ impl<E: Env> ArtifactStore<E> {
     /// The client confirmed receipt of `length` bytes from `start` of a deferred read.
     pub fn acknowledge(&mut self, ticket: &Ticket, start: i64, length: i64) {
         let now = self.now();
-        let limits = self.limits.clone();
+        let limits = self.limits();
         if let Some(entry) = self
             .entries
             .iter_mut()
@@ -2687,12 +2739,15 @@ impl<E: Env> ArtifactStore<E> {
             return Reply::status("AUTH_REQUIRED");
         }
         let now = self.now();
-        let artifacts: Vec<Value> = self
+        let mut artifacts: Vec<Value> = self
             .entries
             .iter()
             .filter(|entry| entry.metadata.is_some() && entry.expires_at > now)
             .filter_map(|entry| entry.metadata.clone().map(Value::Object))
             .collect();
+        if self.shared.policy.get().is_some(){
+            for item in &mut artifacts{item["preserved"]=json!(if self.origin=="evidence"{"member"}else{"work_session"});}
+        }
         Reply::ok(json!({"artifacts": artifacts}))
     }
 
@@ -2760,7 +2815,7 @@ impl<E: Env> ArtifactStore<E> {
             .filter_map(|id| self.position(id))
             .map(|at| self.entries[at].bytes())
             .sum();
-        if size > self.limits.binding {
+        if size > self.limits().binding {
             return AttachOutcome::Status("FILE_QUOTA");
         }
         let from_paths = size >= ATTACH_FROM_PATH_BYTES;
@@ -2768,7 +2823,7 @@ impl<E: Env> ArtifactStore<E> {
             return AttachOutcome::Status("UPLOAD_TARGET_UNSUPPORTED");
         }
         if !from_paths
-            && self.shared.attachment_bytes.load(Ordering::SeqCst) + size > self.limits.relay
+            && self.shared.attachment_bytes.load(Ordering::SeqCst) + size > self.limits().relay
         {
             return AttachOutcome::Status("FILE_QUOTA");
         }

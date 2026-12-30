@@ -486,6 +486,7 @@ impl Place {
                     .keep_download(store, &self.member, &self.site, &self.work, &id);
             match kept.data {
                 Some(kept_as) if kept.status == "OK" => {
+                    if let Some(removed)=kept_as.get("removed"){data.insert("removed".into(),removed.clone());}
                     data.insert("expires_at".into(), kept_as["expires_at"].clone());
                     data.insert("preserved".into(), json!("member"));
                 }
@@ -1022,6 +1023,7 @@ impl Workers {
             )),
         );
         // What a previous run kept is taken back before anything is served.
+        usage.set_policy(evidence.limits.clone());
         evidence.restore();
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -1750,6 +1752,7 @@ impl Workers {
             json!({ "port": proxy.address().port(), "username": username, "password": password })
         };
 
+        let file_limits=self.evidence.limits.worker();
         let (worker, ready, browser, restore_report) = tokio::task::spawn_blocking(move || {
             let worker = supervisor.spawn_admitted(WorkerKind::Browser, &member, WorkerLimits {
                 hello_timeout: Duration::from_secs(10),
@@ -1762,7 +1765,7 @@ impl Workers {
                 spawn_failure(&error)
             })?;
             let mut args = json!({
-                "kind":"registered", "origin":target.origin, "pin":target.pin,
+                "fileLimits":file_limits,"kind":"registered", "origin":target.origin, "pin":target.pin,
                 "connectAddress":target.connect_address,
                 "nativeCertificateException":target.source == reach_netproxy::policy::Source::Operator,
                 "headless":headless, "timezoneId":zone, "loginTtlMs":LOGIN_TTL.as_millis() as u64, "sessionTtlMs":86_400_000, "idleTtlMs":null,
@@ -2233,7 +2236,7 @@ impl Workers {
         };
         let in_flight = pin.clone();
         let outcome =
-            Self::call_on_worker(worker, control.clone(), call, operation_guard, in_flight).await;
+            self.call_on_worker(worker, control.clone(), call, operation_guard, in_flight).await;
         if let Some(pin) = pin {
             if !pin.current(self).await {
                 return PageOutcome::Bare(
@@ -2261,6 +2264,7 @@ impl Workers {
     /// One page operation on an already routed worker. The caller keeps the operation accounted (a guard for an
     /// unpinned call, the in-flight allocation for a pinned one) until the worker has answered.
     async fn call_on_worker(
+        &self,
         worker: Arc<WorkerHandle>,
         control: Arc<Control>,
         call: PageCall,
@@ -2291,9 +2295,10 @@ impl Workers {
         });
         let page = call.page.clone();
         let deadline_ms = call.deadline_ms;
+        let file_limits=self.evidence.limits.worker();
         let outcome = tokio::task::spawn_blocking(move || {
             let _running = (operation_guard, in_flight);
-            let args = json!({"pageId": call.page, "input": call.input});
+            let args = json!({"fileLimits":file_limits,"pageId": call.page, "input": call.input});
             // A long text (a query, a rule, a comment) does not fit a control frame. It is handed over as a file in the worker's
             // own directory, as a large answer comes back.
             let staged = (call.input.is_object()
@@ -2301,7 +2306,7 @@ impl Workers {
             .then(|| worker.stage_state(&call.input).ok())
             .flatten();
             let args = match &staged {
-                Some(handle) => json!({"pageId": args["pageId"], "inputSpool": handle}),
+                Some(handle) => json!({"fileLimits":file_limits,"pageId": args["pageId"], "inputSpool": handle}),
                 None => args,
             };
             let reply = request_with(&worker, &operation, args, deadline_ms, Some(cancel));

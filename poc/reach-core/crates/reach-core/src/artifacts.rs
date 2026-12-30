@@ -24,7 +24,7 @@ const CHUNK_MIN: u64 = 1024;
 /// A picture a model can look at: larger ones are fetched as bytes and looked at elsewhere.
 const PREVIEW_LIMIT: u64 = 3 * 1024 * 1024;
 const MAX_PNG: u64 = 8 * 1024 * 1024;
-const MAX_OFFSET: i64 = 335_544_319;
+const MAX_OFFSET: i64 = 2_147_483_647;
 
 pub(crate) fn is_artifact_tool(name: &str) -> bool {
     matches!(
@@ -795,6 +795,12 @@ pub(crate) async fn left_resource(
     resource(plane, member, wanted.site.as_deref()?, wanted, uri).await
 }
 
+fn refusal(reply:reach_artifact::Reply)->Value{
+    let mut result=json!({"status":reply.status});
+    if let Some(data)=reply.data{result["data"]=data;}
+    result
+}
+
 /// Keeps a picture the member's browser took, beyond the browser's own session: the answer says where it is kept.
 async fn artifact_retain(plane: &dyn Plane, member: &str, arguments: Value) -> Value {
     let Value::Object(mut input) = arguments else {
@@ -823,7 +829,7 @@ async fn artifact_retain(plane: &dyn Plane, member: &str, arguments: Value) -> V
         Some(ArtifactAnswer::Reply(kept)) if kept.status == "OK" => {
             json!({"status": "OK", "data": kept.data.unwrap_or(Value::Null)})
         }
-        Some(ArtifactAnswer::Reply(refused)) => json!({"status": refused.status}),
+        Some(ArtifactAnswer::Reply(refused)) => refusal(refused),
         _ => unavailable(),
     }
 }
@@ -869,7 +875,7 @@ async fn file_put(plane: &dyn Plane, member: &str, arguments: Value) -> Value {
             None,
         ),
         Some(ArtifactAnswer::Reply(refused)) => {
-            annotate(json!({"status": refused.status}), &id, None)
+            annotate(refusal(refused), &id, None)
         }
         _ => annotate(json!({"status": "BROWSER_UNAVAILABLE"}), &id, None),
     }
@@ -960,7 +966,7 @@ pub(crate) async fn serve<S: ArtifactSource + ?Sized>(
                 json!({"status": "OK", "data": data})
             }
             (_, Some(ArtifactAnswer::Reply(refused))) if refused.status != "OK" => {
-                json!({"status": refused.status})
+                refusal(refused)
             }
             // Nothing is open and nothing was kept, so nothing is stored.
             _ => json!({"status": "OK", "data": {"artifacts": []}}),

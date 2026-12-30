@@ -310,3 +310,23 @@ test("a file that is still being attached is removed when the last attachment en
  attachment.release();
  assert.deepEqual(await staged(),[],"and it is removed when the attachment ends");
 });
+
+test("a short download or a browser failure never publishes a finished file",async t=>{
+ const {createBrowserFileTransfer,createDownloadResponses}=await import("./file_transfer.mjs");
+ const {EventEmitter}=await import("node:events");
+ const root=await mkdtemp(join(tmpdir(),"reach-cut-"));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const path=join(root,"part"),url="https://example.test/file";
+ await writeFile(path,"cut");
+ const responses=createDownloadResponses(),context=new EventEmitter();
+ let published=0;
+ const transfer=createBrowserFileTransfer({ingest:async()=>{published++;return {status:"OK",data:{id:"bad"}};}},responses,null,()=>true);
+ transfer.listen(context);
+ for(const [length,failure] of [["4",null],["3","failed"]]){
+   responses.note(url,"text/plain",true,{"content-length":length});
+   const mark=transfer.mark();
+   context.emit("download",{url:()=>url,path:async()=>path,suggestedFilename:()=>"file",failure:async()=>failure,cancel:async()=>{},delete:async()=>{}});
+   assert.deepEqual(await transfer.settle(mark,1000),{downloads:[],failures:["DOWNLOAD_FAILED"],pending:0});
+ }
+ assert.equal(published,0);
+});
