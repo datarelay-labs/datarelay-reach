@@ -6,6 +6,28 @@ import {createRelayCertificate} from "../../../../../browser/pinned_browser_prox
 const {key,cert,pin}=await createRelayCertificate();
 // A test that read only the first line has closed its end of this pipe; later hit lines must not take the fixture down.
 process.stdout.on("error",()=>{});
+const ticketApp=`<!doctype html><title>Tickets</title><style>body{font:14px sans-serif;margin:24px}label{display:block;margin:6px}dialog{border:1px solid}</style>
+<nav><button id=new>New ticket</button> <button id=all>All tickets</button> <button id=report>Report</button></nav><main id=view></main>
+<script>
+const view=document.getElementById("view"),ask=path=>fetch("/tickets/"+path,{method:path.startsWith("save")||path.startsWith("close")?"POST":"GET"}).then(r=>r.json());
+const names=["Mail does not arrive","Sensor is offline","Report is empty","Sign-in fails","Disk is full"];
+const field=(id,name)=>"<label>"+name+" <input id="+id+"></label>";
+let saved=0;
+async function form(){await ask("form");view.innerHTML="<h1>New ticket</h1>"+field("title","Title")+field("customer","Customer")+field("contact","Contact")+
+ "<label>Priority <select id=priority><option>Low<option>Normal<option>High</select></label><label>Description <textarea id=text></textarea></label><button id=save>Save ticket</button><h2 id=said></h2>";
+ document.getElementById("save").onclick=async()=>{const v=id=>document.getElementById(id).value;await ask("save");saved++;
+  document.getElementById("said").textContent="Saved ticket for "+v("customer")+" "+v("contact")+" "+v("priority")+": "+v("title")+" / "+v("text").length;};}
+async function list(){await ask("list");view.innerHTML="<h1>All tickets</h1>"+field("find","Search")+"<button id=go>Find</button><div id=rows></div>";
+ const rows=(from,q)=>{document.getElementById("rows").innerHTML="<table><tr><th>Ticket<th>Subject<th>State<th>Action"+Array.from({length:q?6:40},(_,i)=>from+i).map(n=>
+  "<tr><td>T-"+n+"<td>"+(q||names[n%5])+"<td>"+(n%3?"Open":"Waiting")+"<td><button data-n="+n+">Open T-"+n+"</button>").join("")+"</table>";
+  for(const b of document.querySelectorAll("[data-n]"))b.onclick=()=>detail(b.dataset.n);};
+ rows(100);document.getElementById("go").onclick=async()=>{await ask("find");rows(500,document.getElementById("find").value);};}
+async function detail(n){await ask("one");view.innerHTML="<h1>Ticket T-"+n+"</h1><p>State <b id=state>Open</b></p><ul>"+Array.from({length:20},(_,i)=>"<li>Note "+i+" of the ticket").join("")+"</ul><button id=close>Close ticket</button><dialog id=d><p>Close this ticket?</p><button id=yes>Yes, close it</button></dialog>";
+ document.getElementById("close").onclick=()=>document.getElementById("d").showModal();
+ document.getElementById("yes").onclick=async()=>{await ask("close");document.getElementById("d").close();document.getElementById("state").textContent="Closed T-"+n;};}
+async function report(){await ask("report");view.innerHTML="<h1>Report</h1>"+Array.from({length:12},(_,i)=>"<h2>Team "+i+"</h2><p>"+(i*7+3)+" open tickets, "+(i*3+1)+" waiting</p>").join("");}
+document.getElementById("new").onclick=form;document.getElementById("all").onclick=list;document.getElementById("report").onclick=report;form();
+</script>`;
 const server=https.createServer({key,cert},(request,response)=>{
   // One line per document served, so a test can tell that the browser really reached this site.
   if(request.url==="/")process.stdout.write(JSON.stringify({hit:request.url})+"\n");
@@ -58,6 +80,13 @@ const server=https.createServer({key,cert},(request,response)=>{
       "<animate attributeName=stroke-dashoffset from=0 to=64 dur=1.2s repeatCount=indefinite /></path>").join("")+"</svg>"+
       "<table>"+Array.from({length:40},(_,i)=>"<tr><td>Case "+i+"<td><button onclick=\"document.title='opened "+i+"'\">Open "+i+"</button>").join("")+"</table>"+
       "<script>let n=0;setInterval(()=>{document.getElementById('ticks').textContent=String(++n);},1000)</script>");
+    return;
+  }
+  // A small ticket application, one page whose views come from the server a moment later, as most products are made.
+  if(request.url==="/tickets"){response.end(ticketApp);return;}
+  if(request.url.startsWith("/tickets/")){
+    response.setHeader("Content-Type","application/json");
+    setTimeout(()=>response.end(JSON.stringify({url:request.url,at:Date.now()})),request.url.startsWith("/tickets/find")?250:120);
     return;
   }
   if(request.url==="/who"){

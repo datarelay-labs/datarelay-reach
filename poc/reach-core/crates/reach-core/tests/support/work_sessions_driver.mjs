@@ -126,7 +126,9 @@ async function tool(connection, name, args = {}) {
     const stamp = short(data?.data?.work_session ?? data?.work_session);
     calls.push({ client: connection.label ?? "chat", request: result?._meta?.correlation_id?.slice(0, 8) ?? null, tool: name, work: short(args.work_session), refused: /^work_session_/u.test(reason), stamp });
   }
-  return { data: data ?? {}, error: Boolean(result?.isError || answer.payload?.error), ms: Date.now() - started, http: answer.status };
+  const images = (result?.content ?? []).filter(part => part.type === "image").reduce((sum, part) => sum + part.data.length * 3 / 4, 0);
+  return { data: data ?? {}, error: Boolean(result?.isError || answer.payload?.error), ms: Date.now() - started, http: answer.status,
+    bytes: Buffer.byteLength(JSON.stringify(answer.payload ?? "")), images };
 }
 
 const words = value => JSON.stringify(value ?? "");
@@ -1612,7 +1614,108 @@ async function live_viewer_cost() {
   await windows.close();
 }
 
-const scenarios = { live_viewer, live_viewer_cost, public_site, handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, eleven, idle_end, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
+/**
+ * What the same jobs cost an AI client: calls, time, bytes and load. The jobs and what has to be seen before each decision are fixed;
+ * only how it is asked for differs. "steps" is one call for each thing, "batch" groups what an AI can decide at once and then
+ * looks, "together" (where the server has it) gets the look with the action. No time of an AI is in it: each call saved saves a turn, too.
+ */
+async function task_cost() {
+  const [me] = JSON.parse(env.REACH_MEMBERS);
+  const ai = await connect("task", me);
+  ai.work = (await openWork(ai, "Task")).id;
+  const signed = await signInAsThePerson(ai);
+  check("signed in", signed.ok && (await readySite(ai)).ok, words(signed));
+  const styles = (env.REACH_STYLES ?? "steps,batch,together").split(","), rounds = Number(env.REACH_ROUNDS ?? 12), most = Number(env.REACH_BATCH ?? 4);
+  const spent = Object.fromEntries(styles.map(style => [style, { calls: [], jobs: {}, done: 0, bytes: 0, images: 0, cpu: 0, core: 0, took: 0, pss: [] }]));
+  const site = { site_id: ai.site ?? SITE };
+  const run = async style => {
+    const own = spent[style];
+    let page, seen;
+    const call = async (name, args) => {
+      const answer = await tool(ai, name, { ...site, ...(page ? { page_id: page } : {}), ...args });
+      own.calls.push(answer.ms); own.bytes += answer.bytes; own.images += answer.images;
+      if (!succeeded(answer)) throw new Error(`${name} ${textOf(answer).slice(0, 700)}`);
+      return answer.data;
+    };
+    const view = "interactive";
+    const look = async () => { seen = (await call("browser_observe", { view })).data; };
+    // What the AI saw last: a control by its role and name.
+    const at = (role, name) => {
+      const found = seen.items?.find(item => item.role === role && item.name === name);
+      if (!found) throw new Error(`nothing seen of ${role} ${name}: ${words(seen).slice(0, 500)}`);
+      return found.ref;
+    };
+    const holds = text => { if (!words(seen).includes(text)) throw new Error(`does not show ${text}: ${words(seen).slice(0, 900)}`); };
+    /** Does what can be decided from what was seen, then sees what came of it: `shows` has to be there. */
+    const act = async (steps, shows) => {
+      const args = steps.map(([kind, role, name, more]) => ({ kind, ref: at(role, name), ...more }));
+      const revision = seen.revision;
+      if (style === "steps") {
+        for (const step of args) await call("browser_act_ref", { revision, ...step });
+        await look();
+      } else if (style === "batch") {
+        for (let i = 0; i < args.length; i += most) {
+          const part = args.slice(i, i + most).map(step => ({ op: "act_ref", args: { revision, ...step } }));
+          if (part.length === 1) await call("browser_act_ref", part[0].args); else await call("browser_batch", { steps: part });
+        }
+        await look();
+      } else {
+        const then_observe = { view };
+        const answer = args.length === 1 ? await call("browser_act_ref", { revision, ...args[0], then_observe })
+          : await call("browser_batch", { steps: args.map(step => ({ op: "act_ref", args: { revision, ...step } })), then_observe });
+        seen = (answer.data?.then ?? answer.then ?? answer.data?.observation ?? answer.observation)?.data ?? answer.data?.then_observe?.data ?? answer.then_observe?.data;
+        if (!seen?.items) throw new Error(`no look in the answer: ${words(answer).slice(0, 1500)}`);
+      }
+      // Not there yet: the AI looks again, which counts.
+      for (let again = 0; again < 5 && !words(seen).includes(shows); again++) { await pause(150); await look(); }
+      holds(shows);
+    };
+    const job = async (name, work) => { const start = Date.now(), before = own.calls.length; await work(); (own.jobs[name] ??= []).push({ ms: Date.now() - start, calls: own.calls.length - before }); own.done++; };
+    const went = await navigate(ai, undefined, "/tickets");
+    page = pageOf(went);
+    await until_ready(ai, page);
+    const [live] = browsers(), begun = Date.now(), ticks = live?.ticks ?? 0, core = processTable().get(CORE)?.ticks ?? 0;
+    await job("form", async () => {
+      await look();
+      await act([["fill", "textbox", "Title", { text: "Mail to the branch does not arrive" }], ["fill", "textbox", "Customer", { text: "Han River Trading" }],
+        ["fill", "textbox", "Contact", { text: "김민수" }], ["choose", "combobox", "Priority", { text: "High" }],
+        ["fill", "textbox", "Description", { text: "Since this morning.\nOnly the branch in Busan." }], ["click", "button", "Save ticket"]], "Saved ticket for Han River Trading 김민수 High");
+    });
+    await job("find and close", async () => {
+      await act([["click", "button", "All tickets"]], "Open T-100");
+      await act([["fill", "textbox", "Search", { text: "Sensor is offline" }], ["click", "button", "Find"]], "Open T-503");
+      await act([["click", "button", "Open T-503"]], "Close ticket");
+      await act([["click", "button", "Close ticket"]], "Yes, close it");
+      await act([["click", "button", "Yes, close it"]], "Closed T-503");
+    });
+    await job("go through views", async () => {
+      for (const [name, shows] of [["Report", "Team 11"], ["All tickets", "Open T-139"], ["New ticket", "Save ticket"], ["Report", "Team 11"]]) await act([["click", "button", name]], shows);
+    });
+    const [now] = browsers();
+    own.took += Date.now() - begun; own.cpu += ((now?.ticks ?? 0) - ticks) / 100; own.core += ((processTable().get(CORE)?.ticks ?? 0) - core) / 100;
+    own.pss.push(pssKb(now?.tree ?? []) / 1024);
+  };
+  const until_ready = (connection, page) => tool(connection, "browser_ready", { ...site, page_id: page });
+  const failed = [];
+  for (let round = 0; round < rounds + 1; round++) {
+    for (const style of round % 2 ? [...styles].reverse() : styles) {
+      try { await run(style); } catch (cause) { failed.push(`${style}: ${cause.message}`); log("FAILED", style, cause.message.slice(0, 1500)); if (failed.length > 3) break; }
+    }
+    // The first round warms the browser and the caches up.
+    if (round === 0) for (const style of styles) Object.assign(spent[style], { calls: [], jobs: {}, done: 0, bytes: 0, images: 0, cpu: 0, core: 0, took: 0, pss: [] });
+    if (failed.length > 3) break;
+  }
+  const share = (list, part) => [...list].sort((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * part))];
+  for (const style of styles) {
+    const own = spent[style], per = value => Math.round(value / rounds * 10) / 10;
+    log(`TASKS ${style} ${JSON.stringify({ jobs_done: own.done, calls: per(own.calls.length), took_ms: per(own.took), call_p50: share(own.calls, 0.5), call_p95: share(own.calls, 0.95), call_p99: share(own.calls, 0.99),
+      kb: per(own.bytes / 1024), image_kb: per(own.images / 1024), browser_cpu_s: Math.round(own.cpu / rounds * 100) / 100, core_cpu_s: Math.round(own.core / rounds * 100) / 100, pss_mb: Math.round(share(own.pss, 0.5)),
+      jobs: Object.fromEntries(Object.entries(own.jobs).map(([name, list]) => [name, { calls: list.reduce((sum, one) => sum + one.calls, 0) / list.length, p50: share(list.map(one => one.ms), 0.5), p95: share(list.map(one => one.ms), 0.95), p99: share(list.map(one => one.ms), 0.99) }])) })}`);
+  }
+  check("every job is done in every style", failed.length === 0, failed.join(" | "));
+}
+
+const scenarios = { live_viewer, live_viewer_cost, task_cost, public_site, handed_back, identity, identity_restarted, team_stop, viewer_isolation, sibling_interference, eleven, idle_end, public_web: publicWeb, members, isolation, boundaries, limits, required, snapshot_race, concurrency, before_restart: beforeRestart, after_restart: afterRestart };
 const scenario = scenarios[env.REACH_SCENARIO];
 if (!scenario) { log(`unknown scenario ${env.REACH_SCENARIO}`); process.exit(2); }
 try {

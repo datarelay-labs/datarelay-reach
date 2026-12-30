@@ -427,6 +427,27 @@ scenarios:
     timeout_seconds: 480
     agent_default: true
     scope: unit
+    name: Rust Reach Core builds, is linted, and its generated contracts are current
+    level: unit
+    domains:
+      - core
+    triggers:
+      - pr
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo build --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs contract/gen_netproxy_proxy_vectors.test.mjs contract/gen_artifact_vectors.test.mjs contract/gen_gateway.test.mjs contract/gen_gateway_browser.test.mjs contract/gen_gateway_composition.test.mjs contract/gen_desktop_viewer.test.mjs crates/reach-core/tests/support/reconcile_work_calls.test.mjs"
+    invariants:
+      - "The workspace builds with the locked dependencies, is formatted and has no lint"
+      - "The vectors, the catalog and the viewer the Core carries are what their sources generate"
+    release_gate: false
+
+  - id: POC-REACH-CORE-TESTS-001
+    cost: medium
+    estimated_seconds: 110
+    timeout_seconds: 480
+    agent_default: true
+    scope: unit
     name: Rust Reach Core kernel and gateway conformance
     level: unit
     domains:
@@ -436,7 +457,7 @@ scenarios:
       - preflight
     platforms:
       - linux
-    command: "cd poc/reach-core && cargo build --locked && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && node --test contract/gen_vectors.test.mjs contract/gen_netproxy_vectors.test.mjs contract/gen_netproxy_proxy_vectors.test.mjs contract/gen_artifact_vectors.test.mjs contract/gen_gateway.test.mjs contract/gen_gateway_browser.test.mjs contract/gen_gateway_composition.test.mjs contract/gen_desktop_viewer.test.mjs crates/reach-core/tests/support/reconcile_work_calls.test.mjs"
+    command: "cd poc/reach-core && cargo test --locked"
     invariants:
       - Legacy file bytes and encryption envelopes round trip, and corrupt state fails closed
       - Concurrent transactions serialize, a killed commit leaves the prior tree, and rollback verifies every backup file

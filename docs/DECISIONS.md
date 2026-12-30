@@ -376,3 +376,28 @@ No row touches another member.
   for every part of a selector list. A selector engine of our own walks once, in the world the page cannot reach, and sees the same
   open shadow trees. It only answers “nothing at all”. Where there is something, the count and the place come from the old question.
 - **Clients have to read the tool list again** to use this. A client with the old list goes on working: every new field is optional.
+
+## One final candidate: settings that hold at once, one contract for input (2026-12-30)
+
+- **What an administrator decides is a record of its own,** beside the installation file and before it (`operating.rs`). The file says
+  how Reach was installed; nobody edits it to run Reach. The record holds only what was decided, so a later version can change what
+  nobody decided. Everything in a request is checked, written and taken over in one step, or nothing is.
+- **A damaged record is stricter, not looser.** It may have turned Remote Desktop off. Until somebody decides again, Remote Desktop is
+  off and the rest works as installed.
+- **A change of format is a step of the reader.** The record of desktop sign-ins changed its shape, the new version could not read the
+  old one, took it for lost and let nobody sign in for an hour. It reads both now. Lost means lost: then accounts wait for the account
+  window, not for the longer one of a person, and one damaged entry is about one account.
+- **A shared Windows account stays shared.** Windows counts wrong passwords per account, so Reach does, too. An administrator can let one
+  account try again after having read what may happen; there is no way to clear all of them.
+- **Room of a person and room of everybody are two questions,** and one person never has more than half. The disk is a third one: it is
+  asked before anything is written, and a limit that the disk cannot hold is not accepted. A limit that shrinks deletes nothing.
+- **A person who takes control stops the call, not only the next one** (`AiCall`, `CANCEL` with `HUMAN_CONTROL`). One deadline and one
+  signal go with a call through all of its steps, for pages and desktops. What was sent until then is said.
+- **Coordinates belong to a size.** A press of an AI on a desktop names the size it saw. If the desktop has another one when the press
+  arrives, nothing is pressed.
+- **One limit for text, 10,000 characters, and parts below it.** A long text goes in parts, each confirmed before the next. A stop is
+  told to the character, or as a range where only that is known, and the rest is never sent by itself: a text that is there twice
+  is worse than one that is cut, because nobody looks for it.
+- **A batch that stopped is an error to the caller** (`PARTIAL`), so a client that reads only the status does not go on as if all was done.
+- **Tests that take longer than their limit are split, not given more time.** The browser fixtures had grown from one test to 570 under
+  a limit for one. They are five groups of what belongs together, each within the old limit.

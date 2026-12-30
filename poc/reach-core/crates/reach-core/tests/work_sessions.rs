@@ -835,6 +835,12 @@ fn a_person_watches_the_ai_takes_control_and_returns_it_in_one_viewer() {
 }
 
 #[test]
+#[ignore = "a measurement: calls, time and bytes of the same jobs, asked for in different ways"]
+fn what_the_same_jobs_cost() {
+    run("task_cost", json!({}), &[]);
+}
+
+#[test]
 #[ignore = "a measurement: what a viewer costs the AI's calls"]
 fn what_a_watcher_costs_the_ai() {
     run("live_viewer_cost", json!({}), &[]);
