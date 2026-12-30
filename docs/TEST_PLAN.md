@@ -445,7 +445,7 @@ POC-WORKER-CAPACITY-001 (`poc/worker-host/{capacity,usage,worker_admission,worke
 
 #### MS-1 Reach Core kernel
 
-POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vectors in memory.
+POC-REACH-CORE-001 builds and lints the Rust workspace and regenerates the Node vectors in memory; POC-REACH-CORE-TESTS-001 runs its tests.
 
 | ID | Check | Evidence |
 |---|---|---|
@@ -458,7 +458,7 @@ POC-REACH-CORE-001 runs the Rust workspace checks and regenerates the Node vecto
 
 #### MS-2 Worker plane
 
-`reach-supervisor` runs under the same POC-REACH-CORE-001 command. Its integration tests drive an in-memory protocol-v1 worker double over pipes and, when `node` is installed, the real Node worker host stack (`poc/worker-host/fake_worker.mjs`) over child-process pipes.
+`reach-supervisor` runs under the same POC-REACH-CORE-TESTS-001 command. Its integration tests drive an in-memory protocol-v1 worker double over pipes and, when `node` is installed, the real Node worker host stack (`poc/worker-host/fake_worker.mjs`) over child-process pipes.
 
 | ID | Check | Evidence |
 |---|---|---|
@@ -664,7 +664,7 @@ Ten distinct member identities (separate OAuth members and separate native sessi
 | T14 | Core and adapter separation: registered sites with or without a DP account use the same Universal Browser profile. Browser core modules do not import product adapters, and product URL and label catalogs stay in the Native API boundary. |
 
 ## Independent audit confirmation checks (2026-12-11)
-Real-Chromium fixture tests registered in `poc/browser` `test:fixture`: `dialog_control.fixture.test.mjs` and `dialog_mcp.fixture.test.mjs` (D1: alert reported, beforeunload asked while the AI holds the page (accept leaves, dismiss and timeout stay) and reported in the human phase, confirm and prompt answered only explicitly, timeout, duplicate and foreign ids, batch stop, no wait behind a dialog); `generic_order.fixture.test.mjs` (D4: toolbar on the first page, 11/11 clickable elements once, native order and references kept); `dense_clickable.fixture.test.mjs` (D4 on a dense page: the 11 on-screen clickable elements once each with working references, children and inherited pointers not listed, controls below the screen kept out); `dense_snapshot_serial.fixture.test.mjs` (D3: one control snapshot at a time, controls inside controls, references usable, no selector intersection). `session_restore.fixture.test.mjs` and `session_persistence_wiring.test.mjs` cover the D2 storage counts. Measurement tool: `bench_observe_stages.mjs` (wall p50/p95, bytes, per-stage call counts on a shared fixture, `FILLER`, `BELOW` and `DENSE_THRESHOLD` variables); same fixture, alternating before and after runs.
+Real-Chromium fixture tests registered in `poc/browser` `test:fixture` (five groups, POC-BROWSER-FIXTURE-001 to -005: `pages`, `sites`, `viewer`, and one after the other `timing` and `settle`): `dialog_control.fixture.test.mjs` and `dialog_mcp.fixture.test.mjs` (D1: alert reported, beforeunload asked while the AI holds the page (accept leaves, dismiss and timeout stay) and reported in the human phase, confirm and prompt answered only explicitly, timeout, duplicate and foreign ids, batch stop, no wait behind a dialog); `generic_order.fixture.test.mjs` (D4: toolbar on the first page, 11/11 clickable elements once, native order and references kept); `dense_clickable.fixture.test.mjs` (D4 on a dense page: the 11 on-screen clickable elements once each with working references, children and inherited pointers not listed, controls below the screen kept out); `dense_snapshot_serial.fixture.test.mjs` (D3: one control snapshot at a time, controls inside controls, references usable, no selector intersection). `session_restore.fixture.test.mjs` and `session_persistence_wiring.test.mjs` cover the D2 storage counts. Measurement tool: `bench_observe_stages.mjs` (wall p50/p95, bytes, per-stage call counts on a shared fixture, `FILLER`, `BELOW` and `DENSE_THRESHOLD` variables); same fixture, alternating before and after runs.
 
 MS-4 A2-1 compares dense batch items and serial AX items including order and reference presence. Each in-page name is checked against its candidate’s AI snapshot. The fixtures cover ambiguous names, nested controls, grid panes, disclosure ordering and a password/OTP value-read canary. MS-4 A2-2 projects pointer-cursor generic targets in page when they hold their own text; a wrapper with only element children, a role, an author label or a title stays on the AX path, and a credential-dependent candidate stays a candidate and takes the AX path instead of being dropped. The serial fixture therefore expects exactly 9 control snapshots (six group wrappers and three aria-labelledby buttons; before A2-2: 17 for six wrappers and eleven pointer targets) and at least 3 handle resolutions by reference (before: 11), which is the true fallback count, not a relaxed bound. The plain-button fixture requires zero control snapshots and selector-based handle resolutions during observation. Run the stage benchmark with `BELOW=0` and `BELOW=300` and record interactive p50 and p95, with a p50 target of 500 ms on the 6,103-node fixture.
 

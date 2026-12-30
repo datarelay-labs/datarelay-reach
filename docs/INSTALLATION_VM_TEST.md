@@ -18,12 +18,12 @@ SHA-256 is written in it and for no other.
 | 2 | Install the packages it named, `preflight` again | “This server is ready for Reach.” |
 | 3 | `sudo ./reach-install install --host NAME --admin tester` | The address is printed. `systemctl is-active reach-core reach-edge` says active twice |
 | 4 | Open the address, sign in, choose a new password, open Administration, System Health | Nothing is bad there |
-| 5 | Add a web application, connect Claude or ChatGPT, open the application from it and take a picture | The picture is there. `systemd-cgls -u reach-core` shows browser processes with the sandbox |
+| 5 | Add a web application, connect Claude or ChatGPT, open the application from it and take a picture. Under Operation set the largest file to 400 MiB and turn Remote Desktop off | The picture is there. The service was not restarted for it. `systemd-cgls -u reach-core` shows browser processes with the sandbox |
 | 6 | Restart the machine | Reach serves without a hand. The saved sign-in is used again |
 | 7 | Steps 1 to 4 on a snapshot without internet | The same |
-| 8 | `sudo ./reach-install upgrade` from the next archive while the application is open | It serves again within a minute, and the application opens without a new sign-in |
+| 8 | `sudo ./reach-install upgrade` from the next archive while the application is open | It serves again within a minute, and the application opens without a new sign-in. What was set under Operation in step 5 still holds |
 | 9 | The same with power off in the middle (stop the machine from outside after “takes no new calls”), start it, `upgrade` again | The new version serves, or the one before, and never half of each |
-| 10 | A sealed backup file, then `recover` on another empty machine | Sign in as the administrator who made it. Every other account waits for review. The application is still registered |
+| 10 | A sealed backup file, then `recover` on another empty machine | Sign in as the administrator who made it. Every other account waits for review. The application is still registered, and what was set under Operation holds |
 | 11 | `remove`, `install` again | Accounts and applications are there |
 | 12 | `remove --purge` | `find / -name '*reach*'` finds the unpacked archive only |
 
