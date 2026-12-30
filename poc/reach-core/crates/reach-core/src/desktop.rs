@@ -892,6 +892,7 @@ struct Session {
     live: Option<Arc<Live>>,
     reservation: Option<Reservation>,
     cancelled: bool,
+    ai_input: Option<reach_supervisor::CancelToken>,
     started: u64,
     touched: u64,
     /// How the credential attempt ended, reported by the worker's events.
@@ -1001,6 +1002,7 @@ impl Entry {
                 live: None,
                 reservation: None,
                 cancelled: false,
+                ai_input: None,
                 started: now,
                 touched: now,
                 auth: None,
@@ -1361,6 +1363,7 @@ impl Manager {
     /// (`begin_login`), so that a link nobody has opened costs nothing and cannot run out under a worker.
     pub(crate) fn check_login(&self, member: &str, row: &Arc<Row>) -> Outcome {
         let key = (member.to_owned(), row.key());
+        let ledger = self.ledger.lock().unwrap();
         let inner = self.lock();
         if !self.enabled() {
             return outcome("DESKTOP_OFF");
@@ -1375,7 +1378,7 @@ impl Manager {
         if previous.is_some_and(|state| !["auth_required", "disconnected"].contains(&state)) {
             return outcome("SESSION_BUSY");
         }
-        if let Some(wait) = self.gate(member, row) {
+        if let Some(wait) = self.gate(&ledger, member, row) {
             return wait;
         }
         if self.spawner.budget().is_none()
@@ -1514,7 +1517,7 @@ impl Manager {
 
     /// Whether a sign-in link may be issued now: the member's own allowance and, when this member last tried an
     /// account on this desktop, that account's. Nothing is tried here, so nothing is counted.
-    fn gate(&self, member: &str, row: &Row) -> Option<Outcome> {
+    fn gate(&self, ledger: &Ledger, member: &str, row: &Row) -> Option<Outcome> {
         let now = (self.wall)();
         let current = self.operating.get().map(|s| s.get());
         let policies = current.as_ref().map_or(&self.policies, |s| s.policies());
@@ -1522,11 +1525,7 @@ impl Manager {
             || policies.account(&row.alias),
             |s| s.account(&row.id, &row.alias),
         );
-        let wait = self
-            .ledger
-            .lock()
-            .unwrap()
-            .form_wait(member, &row.id, limit, policies, now)?;
+        let wait = ledger.form_wait(member, &row.id, limit, policies, now)?;
         Some(Outcome {
             status: "RETRY_LATER",
             capacity: None,
@@ -1577,6 +1576,18 @@ impl Manager {
                 &[("member", &member), ("after", &"settle")],
             );
         }
+        self.report_attempt(member, row, account, verdict, status, budget)
+    }
+
+    fn report_attempt(
+        &self,
+        member: &str,
+        row: &Row,
+        account: &AccountKey,
+        verdict: Verdict,
+        status: &str,
+        budget: policy::Budget,
+    ) -> Budget {
         let verdict = format!("{verdict:?}").to_lowercase();
         observe::event(
             "desktop_auth_attempt",
@@ -1792,6 +1803,7 @@ impl Manager {
     pub(crate) async fn begin_login(self: &Arc<Self>, member: &str, row: &Arc<Row>) -> Outcome {
         let key = (member.to_owned(), row.key());
         let (entry, previous) = {
+            let ledger = self.ledger.lock().unwrap();
             let mut inner = self.lock();
             if !self.enabled() {
                 return outcome("DESKTOP_OFF");
@@ -1809,7 +1821,7 @@ impl Manager {
             {
                 return outcome("SESSION_BUSY");
             }
-            if let Some(wait) = self.gate(member, row) {
+            if let Some(wait) = self.gate(&ledger, member, row) {
                 return wait;
             }
             if previous_state == Some("auth_required") {
@@ -1852,11 +1864,12 @@ impl Manager {
             outcome(status)
         };
         {
+            let ledger = self.ledger.lock().unwrap();
             let inner = self.lock();
             if entry.session().cancelled || inner.shutdown {
                 return outcome("CANCELLED");
             }
-            if let Some(wait) = self.gate(member, row) {
+            if let Some(wait) = self.gate(&ledger, member, row) {
                 end(&mut entry.session(), "retry_later", None);
                 return wait;
             }
@@ -2038,7 +2051,7 @@ impl Manager {
             drop(credentials);
             return outcome("BAD_SECRET");
         };
-        let (entry, live) = {
+        let entry = {
             let inner = self.lock();
             if !self.enabled() {
                 return outcome("DESKTOP_OFF");
@@ -2050,7 +2063,7 @@ impl Manager {
                 return outcome("NOT_AUTHENTICATING");
             };
             let now = (self.clock)();
-            let live = {
+            {
                 let mut session = entry.session();
                 if session.state != "auth_required" {
                     return outcome("NOT_AUTHENTICATING");
@@ -2058,34 +2071,108 @@ impl Manager {
                 transition(&mut session, "authenticating", None);
                 session.auth = None;
                 session.touched = now;
-                session.live.clone()
-            };
-            (entry, live)
+            }
+            entry
         };
-        let current = self.operating.get().map(|s| s.get());
-        let policies = current.as_ref().map_or(&self.policies, |s| s.policies());
-        let limit = current.as_ref().map_or_else(
-            || policies.account(&row.alias),
-            |s| s.account(&row.id, &row.alias),
-        );
+        enum Dispatch {
+            Sent(policy::Reservation),
+            Refused(&'static str, policy::Budget),
+            Blocked(Option<(policy::Wait, u64, policy::Budget)>),
+        }
+        // Always take the ledger before the manager. Review and shutdown can proceed during the save.
         let reserved = {
+            let (username, password, domain) = credentials.fields();
+            let record = secret_record(username, password, domain);
+            drop(credentials);
             let mut ledger = self.ledger.lock().unwrap();
-            let now = (self.wall)();
-            match ledger.reserve(member, &row.id, &account, limit, policies, now) {
-                Ok(reservation) => match self.keep(&ledger) {
-                    Ok(()) => Ok(reservation),
-                    Err(_) => {
-                        ledger.settle(&account, reservation, Verdict::Uncounted, limit, now);
-                        Err(None)
+            loop {
+                let current = self.operating.get().map(|s| s.get());
+                let policies = current.as_ref().map_or(&self.policies, |s| s.policies());
+                let limit = current.as_ref().map_or_else(
+                    || policies.account(&row.alias),
+                    |s| s.account(&row.id, &row.alias),
+                );
+                let now = (self.wall)();
+                // Settling an uncounted attempt alone would still spend the member's allowance.
+                let mut next = ledger.clone();
+                let reservation =
+                    match next.reserve(member, &row.id, &account, limit, policies, now) {
+                        Ok(reservation) => reservation,
+                        Err(wait) => {
+                            break Dispatch::Blocked(Some((
+                                wait,
+                                now,
+                                ledger.budget(&account, limit, now),
+                            )))
+                        }
+                    };
+                if self.keep(&next).is_err() {
+                    break Dispatch::Blocked(None);
+                }
+                let inner = self.lock();
+                let session = entry.session();
+                let status = if !self.enabled() {
+                    "DESKTOP_OFF"
+                } else if inner.shutdown || session.cancelled {
+                    "CANCELLED"
+                } else if !inner
+                    .sessions
+                    .get(&key)
+                    .is_some_and(|e| Arc::ptr_eq(e, &entry))
+                    || session.state != "authenticating"
+                    || !self.targets.allows(member, row)
+                {
+                    "NOT_AUTHENTICATING"
+                } else if self.operating.get().is_some_and(|s| {
+                    current
+                        .as_ref()
+                        .is_none_or(|old| !Arc::ptr_eq(old, &s.get()))
+                }) {
+                    // Only the reservation is repeated, before handing any bytes to the supervisor.
+                    drop(session);
+                    drop(inner);
+                    if self.keep(&ledger).is_err() {
+                        break Dispatch::Blocked(None);
                     }
-                },
-                Err(wait) => Err(Some((wait, now, ledger.budget(&account, limit, now)))),
+                    continue;
+                } else if let Some(mut record) = record {
+                    if session.live.as_ref().is_some_and(|live| {
+                        live.handle
+                            .send_secret(std::mem::take(&mut *record))
+                            .is_ok()
+                    }) {
+                        *ledger = next;
+                        break Dispatch::Sent(reservation);
+                    }
+                    "CONNECT_FAILED"
+                } else {
+                    "BAD_SECRET"
+                };
+                drop(session);
+                drop(inner);
+                if self.keep(&ledger).is_err() {
+                    observe::event(
+                        "desktop_attempts_unsaved",
+                        &[("member", &member), ("after", &"rollback")],
+                    );
+                }
+                break Dispatch::Refused(status, ledger.budget(&account, limit, now));
             }
         };
         let reservation = match reserved {
-            Ok(reservation) => reservation,
-            Err(blocked) => {
-                drop(credentials);
+            Dispatch::Sent(reservation) => reservation,
+            Dispatch::Refused(status, budget) => {
+                self.report_attempt(member, row, &account, Verdict::Uncounted, status, budget);
+                let reason = if status == "DESKTOP_OFF" {
+                    "turned_off"
+                } else {
+                    "connect_failed"
+                };
+                end(&mut entry.session(), reason, Some(status));
+                self.retire(&entry, false).await;
+                return outcome(status);
+            }
+            Dispatch::Blocked(blocked) => {
                 let status = if blocked.is_some() {
                     "RETRY_LATER"
                 } else {
@@ -2131,31 +2218,11 @@ impl Manager {
                 };
             }
         };
-        let (username, password, domain) = credentials.fields();
-        let record = secret_record(username, password, domain);
-        drop(credentials);
-        let mut delivered = false;
-        let status = match (record, live) {
-            (None, _) => "BAD_SECRET",
-            (Some(mut record), Some(live)) => {
-                // The supervisor owns the bytes from here and wipes them after the write.
-                if live
-                    .handle
-                    .send_secret(std::mem::take(&mut *record))
-                    .is_ok()
-                {
-                    delivered = true;
-                    self.await_attempt(&entry).await
-                } else {
-                    "CONNECT_FAILED"
-                }
-            }
-            (Some(_), None) => "CONNECT_FAILED",
-        };
+        let status = self.await_attempt(&entry).await;
         // The credentials are with the worker and the wait for its answer ran out: the one case of the three clocks that
         // is this one's (`AUTH_WAIT`), and the one the journal names apart.
-        let timed_out = delivered && status == "CONNECT_TIMEOUT";
-        let (verdict, mut status) = policy::judge(status, delivered);
+        let timed_out = status == "CONNECT_TIMEOUT";
+        let (verdict, mut status) = policy::judge(status, true);
         let budget = self.settle_attempt(member, row, &account, reservation, verdict, status);
         let stopping = {
             let inner = self.lock();
@@ -2362,41 +2429,46 @@ impl Manager {
         }
     }
 
+    fn expiry(&self, session: &Session) -> Option<&'static str> {
+        let now = (self.clock)();
+        let (idle, lifetime) = self.times(&session.target_id);
+        if session.state == "disconnected" {
+            None
+        } else if !self.enabled() {
+            Some("turned_off")
+        } else if now.saturating_sub(session.started) >= lifetime {
+            Some("lifetime")
+        } else if now.saturating_sub(session.touched) >= idle {
+            Some(if session.state == "auth_required" {
+                "prepared_idle"
+            } else {
+                "idle"
+            })
+        } else {
+            None
+        }
+    }
+
     /// Closes sessions that sat idle or lived past their lifetime.
     pub(crate) async fn tick(self: &Arc<Self>) {
-        let now = (self.clock)();
         self.close_ended().await;
         self.retire_left().await;
         let expired: Vec<Arc<Entry>> = self
             .lock()
             .sessions
             .values()
-            .filter(|entry| {
-                let session = entry.session();
-                let (idle, lifetime) = self.times(&session.target_id);
-                session.state != "disconnected"
-                    && (!self.enabled()
-                        || now.saturating_sub(session.touched) >= idle
-                        || now.saturating_sub(session.started) >= lifetime)
-            })
+            .filter(|entry| self.expiry(&entry.session()).is_some())
             .cloned()
             .collect();
         for entry in expired {
             let _order = entry.order.lock().await;
             {
+                let _inner = self.lock();
                 let mut session = entry.session();
-                session.cancelled = true;
-                // One word for which clock ran out: the session's life, or the time nobody touched it (a worker that
-                // sat waiting for credentials is told apart from a signed-in desktop that was left alone).
-                let reason = if !self.enabled() {
-                    "turned_off"
-                } else if now.saturating_sub(session.started) >= self.times(&session.target_id).1 {
-                    "lifetime"
-                } else if session.state == "auth_required" {
-                    "prepared_idle"
-                } else {
-                    "idle"
+                let Some(reason) = self.expiry(&session) else {
+                    continue;
                 };
+                session.cancelled = true;
                 end(&mut session, reason, None);
             }
             entry.notify.notify_one();

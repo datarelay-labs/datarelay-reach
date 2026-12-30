@@ -1171,7 +1171,11 @@ impl Desktop {
             if let Err(code) = delivered(outcome, self.manager.controller(member, row)) {
                 if held {
                     // A button that went down must not stay down.
-                    if let Some((button, x, y)) = last_up {
+                    if lets_go {
+                        self.manager
+                            .input(member, row, Actor::Ai, controller.epoch, Input::ReleaseHeld)
+                            .await;
+                    } else if let Some((button, x, y)) = last_up {
                         if let Some(release) = pointer("up", x, y, Some(button)) {
                             self.manager
                                 .input(member, row, Actor::Ai, controller.epoch, release)

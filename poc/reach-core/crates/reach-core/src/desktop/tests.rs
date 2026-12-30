@@ -215,6 +215,9 @@ struct Probe {
     dir: PathBuf,
     requests: Mutex<Vec<(String, Value)>>,
     secrets: Mutex<Vec<Vec<u8>>>,
+    slow_text: AtomicBool,
+    typed: AtomicUsize,
+    cancelled: AtomicU64,
     writer: Mutex<Option<std::io::PipeWriter>>,
     generation: AtomicU64,
     process: Arc<VirtualProcess>,
@@ -273,7 +276,9 @@ fn png_bytes(width: u32, height: u32) -> Vec<u8> {
 /// 1920x1080 desktop whose newest revision is 7.
 fn well_behaved(probe: &Probe, operation: &str, args: &Value, id: u64) -> Option<Answer> {
     match operation {
-        "input_pointer" | "input_key" | "input_text" => Some(Answer::bare("DELIVERED")),
+        "input_pointer" | "input_key" | "input_text" | "release_held" => {
+            Some(Answer::bare("DELIVERED"))
+        }
         "set_controller" => Some(Answer::bare("OK")),
         "resize" => {
             *probe.desktop.lock().unwrap() = (
@@ -521,6 +526,8 @@ fn worker_loop(mut input: std::io::PipeReader, probe: Arc<Probe>) {
                             "credit": {"frames": "64", "bytes": (64 * 4132).to_string()},
                             "clock": "monotonic-ms"}),
                 );
+            } else if kind == Kind::Cancel as u8 {
+                probe.cancelled.store(frame.header.id, Ordering::SeqCst);
             } else if kind == Kind::Request as u8 {
                 probe.send(
                     Kind::Credit,
@@ -537,6 +544,27 @@ fn worker_loop(mut input: std::io::PipeReader, probe: Arc<Probe>) {
                     .lock()
                     .unwrap()
                     .push((operation.clone(), args.clone()));
+                if operation == "input_text" && probe.slow_text.load(Ordering::SeqCst) {
+                    let probe = probe.clone();
+                    let id = frame.header.id;
+                    let count = args["text"].as_str().unwrap().chars().count();
+                    std::thread::spawn(move || {
+                        for sent in (0..count).step_by(8) {
+                            if probe.cancelled.load(Ordering::SeqCst) == id {
+                                probe.send(
+                                    Kind::Response,
+                                    id,
+                                    &json!({"status":"UNKNOWN","result":{"typed":sent}}),
+                                );
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(25));
+                            probe.typed.fetch_add(8.min(count - sent), Ordering::SeqCst);
+                        }
+                        probe.send(Kind::Response, id, &json!({"status":"DELIVERED"}));
+                    });
+                    continue;
+                }
                 let scripted = (probe.script.request)(&probe, &operation, &args, frame.header.id);
                 let (status, result, spool) = if let Some(answer) = scripted {
                     (answer.status, answer.result, answer.spool)
@@ -622,6 +650,9 @@ impl Spawner for Fake {
             dir: dir.clone(),
             requests: Mutex::default(),
             secrets: Mutex::default(),
+            slow_text: AtomicBool::default(),
+            typed: AtomicUsize::default(),
+            cancelled: AtomicU64::default(),
             writer: Mutex::new(Some(w2c_w)),
             generation: AtomicU64::new(0),
             process: process.clone(),
@@ -6651,4 +6682,191 @@ async fn desktop_text_counts_the_confirmed_prefix_and_never_replays_a_lost_part(
         }
         assert_eq!(requests_of(&probe, "input_text").len(), 2);
     }
+}
+
+#[tokio::test]
+async fn dispatch_uses_the_rights_and_limits_after_reservation_and_refunds_unsent_attempts() {
+    #[derive(Default)]
+    struct OnSave {
+        change: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        saved: Mutex<Vec<u8>>,
+    }
+    impl policy::LedgerStore for OnSave {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+        fn save(&self, bytes: Vec<u8>) -> io::Result<()> {
+            *self.saved.lock().unwrap() = bytes;
+            if let Some(change) = self.change.lock().unwrap().take() {
+                change();
+            }
+            Ok(())
+        }
+    }
+    for (change, expected) in [
+        (json!({"enabled":false}), "DESKTOP_OFF"),
+        (json!({"max_submissions":1}), "RETRY_LATER"),
+        (json!({"max_failures":1}), "RETRY_LATER"),
+        (Value::Null, "NOT_AUTHENTICATING"),
+    ] {
+        let store = Arc::new(OnSave::default());
+        let h = harness_with(4, 2, store.clone());
+        let live = crate::operating::Live::installed();
+        h.manager.bind_operating(live.clone());
+        h.fake.script(Script::standard().answering(|probe| {
+            probe.event("error", json!({"code":"AUTH_FAILED"}));
+        }));
+        h.login("rick", "Jump").await;
+        assert_eq!(
+            h.submit("rick", "Jump", b"a", b"b").await.status,
+            "AUTH_FAILED"
+        );
+        h.fake.script(Script::standard());
+        assert_eq!(h.login("rick", "Jump").await.status, "AUTH_REQUIRED");
+        let before = h.manager.ledger.lock().unwrap().save().unwrap();
+        let manager = h.manager.clone();
+        *store.change.lock().unwrap() = Some(Box::new(move || {
+            if change.is_null() {
+                let file = OfFile::read(
+                    &roster(
+                        &["10.0.0.0/8"],
+                        vec![target("Lab", "10.0.0.6", &["tester2"])],
+                    ),
+                    &records(&["rick", "tester2"]),
+                    None,
+                )
+                .unwrap();
+                *manager.targets.file.write().unwrap() = Arc::new(file);
+            } else {
+                manager.review(&live.get(), |_| {
+                    live.decide(json!({"generation":1,"desktop":change}))
+                });
+            }
+        }));
+        assert_eq!(h.submit("rick", "Jump", b"a", b"b").await.status, expected);
+        assert_eq!(h.fake.probe(1).secret_count(), 0);
+        assert_eq!(h.manager.ledger.lock().unwrap().save().unwrap(), before);
+        assert_eq!(*store.saved.lock().unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn expiry_is_rechecked_after_a_touch_or_a_longer_idle_limit_while_waiting_for_input() {
+    let h = harness(4, 2);
+    let row = active(&h, "Jump").await;
+    let entry = h.manager.entry("rick", &row).unwrap();
+    advance(IDLE);
+    for step in 0..3 {
+        let guard = entry.order.lock().await;
+        let tick = h.manager.tick();
+        tokio::pin!(tick);
+        tokio::select! {
+            biased;
+            _ = &mut tick => panic!("tick did not wait for input"),
+            _ = tokio::task::yield_now() => {}
+        }
+        match step {
+            0 => entry.session().touched = clock(),
+            1 => h.manager.limit_sessions(Some(IDLE + 1), None),
+            _ => advance(LIFETIME),
+        }
+        drop(guard);
+        tick.await;
+        if step < 2 {
+            assert_eq!(entry.session().state, "active");
+            advance(IDLE);
+        }
+    }
+    assert_eq!(entry.session().state, "disconnected");
+    assert_eq!(entry.session().reason, Some("lifetime"));
+}
+
+#[tokio::test]
+async fn taking_control_stops_a_slow_text_at_the_current_piece_and_returns_the_confirmed_count() {
+    use reach_gateway::desktop_viewer::Backend;
+    let h = harness(4, 2);
+    let (row, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    probe.slow_text.store(true, Ordering::SeqCst);
+    let backend = view::ViewBackend::new(h.targets.clone(), h.manager.clone());
+    let target = backend.target("rick", &row.key()).unwrap();
+    let take = async {
+        eventually(|| probe.typed.load(Ordering::SeqCst) >= 16).await;
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            backend.take(Default::default(), "rick", &target),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        probe.typed.load(Ordering::SeqCst)
+    };
+    let (sent, answer) = tokio::join!(
+        take,
+        drive(
+            &h,
+            "browser_act_ref",
+            json!({"site_id":"Jump","revision":revision,"ref":surface,"kind":"type","text":"x".repeat(3000)})
+        )
+    );
+    assert_eq!(answer["status"], "PARTIAL", "{answer}");
+    assert_eq!(answer["data"]["delivered"], sent, "{answer}");
+    assert!((16..512).contains(&sent));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(probe.typed.load(Ordering::SeqCst), sent);
+    assert_eq!(requests_of(&probe, "input_text").len(), 1);
+}
+
+#[tokio::test]
+async fn cancellation_and_deadline_stop_in_flight_ai_input_and_keep_the_workers_answer() {
+    for cancel in [true, false] {
+        let h = harness(4, 2);
+        let row = active(&h, "Jump").await;
+        first_frame(&h, &row).await;
+        let probe = h.fake.probe(0);
+        probe.slow_text.store(true, Ordering::SeqCst);
+        let token = tokio_util::sync::CancellationToken::new();
+        let asked = h.manager.asked("rick", &row).unwrap();
+        let time = if cancel {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(250)
+        };
+        let call = drive::AiCall::new(token.clone(), asked.as_ref(), time);
+        let input = h
+            .manager
+            .input("rick", &row, Actor::Ai, 0, Input::Text("x".repeat(512)));
+        let stop = async {
+            eventually(|| probe.typed.load(Ordering::SeqCst) > 0).await;
+            if cancel {
+                token.cancel();
+            }
+        };
+        let (answer, ()) = tokio::join!(drive::AI_CALL.scope(call, input), stop);
+        let sent = probe.typed.load(Ordering::SeqCst);
+        assert!((1..512).contains(&sent));
+        assert_eq!(answer, Delivery::Partial(sent as u64));
+    }
+}
+
+#[tokio::test]
+async fn an_unconfirmed_drag_release_only_clears_held_input_without_moving_the_pointer() {
+    let h = harness_with_handler(|probe, op, args, id| {
+        if op == "input_pointer" && args["action"] == "up" {
+            return Some(Answer::bare("UNKNOWN"));
+        }
+        well_behaved(probe, op, args, id)
+    });
+    let (_, revision, _) = observed_desktop(&h).await;
+    let answer = drive(&h, "browser_act_point", json!({"site_id":"Jump","revision":revision,"kind":"drag","x":10,"y":20,"to":{"x":30,"y":40}})).await;
+    assert_eq!(answer["status"], "OUTCOME_UNKNOWN");
+    let probe = h.fake.probe(0);
+    let pointers = requests_of(&probe, "input_pointer");
+    assert_eq!(pointers.len(), 4);
+    assert_eq!(pointers[3]["action"], "up");
+    assert_eq!(pointers[3]["x"], 30);
+    assert_eq!(
+        requests_of(&probe, "release_held"),
+        [json!({"controller":pointers[3]["controller"]})]
+    );
 }

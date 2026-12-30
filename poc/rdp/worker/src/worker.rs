@@ -462,7 +462,10 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             Command::Resize { .. } if valid_input(&command) => {
                 self.error(ErrorCode::NotReady).await
             }
-            Command::InputPointer { .. } | Command::InputKey { .. } | Command::InputText { .. }
+            Command::ReleaseHeld { .. }
+            | Command::InputPointer { .. }
+            | Command::InputKey { .. }
+            | Command::InputText { .. }
                 if valid_input(&command) =>
             {
                 let reason = if state == WorkerState::Active {
@@ -504,6 +507,9 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         session: &mut impl Session,
         command: &Command,
     ) -> Result<Option<usize>, ErrorCode> {
+        if matches!(command, Command::ReleaseHeld { .. }) {
+            return session.release_input().await.map(|()| None);
+        }
         let Command::InputText { controller, text } = command else {
             return session.input(command).await.map(|()| None);
         };
@@ -568,7 +574,8 @@ impl<W: AsyncWrite + Unpin> Control<W> {
                     }
                 }
             }
-            Command::InputPointer { controller, .. }
+            Command::ReleaseHeld { controller }
+            | Command::InputPointer { controller, .. }
             | Command::InputKey { controller, .. }
             | Command::InputText { controller, .. }
                 if valid_input(&command) =>
@@ -1505,6 +1512,12 @@ pub(crate) mod tests {
                         "args":{"text":"fixture","controller":stamp}})).await;
                     assert_eq!(client.frame().await.1["status"], expected);
                 }
+                for (epoch, expected) in [(0, "DELIVERED"), (1, "REJECTED")] {
+                    client.id += 1;
+                    client.wire(Kind::Request, client.id, 0, json!({"operation":"release_held",
+                        "args":{"controller":{"owner":"ai","epoch":epoch}}})).await;
+                    assert_eq!(client.frame().await.1["status"], expected);
+                }
                 send(&mut client, CONTROL, br#"{"type":"set_controller","owner":"human","epoch":1}"#).await;
                 assert_eq!(client.frame().await.1, json!({"status":"OK"}));
                 send(&mut client, CONTROL, br#"{"type":"set_controller","owner":"ai","epoch":1}"#).await;
@@ -1635,11 +1648,11 @@ pub(crate) mod tests {
                 ));
                 login(&mut client).await;
                 assert_eq!(reply(&mut client).await["state"], "active");
-                for called_off in [true, false] {
+                for (called_off, character) in [(true, "x"), (false, "x"), (true, "🙂")] {
                     typed.lock().unwrap().clear();
                     client.id += 1;
                     let deadline = if called_off { 0 } else { wire::now() + 600 };
-                    let text = json!({"operation":"input_text","args":{"text":"x".repeat(512),
+                    let text = json!({"operation":"input_text","args":{"text":character.repeat(512),
                         "controller":{"owner":"ai","epoch":0}}});
                     client.wire(Kind::Request, client.id, deadline, text).await;
                     while typed.lock().unwrap().is_empty() {
@@ -1649,12 +1662,22 @@ pub(crate) mod tests {
                         client.wire(Kind::Cancel, client.id, 0, json!({})).await;
                     }
                     let answer = client.frame().await.1;
-                    let sent: usize = typed.lock().unwrap().iter().map(|(_, p)| p.len()).sum();
-                    assert!(sent < 512, "{sent}");
+                    let sent: usize = typed
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|(_, p)| p.chars().count())
+                        .sum();
+                    assert!(sent > 0 && sent < 512, "{sent}");
                     assert_eq!(answer, json!({"status":"UNKNOWN","result":{"typed":sent}}));
                     // Nothing more of it comes after the answer.
                     tokio::time::sleep(TYPING_PAUSE * 3).await;
-                    let after: usize = typed.lock().unwrap().iter().map(|(_, p)| p.len()).sum();
+                    let after: usize = typed
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|(_, p)| p.chars().count())
+                        .sum();
                     assert_eq!(after, sent);
                 }
                 client.wire(Kind::Goodbye, 0, 0, json!({})).await;

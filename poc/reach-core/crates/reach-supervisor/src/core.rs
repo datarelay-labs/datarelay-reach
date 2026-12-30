@@ -289,6 +289,7 @@ pub struct Status {
 }
 
 struct Pending {
+    input_text: bool,
     slot: Arc<Slot>,
     bytes: Vec<u8>,
     sent: bool,
@@ -935,6 +936,7 @@ impl Core {
             st.pending.insert(
                 id,
                 Pending {
+                    input_text: operation == "input_text",
                     slot: Arc::clone(&slot),
                     bytes,
                     sent: false,
@@ -1351,8 +1353,8 @@ impl Core {
             let positive = matches!(status, "BUSY" | "DRAINING")
                 || (status == "DEADLINE_EXCEEDED"
                     && result.and_then(|r| r.get("dispatched")) == Some(&Value::Bool(false)));
-            // A failure never carries a partial payload. The one exception is an RDP worker refusing an input: its
-            // reason (`NOT_READY`, `NOT_CONTROLLER`, `OUT_OF_BOUNDS`, `UNSUPPORTED`) is how the caller learns why.
+            // RDP input failures can carry a refusal reason or a confirmed character count.
+            // The desktop checks the count against the text it sent.
             let mut failed = Reply::failed(
                 status,
                 if positive {
@@ -1361,7 +1363,12 @@ impl Core {
                     Dispatched::Unknown
                 },
             );
-            if rdp && status == "REJECTED" {
+            let prefix = item.input_text
+                && status == "UNKNOWN"
+                && result.and_then(Value::as_object).is_some_and(|fields| {
+                    fields.len() == 1 && fields.get("typed").is_some_and(Value::is_u64)
+                });
+            if rdp && (status == "REJECTED" || prefix) {
                 failed.result = result.cloned();
             }
             failed

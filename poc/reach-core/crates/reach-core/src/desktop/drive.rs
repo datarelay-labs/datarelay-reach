@@ -492,10 +492,15 @@ impl Manager {
         };
         // The time is read here, on the caller's thread, and handed to the blocking task.
         let (manager, now) = (self.clone(), (self.clock)());
+        let cleanup = matches!(
+            input,
+            Input::Pointer { action: "up", .. } | Input::ReleaseHeld
+        );
         let call = AI_CALL.try_with(Clone::clone).ok();
-        let cleanup = matches!(input, Input::Pointer { action: "up", .. });
+        let size = call.as_ref().and_then(|c| c.size);
+        let call = call.filter(|_| actor == Actor::Ai && !cleanup);
         let lock = entry.order.clone().lock_owned();
-        let order = if let Some(call) = call.as_ref().filter(|_| !cleanup) {
+        let order = if let Some(call) = call.as_ref() {
             tokio::select! {
                 guard=lock=>guard,
                 _=call.cancel.cancelled()=>return Delivery::Rejected(Rejection::Cancelled),
@@ -504,28 +509,33 @@ impl Manager {
         } else {
             lock.await
         };
-        tokio::task::spawn_blocking(move || {
+        let stop = call.as_ref().map(|_| reach_supervisor::CancelToken::new());
+        let token = stop.clone();
+        let watch = call.clone();
+        let mut task = tokio::task::spawn_blocking(move || {
             let _place = place;
             let _order = order;
             if entry.moving.load(Ordering::Acquire) > 0 {
                 return Delivery::Rejected(Rejection::NotReady);
             }
-            if let Some(call) = call.as_ref().filter(|_| !cleanup) {
-                if let Err(reason) = call.check() {
-                    return Delivery::Rejected(reason);
+            let admission = {
+                let mut session = entry.session();
+                if let Some(call) = call.as_ref() {
+                    if let Err(reason) = call.check() {
+                        return Delivery::Rejected(reason);
+                    }
                 }
-            }
-            let admitted = entry.session().gate.admit(actor, epoch, &input);
-            let admission = match admitted {
-                Ok(admission) => admission,
-                Err(reason) => return Delivery::Rejected(reason),
+                match session.gate.admit(actor, epoch, &input) {
+                    Ok(admission) => {
+                        session.ai_input = token.clone();
+                        admission
+                    }
+                    Err(reason) => return Delivery::Rejected(reason),
+                }
             };
             let mut args = input.args(admission.controller);
             if actor == Actor::Ai && matches!(input, Input::Pointer { .. }) {
-                args["desktop_size"] = json!(call
-                    .as_ref()
-                    .and_then(|c| c.size)
-                    .unwrap_or_else(|| entry.session().gate.size()));
+                args["desktop_size"] = json!(size.unwrap_or_else(|| entry.session().gate.size()));
             }
             let reply = live.handle.request(
                 input.operation(),
@@ -534,11 +544,12 @@ impl Manager {
                     deadline_ms: call
                         .as_ref()
                         .map_or(INPUT_DEADLINE_MS, |c| c.remaining(INPUT_DEADLINE_MS)),
-                    cancel: None,
+                    cancel: token,
                 },
             );
             let settled = {
                 let mut session = entry.session();
+                session.ai_input = None;
                 session.touched = now;
                 if reply.status == "DELIVERED" {
                     session.gate.delivered(&input);
@@ -579,9 +590,16 @@ impl Manager {
                 }
                 _ => Delivery::Unknown,
             }
-        })
-        .await
-        .unwrap_or(Delivery::Unknown)
+        });
+        if let (Some(call), Some(stop)) = (watch, stop) {
+            tokio::select! {
+                reply = &mut task => return reply.unwrap_or(Delivery::Unknown),
+                _ = call.cancel.cancelled() => {},
+                _ = tokio::time::sleep_until(call.until.into()) => {},
+            }
+            stop.stop_and_wait();
+        }
+        task.await.unwrap_or(Delivery::Unknown)
     }
 
     /// Hands control of the desktop to `to`, at the next epoch. The worker learns of it first, so an input of the
