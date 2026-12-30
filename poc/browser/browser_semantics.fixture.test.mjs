@@ -1287,7 +1287,7 @@ test("O-03 navigation isolates credential fields during late cross-origin frame 
      let inserted=false;
      page.locator=(selector,...args)=>{
        const result=locator(selector,...args);
-       if(selector==="iframe, frame"&&!inserted){
+       if(selector.endsWith("iframe, frame")&&!inserted){
          const count=result.count.bind(result);
          result.count=async()=>{
            inserted=true;

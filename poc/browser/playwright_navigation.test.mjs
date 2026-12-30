@@ -402,7 +402,7 @@ test("universal navigation accepts pinned absolute URLs and rejects foreign or a
 });
 
 test("universal readiness reports a stalled region even when the shell witness matches",async()=>{
- const found={count:async()=>1},origin="https://fixture.invalid";
+ const found={count:async()=>1,evaluateAll:async()=>true},origin="https://fixture.invalid";
  let busy=true;
  const page={url:()=>origin+"/",getByRole:()=>({filter:()=>({...found,and:()=>found})}),
    locator:selector=>({count:async()=>0,...(selector==='[aria-busy="true"]:visible'?
@@ -455,7 +455,7 @@ test("return navigation requires final authorization and never restores an exter
 });
 
 test("universal readiness waits for tracked mutations and requests after witnesses match",async()=>{
- const origin="https://fixture.invalid",found={count:async()=>1};
+ const origin="https://fixture.invalid",found={count:async()=>1,evaluateAll:async()=>true};
  const events=new EventEmitter();
  let idle=0;
  const page=Object.assign(events,{url:()=>origin+"/",
@@ -1251,12 +1251,15 @@ test("universal interactive pages deliver all 400 controls through noninteractiv
  }
 });
 
+// The one question that is asked first of a document: whether it has a credential field or a frame at all.
+const anyOf=selector=>selector.startsWith("reach_any_of=");
 test("late frames are rescanned and an unreadable frame is left out instead of refusing the page",async()=>{
  for(const count of [0,1,null]){
    let children=[];
    const frame={
      childFrames:()=>[],
      locator:selector=>({count:async()=>{
+       if(anyOf(selector))return 1;
        if(selector!==credentialFields)return 0;
        if(count===null)throw Error("Frame unavailable");
        return count;
@@ -1268,6 +1271,8 @@ test("late frames are rescanned and an unreadable frame is left out instead of r
      frames:()=>[main,...children],
      locator:selector=>({count:async()=>{
        if(selector===credentialFields)return 0;
+       // "There may be something": what there is, is then asked for with the two questions below.
+       if(anyOf(selector))return 1;
        children=[frame];
        return 1;
      }})
@@ -1333,6 +1338,7 @@ function scanFixture(onOwners){
  const frame=(count=0)=>({
    scans:0,childFrames:()=>[],
    locator(selector){return {count:async()=>{
+     if(anyOf(selector))return 1;
      if(selector!==credentialFields)return 0;
      this.scans++;
      return typeof count==="function"?count():count;
@@ -1341,6 +1347,7 @@ function scanFixture(onOwners){
  Object.assign(page,{mainFrame:()=>main,frames:()=>[main,...children],locator:selector=>({
    count:async()=>{
      if(selector===credentialFields)return 0;
+     if(anyOf(selector))return 1;
      onOwners?.();
      return children.length;
    }
@@ -1634,7 +1641,7 @@ test("a target observation gives a point-basis diagnosis without dispatch",async
 });
 
 test("C22 readiness path targets ignore an unspecified query, but require a supplied query",async()=>{
- const origin="https://fixture.invalid",found={count:async()=>1};
+ const origin="https://fixture.invalid",found={count:async()=>1,evaluateAll:async()=>true};
  const page={url:()=>origin+"/find?filter=active",
   getByRole:()=>({filter:()=>({...found,and:()=>found})}),
   locator:()=>({count:async()=>0,evaluateAll:async()=>[]})};
@@ -1784,7 +1791,7 @@ test("application readiness waits for a long request, and not for a stream, a lo
 });
 
 test("C24 readiness uses frame evidence for an already confirmed witness",async()=>{
- const origin="https://fixture.invalid",found={count:async()=>1};
+ const origin="https://fixture.invalid",found={count:async()=>1,evaluateAll:async()=>true};
  let url=origin+"/";
  const page=Object.assign(new EventEmitter(),{
   url:()=>url,
@@ -1895,7 +1902,7 @@ test("C33 readiness resamples a same-address replacement and refuses other desti
     count:async()=>selector===credentialFields&&epoch===2&&expected==="FORBIDDEN"?1:0,
     evaluateAll:async()=>[]
    }),
-   getByRole:()=>({filter:()=>({and:()=>({count:async()=>1}),count:async()=>{
+   getByRole:()=>({filter:()=>({evaluateAll:async()=>true,count:async()=>{
     if(!replaced){
      replaced=true;epoch++;address=destination;
      page.emit("response",{request:()=>({
@@ -1927,7 +1934,7 @@ test("C33 readiness retries only navigation interruptions on a live page",async(
   ["locator.evaluateAll: Unexpected message: Execution context was destroyed",origin,false,1000,{status:"BROWSER_UNAVAILABLE"}]
  ]){
   let address=origin,reads=0;
-  const found={count:async()=>1};
+  const found={count:async()=>1,evaluateAll:async()=>true};
   const page={url:()=>address,isClosed:()=>closed&&reads>0,
    getByRole:()=>({filter:()=>({...found,and:()=>found})}),
    locator:selector=>({count:async()=>0,...(selector==='[aria-busy="true"]:visible'?
@@ -2009,7 +2016,7 @@ test("C33 rich fill compares structural lines and retains exact DOM-text checks"
 });
 
 test("C35 ready attributes time waiting for a busy region only in the journal",async()=>{
- const found={count:async()=>1},origin="https://fixture.invalid";
+ const found={count:async()=>1,evaluateAll:async()=>true},origin="https://fixture.invalid";
  const page={url:()=>origin+"/",getByRole:()=>({filter:()=>({...found,and:()=>found})}),
   locator:selector=>({count:async()=>0,...(selector==='[aria-busy="true"]:visible'?
    {evaluateAll:async()=>[{role:"region",name:"Data"}]}:{})})};
@@ -2076,7 +2083,7 @@ test("a public navigation reads the proxy's verdict only after the questions in 
 // coming. A refusal by the upstream that comes with a stopped readiness step now says to look once, report a confirmed retrieval
 // failure and stop; a refusal that does not touch the page's data never stops a step that is ready.
 function readinessBatch({failures,witnessCount,level}){
- const origin="https://fixture.invalid",none={count:async()=>0,evaluateAll:async()=>[]},found={count:async()=>witnessCount};
+ const origin="https://fixture.invalid",none={count:async()=>0,evaluateAll:async()=>[]},found={count:async()=>witnessCount,evaluateAll:async()=>true};
  const page={url:()=>origin+"/home",goto:async()=>{},locator:()=>none,
    getByRole:()=>({filter:()=>({...found,and:()=>found})})};
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate(),requestFailures:()=>failures.splice(0)});

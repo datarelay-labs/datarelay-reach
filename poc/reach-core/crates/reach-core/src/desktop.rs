@@ -2429,6 +2429,8 @@ pub(crate) fn is_desktop_tool(name: &str) -> bool {
 pub(crate) struct Desktop {
     auth: reach_gateway::member::MemberAuth,
     scope: Option<reach_lease::work::Scope>,
+    /// The call it serves was given up: what is left of a batch is not sent.
+    cancel: tokio_util::sync::CancellationToken,
     pub(crate) targets: Arc<Targets>,
     pub(crate) manager: Arc<Manager>,
     pub(crate) login: DesktopLogin,
@@ -2530,6 +2532,10 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn until(self, cancel: tokio_util::sync::CancellationToken) -> Self {
+        Self { cancel, ..self }
+    }
+
     pub(crate) fn new(
         auth: reach_gateway::member::MemberAuth,
         targets: Arc<Targets>,
@@ -2548,6 +2554,7 @@ impl Desktop {
             targets,
             manager,
             scope: None,
+            cancel: Default::default(),
             auth: auth.clone(),
             login: DesktopLogin::new(auth, backend),
             #[cfg(test)]
@@ -2666,6 +2673,7 @@ mod mcp;
 pub(crate) mod networks;
 mod policy;
 mod registry;
+mod steps;
 pub(crate) use registry::{carry_access, recovery_desktops};
 #[cfg(test)]
 mod tests;

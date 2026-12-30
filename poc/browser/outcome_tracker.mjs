@@ -11,7 +11,7 @@ const ignoredTypes=new Set(["websocket","eventsource","media","ping"]);
 // doing so at the dispatch (three changes in a row, none more than a moment after the one before) goes on being counted apart, as
 // `background`: waiting for it to stop would hold every action on such a page until its limit.
 const observer=`(()=>{const key="__isocOutcome";if(window[key])return window[key].count;
-const state={count:0,background:0,markedAt:null,last:performance.now(),lastOfAll:performance.now(),kinds:{childList:0,attributes:0,characterData:0},attributes:{}};
+const state={count:0,background:0,markedAt:null,lastNew:performance.now(),last:performance.now(),lastOfAll:performance.now(),kinds:{childList:0,attributes:0,characterData:0},attributes:{}};
 const places=new WeakMap(),gap=1500;
 const background=(record,at)=>{
  const place=record.type==="characterData"?record.target.parentNode??record.target:record.target;
@@ -20,6 +20,8 @@ const background=(record,at)=>{
  if(state.markedAt!==null&&seen.at<=state.markedAt)
   seen.since=seen.row>=3&&state.markedAt-seen.at<=gap?state.markedAt:null;
  if(seen.at!==at){seen.row=at-seen.at<=gap?seen.row+1:1;seen.at=at;}
+ // Something new is a place that has not changed over and over before, or one that grows: a list that is being filled.
+ if(seen.row<3||record.type==="childList"&&record.addedNodes.length>record.removedNodes.length)state.lastNew=at;
  return seen.since!==null&&seen.since===state.markedAt;
 };
 // Attribute names come from the page: only a fixed vocabulary is counted, everything else is "other".
@@ -34,7 +36,7 @@ const stamp=records=>{const at=performance.now();let ours=false;state.lastOfAll=
 new MutationObserver(stamp).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});
 window[key]=state;return 0;})()`;
 // `all` counts what moves by itself too: a question about the page and not about an action has no "by itself".
-const readActivity=`all=>{const s=window.__isocOutcome,last=s?(all?s.lastOfAll:s.last):null;return {origin:performance.timeOrigin,address:window.location?.href,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count+(all?s.background:0):-1,background:s?s.background:0,total:s?s.count+s.background:-1,kinds:s?{...s.kinds}:null,attributes:s?{...s.attributes}:null,lastMutation:s?performance.timeOrigin+last:null,sampledAt:performance.now(),idle:s?performance.now()-last:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
+const readActivity=`all=>{const s=window.__isocOutcome,last=s?(all?s.lastOfAll:s.last):null;return {origin:performance.timeOrigin,address:window.location?.href,documentUrl:performance.getEntriesByType("navigation")[0]?.name,count:s?s.count+(all?s.background:0):-1,background:s?s.background:0,total:s?s.count+s.background:-1,kinds:s?{...s.kinds}:null,attributes:s?{...s.attributes}:null,lastMutation:s?performance.timeOrigin+last:null,sampledAt:performance.now(),idle:s?performance.now()-last:-1,repeats:s?performance.now()-s.lastNew:-1,domLoaded:document.readyState!=="loading",loading:document.readyState!=="complete"};}`;
 const read=`(${readActivity})(false)`,readAll=`(${readActivity})(true)`;
 // The page as it is right before a dispatch.
 const readMark=`(()=>{const s=window.__isocOutcome;if(s)s.markedAt=performance.now();return ${read};})()`;
@@ -461,6 +463,9 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
   return facts;
  }
 
+ const onlyRepeats=({activity,surface,requests,navigation,readinessQuietFor})=>activity?.loading===false&&activity.repeats>=deferredEffectMs&&
+  surface&&surface.framesAvailable&&(!surface.moving||surface.endless)&&!surface.images&&!surface.fonts&&!surface.indicator&&!requests&&!navigation&&
+  readinessQuietFor>=fallbackQuietMs&&inFlight()===0;
  async function settleDestination(mark,{matches,rewritten=()=>false,maxMs,dispatchMs,waitForReady=false}){
   const deadline=settleDeadline(mark,performance.now(),maxMs);
   const trackCause=trackSettleCause();
@@ -508,6 +513,9 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
     // A matched route is already conclusive. Report readiness if available without
     // holding the action behind unrelated resources or a slow application fetch.
     const matched=matches(url);
+    // All that still moves is what has been changing in the same places over and over, on a document that has loaded and asks for
+    // nothing. More waiting would run into the limit and say what can be said now: the page is there, and it is not at rest.
+    if(!watchExpected&&!mark.expect&&waitForReady&&!ready&&page.url()===url&&matched&&onlyRepeats(readinessState))break;
     const destinationSettled=(page.url()===url&&matched&&!readinessState.navigation&&(!waitForReady||ready))||
      (!matched&&url!==mark.url&&ready);
     if(!watchExpected&&destinationSettled)break;

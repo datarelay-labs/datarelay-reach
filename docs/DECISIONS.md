@@ -346,3 +346,33 @@ No row touches another member.
 - **The Core and its worker read one file of approved product builds,** the one the release ships beside the worker.
 - **“Not sent” is said of a change that is not in the sealed history and that no call can send any more.** “Unknown” for it would
   have held one of the few uncertain changes a person may have, for ever.
+
+## One call for a step and the look after it, on pages and desktops (2026-12-29)
+
+- **The time of a task is mostly round trips.** An AI client looks after nearly everything it does. `then_observe` puts that look into
+  the call that acted, for pages and for desktops. No tool was added: a client chooses among fewer, not more.
+- **What the action says and what the look shows stay apart.** `observation` and `screen` stand beside the result. That inputs were
+  delivered never says that the program did what was meant, and a look never turns a failed step into a good one.
+- **The desktop is watched, not waited for by the clock.** The worker already gets every change of the picture. It answers as soon as
+  the desktop has changed and rested for a moment, says so when it has not changed, and gives up after a limit. A blinking caret is
+  neither an answer nor unrest. Before, a client guessed, and a guess that was too short showed the desktop before its answer.
+- **The rest is made sure of while the picture is taken.** The picture is taken after the first 50 milliseconds in which nothing
+  moved. If the desktop moved before all of them were over, that picture is thrown away and the desktop is waited for again.
+- **The control answers first, the result comes later.** After a click, Enter or a shortcut the desktop has to be still for 400
+  milliseconds, after a text or the wheel for 120. Measured with a spreadsheet: up to 330 milliseconds lay between the cell and the
+  sum in the status bar, and the shorter rest showed the desktop without it in 1.3 percent of the looks. In a batch the longer rest
+  is asked for where so little changed that it may be only a button drawn pressed.
+- **A picture to work with is not evidence.** It is reduced, a JPEG where a PNG would be large, and is not stored. `browser_capture` is
+  unchanged: the original pixels as PNG with their SHA-256. The two never share a request format, so one cannot stand in for the other.
+- **A batch on a desktop is several calls in one, not a script.** All steps are read before the first is sent. Each goes under the
+  rules of a call of its own: who has control, which epoch, which revision and size. A person who takes control, a caller who has
+  gone, a step that was refused or may have been taken in part ends it. Nothing is sent twice, and the answer says what was sent.
+- **Fields of a form are filled in a row without a pause after each.** The pause is there for what a page does later by itself. The last
+  field keeps it, and then every field is read once more, so a value the page took back is found, where before it was only looked for
+  after the field itself. A step that was refused before it sent anything is tried once more on the page at rest; nothing else is.
+- **A page on which only a clock ticks is answered when nothing else happens,** with the words it had at the limit before: it is
+  there, and it is still moving (`loading: true`). A list that grows, a loader, or an open request is waited for as before.
+- **Whether a page has a credential field is asked once, not once per kind of field.** Playwright's CSS engine walks the whole document
+  for every part of a selector list. A selector engine of our own walks once, in the world the page cannot reach, and sees the same
+  open shadow trees. It only answers “nothing at all”. Where there is something, the count and the place come from the old question.
+- **Clients have to read the tool list again** to use this. A client with the old list goes on working: every new field is optional.
