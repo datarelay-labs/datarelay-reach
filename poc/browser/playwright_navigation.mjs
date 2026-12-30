@@ -2183,6 +2183,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
             not_executed:input.steps.length-at-Number(sent),
             recovery:"An action may have reached the page. Sign in and check before repeating it.",results:safe}};
         }
+        // A step that gave up because a person asked for control says so, and not that its time was over.
+        if(result.status==="DEADLINE_REACHED"&&takingControl()&&callTimeLeft()>0&&performance.now()<reservation.expires)
+          result={...result,status:"HUMAN_CONTROL"};
         const marker=dispatchMarker(step.op,result);
         const entry={op:step.op,...result,executed:true,...marker};
         results.push(entry);

@@ -239,6 +239,23 @@ test("takeover during the first of eight clicks keeps just that click",async()=>
  });
 });
 
+test("a person who asks for control while a step prepares its click is the reason of the stop, not the time",async()=>{
+ await withPage(async({page,ui,refs,log})=>{
+  const seen=await refs(),take=new AbortController();
+  await page.exposeFunction("take",()=>take.abort());
+  // The step looks at the scroll positions around its control just before it presses.
+  await page.evaluate(()=>{
+   const go=document.querySelector("#go"),parent=Object.getOwnPropertyDescriptor(Node.prototype,"parentElement")??Object.getOwnPropertyDescriptor(Element.prototype,"parentElement");
+   Object.defineProperty(go,"parentElement",{configurable:true,get(){window.take();return parent.get.call(this);}});
+  });
+  const step={op:"act_ref",args:{revision:seen.revision,ref:seen.ref("Search"),kind:"click"}};
+  const answer=await serveUnder(new AbortController().signal,()=>ui.batch({steps:[step,step]}),null,take.signal);
+  assert.equal(take.signal.aborted,true);
+  assert.equal(answer.data.stop_reason,"HUMAN_CONTROL",JSON.stringify(answer));
+  assert.ok((await log()).length<=1);
+ });
+});
+
 test("one action that was let in ends with its own answer though a person asks for control, and nobody looks after it",async()=>{
  await withPage(async({ui,refs,log})=>{
   const seen=await refs(),take=new AbortController();
