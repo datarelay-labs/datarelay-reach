@@ -6436,3 +6436,29 @@ async fn a_picture_from_before_control_went_away_and_came_back_is_nothing_to_act
         assert!(answer.get("content").is_none());
     }
 }
+
+#[tokio::test]
+async fn a_picture_made_while_control_moves_is_nobodys() {
+    let h = harness(4, 2);
+    let moves: Arc<Mutex<Option<Arc<Entry>>>> = Arc::default();
+    let seen = moves.clone();
+    h.fake.script(
+        Script::standard().handling(move |probe, operation, args, id| {
+            if operation == "capture" {
+                if let Some(entry) = seen.lock().unwrap().take() {
+                    entry.session().gate.advance(Actor::Human);
+                }
+            }
+            well_behaved(probe, operation, args, id)
+        }),
+    );
+    let row = active(&h, "Jump").await;
+    let (entry, live) = h.manager.active("rick", &row).unwrap();
+    *moves.lock().unwrap() = Some(entry.clone());
+    let view = || h.manager.view((entry.clone(), live.clone()), None, false);
+    assert!(matches!(view().await, drive::View::Failed("BUSY")));
+    let drive::View::Frame(seen) = view().await else {
+        panic!("the next picture is made");
+    };
+    assert_eq!(seen.controller, entry.session().gate.controller());
+}

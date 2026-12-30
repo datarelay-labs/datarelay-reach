@@ -64,7 +64,9 @@ const finishInput = (result,own) => {
 function send(action,own) {
   if (!acts()) return;
   const asked = epoch, before = losses;
-  chain = chain.then(() => (before !== losses || own !== undefined && own !== line ? {status:"OK"} : post("input",{epoch:asked,input:action})))
+  // To let go of a key or a button is never dropped: the desktop may have the press whose answer was lost.
+  const frees = action.action === "up";
+  chain = chain.then(() => (!frees && before !== losses || own !== undefined && own !== line ? {status:"OK"} : post("input",{epoch:asked,input:action})))
     // No answer: the desktop may have it.
     .catch(() => ({status:"UNKNOWN"})).then(result => finishInput(result,own));
 }
@@ -280,7 +282,8 @@ for (const key of KEYS) {
 function entered() {
   if (mine()) {
     submit.disabled = false;
-    enable(!waiting);
+    // Until a picture of this controller has come there is nothing to aim at.
+    enable(!waiting && Boolean(geometry));
     return;
   }
   submit.disabled = true;

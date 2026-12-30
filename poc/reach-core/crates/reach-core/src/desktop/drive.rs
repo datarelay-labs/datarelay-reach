@@ -862,6 +862,7 @@ impl Manager {
                 ..CaptureRequest::default()
             };
             let used = used.then_some(now);
+            let before = entry.session().gate.controller();
             let grabbed = match entry.looking.try_lock() {
                 Ok(_looking) => grab(&manager, &entry, &live, request, used),
                 Err(std::sync::TryLockError::WouldBlock) => return View::Failed("BUSY"),
@@ -879,6 +880,10 @@ impl Manager {
             let mut session = entry.session();
             if let Some(now) = used {
                 session.touched = now;
+            }
+            // Control moved while the picture was made: it belongs to neither, and the next one is asked for at once.
+            if before.is_some() && session.gate.controller() != before {
+                return View::Failed("BUSY");
             }
             if session.gate.is_ready() {
                 session.gate.set_size(frame.width, frame.height);

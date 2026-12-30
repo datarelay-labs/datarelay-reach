@@ -22,10 +22,10 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // A desktop as the Core has it: who has control, at which epoch, the picture's revision, and what reached it.
 function desktop(screen){
  const state={owner:"ai",epoch:1,held:false,working:true,idle_s:0,ended:null,inputs:[],refused:0,frames:0,revision:0,shown:"",png:null,delay:0};
- state.picture=async()=>{
+ state.picture=()=>state.making=(async()=>{
   const now=await screen.evaluate(()=>document.body.innerText+document.body.dataset.mark);
   if(now!==state.shown){state.png=await screen.screenshot();state.shown=now;state.revision++;}
- };
+ })();
  state.input=async(epoch,input)=>{
   if(state.owner!=="human"||!state.held||epoch!==state.epoch){state.refused++;return "NOT_CONTROLLER";}
   state.inputs.push(input);
@@ -78,7 +78,12 @@ before(async()=>{
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
  base=`http://127.0.0.1:${server.address().port}${PREFIX}/TOKEN`;
 });
-after(async()=>{clearInterval(desk?.moves);server?.closeAllConnections();server?.close();await browser?.close();});
+after(async()=>{
+ clearInterval(desk?.moves);server?.closeAllConnections();server?.close();
+ // A picture that is being made ends before its browser does.
+ await desk?.making?.catch(()=>{});
+ await browser?.close();
+});
 
 const shots=process.env.VIEWER_SHOTS;
 const shot=async(page,name)=>{if(shots)await page.screenshot({path:`${shots}/${name}.png`});};
@@ -116,7 +121,7 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  await ime.send("Input.insertText",{text:"글"});
  const typed=()=>desk.screen.evaluate(()=>document.querySelector("textarea").value);
  for(let i=0;i<60&&await typed()!=="hello 한글";i++)await pause(50);
- assert.equal(await typed(),"hello 한글");
+ assert.equal(await typed(),"hello 한글",JSON.stringify([desk.inputs,desk.refused,desk.epoch,await said(page),await page.evaluate(()=>[document.getElementById("status").textContent,document.activeElement?.id])]));
  await page.waitForTimeout(500);
  await shot(page,"rdp-02-your-control");
  await page.click("#more");
