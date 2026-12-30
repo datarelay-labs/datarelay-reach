@@ -424,6 +424,10 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   if(!cells.some(Boolean)||declared>0&&repeatedHeader(cells))return null;
   return {parts,cells:cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell))};
  };
+ // After the page of the answer is full, a row is only counted: whether anything is in it is known at its first value. All that is
+ // written in every row used to be read for that, which took a plain table of 3,000 rows as long as there is time for counting.
+ const plainRows=!(declared>0)&&!covered.size&&!columnIds.size&&!columnIndexes.size&&!headerBoxes.length;
+ const holdsData=parts=>plainRows&&parts.length===1?parts[0].cells.some(cell=>cellText(cell)):readLogical(parts)!==null;
  const shaped=({parts,cells},row_index)=>{
   const merged=mergedOf(parts);
   return {row_index,cells,...(merged.length?{merged}:{})};
@@ -441,7 +445,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  let matched,total=resume?.row??0,place=resume?.logical??0,next=null,read=0;
  const step=()=>{
   if(++read%16===0&&late(next?holdMs/3:holdMs)){stopped=true;return undefined;}
-  return readLogical(logical[place++]);
+  return next?holdsData(logical[place++]):readLogical(logical[place++]);
  };
  if(match){
   const plain=text=>normalized(text).toLowerCase(),wanted=plain(match.value);

@@ -362,11 +362,21 @@ No row touches another member.
   milliseconds, after a text or the wheel for 120. Measured with a spreadsheet: up to 330 milliseconds lay between the cell and the
   sum in the status bar, and the shorter rest showed the desktop without it in 1.3 percent of the looks. In a batch the longer rest
   is asked for where so little changed that it may be only a button drawn pressed.
+- **After the second part the long rest is not asked for again.** Such programs draw in two parts, not in three. When the desktop moves
+  again after a pause of 150 milliseconds, 200 more are enough. Taken from 465 recorded steps with five programs: nothing more was
+  missed than with the whole rest again, while a rest of 250 from the start would have doubled what is missed. So the first is kept.
+- **Before a step that is aimed at a place the desktop has to be still for 250 milliseconds.** With ten people on two processors an
+  editor was still scrolling 80 milliseconds after it had begun, and a double click hit the line below. Speed is given up for that.
 - **A picture to work with is not evidence.** It is reduced, a JPEG where a PNG would be large, and is not stored. `browser_capture` is
   unchanged: the original pixels as PNG with their SHA-256. The two never share a request format, so one cannot stand in for the other.
 - **A batch on a desktop is several calls in one, not a script.** All steps are read before the first is sent. Each goes under the
   rules of a call of its own: who has control, which epoch, which revision and size. A person who takes control, a caller who has
   gone, a step that was refused or may have been taken in part ends it. Nothing is sent twice, and the answer says what was sent.
+- **What real clients did decides what an answer carries.** Two of five models that worked on a desktop took the revision from the
+  picture and had no reference for the keyboard: refused, then a call only to ask for it. The picture now brings `ref` too. Two of six
+  sent eleven or twelve steps at once, so a batch takes twelve; the 30 seconds, the typed characters and the checks stay.
+  Writing eleven steps took a model 22 seconds, much of it for the same revision and reference in every one. A step without a revision
+  takes the one of the step before it and is checked with it.
 - **Fields of a form are filled in a row without a pause after each.** The pause is there for what a page does later by itself. The last
   field keeps it, and then every field is read once more, so a value the page took back is found, where before it was only looked for
   after the field itself. A step that was refused before it sent anything is tried once more on the page at rest; nothing else is.

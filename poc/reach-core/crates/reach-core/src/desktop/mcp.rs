@@ -12,7 +12,7 @@
 //! | `browser_act_point`                      | pointer input (click, hover, double and context click, drag)    |
 //! | `browser_act_ref` (`type`, `press`)      | text and key input on the surface                               |
 //! | `browser_scroll`                         | wheel input where the pointer is                                |
-//! | `browser_batch`                          | up to eight of these inputs in one call (`steps`)               |
+//! | `browser_batch`                          | up to twelve of these inputs in one call (`steps`)               |
 //! | `browser_preview`                        | a working picture, reduced; or a part, or only what is new      |
 //! | `artifact_list`, `_fetch`, `_view`       | the frames the session kept                                     |
 //! | `auth_status`, `authenticate`, `site_login`, `site_close`, `logout` | state, the Native Login link, close          |

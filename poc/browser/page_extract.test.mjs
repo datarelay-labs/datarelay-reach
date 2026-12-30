@@ -117,6 +117,27 @@ test("rows returns columns, a cursor and the true total for a large table quickl
  });
 });
 
+test("rows after the page of the answer are counted without reading all that is in them, by the same rule", async()=>{
+ const wide=n=>`<tr>${Array.from({length:10},(_,c)=>`<td>r${n}c${c}</td>`).join("")}</tr>`;
+ await withPage(`<!doctype html><table><tr>${"<th>H</th>".repeat(10)}</tr>${Array.from({length:600},(_,n)=>wide(n)).join("")}</table>`,async page=>{
+  await page.evaluate(()=>{window.walks=0;const make=document.createTreeWalker;document.createTreeWalker=function(...given){window.walks++;return make.apply(this,given);};});
+  const first=await extractRows(page,{limit:50});
+  assert.equal(first.rows.length,50);assert.equal(first.total_rows,600);
+  const walks=await page.evaluate(()=>window.walks);
+  assert.ok(walks>0&&walks<1200,`${walks} cells were read to give 50 rows and count 550`);
+ });
+ // What counts as a row is the same whether it is given or only counted.
+ const odd=['<td></td><td></td>','<td></td><td>late</td>','<td><button>Menu</button></td><td></td>','<td style="display:none">x</td><td></td>',
+  '<td><span aria-label="named"></span></td><td></td>','<td hidden>x</td><td>y</td>','<td>  </td><td> </td>','<td><input value="typed"></td><td></td>','<td>0</td><td></td>'];
+ for(const head of ["<tr><th>A</th><th>B</th></tr>",""])for(const span of ["",'<tr><td colspan="2">both</td></tr>']){
+  await withPage(`<!doctype html><table>${head}<tr><td>one</td><td>1</td></tr>${odd.map(cells=>`<tr>${cells}</tr>`).join("")}${span}</table>`,async page=>{
+   const all=await extractRows(page,{limit:200}),one=await extractRows(page,{limit:1});
+   assert.equal(all.rows.length,all.total_rows);assert.equal(one.rows.length,1);
+   assert.equal(one.total_rows,all.total_rows,head+span);
+  });
+ }
+});
+
 test("a virtualized grid reports that more rows exist than are rendered", async()=>{
  const html=`<!doctype html><div role=grid aria-rowcount=1001><div role=row aria-rowindex=1><span role=columnheader>Name</span></div>
 ${Array.from({length:8},(_,i)=>`<div role=row aria-rowindex=${i+2}><span role=gridcell>item-${i}</span></div>`).join("")}</div>`;

@@ -296,6 +296,8 @@ fn well_behaved(probe: &Probe, operation: &str, args: &Value, id: u64) -> Option
                 "revision": revision, "painted": revision, "waited_ms": 5});
             if changed {
                 result["damage"] = json!({"x": 10, "y": 20, "width": 64, "height": 32});
+                result["first_ms"] = json!(1);
+                result["still_ms"] = json!(4);
             }
             Some(Answer::with("OK", result))
         }
@@ -6039,6 +6041,8 @@ async fn a_step_and_the_picture_of_what_came_of_it_are_one_call() {
     assert_eq!(body["outcome"], "DELIVERED");
     assert_eq!(body["screen"]["state"], "changed");
     assert_eq!(body["screen"]["control"], "ai");
+    // What the next text or key needs is all there: no look of its own is needed for the reference.
+    assert_eq!(body["screen"]["ref"], json!(surface));
     assert_eq!(body["screen"]["desktop_width"], 1920);
     assert_eq!(body["screen"]["picture"]["width"], 1280);
     assert_eq!(
@@ -6102,6 +6106,8 @@ async fn a_desktop_that_moves_while_its_picture_is_taken_is_shown_as_it_is_after
                     "revision": newest, "painted": newest, "waited_ms": 1});
                 if changed {
                     result["damage"] = json!({"x": 1, "y": 1, "width": 9, "height": 9});
+                    result["first_ms"] = json!(0);
+                    result["still_ms"] = json!(1);
                 }
                 Some(Answer::with("OK", result))
             }
@@ -6209,11 +6215,12 @@ async fn a_look_a_desktop_cannot_give_is_refused_before_anything_is_sent() {
             let mut arguments = arguments;
             arguments["site_id"] = json!("Jump");
             arguments["then_observe"] = then.clone();
-            assert_eq!(
-                drive(&h, name, arguments).await["status"],
-                "INVALID_INPUT",
-                "{name} {then}"
-            );
+            let body = drive(&h, name, arguments).await;
+            assert_eq!(body["status"], "INVALID_INPUT", "{name} {then}");
+            if matches!(then["view"].as_str(), Some("interactive" | "compact")) {
+                assert_eq!(body["data"]["allowed"], json!(["preview", "changes"]));
+                assert_eq!(body["data"]["reason"], "this_is_a_desktop");
+            }
         }
     }
     for arguments in [
@@ -6335,7 +6342,7 @@ async fn a_batch_with_a_step_that_is_not_one_sends_nothing_at_all() {
     let long = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "a".repeat(3334)}});
     for steps in [
         json!([]),
-        json!(vec![good.clone(); 9]),
+        json!(vec![good.clone(); 13]),
         json!(vec![long; 3]),
         json!({}),
         json!(null),
@@ -6574,6 +6581,135 @@ async fn a_step_that_can_set_something_off_is_given_longer_to_rest_than_a_text()
     let text = json!({"site_id": "Jump", "revision": revision, "ref": surface, "kind": "type", "text": "a", "then_observe": {"view": "preview"}});
     drive(&h, "browser_act_ref", text).await;
     assert!(rest(&probe) <= 70);
+}
+
+#[tokio::test]
+async fn a_batch_writes_the_revision_once_and_every_step_is_checked_with_it() {
+    let h = harness(4, 2);
+    let (_, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let batch = |steps: Value| json!({"site_id": "Jump", "steps": steps});
+    let click = |more: Value| {
+        let mut args = json!({"x": 5, "y": 6, "kind": "click"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        json!({"op": "act_point", "args": args})
+    };
+    let text = json!({"op": "act_ref", "args": {"kind": "type", "text": "Ada"}});
+    let enter = json!({"op": "act_ref", "args": {"kind": "press", "key": "Enter"}});
+    // Nobody named one: nothing is sent, and the answer says what is missing.
+    for steps in [
+        json!([click(json!({})), text]),
+        json!([text, click(json!({"revision": revision}))]),
+    ] {
+        let body = drive(&h, "browser_batch", batch(steps)).await;
+        assert_eq!(body["status"], "INVALID_INPUT", "{body}");
+        assert_eq!(body["data"]["step"], 0);
+        assert_eq!(
+            body["data"]["reason"],
+            "the_first_step_that_acts_names_the_revision"
+        );
+    }
+    assert!(actions_of(&probe).is_empty());
+    let steps = json!([click(json!({"revision": revision})), text, enter]);
+    let body = drive(&h, "browser_batch", batch(steps)).await;
+    assert_eq!(body["data"]["complete"], true, "{body}");
+    assert_eq!(
+        actions_of(&probe),
+        ["pointer:click", "text:Ada", "key:press"]
+    );
+    // One that is not known any more is refused in the step that takes it over, as if it had been written there; so is a wrong ref.
+    let old = uuid::Uuid::new_v4().to_string();
+    let steps = json!([
+        click(json!({"revision": revision})),
+        click(json!({"revision": old})),
+        text
+    ]);
+    let body = drive(&h, "browser_batch", batch(steps)).await;
+    assert_eq!(body["data"]["stopped_at"], 1, "{body}");
+    let wrong = json!({"op": "act_ref", "args": {"ref": old, "kind": "type", "text": "no"}});
+    let steps = json!([click(json!({"revision": revision})), wrong]);
+    let body = drive(&h, "browser_batch", batch(steps)).await;
+    assert_eq!(body["data"]["stop_reason"], "STALE_REFERENCE", "{body}");
+    assert_eq!(actions_of(&probe).len(), 5);
+    let _ = surface;
+}
+
+#[tokio::test]
+async fn a_step_aimed_at_a_place_waits_until_what_lies_there_is_still() {
+    let h = harness(4, 2);
+    let (_, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let press = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "press", "key": "Home", "modifiers": ["Control"]}});
+    let point = |kind: &str| json!({"op": "act_point", "args": {"revision": revision, "x": 5, "y": 6, "kind": kind}});
+    let text = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "Line"}});
+    let steps = json!([press, point("dblclick"), text]);
+    let body = drive(
+        &h,
+        "browser_batch",
+        json!({"site_id": "Jump", "steps": steps}),
+    )
+    .await;
+    assert_eq!(body["data"]["complete"], true, "{body}");
+    let waits: Vec<(u64, u64)> = requests_of(&probe, "settle")
+        .iter()
+        .map(|args| {
+            (
+                args["change_ms"].as_u64().unwrap(),
+                args["quiet_ms"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    // Before the double click the view that Home moves has to have come to rest; a text goes where the caret is.
+    assert_eq!(waits[1], (700, 250), "{waits:?}");
+    assert_eq!(waits[2], (250, 80), "{waits:?}");
+}
+
+#[tokio::test]
+async fn after_the_second_part_of_an_answer_the_long_rest_is_not_asked_for_again() {
+    // The click is answered at once; the program draws the rest of its answer after a pause, while the first picture is held.
+    let h = harness_with_handler(|probe, operation, args, id| {
+        let clicked = !requests_of(probe, "input_pointer").is_empty();
+        if operation == "capture" && clicked {
+            let mut args = args.clone();
+            let first = requests_of(probe, "settle").len() == 2;
+            args["revision"] = json!(if first { 8 } else { 9 });
+            return well_behaved(probe, operation, &args, id);
+        }
+        if operation != "settle" {
+            return well_behaved(probe, operation, args, id);
+        }
+        // Where it stands, the wait for an answer, and then the rest while the picture is held: from there on the second part shows.
+        let second = clicked && requests_of(probe, "settle").len() > 2;
+        let newest = 7 + u64::from(clicked) + u64::from(second);
+        let changed = args["since_revision"]
+            .as_u64()
+            .is_some_and(|since| newest > since);
+        if changed && second && args["quiet_ms"] == 0 {
+            std::thread::sleep(Duration::from_millis(180));
+        }
+        let mut result = json!({"state": if changed { "changed" } else { "unchanged" },
+            "revision": newest, "painted": newest, "waited_ms": 1});
+        if changed {
+            result["damage"] = json!({"x": 1, "y": 1, "width": 9, "height": 9});
+            result["first_ms"] = json!(0);
+            result["still_ms"] = json!(50);
+        }
+        Some(Answer::with("OK", result))
+    });
+    let (_, revision, _) = observed_desktop(&h).await;
+    let click = json!({"site_id": "Jump", "revision": revision, "x": 5, "y": 6, "kind": "click", "then_observe": {"view": "preview"}});
+    drive(&h, "browser_act_point", click).await;
+    let rests: Vec<u64> = requests_of(&h.fake.probe(0), "settle")
+        .iter()
+        .filter(|args| args["quiet_ms"] == 0 && args["max_ms"] != 0)
+        .map(|args| args["change_ms"].as_u64().unwrap())
+        .collect();
+    // The first rest is the long one. The one after the second part is what is left of 200 milliseconds.
+    assert!((200..=350).contains(&rests[0]), "{rests:?}");
+    assert!(*rests.last().unwrap() <= 150, "{rests:?}");
+    assert_eq!(rests.len(), 2, "{rests:?}");
 }
 
 #[tokio::test]

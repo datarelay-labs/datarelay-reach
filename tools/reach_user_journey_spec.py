@@ -157,7 +157,7 @@ step("J02.02","LIVE","web","J01.05","SERVED WEBLAB","dev-core:S weblab:X","work 
 a POS BR B WEBLAB M | U05 FR-06 FR-09 FR-16 T05 T11 | One record from search to saved: filter, sort, page, open, fill text, date, select, check and radio, slider, submit, once with the look after each step in the same answer and once as one batch; the saved record is read back in a fresh page
 b POS BR 1 WEBLAB M | FR-16 T05 S11 | The way there uses nested menu, tab, popup, modal, iframe, hover, scroll, keyboard and a drag
 c NEG BR 1 WEBLAB M | U05 S05 T11 | An invalid value and a cancelled dialog leave the stored record as it was
-d NEG BR 1 WEBLAB M | S07 T06 | A reference from before a change is refused as stale and never acts on what took its place
+d NEG BR 1 WEBLAB M | S07 T06 | A reference from before a change is refused as stale and never acts on what took its place, also where a step of a batch only takes over the revision of the one before
 e REC BR 1 WEBLAB M | T11 U03 | The original values are restored and read back
 f POS BR 1 WEBLAB M | FR-01 T11 | On a page that also holds a password field the other fields work and the password value appears nowhere
 """)
@@ -376,7 +376,7 @@ b POS RD 1 WIN M | NR-T03 RW-01 RW-02 | Click, double and right click, drag, whe
 c POS RD 1 WIN M | RW-02 NR-T03 | With the Korean IME on, composed text and shortcuts arrive right; AltGr on a layout that has it
 d NEG RD 1 WIN M | NR-T03 RDP-FR-04 | An input that cannot be confirmed answers unknown and is not repeated, a text that was cut short says how far it came; a point of an old picture or of another screen size is refused
 e REC RD 1 WIN M | NR-T03 | A wrong entry is undone and nothing is saved outside the test file
-f POS RD 1 WIN M | NR-T03 RDP-FR-04 | The same job with the look in the answer of each step and with its steps in one batch: every picture shows what the step did, small text is read in a part of its own, and the text on the screen is right
+f POS RD 1 WIN M | NR-T03 RDP-FR-04 | The same job from a picture alone (its revision and ref), with the look in the answer of each step and with its steps in one batch that writes the revision once: every picture shows what the step did, small text is read in a part of its own, and the text on the screen is right
 g NEG RD 1 WIN M | NR-T02 NR-T03 RDP-FR-03 | A person who takes control in the middle of a batch ends it: the answer names the steps that were sent, and nothing after them reaches the desktop
 """)
 step("J07.03","LIVE","rdp","J07.02","SERVED WIN","dev-core:S rdp:X","work desktop artifact","calls=30 author=5","""
@@ -639,7 +639,7 @@ CONTRACT_ONLY_CHECK = "J00.03-c J06.01-f"
 FACETS = {
 "browser_observe.view": {"J02.01-a": "overview compact", "J02.03-a": "interactive region target", "J02.03-e": "rows", "J02.04-a": "text", "J03.01-a": "content"},
 "browser_act_ref.kind": {"J02.02-a": "open select fill type click check choose slide wait", "J02.02-b": "hover scroll press drag dblclick contextclick", "J02.05-a": "download", "J02.05-b": "upload"},
-**{tool + ".then_observe.view": {"J02.02-a": "interactive content", "J02.03-e": "rows", "J07.02-f": "preview changes"} for tool in ("browser_act_ref", "browser_act_point", "browser_navigate", "browser_scroll", "browser_batch")},
+**{tool + ".then_observe.view": {"J02.02-a": "interactive compact content", "J02.03-e": "rows", "J07.02-f": "preview changes"} for tool in ("browser_act_ref", "browser_act_point", "browser_navigate", "browser_scroll", "browser_batch")},
 "browser_act_ref.key": {"J02.02-b": "Enter Escape Tab ArrowDown ArrowUp ArrowLeft ArrowRight Space Backspace Delete Home End PageDown PageUp"},
 "browser_act_ref.modifiers": {"J02.02-b": "Control Shift Alt Meta"},
 "browser_act_point.kind": {"J02.03-c": "click hover dblclick contextclick", "J06.04-a": "drag"},

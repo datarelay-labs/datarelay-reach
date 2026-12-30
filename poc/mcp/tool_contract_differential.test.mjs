@@ -216,7 +216,9 @@ function targeted(operation, schema) {
 
 function resultExpectationExamples(operation, schema) {
   if (!["navigate", "act_ref", "act_point", "act_target"].includes(operation)) return [];
-  const input = seeds(operation, schema)[0];
+  // In a batch a step may leave these out, so the shortest step has none. What is asked here is about a whole one.
+  const named = ["revision", "ref"].filter(name => ["act_ref", "act_point"].includes(operation) && schema.properties[name]);
+  const input = {...Object.fromEntries(named.map(name => [name, minimal(schema.properties[name], name)])), ...seeds(operation, schema)[0]};
   const heading = {role: "heading", name: "Result shown"};
   return [
     {witnesses: [heading]},
@@ -326,6 +328,18 @@ function isNavigationPolicyProbe(operation, input) {
     JSON.stringify(witness(target)) === JSON.stringify(witness(probe.target))));
 }
 
+// A step of a batch may leave out the revision that a step before it named, and on a desktop the ref. A schema cannot say that somebody
+// has to name it first: the validator does, and refuses the batch before it looks at the page.
+function isNamedByNobody(operation, input) {
+  if (operation !== "batch" || !Array.isArray(input?.steps)) return false;
+  let named = false;
+  return input.steps.some(({op, args}) => {
+    if (!["act_ref", "act_point"].includes(op)) return false;
+    named ||= Object.hasOwn(args, "revision");
+    return !named || op === "act_ref" && !Object.hasOwn(args, "ref");
+  });
+}
+
 // One tool serves pages and desktops, and its schema has the words of both. What only a desktop can be asked is valid by the schema,
 // and a page refuses it: before it looks at the page, as every refused input here.
 function isDesktopInput(operation, input) {
@@ -370,7 +384,7 @@ test("browser input schema and navigation validator match the measured different
           (!schemaValid && ["INVALID_OFFSET", "FILE_TOO_LARGE", "FILE_HASH_MISMATCH"].includes(result.status));
         if (!["file_put", "artifact_list", "artifact_retain"].includes(operation))
           assert.ok(["INVALID_INPUT", "AUTH_REQUIRED"].includes(result.status), key + ": " + result.status);
-        if (schemaValid && isDesktopInput(operation, input)) {
+        if (schemaValid && (isDesktopInput(operation, input) || isNamedByNobody(operation, input))) {
           assert.equal(result.status, "INVALID_INPUT", key + ": " + JSON.stringify(input));
           continue;
         }
@@ -513,13 +527,13 @@ test("tools/list advertises the measured contracts across six workspace states",
     [...baseNames, ...artifactNames, ...siteNames],
     [...baseNames, ...artifactNames, ...siteNames]
   ].map((names, index) => index < 4 ? names : [...names].sort()).slice(0, 4).concat([[...baseNames, ...artifactNames, ...siteNames].sort(), [...baseNames, ...artifactNames, ...siteNames].sort()]));
-  // Since 2026-12-29 `ready` may name a frame, an action may bring the look after it (`then_observe`), and a batch takes eight steps.
+  // Since 2026-12-29 `ready` may name a frame, an action may bring the look after it (`then_observe`), and a batch takes twelve steps.
   // Since 2026-12-30 a text of up to 10,000 characters is taken everywhere, and the batch names each step it takes.
   const resultExpectationDigests = {
-    browser_act_ref: "74d1a4b57a",
-    browser_act_point: "06771d7e1c",
-    browser_navigate: "4a25c72000",
-    browser_batch: "9d16015e68"
+    browser_act_ref: "78e9a19003",
+    browser_act_point: "90a23d369f",
+    browser_navigate: "0c05803dbc",
+    browser_batch: "c6616aa1ab"
   };
   for (const {toolDigests} of Object.values(states)) {
     assert.deepEqual(Object.fromEntries(toolDigests

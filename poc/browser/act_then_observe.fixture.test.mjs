@@ -113,6 +113,45 @@ test("a caller whose time runs out still learns what became of the action",{time
  });
 });
 
+test("the look takes the compact view as well, and a batch in which nobody named the revision says so",{timeout:60000},async()=>{
+ await withPage(async({ui,call,refs,log})=>{
+  const seen=await refs(),click={ref:seen.ref("Search"),kind:"click"};
+  const result=await call(()=>ui.act_ref({revision:seen.revision,...click,then_observe:{view:"compact"}}));
+  assert.equal(result.observation.data.view,"compact",JSON.stringify(result).slice(0,300));
+  assert.equal((await log()).length,1);
+  const steps=[{op:"observe",args:{view:"interactive"}},{op:"act_ref",args:click}];
+  const refused=await call(()=>ui.batch({steps}));
+  assert.equal(refused.status,"INVALID_INPUT");
+  assert.deepEqual(refused.data,{effect:"none",step:1,field:"steps[1].args.revision",reason:"the_first_step_that_acts_names_the_revision"});
+  for(const steps of [[null],[{op:"act_ref"}],[{op:"act_ref",args:null}]])assert.equal((await call(()=>ui.batch({steps}))).status,"INVALID_INPUT");
+  const desktops=await call(()=>ui.act_ref({revision:seen.revision,...click,then_observe:{view:"preview"}}));
+  assert.deepEqual(desktops,{status:"INVALID_INPUT",data:{effect:"none",field:"then_observe.view",reason:"this_is_a_page",allowed:["interactive","compact","content","rows"]}});
+  assert.equal((await log()).length,1,"nothing was sent");
+ });
+});
+
+test("select with the text of an option picks it, and is refused where there is nothing to pick from",{timeout:60000},async()=>{
+ await withPage(async({page,ui,call,refs})=>{
+  await page.evaluate(()=>document.body.insertAdjacentHTML("beforeend",
+    `<label>Level<select id=level><option>Low</option><option>High</option></select></label><div role=tablist><button role=tab aria-selected=false id=tab>Notes</button></div>`));
+  const level=()=>page.evaluate(()=>document.querySelector("#level").value);
+  const seen=await refs(),pick=(name,text)=>({revision:seen.revision,ref:seen.ref(name),kind:"select",...(text?{text}:{})});
+  const one=await call(()=>ui.act_ref(pick("Level","High")));
+  assert.equal(one.data.outcome,"OPTION_CONFIRMED",JSON.stringify(one));
+  assert.equal(await level(),"High");
+  const next=await refs();
+  const many=await call(()=>ui.batch({steps:[{op:"act_ref",args:{revision:next.revision,ref:next.ref("Level"),kind:"select",text:"Low"}},
+    {op:"act_target",args:{target:{role:"combobox",name:"Level"},kind:"select",text:"High"}}]}));
+  assert.equal(many.data.complete,true,JSON.stringify(many));
+  assert.equal(await level(),"High");
+  const last=await refs(),tab={revision:last.revision,ref:last.ref("Notes"),kind:"select"};
+  assert.notEqual((await call(()=>ui.act_ref({...tab,text:"Notes"}))).status,"OK");
+  assert.notEqual((await call(()=>ui.act_ref({...tab,ref:last.ref("Level"),text:"No such level"}))).status,"OK");
+  assert.equal((await call(()=>ui.act_ref({...tab,text:"x".repeat(257)}))).status,"INVALID_INPUT");
+  assert.equal(await level(),"High");
+ });
+});
+
 test("a batch looks once, after its last step, also when it stopped",{timeout:60000},async()=>{
  await withPage(async({ui,call,refs,log})=>{
   const seen=await refs(),step=(name,kind,more={})=>({op:"act_ref",args:{revision:seen.revision,ref:seen.ref(name),kind,...more}});
@@ -132,12 +171,27 @@ test("a batch looks once, after its last step, also when it stopped",{timeout:60
  });
 });
 
-test("eight steps are a batch and nine are not",{timeout:60000},async()=>{
+test("twelve steps are a batch and thirteen are not",{timeout:60000},async()=>{
  await withPage(async({ui,call})=>{
   const steps=n=>Array.from({length:n},()=>({op:"scroll",args:{pixels:10}}));
-  assert.equal((await call(()=>ui.batch({steps:steps(8)}))).data.complete,true);
-  assert.equal((await call(()=>ui.batch({steps:steps(9)}))).status,"INVALID_INPUT");
+  assert.equal((await call(()=>ui.batch({steps:steps(12)}))).data.complete,true);
+  assert.equal((await call(()=>ui.batch({steps:steps(13)}))).status,"INVALID_INPUT");
   assert.equal((await call(()=>ui.batch({steps:[{op:"scroll",args:{pixels:0}}]}))).status,"INVALID_INPUT");
+ });
+});
+
+test("a revision is written once in a batch and holds for the steps after it",{timeout:60000},async()=>{
+ await withPage(async({ui,call,refs,log})=>{
+  const seen=await refs(),fill=(name,text,more={})=>({op:"act_ref",args:{ref:seen.ref(name),kind:"fill",text,...more}});
+  assert.equal((await call(()=>ui.batch({steps:[fill("Name","Ada"),fill("City","Bonn",{revision:seen.revision})]}))).status,"INVALID_INPUT");
+  assert.deepEqual(await log(),[]);
+  const done=await call(()=>ui.batch({steps:[fill("Name","Ada",{revision:seen.revision}),fill("City","Bonn")]}));
+  assert.equal(done.data.complete,true,JSON.stringify(done).slice(0,500));
+  assert.deepEqual(await log(),["name=Ada","city=Bonn"]);
+  // Taken over, it is checked like one that was written: after a new document it is no longer good.
+  const gone=await call(()=>ui.batch({steps:[fill("Name","Eve",{revision:seen.revision}),{op:"navigate",args:{path:"/page"}},fill("City","Rome")]}));
+  assert.equal(gone.data.complete,false);
+  assert.equal(gone.data.stop_reason,"STALE_REFERENCE",JSON.stringify(gone).slice(0,600));
  });
 });
 
@@ -146,10 +200,12 @@ test("fields filled in a row are not each waited for, and the page still gets it
   let seen=await refs();
   const fill=(name,text)=>({op:"act_ref",args:{revision:seen.revision,ref:seen.ref(name),kind:"fill",text}});
   const form=()=>ui.batch({steps:[fill("Name","Ada"),fill("City","Bonn"),fill("Note","x")]});
-  let began=performance.now();
-  assert.equal((await call(form)).data.complete,true);
-  const took=performance.now()-began;
-  assert.ok(took<1700,`three fields took ${Math.round(took)} ms`);
+  const filled=await call(form);
+  assert.equal(filled.data.complete,true);
+  // What is asked is how long the page is watched after each field, and not how long this machine takes to type into three of them.
+  // A field by itself is watched for 700 ms and more.
+  const watched=filled.data.results.map(result=>result.phase_ms.page_settle);
+  assert.ok(watched[0]<400&&watched[1]<400&&watched[2]>=690,`the page was watched for ${watched.join(", ")} ms`);
   assert.deepEqual(await log(),["name=Ada","city=Bonn","note=x"]);
   // A field that is filled again holds what it was given last, and nothing is wrong with that.
   const twice=await call(()=>ui.batch({steps:[fill("Name","one"),fill("City","two"),fill("Name","three")]}));

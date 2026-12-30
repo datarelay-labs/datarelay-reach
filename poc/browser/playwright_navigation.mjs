@@ -33,13 +33,16 @@ function validPress({key,modifiers=[]}){
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
 const timeout=5000;
-const batchMaxSteps=8,batchDeadlineMs=30000;
+const batchMaxSteps=12,batchDeadlineMs=30000;
 // Kept back from the time of a call for its answer.
 const lookMarginMs=1000;
 // The look that comes back with an action. It is an observation like any other; what it takes is what the next step needs.
-const thenFields={interactive:["since"],content:[],rows:["limit","table_name","match"]};
+const thenFields={interactive:["since"],compact:["since"],content:[],rows:["limit","table_name","match"]};
 // After these there is nothing to look at, or no right to.
 const unseenAfter=new Set(["AUTH_REQUIRED","BROWSER_BUSY","INVALID_INPUT","FORBIDDEN","BROWSER_UNAVAILABLE","DIALOG_PENDING","CANCELLED","ROUTE_UNAVAILABLE"]);
+// A select has options, and "select" with the text of one is what many a client says for picking it: choose, and nothing else. Without a
+// text it presses a tab, an option or a menu item.
+const picksOption=input=>input?.kind==="select"&&Object.getPrototypeOf(input)===Object.prototype&&Object.hasOwn(input,"text")?{...input,kind:"choose"}:input;
 // Steps that put a value into a field and read it back. Several of them in a row are one thing a person does: fill in a form.
 const fieldKinds=new Set(["fill","type","choose","check"]);
 const fieldStep=step=>["act_ref","act_target"].includes(step?.op)&&fieldKinds.has(step.args?.kind)&&!Object.hasOwn(step.args,"expect");
@@ -1478,7 +1481,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
        ![undefined,false].includes(result.data?.outcome_facts?.dispatched)||result.status==="AUTH_REQUIRED")return result;
     return {...result,data:{...result.data,effect:"none"}};
   }
-  const actRef=(...args)=>saysNothingSent(()=>performRef(...args));
+  const actRef=(input,...rest)=>saysNothingSent(()=>performRef(picksOption(input),...rest));
   const actPoint=(...args)=>saysNothingSent(()=>performPoint(...args));
   const textCount=input=>["type","fill"].includes(input?.kind)&&typeof input.text==="string"?Array.from(input.text).length:0;
   const tooLong=characters=>({status:"INVALID_INPUT",data:{characters,delivered:0,most:refTypeMaxLength,effect:"none"}});
@@ -1628,6 +1631,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     },reservation,!["download","drag","slide"].includes(input.kind));
   }
   function actTarget(input,reservation=null,observations={results:[],complete:new WeakSet()}){
+    input=picksOption(input);
     if(!validBoundAction(input))return invalid();
     const {target,...rest}=input;
     return actRef({...rest,revision:boundPlaceholder,ref:boundPlaceholder},reservation,{target,...observations});
@@ -2106,6 +2110,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   const followed=perform=>async input=>{
     if(!input||Object.getPrototypeOf(input)!==Object.prototype||!Object.hasOwn(input,"then_observe"))return perform(input);
     const {then_observe:then,...args}=input;
+    if(["preview","changes"].includes(then?.view))
+      return {status:"INVALID_INPUT",data:{effect:"none",field:"then_observe.view",reason:"this_is_a_page",allowed:Object.keys(thenFields)}};
     if(!validThen(then))return invalid();
     const until=perform===batch?performance.now()+batchDeadlineMs:Infinity;
     const result=await perform(args,until);
@@ -2118,10 +2124,28 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const {status,data}=await observeWithin(left,()=>observe(then).catch(()=>({status:"UPSTREAM_ERROR"})));
     return {...result,observation:{status,...(data?{data}:{})}};
   };
+  // A step that names no revision takes the one that the step before it named. It is checked for each step all the same.
+  function withRevisions(steps){
+    let given;
+    return steps.map(step=>{
+      const args=["act_ref","act_target"].includes(step?.op)?picksOption(step.args):step?.args;
+      if(args!==step?.args)step={...step,args};
+      if(!["act_ref","act_point"].includes(step?.op)||!step.args||Object.getPrototypeOf(step.args)!==Object.prototype)return step;
+      if(Object.hasOwn(step.args,"revision")){given=step.args.revision;return step;}
+      return given===undefined?step:{...step,args:{revision:given,...step.args}};
+    });
+  }
   async function batch(input,until=performance.now()+batchDeadlineMs){
     if(Array.isArray(input?.steps)&&input.steps.length<=batchMaxSteps){
       const count=input.steps.reduce((n,step)=>n+textCount(step?.args),0);
       if(count>refTypeMaxLength)return tooLong(count);
+      if(exact(input,["steps"])){
+        input={steps:withRevisions(input.steps)};
+        // A schema cannot say that somebody has to name the revision first, so the answer does.
+        const unnamed=input.steps.findIndex(step=>["act_ref","act_point"].includes(step?.op)&&step.args&&!Object.hasOwn(step.args,"revision"));
+        if(unnamed>=0)return {status:"INVALID_INPUT",data:{effect:"none",step:unnamed,field:`steps[${unnamed}].args.revision`,
+          reason:"the_first_step_that_acts_names_the_revision"}};
+      }
     }
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&

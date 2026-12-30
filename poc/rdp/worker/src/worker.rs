@@ -785,13 +785,18 @@ struct Settling {
     change: Duration,
     quiet: Duration,
     max: Duration,
+    /// When it was first seen that there is something new. What was there before the settle came counts from its start.
+    first: Option<tokio::time::Instant>,
 }
 
 impl Settling {
     /// How it stands: an answer, or the moment to look again if nothing is sent before.
-    fn judge(&self, painted: &Painted) -> Result<&'static str, tokio::time::Instant> {
+    fn judge(&mut self, painted: &Painted) -> Result<&'static str, tokio::time::Instant> {
         let now = tokio::time::Instant::now();
         let end = self.start + self.max;
+        if painted.revision > self.since {
+            self.first.get_or_insert(now);
+        }
         if painted.large > self.since {
             let rest = painted.at + self.quiet;
             if now >= rest {
@@ -834,6 +839,11 @@ impl<W: AsyncWrite + Unpin> Control<W> {
             "waited_ms": settling.start.elapsed().as_millis() as u64,
         });
         if painted.revision > settling.since {
+            // Where the time went: until the first answer, and how long it has been still since the last.
+            if let Some(first) = settling.first {
+                result["first_ms"] = json!(first.duration_since(settling.start).as_millis() as u64);
+            }
+            result["still_ms"] = json!(painted.at.elapsed().as_millis() as u64);
             let [x, y, width, height] =
                 session
                     .damage_since(settling.since)
@@ -855,7 +865,7 @@ async fn active(
         control.wire.replenish().await?;
         painted.follow(&session);
         let mut again = None;
-        if let Some(settling) = waiting.take() {
+        if let Some(mut settling) = waiting.take() {
             if settling.request.expired() {
                 control.request = Some(settling.request);
                 control.terminal("DEADLINE_EXCEEDED", None, None).await?;
@@ -922,6 +932,7 @@ async fn active(
                                 change: Duration::from_millis(change_ms),
                                 quiet: Duration::from_millis(quiet_ms),
                                 max: Duration::from_millis(max_ms),
+                                first: None,
                             });
                         }
                         Some(Command::Capture {

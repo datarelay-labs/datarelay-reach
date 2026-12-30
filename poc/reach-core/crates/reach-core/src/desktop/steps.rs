@@ -21,7 +21,7 @@ use reach_gateway::mcp::BindingReply;
 use serde_json::Map;
 
 /// How many steps one batch takes, how long it may go on, and how much it types.
-pub(super) const MAX_STEPS: usize = 8;
+pub(super) const MAX_STEPS: usize = 12;
 pub(super) const BATCH_TIME: Duration = Duration::from_secs(30);
 /// The same for one act. A long text takes that long: what of it is entered by then is told, and the caller goes on from there.
 pub(super) const ACT_TIME: Duration = Duration::from_secs(45);
@@ -68,6 +68,10 @@ const EARLY_MS: u64 = 50;
 /// The same after a step that can set something off (a click, Enter, a shortcut). Programs draw the answer to such a step in two
 /// parts: the control at once, and what it did once they are idle. Measured with a spreadsheet, up to 330 milliseconds lay between.
 const ACKNOWLEDGED_MS: u64 = 400;
+/// Such a program draws in two parts, not in three. Once the second has come (after the desktop was still for `PART_MS`), this much
+/// rest is enough. In 465 recorded steps with six programs nothing more was missed than with the longer rest, down to 120.
+const SECOND_MS: u64 = 200;
+const PART_MS: u64 = 150;
 /// Between two steps of a batch that longer rest is only asked for where less than one part in so many of the desktop changed: then it
 /// may be only the control that answered (a button that is drawn pressed), and the dialog it closes is still open.
 const SMALL_PART: u64 = 50;
@@ -77,6 +81,13 @@ const BETWEEN: Patience = Patience {
     change_ms: 250,
     quiet_ms: 80,
     max_ms: 1_500,
+};
+/// The same when the next step is aimed at a place. A view that is still scrolling would have something else there, and a computer that
+/// has much to do pauses between two pictures of one movement: a double click hit the line below the one that was meant.
+const BEFORE_AIM: Patience = Patience {
+    change_ms: 700,
+    quiet_ms: 250,
+    max_ms: 3_000,
 };
 /// Desktop pixels around what changed, so that it is seen where it is.
 const MARGIN: u64 = 32;
@@ -334,6 +345,20 @@ impl Then {
         }))
     }
 
+    /// The answer to a look that a desktop does not have. The schema is one for pages and desktops, so it cannot say this.
+    fn refusal(rest: &Map<String, Value>) -> BindingReply {
+        let view = rest
+            .get("then_observe")
+            .and_then(|then| then["view"].as_str());
+        if matches!(view, Some("interactive" | "compact" | "content" | "rows")) {
+            return BindingReply::Status(
+                json!({"status": "INVALID_INPUT", "data": {"effect": "none",
+                "field": "then_observe.view", "reason": "this_is_a_desktop", "allowed": ["preview", "changes"]}}),
+            );
+        }
+        status("INVALID_INPUT")
+    }
+
     fn patience(self, usual: Patience) -> Patience {
         let mut patience = usual;
         if let Some(wait) = self.wait_ms {
@@ -470,14 +495,26 @@ impl Desktop {
                 wheel_inputs(*pixels, at).ok_or_else(|| json!({"status": "INVALID_INPUT"}))?
             }
         };
-        self.send(
-            member,
-            row,
-            controller,
-            inputs,
-            matches!(act.what, What::Text { .. }),
-        )
-        .await
+        let (began, count) = (Instant::now(), inputs.len());
+        let sent = self
+            .send(
+                member,
+                row,
+                controller,
+                inputs,
+                matches!(act.what, What::Text { .. }),
+            )
+            .await;
+        crate::observe::event(
+            "desktop_inputs",
+            &[
+                ("op", &act.op),
+                ("inputs", &count),
+                ("took_us", &began.elapsed().as_micros()),
+                ("taken", &sent.is_ok()),
+            ],
+        );
+        sent
     }
 
     /// Where the desktop stands before something is done to it, to know afterwards what is new.
@@ -503,6 +540,8 @@ impl Desktop {
             quiet_ms: patience.quiet_ms.min(EARLY_MS),
             ..patience
         };
+        let (mut first_ms, mut taken) = (None, 0u32);
+        let mut quiet_ms = patience.quiet_ms;
         loop {
             let mut watched = match self.manager.watch(member, row, since, ask).await {
                 Ok(watched) => watched,
@@ -510,23 +549,35 @@ impl Desktop {
             };
             let rested = Instant::now();
             watched.waited_ms = began.elapsed().as_millis() as u64;
+            taken += 1;
+            if watched.movement != Movement::Unchanged {
+                first_ms.get_or_insert(watched.first_ms);
+            }
             let left = patience
                 .max_ms
                 .saturating_sub(began.elapsed().as_millis() as u64);
             // It moved until the time was over, or did not move at all: there is no rest to be made sure of.
             let still = (watched.movement == Movement::Changed && left > 0).then(|| {
-                rested + Duration::from_millis((patience.quiet_ms - ask.quiet_ms).min(left))
+                rested + Duration::from_millis(quiet_ms.saturating_sub(ask.quiet_ms).min(left))
             });
             if let Some(seen) = self.picture(member, row, view, watched, still).await {
+                // Where the time of a look went: until the desktop answered, until it was still, and until the picture was certain.
                 crate::observe::event(
                     "desktop_watch",
                     &[
                         ("state", &watched.movement.name()),
+                        ("first_ms", &first_ms.unwrap_or(watched.waited_ms)),
                         ("waited_ms", &watched.waited_ms),
                         ("took_ms", &began.elapsed().as_millis()),
+                        ("rest_ms", &quiet_ms),
+                        ("looks", &taken),
                     ],
                 );
                 return seen;
+            }
+            // It moved again while the picture was made certain. After a pause that is the second part of the answer.
+            if watched.still_ms + rested.elapsed().as_millis() as u64 >= PART_MS {
+                quiet_ms = quiet_ms.min(SECOND_MS);
             }
             let left = patience
                 .max_ms
@@ -556,20 +607,55 @@ impl Desktop {
         row: &Arc<Row>,
         since: Option<u64>,
         act: &Act,
+        next: &Act,
     ) -> Result<Watched, &'static str> {
-        let seen = self.manager.watch(member, row, since, BETWEEN).await?;
-        if seen.movement != Movement::Changed
-            || !act.sets_off()
-            || !self.is_small(member, row, &seen)
-        {
-            return Ok(seen);
-        }
-        let longer = Patience {
-            change_ms: 0,
-            quiet_ms: ACKNOWLEDGED_MS,
-            max_ms: BETWEEN.max_ms,
+        let began = Instant::now();
+        let patience = if matches!(next.what, What::Pointer { .. }) {
+            BEFORE_AIM
+        } else {
+            BETWEEN
         };
-        self.manager.watch(member, row, since, longer).await
+        let mut seen = self.manager.watch(member, row, since, patience).await?;
+        let first_ms = seen.first_ms;
+        let small = act.sets_off() && self.is_small(member, row, &seen);
+        let mut quiet_ms = ACKNOWLEDGED_MS;
+        while seen.movement == Movement::Changed && small && seen.still_ms < quiet_ms {
+            let left = patience
+                .max_ms
+                .saturating_sub(began.elapsed().as_millis() as u64);
+            if left == 0 {
+                seen.movement = Movement::StillChanging;
+                break;
+            }
+            let rest = (quiet_ms - seen.still_ms).min(left);
+            let rest = Patience {
+                change_ms: rest,
+                quiet_ms: 0,
+                max_ms: rest,
+            };
+            let more = self
+                .manager
+                .watch(member, row, Some(seen.revision), rest)
+                .await?;
+            if more.movement == Movement::Unchanged {
+                break;
+            }
+            if seen.still_ms + more.first_ms >= PART_MS {
+                quiet_ms = SECOND_MS;
+            }
+            seen = more;
+        }
+        crate::observe::event(
+            "desktop_between",
+            &[
+                ("op", &act.op),
+                ("state", &seen.movement.name()),
+                ("first_ms", &first_ms),
+                ("took_ms", &began.elapsed().as_millis()),
+                ("small", &small),
+            ],
+        );
+        Ok(seen)
     }
 
     /// Why a look at the desktop failed, in the word the session ended with if it has ended.
@@ -611,6 +697,7 @@ impl Desktop {
                 return Some(Seen::unavailable("NOT_READY"));
             };
             screen["revision"] = json!(revision);
+            screen["ref"] = json!(self.manager.surface(member, row));
             screen["picture"] = Value::Null;
             screen["picture_omitted"] = json!("nothing_new_since_the_last_picture");
             return Some(Seen {
@@ -712,6 +799,8 @@ impl Desktop {
         }
         let (facts, map) = described(frame, picture.bytes.len());
         screen["revision"] = json!(revision);
+        // What a key or a text is given to. A client that has only looked would have to ask for it with a call of its own.
+        screen["ref"] = json!(self.manager.surface(member, row));
         screen["control"] = json!(self
             .manager
             .controller(member, row)
@@ -735,9 +824,10 @@ impl Desktop {
         name: &str,
         rest: &Map<String, Value>,
     ) -> BindingReply {
+        let refused = Then::refusal(rest);
         let mut rest = rest.clone();
         let Some(then) = Then::take(&mut rest) else {
-            return status("INVALID_INPUT");
+            return refused;
         };
         if let Some(reply) = text_refusal(std::iter::once(&rest)) {
             return reply;
@@ -798,13 +888,14 @@ impl Desktop {
         row: &Arc<Row>,
         rest: &Map<String, Value>,
     ) -> BindingReply {
+        let refused = Then::refusal(rest);
         let mut rest = rest.clone();
         let (Some(then), Some(steps), true) = (
             Then::take(&mut rest),
             rest.get("steps").and_then(Value::as_array),
             only(&rest, &["steps"]),
         ) else {
-            return status("INVALID_INPUT");
+            return refused;
         };
         if steps.is_empty() || steps.len() > MAX_STEPS {
             return status("INVALID_INPUT");
@@ -815,23 +906,46 @@ impl Desktop {
         }
         // All of them are read before any is sent.
         let mut acts = Vec::with_capacity(steps.len());
+        // What a step leaves out is what the step before it said: the client writes it once, and every step is checked with it.
+        let mut given: Option<Value> = None;
+        let surface = self.manager.surface(member, row);
         for (at, step) in steps.iter().enumerate() {
+            let mut unseen = false;
             let act = step
                 .as_object()
                 .filter(|step| step.len() == 2)
                 .and_then(|step| {
-                    let args = step.get("args")?.as_object()?;
-                    match step.get("op")?.as_str()? {
-                        "act_point" => Act::point(args),
-                        "act_ref" => Act::surface(args),
-                        "scroll" => Act::wheel(args),
+                    let mut args = step.get("args")?.as_object()?.clone();
+                    let op = step.get("op")?.as_str()?;
+                    if matches!(op, "act_point" | "act_ref") {
+                        match (args.get("revision"), &given) {
+                            (Some(own), _) => given = Some(own.clone()),
+                            (None, Some(before)) => {
+                                args.insert("revision".into(), before.clone());
+                            }
+                            (None, None) => {
+                                unseen = true;
+                                return None;
+                            }
+                        }
+                    }
+                    if op == "act_ref" && !args.contains_key("ref") {
+                        args.insert("ref".into(), json!(surface.as_ref()?));
+                    }
+                    match op {
+                        "act_point" => Act::point(&args),
+                        "act_ref" => Act::surface(&args),
+                        "scroll" => Act::wheel(&args),
                         _ => None,
                     }
                 });
             let Some(act) = act else {
                 return BindingReply::Status(json!({"status": "INVALID_INPUT",
-                    "data": {"effect": "none", "step": at,
-                        "reason": "a_step_on_a_desktop_is_act_point_act_ref_type_or_press_or_scroll"}}));
+                "data": {"effect": "none", "step": at, "reason": if unseen {
+                    "the_first_step_that_acts_names_the_revision"
+                } else {
+                    "a_step_on_a_desktop_is_act_point_act_ref_type_or_press_or_scroll"
+                }}}));
             };
             acts.push(act);
         }
@@ -848,7 +962,7 @@ impl Desktop {
         let mut stopped: Option<(String, bool)> = None;
         for (at, act) in acts.iter().enumerate() {
             if at > 0 && drive::running() && acts[at - 1].before(act) {
-                let seen = self.between(member, row, before, &acts[at - 1]).await;
+                let seen = self.between(member, row, before, &acts[at - 1], act).await;
                 let movement = seen.map_or("unavailable", |seen| seen.movement.name());
                 results[at - 1]["screen"] = json!(movement);
                 before = seen.ok().map(|seen| seen.revision).or(before);
@@ -976,6 +1090,7 @@ impl Desktop {
                             return status("NOT_READY");
                         };
                         screen["revision"] = json!(revision);
+                        screen["ref"] = json!(self.manager.surface(member, row));
                         screen["picture"] = Value::Null;
                         screen["picture_omitted"] = json!("unchanged_since_that_revision");
                         return Seen {

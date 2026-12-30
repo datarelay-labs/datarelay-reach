@@ -396,13 +396,15 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
      signals.activity?.lastMutation>lastAppCompletion.completedAt&&
      (lastAppCompletion.origin===null||lastAppCompletion.origin===new URL(page.url()).origin);
     // A mutation alone may be focus, input reflection or other immediate dispatch feedback.
+    // A file that has begun to arrive is the effect itself: nothing deferred is left to be waited for. What the page still does is.
+    const downloaded=lastDownloadAt>=mark.startedAt;
     const conclusive=changedDocument||signals.activity&&value.count>mark.count&&(changedRoute||completedAppRequest);
     const hasFrames=signals.surface?.framesAvailable!==false;
     const fallback=hasFrames?(quietMs??(conclusive?0:fallbackQuietMs)):Math.max(quietMs??0,fallbackQuietMs);
     const mutationQuietLeft=fallback-(value?.idle??0);
     const requestQuietLeft=requestQuiet||!hasFrames?fallback-(now()-Math.max(lastRequestAt,began)):0;
     const quietLeft=Math.max(0,mutationQuietLeft,requestQuietLeft);
-    const deferredLeft=quietMs===undefined&&!conclusive?
+    const deferredLeft=quietMs===undefined&&!conclusive&&!downloaded?
      Math.max(0,observationStart+deferredEffectMs-sampleStart):0;
     const stable=signals.surface?contentReady(signals):
      Boolean(signals.activity?.loading===false&&quietMs!==undefined);
