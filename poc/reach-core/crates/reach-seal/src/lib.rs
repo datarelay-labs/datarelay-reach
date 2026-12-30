@@ -62,6 +62,10 @@ fn nonce(index: u64) -> [u8; 12] {
     nonce
 }
 
+/// How much of a large file may wait for the disk. Whoever saves something small meanwhile waits for what is there, on a file
+/// system that writes all of it out together: without this, for the whole file of somebody else.
+const UNWRITTEN: u64 = 16 << 20;
+
 fn part_path(to: &Path) -> PathBuf {
     let mut name: OsString = to.as_os_str().to_owned();
     name.push(".part");
@@ -130,6 +134,9 @@ impl ChunkSealer {
                     )
                     .map_err(|_| invalid("sealing failed"))?;
                 out.write_all(&sealed)?;
+                if (index + 1) % (UNWRITTEN / CHUNK as u64) == 0 {
+                    out.sync_data()?;
+                }
             }
             if input.read(&mut [0u8; 1])? != 0 {
                 return Err(invalid("the source changed while it was sealed"));

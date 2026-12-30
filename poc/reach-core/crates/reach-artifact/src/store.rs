@@ -3033,6 +3033,7 @@ fn copy_verified(from: &Path, to: &Path, expected: &str) -> Result<(), &'static 
             .open(&partial)?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0u8; FILE_CHUNK as usize];
+        let mut unwritten = 0;
         loop {
             let read = source.read(&mut buffer)?;
             if read == 0 {
@@ -3040,6 +3041,12 @@ fn copy_verified(from: &Path, to: &Path, expected: &str) -> Result<(), &'static 
             }
             hasher.update(&buffer[..read]);
             target.write_all(&buffer[..read])?;
+            unwritten += read;
+            // Whoever saves something small meanwhile waits for what is not on the disk yet: that is never the whole file.
+            if unwritten >= 16 << 20 {
+                target.sync_data()?;
+                unwritten = 0;
+            }
         }
         target.sync_all()?;
         Ok(hex(&hasher.finalize()))
