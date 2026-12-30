@@ -62,7 +62,7 @@ scenarios:
 
   - id: REACH-CAPACITY-001
     cost: cheap
-    estimated_seconds: 20
+    estimated_seconds: 90
     timeout_seconds: 300
     agent_default: true
     scope: unit
@@ -103,7 +103,7 @@ scenarios:
 
   - id: POC-BROWSER-SURFACE-001
     cost: cheap
-    estimated_seconds: 10
+    estimated_seconds: 50
     timeout_seconds: 120
     agent_default: true
     scope: unit

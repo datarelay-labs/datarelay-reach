@@ -48,8 +48,10 @@ To watch and to act are asked for apart, on the server, at every request, and ag
 
 ## Control
 
-- **Take control** first stops new requests of the AI (`HUMAN_CONTROL`), then waits up to 60 seconds for the one that runs. It is neither
-  cancelled nor sent again, and it gets its own answer. If it does not end, control stays with the AI and the page says so.
+- **Take control** first stops new requests of the AI (`HUMAN_CONTROL`), then waits up to 60 seconds for the one that runs. A single
+  action is neither cancelled nor sent again, and it gets its own answer. A batch stops after the step it is at, a text after the part
+  that is on its way, and the look after an action is left out; the answer says how far it came. If the request does not end, control
+  stays with the AI and the page says so.
 - Then control moves. What the AI had observed is no longer good, and the pages stay as they are.
 - **A long paste** goes in parts of up to 512 Unicode code points, in order and never cut inside a character. When one does not arrive, the rest is not sent
   and the page says how many characters are there for certain. Lines of a paste stay lines: on a page as text, on a desktop with Enter.

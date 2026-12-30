@@ -208,14 +208,14 @@ test("a late observation releases the page before the answer",async()=>{
    loc.count=async()=>{
     if(!started&&await page.evaluate(()=>window.log.length)){
      started=pending=true;
-     await new Promise(resolve=>setTimeout(resolve,1600));
+     await new Promise(resolve=>setTimeout(resolve,4200));
      pending=false;
     }
     return count();
    };
    return loc;
   };
-  const result=await call(()=>ui.act_ref({revision:seen.revision,ref:seen.ref("Search"),kind:"click",then_observe:{view:"interactive"}}),undefined,performance.now()+2200);
+  const result=await call(()=>ui.act_ref({revision:seen.revision,ref:seen.ref("Search"),kind:"click",then_observe:{view:"interactive"}}),undefined,performance.now()+4500);
   assert.equal(started,true);
   assert.equal(pending,false);
   assert.equal(result.observation.status,"DEADLINE_REACHED");
@@ -236,5 +236,20 @@ test("takeover during the first of eight clicks keeps just that click",async()=>
   assert.equal(answer.data.not_executed,7);
   assert.equal(answer.observation,undefined);
   await refs();
+ });
+});
+
+test("one action that was let in ends with its own answer though a person asks for control, and nobody looks after it",async()=>{
+ await withPage(async({ui,refs,log})=>{
+  const seen=await refs(),take=new AbortController();
+  take.abort();
+  const under=run=>serveUnder(new AbortController().signal,run,null,take.signal);
+  const answer=await under(()=>ui.act_ref({revision:seen.revision,ref:seen.ref("Search"),kind:"click",then_observe:{view:"interactive"}}));
+  assert.equal(answer.status,"OK",JSON.stringify(answer));
+  assert.equal(answer.observation,undefined);
+  assert.deepEqual(await log(),["go /"]);
+  const none=await under(()=>ui.batch({steps:[{op:"observe",args:{view:"interactive"}}]}));
+  assert.equal(none.data.stop_reason,"HUMAN_CONTROL");
+  assert.equal(none.data.not_executed,1);
  });
 });

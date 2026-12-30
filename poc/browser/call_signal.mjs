@@ -17,7 +17,10 @@ export async function observeWithin(ms,run){
 }
 // How many milliseconds the caller still waits, on `performance.now()`. Without a deadline there is no end to it.
 export const callTimeLeft=()=>{const until=calls.getStore()?.until;return until==null?Infinity:until-performance.now();};
-export const callEnded=()=>calls.getStore()?.signal?.aborted===true||callTimeLeft()<=0||takingControl();
+// A person who takes control waits for the one action that runs, which ends with its own answer: they may still change their mind,
+// and then nothing happened to it. What a call does in parts (the steps of a batch, the keys of a text) stops between two of them.
+export function inParts(){const call=calls.getStore();if(call)call.parts=true;}
+export const callEnded=()=>calls.getStore()?.signal?.aborted===true||callTimeLeft()<=0||calls.getStore()?.parts===true&&takingControl();
 export function ensureCallLives(){if(callEnded())throw Error("The call has ended");noteSend();}
 // How many times the call was about to send something to the page. An action that was refused before the first of them did nothing,
 // and its answer can say so. `undefined` outside a call.

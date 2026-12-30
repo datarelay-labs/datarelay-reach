@@ -1438,7 +1438,8 @@ async function live_viewer() {
   check("a pending takeover can be withdrawn", await until(page, view => view.state === "taking", 2000));
   await page.click("#close");
   check("closing confirms the AI kept control", (await until(page, view => view.over))?.over === "Viewer closed");
-  check("withdrawal leaves both the running and next AI request intact", succeeded(await inFlight) && succeeded(await observe(ai, undefined, undefined, "compact")));
+  const ran = await inFlight, next = await observe(ai, undefined, undefined, "compact");
+  check("withdrawal leaves both the running and next AI request intact", succeeded(ran) && succeeded(next), `${textOf(ran).slice(0, 300)} | ${textOf(next).slice(0, 300)}`);
   await page.goto(address);
   await until(page, view => view.state === "watching" && view.link === "live");
 

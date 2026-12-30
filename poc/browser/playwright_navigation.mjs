@@ -1,7 +1,7 @@
 import {textParts} from "./text_parts.mjs";
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
-import {observeWithin,takingControl,callEnded,callTimeLeft,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
+import {observeWithin,takingControl,inParts,callEnded,callTimeLeft,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
 import {baselineMainDocument,frameVersion,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe,askedOf,pageBusy,pageFree,pageUnresponsive} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
@@ -818,6 +818,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const parts=inserted?textParts(input.text,insertedPart)??Array.from(new Intl.Segmenter().segment(input.text),({segment})=>segment):
       Array.from({length:Math.ceil(characters.length/size)},(_,at)=>characters.slice(at*size,(at+1)*size).join(""));
     const generation=clientGeneration;
+    inParts();
     try{
       for(const part of parts){
         if(generation!==clientGeneration||inserted&&progress.delivered&&!(await verify()).authenticated)return null;
@@ -2130,6 +2131,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(busy||batchReservation)return browserBusy();
     const reservation={expires:Math.min(until,performance.now()+callTimeLeft()),expect:null,generation:clientGeneration,done:Promise.withResolvers(),brief:false,unwatched:[]};
     batchReservation=reservation;batchSince=performance.now();
+    inParts();
     const results=[],complete=new WeakSet();
     try{
       let hurried=false;
