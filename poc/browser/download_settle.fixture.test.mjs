@@ -21,18 +21,22 @@ async function click(name){
   await tracker.settle(await tracker.begin(),{requestQuiet:true});
   const mark=await tracker.begin();
   await page.click("#"+name);tracker.dispatched(mark);
+  const clicked=performance.now();
   const facts=await tracker.settle(mark,{requestQuiet:true});
+  const watched=performance.now()-clicked;
   const text=await page.locator("#s").innerText();
   tracker.dispose();
-  return {facts,text};
+  return {facts,text,watched};
  }finally{await browser.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 }
 
 test("a click whose download has begun is not watched any longer than the page needs to be still",{timeout:30000},async()=>{
- const {facts}=await click("plain");
+ const {facts,watched}=await click("plain");
  assert.equal(facts.dispatched,true);
  assert.equal(facts.loading,false);
- assert.ok(facts.waited_ms<690,`${facts.waited_ms} ms`);
+ // Counted from the click that was delivered: how long the browser takes to press a link is not what is asked here, and on a busy
+ // machine it is a third of a second. A click that seems to have done nothing is watched for 700 ms from there.
+ assert.ok(watched<690,`${Math.round(watched)} ms`);
 });
 
 test("what the page does beside a download, and what a click does late without one, is still told",{timeout:30000},async()=>{

@@ -199,10 +199,12 @@ test("fields filled in a row are not each waited for, and the page still gets it
   let seen=await refs();
   const fill=(name,text)=>({op:"act_ref",args:{revision:seen.revision,ref:seen.ref(name),kind:"fill",text}});
   const form=()=>ui.batch({steps:[fill("Name","Ada"),fill("City","Bonn"),fill("Note","x")]});
-  let began=performance.now();
-  assert.equal((await call(form)).data.complete,true);
-  const took=performance.now()-began;
-  assert.ok(took<1700,`three fields took ${Math.round(took)} ms`);
+  const filled=await call(form);
+  assert.equal(filled.data.complete,true);
+  // What is asked is how long the page is watched after each field, and not how long this machine takes to type into three of them.
+  // A field by itself is watched for 700 ms and more.
+  const watched=filled.data.results.map(result=>result.phase_ms.page_settle);
+  assert.ok(watched[0]<400&&watched[1]<400&&watched[2]>=690,`the page was watched for ${watched.join(", ")} ms`);
   assert.deepEqual(await log(),["name=Ada","city=Bonn","note=x"]);
   // A field that is filled again holds what it was given last, and nothing is wrong with that.
   const twice=await call(()=>ui.batch({steps:[fill("Name","one"),fill("City","two"),fill("Name","three")]}));
