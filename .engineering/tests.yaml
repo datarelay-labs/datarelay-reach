@@ -618,9 +618,9 @@ scenarios:
       - preflight
     platforms:
       - linux
-    command: "cd poc/reach-core && cargo test --locked -p reach-core --lib --no-run"
+    command: "cd poc/reach-core && cargo test --locked -p reach-core --lib --no-run && sync"
     invariants:
-      - "The groups after this one measure what they test and not the compiler: each of them runs this same program"
+      - "The groups after this one measure what they test and not the compiler: each of them runs this same program, and what the compiler wrote is on the disk"
     release_gate: false
 
   - id: POC-FILES-LARGE-001

@@ -981,6 +981,7 @@ fn a_gibibyte_keep_does_not_delay_another_members_list_or_keep() {
     l.member_bytes = size;
     l.working_bytes = 2 * size;
     l.kept_bytes = size;
+    l.kept_files = 200;
     vault.limits.apply(l);
     let mut alice = super::tests::spooled(&dir.path().join("alice"), &usage);
     let mut bob = session(dir.path(), &usage, "bob");
@@ -1013,6 +1014,19 @@ fn a_gibibyte_keep_does_not_delay_another_members_list_or_keep() {
         assert_eq!(vault.items("bob", "").len(), 1);
         eprintln!("Other member listed and kept in {:?}", start.elapsed());
         assert!(start.elapsed() < Duration::from_millis(500));
+        // And as quickly at any time until the large file is there: its bytes do not all wait for the disk at once.
+        let (mut longest, mut times) = (Duration::ZERO, 0u8);
+        while !saving.is_finished() {
+            let (another, _) = page(&mut bob, 9 + times);
+            let start = Instant::now();
+            let kept = vault.keep(&mut bob, "bob", "s", &another);
+            assert_eq!(kept.status, "OK", "after {times}: {:?}", kept.data);
+            longest = longest.max(start.elapsed());
+            times += 1;
+            thread::sleep(Duration::from_millis(1000));
+        }
+        eprintln!("Other member kept {times} times meanwhile, the longest in {longest:?}");
+        assert!(times > 10 && longest < Duration::from_millis(500));
         assert_eq!(saving.join().unwrap().data.unwrap()["sha256"], sha);
     });
 }
