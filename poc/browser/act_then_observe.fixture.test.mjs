@@ -131,12 +131,27 @@ test("a batch looks once, after its last step, also when it stopped",{timeout:60
  });
 });
 
-test("eight steps are a batch and nine are not",{timeout:60000},async()=>{
+test("twelve steps are a batch and thirteen are not",{timeout:60000},async()=>{
  await withPage(async({ui,call})=>{
   const steps=n=>Array.from({length:n},()=>({op:"scroll",args:{pixels:10}}));
-  assert.equal((await call(()=>ui.batch({steps:steps(8)}))).data.complete,true);
-  assert.equal((await call(()=>ui.batch({steps:steps(9)}))).status,"INVALID_INPUT");
+  assert.equal((await call(()=>ui.batch({steps:steps(12)}))).data.complete,true);
+  assert.equal((await call(()=>ui.batch({steps:steps(13)}))).status,"INVALID_INPUT");
   assert.equal((await call(()=>ui.batch({steps:[{op:"scroll",args:{pixels:0}}]}))).status,"INVALID_INPUT");
+ });
+});
+
+test("a revision is written once in a batch and holds for the steps after it",{timeout:60000},async()=>{
+ await withPage(async({ui,call,refs,log})=>{
+  const seen=await refs(),fill=(name,text,more={})=>({op:"act_ref",args:{ref:seen.ref(name),kind:"fill",text,...more}});
+  assert.equal((await call(()=>ui.batch({steps:[fill("Name","Ada"),fill("City","Bonn",{revision:seen.revision})]}))).status,"INVALID_INPUT");
+  assert.deepEqual(await log(),[]);
+  const done=await call(()=>ui.batch({steps:[fill("Name","Ada",{revision:seen.revision}),fill("City","Bonn")]}));
+  assert.equal(done.data.complete,true,JSON.stringify(done).slice(0,500));
+  assert.deepEqual(await log(),["name=Ada","city=Bonn"]);
+  // Taken over, it is checked like one that was written: after a new document it is no longer good.
+  const gone=await call(()=>ui.batch({steps:[fill("Name","Eve",{revision:seen.revision}),{op:"navigate",args:{path:"/page"}},fill("City","Rome")]}));
+  assert.equal(gone.data.complete,false);
+  assert.equal(gone.data.stop_reason,"STALE_REFERENCE",JSON.stringify(gone).slice(0,600));
  });
 });
 

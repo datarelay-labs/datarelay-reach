@@ -21,7 +21,7 @@ use reach_gateway::mcp::BindingReply;
 use serde_json::Map;
 
 /// How many steps one batch takes, how long it may go on, and how much it types.
-pub(super) const MAX_STEPS: usize = 8;
+pub(super) const MAX_STEPS: usize = 12;
 const BATCH_TIME: Duration = Duration::from_secs(30);
 const MAX_BATCH_TYPED: usize = 2_000;
 /// How long the desktop has to be still for a picture of it to be worth looking at. A program draws an answer in a few bursts
@@ -640,6 +640,7 @@ impl Desktop {
                 return Some(Seen::unavailable("NOT_READY"));
             };
             screen["revision"] = json!(revision);
+            screen["ref"] = json!(self.manager.surface(member, row));
             screen["picture"] = Value::Null;
             screen["picture_omitted"] = json!("nothing_new_since_the_last_picture");
             return Some(Seen {
@@ -716,6 +717,8 @@ impl Desktop {
         }
         let (facts, map) = described(frame, picture.bytes.len());
         screen["revision"] = json!(revision);
+        // What a key or a text is given to. A client that has only looked would have to ask for it with a call of its own.
+        screen["ref"] = json!(self.manager.surface(member, row));
         screen["control"] = json!(self
             .manager
             .controller(member, row)
@@ -804,23 +807,46 @@ impl Desktop {
         }
         // All of them are read before any is sent.
         let mut acts = Vec::with_capacity(steps.len());
+        // What a step leaves out is what the step before it said: the client writes it once, and every step is checked with it.
+        let mut given: Option<Value> = None;
+        let surface = self.manager.surface(member, row);
         for (at, step) in steps.iter().enumerate() {
+            let mut unseen = false;
             let act = step
                 .as_object()
                 .filter(|step| step.len() == 2)
                 .and_then(|step| {
-                    let args = step.get("args")?.as_object()?;
-                    match step.get("op")?.as_str()? {
-                        "act_point" => Act::point(args),
-                        "act_ref" => Act::surface(args),
-                        "scroll" => Act::wheel(args),
+                    let mut args = step.get("args")?.as_object()?.clone();
+                    let op = step.get("op")?.as_str()?;
+                    if matches!(op, "act_point" | "act_ref") {
+                        match (args.get("revision"), &given) {
+                            (Some(own), _) => given = Some(own.clone()),
+                            (None, Some(before)) => {
+                                args.insert("revision".into(), before.clone());
+                            }
+                            (None, None) => {
+                                unseen = true;
+                                return None;
+                            }
+                        }
+                    }
+                    if op == "act_ref" && !args.contains_key("ref") {
+                        args.insert("ref".into(), json!(surface.as_ref()?));
+                    }
+                    match op {
+                        "act_point" => Act::point(&args),
+                        "act_ref" => Act::surface(&args),
+                        "scroll" => Act::wheel(&args),
                         _ => None,
                     }
                 });
             let Some(act) = act else {
                 return BindingReply::Status(json!({"status": "INVALID_INPUT",
-                    "data": {"effect": "none", "step": at,
-                        "reason": "a_step_on_a_desktop_is_act_point_act_ref_type_or_press_or_scroll"}}));
+                "data": {"effect": "none", "step": at, "reason": if unseen {
+                    "the_first_step_that_acts_names_the_revision"
+                } else {
+                    "a_step_on_a_desktop_is_act_point_act_ref_type_or_press_or_scroll"
+                }}}));
             };
             acts.push(act);
         }
@@ -964,6 +990,7 @@ impl Desktop {
                             return status("NOT_READY");
                         };
                         screen["revision"] = json!(revision);
+                        screen["ref"] = json!(self.manager.surface(member, row));
                         screen["picture"] = Value::Null;
                         screen["picture_omitted"] = json!("unchanged_since_that_revision");
                         return Seen {

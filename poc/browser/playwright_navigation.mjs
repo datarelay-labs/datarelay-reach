@@ -29,7 +29,7 @@ function validPress({key,modifiers=[]}){
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
 const timeout=5000;
-const batchMaxSteps=8,batchDeadlineMs=30000;
+const batchMaxSteps=12,batchDeadlineMs=30000;
 // Kept back from the time of a call for its answer.
 const lookMarginMs=1000;
 // The look that comes back with an action. It is an observation like any other; what it takes is what the next step needs.
@@ -2055,7 +2055,17 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     clearTimeout(timer);
     return {...result,observation:{status,...(data?{data}:{})}};
   };
+  // A step that names no revision takes the one that the step before it named. It is checked for each step all the same.
+  function withRevisions(steps){
+    let given;
+    return steps.map(step=>{
+      if(!["act_ref","act_point"].includes(step?.op)||!step.args||Object.getPrototypeOf(step.args)!==Object.prototype)return step;
+      if(Object.hasOwn(step.args,"revision")){given=step.args.revision;return step;}
+      return given===undefined?step:{...step,args:{revision:given,...step.args}};
+    });
+  }
   async function batch(input){
+    if(Array.isArray(input?.steps)&&exact(input,["steps"]))input={steps:withRevisions(input.steps)};
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
          typeof step.op==="string"&&Object.hasOwn(batchOperations,step.op)&&batchValidators[step.op](step.args)&&

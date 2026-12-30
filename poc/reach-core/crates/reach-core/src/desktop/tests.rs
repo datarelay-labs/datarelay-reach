@@ -5889,6 +5889,8 @@ async fn a_step_and_the_picture_of_what_came_of_it_are_one_call() {
     assert_eq!(body["outcome"], "DELIVERED");
     assert_eq!(body["screen"]["state"], "changed");
     assert_eq!(body["screen"]["control"], "ai");
+    // What the next text or key needs is all there: no look of its own is needed for the reference.
+    assert_eq!(body["screen"]["ref"], json!(surface));
     assert_eq!(body["screen"]["desktop_width"], 1920);
     assert_eq!(body["screen"]["picture"]["width"], 1280);
     assert_eq!(
@@ -6187,7 +6189,7 @@ async fn a_batch_with_a_step_that_is_not_one_sends_nothing_at_all() {
     let long = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "a".repeat(1000)}});
     for steps in [
         json!([]),
-        json!(vec![good.clone(); 9]),
+        json!(vec![good.clone(); 13]),
         json!(vec![long; 3]),
         json!({}),
         json!(null),
@@ -6404,6 +6406,59 @@ async fn a_step_that_can_set_something_off_is_given_longer_to_rest_than_a_text()
     let text = json!({"site_id": "Jump", "revision": revision, "ref": surface, "kind": "type", "text": "a", "then_observe": {"view": "preview"}});
     drive(&h, "browser_act_ref", text).await;
     assert!(rest(&probe) <= 70);
+}
+
+#[tokio::test]
+async fn a_batch_writes_the_revision_once_and_every_step_is_checked_with_it() {
+    let h = harness(4, 2);
+    let (_, revision, surface) = observed_desktop(&h).await;
+    let probe = h.fake.probe(0);
+    let batch = |steps: Value| json!({"site_id": "Jump", "steps": steps});
+    let click = |more: Value| {
+        let mut args = json!({"x": 5, "y": 6, "kind": "click"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        json!({"op": "act_point", "args": args})
+    };
+    let text = json!({"op": "act_ref", "args": {"kind": "type", "text": "Ada"}});
+    let enter = json!({"op": "act_ref", "args": {"kind": "press", "key": "Enter"}});
+    // Nobody named one: nothing is sent, and the answer says what is missing.
+    for steps in [
+        json!([click(json!({})), text]),
+        json!([text, click(json!({"revision": revision}))]),
+    ] {
+        let body = drive(&h, "browser_batch", batch(steps)).await;
+        assert_eq!(body["status"], "INVALID_INPUT", "{body}");
+        assert_eq!(body["data"]["step"], 0);
+        assert_eq!(
+            body["data"]["reason"],
+            "the_first_step_that_acts_names_the_revision"
+        );
+    }
+    assert!(actions_of(&probe).is_empty());
+    let steps = json!([click(json!({"revision": revision})), text, enter]);
+    let body = drive(&h, "browser_batch", batch(steps)).await;
+    assert_eq!(body["data"]["complete"], true, "{body}");
+    assert_eq!(
+        actions_of(&probe),
+        ["pointer:click", "text:Ada", "key:press"]
+    );
+    // One that is not known any more is refused in the step that takes it over, as if it had been written there; so is a wrong ref.
+    let old = uuid::Uuid::new_v4().to_string();
+    let steps = json!([
+        click(json!({"revision": revision})),
+        click(json!({"revision": old})),
+        text
+    ]);
+    let body = drive(&h, "browser_batch", batch(steps)).await;
+    assert_eq!(body["data"]["stopped_at"], 1, "{body}");
+    let wrong = json!({"op": "act_ref", "args": {"ref": old, "kind": "type", "text": "no"}});
+    let steps = json!([click(json!({"revision": revision})), wrong]);
+    let body = drive(&h, "browser_batch", batch(steps)).await;
+    assert_eq!(body["data"]["stop_reason"], "STALE_REFERENCE", "{body}");
+    assert_eq!(actions_of(&probe).len(), 5);
+    let _ = surface;
 }
 
 #[tokio::test]

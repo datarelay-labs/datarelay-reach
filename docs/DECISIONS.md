@@ -372,6 +372,11 @@ No row touches another member.
 - **A batch on a desktop is several calls in one, not a script.** All steps are read before the first is sent. Each goes under the
   rules of a call of its own: who has control, which epoch, which revision and size. A person who takes control, a caller who has
   gone, a step that was refused or may have been taken in part ends it. Nothing is sent twice, and the answer says what was sent.
+- **What real clients did decides what an answer carries.** Two of five models that worked on a desktop took the revision from the
+  picture and had no reference for the keyboard: refused, then a call only to ask for it. The picture now brings `ref` too. Two of six
+  sent eleven or twelve steps at once, so a batch takes twelve; the 30 seconds, the typed characters and the checks stay.
+  Writing eleven steps took a model 22 seconds, much of it for the same revision and reference in every one. A step without a revision
+  takes the one of the step before it and is checked with it.
 - **Fields of a form are filled in a row without a pause after each.** The pause is there for what a page does later by itself. The last
   field keeps it, and then every field is read once more, so a value the page took back is found, where before it was only looked for
   after the field itself. A step that was refused before it sent anything is tried once more on the page at rest; nothing else is.

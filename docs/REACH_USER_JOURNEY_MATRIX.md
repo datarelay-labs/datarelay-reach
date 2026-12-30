@@ -224,7 +224,7 @@ After: J01.05. Needs: SERVED, WEBLAB. Locks: dev-core:S, weblab:X. Model: calls=
 | a | POS | BR | B | WEBLAB | M | One record from search to saved: filter, sort, page, open, fill text, date, select, check and radio, slider, submit, once with the look after each step in the same answer and once as one batch; the saved record is read back in a fresh page | U05 FR-06 FR-09 FR-16 T05 T11 S05 |
 | b | POS | BR | 1 | WEBLAB | M | The way there uses nested menu, tab, popup, modal, iframe, hover, scroll, keyboard and a drag | FR-16 T05 S11 |
 | c | NEG | BR | 1 | WEBLAB | M | An invalid value and a cancelled dialog leave the stored record as it was | U05 S05 T11 |
-| d | NEG | BR | 1 | WEBLAB | M | A reference from before a change is refused as stale and never acts on what took its place | S07 T06 U15 |
+| d | NEG | BR | 1 | WEBLAB | M | A reference from before a change is refused as stale and never acts on what took its place, also where a step of a batch only takes over the revision of the one before | S07 T06 U15 |
 | e | REC | BR | 1 | WEBLAB | M | The original values are restored and read back | T11 U03 |
 | f | POS | BR | 1 | WEBLAB | M | On a page that also holds a password field the other fields work and the password value appears nowhere | FR-01 T11 |
 | z | CLN | OP | 1 | DEV | O | Ended by this run and read back as gone: work, webrecord |  |
@@ -671,7 +671,7 @@ After: J07.01. Needs: SERVED, WIN. Locks: dev-core:S, rdp:X, human:X. Model: cal
 | c | POS | RD | 1 | WIN | M | With the Korean IME on, composed text and shortcuts arrive right; AltGr on a layout that has it | RW-02 NR-T03 |
 | d | NEG | RD | 1 | WIN | M | An input that cannot be confirmed answers unknown and is not repeated; a point of an old picture is refused | NR-T03 RDP-FR-04 |
 | e | REC | RD | 1 | WIN | M | A wrong entry is undone and nothing is saved outside the test file | NR-T03 |
-| f | POS | RD | 1 | WIN | M | The same job with the look in the answer of each step and with its steps in one batch: every picture shows what the step did, small text is read in a part of its own, and the text on the screen is right | NR-T03 RDP-FR-04 |
+| f | POS | RD | 1 | WIN | M | The same job from a picture alone (its revision and ref), with the look in the answer of each step and with its steps in one batch that writes the revision once: every picture shows what the step did, small text is read in a part of its own, and the text on the screen is right | NR-T03 RDP-FR-04 |
 | g | NEG | RD | 1 | WIN | M | A person who takes control in the middle of a batch ends it: the answer names the steps that were sent, and nothing after them reaches the desktop | NR-T02 NR-T03 RDP-FR-03 |
 | z | CLN | OP | 1 | DEV | O | Ended by this run and read back as gone: work, desktop, winfile |  |
 

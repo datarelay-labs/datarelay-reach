@@ -76,7 +76,7 @@ export function createBrowserMcpServer(proof,{name="isoc-native-session-poc",log
  if(logoutBrowser!==null&&(!generic||typeof logoutBrowser!=="function"))throw Error("Trusted browser cleanup required");
  const browserFirst=typeof browserUi?.observe==="function"&&typeof browserUi?.act_ref==="function";
  // Each tool call is one client round trip whose cost the gateway cannot lower, so a sequence that is already known is one call.
- const batchAdvice="When the next steps are already known (navigate, ready, observe; fill, press Enter, observe) send them as one browser_batch of up to eight steps, and add then_observe to an action whose result you will look at next. A batch stops at the first failed step and never replays a step, and each step it saves is a client round trip.";
+ const batchAdvice="When the next steps are already known (navigate, ready, observe; fill, press Enter, observe) send them as one browser_batch of up to twelve steps, and add then_observe to an action whose result you will look at next. A batch stops at the first failed step and never replays a step, and each step it saves is a client round trip.";
  const instructions=browserFirst?[
    "Start with browser_observe on the current page.",
    "Use browser_act_ref with current references to navigate and operate observed controls. Verify visible results before reporting success.",
