@@ -14,7 +14,7 @@ const names=["Mail does not arrive","Sensor is offline","Report is empty","Sign-
 const field=(id,name)=>"<label>"+name+" <input id="+id+"></label>";
 let saved=0;
 async function form(){await ask("form");view.innerHTML="<h1>New ticket</h1>"+field("title","Title")+field("customer","Customer")+field("contact","Contact")+
- "<label>Priority <select id=priority><option>Low<option>Normal<option>High</select></label><label>Description <textarea id=text></textarea></label><button id=save>Save ticket</button><h2 id=said></h2>";
+ "<label>Priority <select id=priority><option>Low<option>Normal<option>High</select></label><label>Description <textarea id=text></textarea></label><button id=save>Save ticket</button><p><a href=#ticket id=said></a></p>";
  document.getElementById("save").onclick=async()=>{const v=id=>document.getElementById(id).value;await ask("save");saved++;
   document.getElementById("said").textContent="Saved ticket for "+v("customer")+" "+v("contact")+" "+v("priority")+": "+v("title")+" / "+v("text").length;};}
 async function list(){await ask("list");view.innerHTML="<h1>All tickets</h1>"+field("find","Search")+"<button id=go>Find</button><div id=rows></div>";
@@ -22,10 +22,10 @@ async function list(){await ask("list");view.innerHTML="<h1>All tickets</h1>"+fi
   "<tr><td>T-"+n+"<td>"+(q||names[n%5])+"<td>"+(n%3?"Open":"Waiting")+"<td><button data-n="+n+">Open T-"+n+"</button>").join("")+"</table>";
   for(const b of document.querySelectorAll("[data-n]"))b.onclick=()=>detail(b.dataset.n);};
  rows(100);document.getElementById("go").onclick=async()=>{await ask("find");rows(500,document.getElementById("find").value);};}
-async function detail(n){await ask("one");view.innerHTML="<h1>Ticket T-"+n+"</h1><p>State <b id=state>Open</b></p><ul>"+Array.from({length:20},(_,i)=>"<li>Note "+i+" of the ticket").join("")+"</ul><button id=close>Close ticket</button><dialog id=d><p>Close this ticket?</p><button id=yes>Yes, close it</button></dialog>";
+async function detail(n){await ask("one");view.innerHTML="<h1>Ticket T-"+n+"</h1><p>State <a href=#state id=state>Open</a></p><ul>"+Array.from({length:20},(_,i)=>"<li>Note "+i+" of the ticket").join("")+"</ul><button id=close>Close ticket</button><dialog id=d><p>Close this ticket?</p><button id=yes>Yes, close it</button></dialog>";
  document.getElementById("close").onclick=()=>document.getElementById("d").showModal();
  document.getElementById("yes").onclick=async()=>{await ask("close");document.getElementById("d").close();document.getElementById("state").textContent="Closed T-"+n;};}
-async function report(){await ask("report");view.innerHTML="<h1>Report</h1>"+Array.from({length:12},(_,i)=>"<h2>Team "+i+"</h2><p>"+(i*7+3)+" open tickets, "+(i*3+1)+" waiting</p>").join("");}
+async function report(){await ask("report");view.innerHTML="<h1>Report</h1>"+Array.from({length:12},(_,i)=>"<h2><a href=#team>Team "+i+"</a></h2><p>"+(i*7+3)+" open tickets, "+(i*3+1)+" waiting</p>").join("");}
 document.getElementById("new").onclick=form;document.getElementById("all").onclick=list;document.getElementById("report").onclick=report;form();
 </script>`;
 const server=https.createServer({key,cert},(request,response)=>{

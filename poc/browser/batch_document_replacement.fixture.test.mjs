@@ -103,7 +103,7 @@ for(const [name,ready] of [["unaddressed page target",{target:{surface:"page"}}]
    await withBusyShell(async({ui,hits})=>{
     const result=await ui.batch({steps:[{op:"navigate",args:{surface:"page",path:"/cases"}},{op:"ready",args:{...ready,witnesses:[{role:"heading",name:"Cases"}],wait_ms:3000}},
      {op:"observe",args:{view:"rows"}}]});
-    assert.equal(result.status,"OK",JSON.stringify(result).slice(0,600));
+    assert.equal(result.status,"PARTIAL",JSON.stringify(result).slice(0,600));
     // A machine so loaded that the navigation itself was not settled says nothing about the ready step: try again.
     if(result.data.results[0].status!=="OK")return;
     proven=true;

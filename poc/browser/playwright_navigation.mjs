@@ -791,15 +791,22 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const guarded=(page.frames?.().length??0)===1&&await element.evaluate((node,selector)=>{
       const view=node.ownerDocument?.defaultView;
       if(!view?.addEventListener)return false;
-      const state={left:false},kinds=["keydown","keypress","beforeinput"];
+      // What went through is counted: keys, and what was put in. A character has a key or, as from the clipboard, only the second.
+      const state={left:false,keys:0,put:0},kinds=["keydown","keypress","beforeinput"];
+      let key=false;
       const hold=event=>{
-        if(!event.isTrusted||!state.left&&node.getRootNode().activeElement===node&&!node.closest(selector))return;
+        if(!event.isTrusted)return;
+        if(!state.left&&node.getRootNode().activeElement===node&&!node.closest(selector)){
+          if(event.type==="keydown"){state.keys++;key=true;}
+          if(event.type==="beforeinput"){state.put++;if(!key)state.keys++;key=false;}
+          return;
+        }
         state.left=true;
         event.preventDefault();
         event.stopImmediatePropagation();
       };
       for(const kind of kinds)view.addEventListener(kind,hold,true);
-      state.end=()=>{for(const kind of kinds)view.removeEventListener(kind,hold,true);delete view.__isocTyping;return state.left;};
+      state.end=()=>{for(const kind of kinds)view.removeEventListener(kind,hold,true);delete view.__isocTyping;return state;};
       view.__isocTyping?.end();
       view.__isocTyping=state;
       return true;
@@ -823,12 +830,19 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         delete progress.pending;
       }
     }finally{
-      if(guarded&&await element.evaluate(node=>node.ownerDocument.defaultView.__isocTyping?.end()??false).catch(()=>false)===true&&progress.pending===undefined&&progress.last){
-        // The field lost the keys of the last part somewhere in it.
-        progress.pending=progress.last;progress.delivered-=progress.last;
+      const held=guarded?await element.evaluate(node=>{
+        const state=node.ownerDocument.defaultView.__isocTyping?.end();
+        return state?{left:state.left,keys:state.keys,put:state.put}:null;
+      }).catch(()=>null):null;
+      if(held?.left===true&&progress.pending===undefined&&progress.last){
+        // The field lost the last part somewhere in it. The page counted what it let through, which mostly says where.
+        const sent=progress.delivered,before=sent-progress.last;
+        const most=Math.min(sent,Math.max(before,held.keys)),least=held.put>held.keys?before:Math.min(most,Math.max(before,held.put));
+        progress.delivered=least;
+        if(least===most)progress.stopped=true;else progress.pending=most-least;
       }
     }
-    if(progress.pending!==undefined)return null;
+    if(progress.pending!==undefined||progress.stopped)return null;
     return {expected:before===false?null:before.start+input.text+before.end};
   }
   const disposeHandles=handles=>Promise.allSettled(handles.map(handle=>handle.dispose()));

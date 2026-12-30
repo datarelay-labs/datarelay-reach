@@ -110,7 +110,7 @@ test("D1 MCP a batch stops at the step that opened a dialog and says how to cont
       {op:"act_target",args:{target:{role:"button",name:"Delete record"},kind:"click"}},
       {op:"observe",args:{view:"overview"}}
     ]});
-    assert.equal(opened.status,"OK",JSON.stringify(opened).slice(0,400));
+    assert.equal(opened.status,"PARTIAL",JSON.stringify(opened).slice(0,400));
     assert.equal(opened.data.complete,false);
     assert.equal(opened.data.stop_reason,"DIALOG_PENDING");
     assert.equal(opened.data.stopped_at,1,"the step that opened the dialog is the last one that ran");

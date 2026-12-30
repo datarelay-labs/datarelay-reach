@@ -248,7 +248,7 @@ test("typing stops at the key with which the page moved the focus on",{timeout:6
   const seen=await ui.observe({view:"interactive"});
   const at=name=>({revision:seen.data.revision,ref:seen.data.items.find(item=>item.name===name).ref});
   const split=await ui.act_ref({...at("First"),kind:"type",text:"abcdefgh"});
-  assert.equal(split.status,"OUTCOME_UNVERIFIED",JSON.stringify(split));
+  assert.deepEqual([split.status,split.data.characters,split.data.delivered],["PARTIAL",8,1],JSON.stringify(split));
   assert.deepEqual(await page.evaluate(()=>[...document.querySelectorAll("input")].map(node=>node.value)),["a",""]);
   assert.equal(await page.evaluate(()=>window.__isocTyping),undefined,"nothing is left on the page");
   const again=await ui.observe({view:"interactive"});

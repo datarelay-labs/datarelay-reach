@@ -135,11 +135,11 @@ scenarios:
 
   - id: POC-BROWSER-FIXTURE-001
     cost: medium
-    estimated_seconds: 60
+    estimated_seconds: 210
     timeout_seconds: 300
     agent_default: false
     scope: integration
-    name: Synthetic Chromium lifecycle and Control-style CLI UI test
+    name: "Pages in Chromium: observing, acting, batches, credential fields"
     level: integration
     domains:
       - "core"
@@ -147,44 +147,46 @@ scenarios:
       - nightly
     platforms:
       - "linux"
-    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture && npm run test:cli:fixture"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture:pages"
     invariants:
       - "dense_batch.fixture.test.mjs and dense observation fixtures compare batch and serial AX items and protect credential values"
+      - "chunked original PNG delivery validates exact ranges and hashes, rejects out-of-range offsets, and only reclaims fully delivered captures"
+      - "the DP adapter denies observation and capture of an unknown same-origin SPA route and refuses an unreviewed resource request before it reaches the DP"
+      - "pinned Chromium projects bounded semantic metadata, shows ordinary control values, omits URLs, and refuses stale, foreign and credential-view references"
+      - "observed native link references bind the exact reviewed GET destination and reject disabled, mutated, foreign and unexpectedly redirected targets"
+    release_gate: false
+
+  - id: POC-BROWSER-FIXTURE-002
+    cost: medium
+    estimated_seconds: 200
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: "Sites in Chromium: sign-ins, sessions, files, streams, the service"
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture:sites"
+    invariants:
       - "synthetic loopback-only sessions preserve role and tenant restrictions"
       - "admin restore, denial state unchanged, logout, expiry, fresh context unauthenticated"
-      - "Playwright Test CLI verifies staged browser UI with synthetic identifier only"
       - "actual Chromium OAuth consent form submits same-origin POST, no cross-origin referrer, token exchange and SDK initialization; reject null/foreign origin"
       - "synthetic read catalog evaluator verifies build/auth/identity and response bounds"
       - "actual SDK in-memory client and synthetic Chromium execute fixed read, one logout and denial"
-      - "pinned Chromium emits changed JPEG frames with viewport metadata and compares one and ten synthetic viewers against PNG polling"
-      - "trusted human viewer streams owner-bound JPEG records, maps CSS coordinates using the source viewport, orders input independently, and closes the stream before hand-back"
-      - "two real Chromium contexts exercise decoded frame swaps, native hover/cursor feedback, selection, typing, paste and verification submission under high DPI, viewer resize and CSS zoom"
-      - "viewer HTTP backpressure bounds the queued response, rejects oversized frames, permits concurrent input, and stops a revoked reconnect"
-      - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
       - "UB10 generic download and upload fidelity, registered popup downloads, explicit file drops, ten isolated bindings and chunked MCP HTTP transfer"
       - "UB13 generic hand-back verifies the chosen app tab, retires authentication pages, and surviving app tabs preserve liveness"
       - "UB12/UB13 synthetic independent sign-ins, exact popup tab switching and hand-back, and dynamic IdP and CDN admission, metadata denial and wrong app key rejection"
       - "UB11 TLS preflight, native protocol and error evidence, and cancellation of oversized or over-quota partial downloads"
-      - "default generic service drains queued viewer input before Return control and requires a labelled confirmation after a refused input"
       - "default generic service responds with OPERATION_TIMEOUT for a wedged renderer, requires re-authentication, and disposes only that browser"
-      - "chunked original PNG delivery validates exact ranges and hashes, rejects out-of-range offsets, and only reclaims fully delivered captures"
-      - "two adapter-free application revisions render through the trusted viewer and exercise generic native control, original PNGs and session isolation; fixture server counters prove delayed GET, POST and image-triggered effects are denied"
-      - "the DP adapter denies observation and capture of an unknown same-origin SPA route and refuses an unreviewed resource request before it reaches the DP"
       - "the central service authenticates the member in Chromium before accepting a reviewed browser read contract for that native binding; an unreviewed action remains blocked and a replaced OAuth grant cannot reuse the approval"
       - "the central dispatcher advertises and executes only promoted native operations, preserves native tenant readback and rejects injected input or unregistered candidates"
       - "an ordinary Case rename uses a single exact private relay permit, preserves native denial, rejects a stale baseline, and verifies saved Case state without forwarding the marker"
       - "same-member reauthorization reuses the native browser, cannot reopen retired sign-in links or retrieve prior-grant artifacts and semantic references, and the new grant captures normally"
-      - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
-      - "cancellation after verified readiness logs out the authorized session through the pinned relay and refuses a replacement identity"
-      - "pinned Chromium projects bounded semantic metadata, shows ordinary control values, omits URLs, and refuses stale, foreign and credential-view references"
-      - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"
-      - "observed native link references bind the exact reviewed GET destination and reject disabled, mutated, foreign and unexpectedly redirected targets"
-      - "pinned Chromium uses exact visible witnesses, object scope, selected-tab state and loading markers to distinguish browser readiness"
-      - "pinned Chromium semantic deltas reconstruct the bounded view, preserve unchanged references only under the new revision, and refresh after navigation"
-      - "pinned Chromium typed batches validate all inputs before dispatch, retain browser isolation, check current object and identity per step and stop on missing evidence"
       - "typed browser batches stop before dispatching a step after the shared deadline"
-      - "one and ten simultaneous AI clients compare individual MCP calls with typed batches and verify exact FHD PNG bytes through the original-artifact route"
-      - "pinned Chromium and MCP inspect the exact visible object through native API authorization and return a separate JPEG preview only after hand-back"
       - "scoped MCP post-install audit checks a designated alert in the requested time window and records notification delivery as untested"
       - "MCP event search binds tenant in native request and response and returns an exact SER Alert that Chromium can open"
       - "MCP minute counts use the fixed tenant histogram and distinguish empty windows, native denial and partial shard failure"
@@ -199,6 +201,78 @@ scenarios:
       - "pinned Chromium renders original device-pixel FHD, QHD and 4K PNGs, clips approved regions and document tiles, matches the native render with no mask or overlay, restores viewport and scroll, and preserves bytes and SHA-256 on scoped readback"
       - "synthetic designated role and privilege matching; admin-referenced tenant metadata read and denial"
       - "synthetic two-context designated chart validate/change/active-reader denial/restore; conflict handling"
+    release_gate: false
+
+  - id: POC-BROWSER-FIXTURE-003
+    cost: medium
+    estimated_seconds: 170
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: "The viewer in Chromium, and the command-line fixtures"
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture:viewer && npm run test:cli:fixture"
+    invariants:
+      - "Playwright Test CLI verifies staged browser UI with synthetic identifier only"
+      - "pinned Chromium emits changed JPEG frames with viewport metadata and compares one and ten synthetic viewers against PNG polling"
+      - "trusted human viewer streams owner-bound JPEG records, maps CSS coordinates using the source viewport, orders input independently, and closes the stream before hand-back"
+      - "two real Chromium contexts exercise decoded frame swaps, native hover/cursor feedback, selection, typing, paste and verification submission under high DPI, viewer resize and CSS zoom"
+      - "viewer HTTP backpressure bounds the queued response, rejects oversized frames, permits concurrent input, and stops a revoked reconnect"
+      - "ten simultaneous trusted HTTPS viewer streams measure first and changed frames, close at hand-back, and retain D09 admission and cleanup"
+      - "default generic service drains queued viewer input before Return control and requires a labelled confirmation after a refused input"
+      - "two adapter-free application revisions render through the trusted viewer and exercise generic native control, original PNGs and session isolation; fixture server counters prove delayed GET, POST and image-triggered effects are denied"
+      - "real Chromium sign-in viewer waits for the native account proof, allows cancellation without an OAuth grant, and leaves signal-driven browser shutdown to the Gateway"
+      - "pinned Chromium and MCP inspect the exact visible object through native API authorization and return a separate JPEG preview only after hand-back"
+    release_gate: false
+
+  - id: POC-BROWSER-FIXTURE-004
+    cost: medium
+    estimated_seconds: 180
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: "Actions in Chromium whose timing is a part of the answer, one after the other"
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture:timing"
+    invariants:
+      - "pinned Chromium acts on the exact reviewed element, refuses ambiguous, disabled and stale candidates, and verifies tab selection and field input"
+      - "pinned Chromium typed batches validate all inputs before dispatch, retain browser isolation, check current object and identity per step and stop on missing evidence"
+      - "one and ten simultaneous AI clients compare individual MCP calls with typed batches and verify exact FHD PNG bytes through the original-artifact route"
+      - "a text goes in where the caret is or at the end, in confirmed parts, and one that stops says how far it came"
+    release_gate: false
+
+  - id: POC-BROWSER-FIXTURE-005
+    cost: medium
+    estimated_seconds: 260
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: "When a page is at rest in Chromium, one test after the other"
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - nightly
+    platforms:
+      - "linux"
+    command: "cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund && cd ../browser && npm ci --ignore-scripts --no-audit --no-fund && npx --no-install playwright install chromium && (command -v certutil >/dev/null || sudo -n apt-get install -y libnss3-tools) && npm run test:fixture:settle"
+    invariants:
+      - "cancellation after verified readiness logs out the authorized session through the pinned relay and refuses a replacement identity"
+      - "pinned Chromium uses exact visible witnesses, object scope, selected-tab state and loading markers to distinguish browser readiness"
+      - "pinned Chromium semantic deltas reconstruct the bounded view, preserve unchanged references only under the new revision, and refresh after navigation"
+      - "an action answers with the look after it, is watched for what the page does later, and is told in full when it stops"
     release_gate: false
 
   - id: POC-MCP-STDIO-001
@@ -527,6 +601,46 @@ scenarios:
       - Offline format conversion and latest-state rollback preserve authenticated dispatch history through process death in both directions
       - "Candidate conversion and reverse share the existing Core instance admission; six cutover kills deny competing instance before death; runtime transaction child death releases lock, latest history survives reverse, no retired payload fallback"
       - SQLite page-quota FULL fails atomically, checkpoint recycles and clears WAL before format exchange; actual power loss and filesystem ENOSPC remain separate qualification
+    release_gate: false
+
+  - id: POC-NATIVE-BUILD-001
+    cost: medium
+    estimated_seconds: 180
+    timeout_seconds: 480
+    agent_default: false
+    scope: unit
+    name: The program the native fixtures run in builds
+    level: unit
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo test --locked -p reach-core --lib --no-run"
+    invariants:
+      - "The groups after this one measure what they test and not the compiler: each of them runs this same program"
+    release_gate: false
+
+  - id: POC-FILES-LARGE-001
+    cost: medium
+    estimated_seconds: 60
+    timeout_seconds: 300
+    agent_default: false
+    scope: integration
+    name: A very large file is kept whole and holds nobody up
+    level: integration
+    domains:
+      - core
+    triggers:
+      - nightly
+      - preflight
+    platforms:
+      - linux
+    command: "cd poc/reach-core && cargo test --locked -p reach-core --lib a_gibibyte_keep_does_not_delay_another_members_list_or_keep -- --ignored --test-threads=1 --nocapture"
+    invariants:
+      - "One person keeps a file of 1 GiB while another one lists and keeps files without waiting for it, and its SHA-256 is right"
     release_gate: false
 
   - id: POC-NATIVE-PROCESS-001

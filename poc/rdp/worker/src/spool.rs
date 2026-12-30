@@ -708,6 +708,75 @@ mod tests {
         );
     }
 
+    /// What one look costs, on the pictures in `REACH_PICTURES` (raw RGBA, named WIDTHxHEIGHT-NAME.rgba): the original, the reduced
+    /// PNG and the working picture. Run with `--release --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_what_a_look_costs() {
+        let Some(directory) = std::env::var_os("REACH_PICTURES") else {
+            return;
+        };
+        let mut paths: Vec<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        paths.sort();
+        for path in paths {
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let (size, _) = name.split_once('-').unwrap();
+            let (width, height) = size.split_once('x').unwrap();
+            let (width, height): (u16, u16) = (width.parse().unwrap(), height.parse().unwrap());
+            let pixels = fs::read(&path).unwrap();
+            let edge = |edge: u16| {
+                let part = f64::from(edge) / f64::from(width.max(height));
+                (
+                    (f64::from(width) * part) as u16,
+                    (f64::from(height) * part) as u16,
+                )
+            };
+            let (small_width, small_height) = edge(1280);
+            let mut told = Vec::new();
+            for (what, out) in [
+                ("original", (width, height)),
+                ("reduced", (small_width, small_height)),
+                ("working", (small_width, small_height)),
+            ] {
+                let mut times = Vec::new();
+                let mut bytes = 0;
+                for _ in 0..15 {
+                    let started = std::time::Instant::now();
+                    let shaped = resample(
+                        &pixels,
+                        width.into(),
+                        height.into(),
+                        out.0.into(),
+                        out.1.into(),
+                    );
+                    let frame = Frame {
+                        width: out.0,
+                        height: out.1,
+                        pixels: &shaped,
+                        revision: 1,
+                        damage: [0, 0, out.0, out.1],
+                    };
+                    let encoded = if what == "working" {
+                        encode_working(&frame, || false)
+                    } else {
+                        encode_png(&frame, || false)
+                    };
+                    bytes = encoded.unwrap().bytes.len();
+                    times.push(started.elapsed().as_millis());
+                }
+                times.sort_unstable();
+                told.push(format!(
+                    "{what} {bytes} bytes p50 {} ms p95 {} ms",
+                    times[7], times[14]
+                ));
+            }
+            eprintln!("LOOK {name}: {}", told.join(", "));
+        }
+    }
+
     fn image() -> EncodedCapture {
         encode_png(
             &Frame {
