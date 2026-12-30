@@ -33,6 +33,10 @@ const EARLY_MS: u64 = 50;
 /// The same after a step that can set something off (a click, Enter, a shortcut). Programs draw the answer to such a step in two
 /// parts: the control at once, and what it did once they are idle. Measured with a spreadsheet, up to 330 milliseconds lay between.
 const ACKNOWLEDGED_MS: u64 = 400;
+/// Such a program draws in two parts, not in three. Once the second has come (after the desktop was still for `PART_MS`), this much
+/// rest is enough. In 465 recorded steps with six programs nothing more was missed than with the longer rest, down to 120.
+const SECOND_MS: u64 = 200;
+const PART_MS: u64 = 150;
 /// Between two steps of a batch that longer rest is only asked for where less than one part in so many of the desktop changed: then it
 /// may be only the control that answered (a button that is drawn pressed), and the dialog it closes is still open.
 const SMALL_PART: u64 = 50;
@@ -42,6 +46,13 @@ const BETWEEN: Patience = Patience {
     change_ms: 250,
     quiet_ms: 80,
     max_ms: 1_500,
+};
+/// The same when the next step is aimed at a place. A view that is still scrolling would have something else there, and a computer that
+/// has much to do pauses between two pictures of one movement: a double click hit the line below the one that was meant.
+const BEFORE_AIM: Patience = Patience {
+    change_ms: 700,
+    quiet_ms: 250,
+    max_ms: 3_000,
 };
 /// Desktop pixels around what changed, so that it is seen where it is.
 const MARGIN: u64 = 32;
@@ -435,7 +446,18 @@ impl Desktop {
                 wheel_inputs(*pixels, at).ok_or_else(|| json!({"status": "INVALID_INPUT"}))?
             }
         };
-        self.send(member, row, controller, inputs).await
+        let (began, count) = (Instant::now(), inputs.len());
+        let sent = self.send(member, row, controller, inputs).await;
+        crate::observe::event(
+            "desktop_inputs",
+            &[
+                ("op", &act.op),
+                ("inputs", &count),
+                ("took_us", &began.elapsed().as_micros()),
+                ("taken", &sent.is_ok()),
+            ],
+        );
+        sent
     }
 
     /// Where the desktop stands before something is done to it, to know afterwards what is new.
@@ -461,6 +483,8 @@ impl Desktop {
             quiet_ms: patience.quiet_ms.min(EARLY_MS),
             ..patience
         };
+        let (mut first_ms, mut taken) = (None, 0u32);
+        let mut quiet_ms = patience.quiet_ms;
         loop {
             let mut watched = match self.manager.watch(member, row, since, ask).await {
                 Ok(watched) => watched,
@@ -468,23 +492,35 @@ impl Desktop {
             };
             let rested = Instant::now();
             watched.waited_ms = began.elapsed().as_millis() as u64;
+            taken += 1;
+            if watched.movement != Movement::Unchanged {
+                first_ms.get_or_insert(watched.first_ms);
+            }
             let left = patience
                 .max_ms
                 .saturating_sub(began.elapsed().as_millis() as u64);
             // It moved until the time was over, or did not move at all: there is no rest to be made sure of.
             let still = (watched.movement == Movement::Changed && left > 0).then(|| {
-                rested + Duration::from_millis((patience.quiet_ms - ask.quiet_ms).min(left))
+                rested + Duration::from_millis(quiet_ms.saturating_sub(ask.quiet_ms).min(left))
             });
             if let Some(seen) = self.picture(member, row, view, watched, still).await {
+                // Where the time of a look went: until the desktop answered, until it was still, and until the picture was certain.
                 crate::observe::event(
                     "desktop_watch",
                     &[
                         ("state", &watched.movement.name()),
+                        ("first_ms", &first_ms.unwrap_or(watched.waited_ms)),
                         ("waited_ms", &watched.waited_ms),
                         ("took_ms", &began.elapsed().as_millis()),
+                        ("rest_ms", &quiet_ms),
+                        ("looks", &taken),
                     ],
                 );
                 return seen;
+            }
+            // It moved again while the picture was made certain. After a pause that is the second part of the answer.
+            if watched.still_ms + rested.elapsed().as_millis() as u64 >= PART_MS {
+                quiet_ms = quiet_ms.min(SECOND_MS);
             }
             let left = patience
                 .max_ms
@@ -514,20 +550,55 @@ impl Desktop {
         row: &Arc<Row>,
         since: Option<u64>,
         act: &Act,
+        next: &Act,
     ) -> Result<Watched, &'static str> {
-        let seen = self.manager.watch(member, row, since, BETWEEN).await?;
-        if seen.movement != Movement::Changed
-            || !act.sets_off()
-            || !self.is_small(member, row, &seen)
-        {
-            return Ok(seen);
-        }
-        let longer = Patience {
-            change_ms: 0,
-            quiet_ms: ACKNOWLEDGED_MS,
-            max_ms: BETWEEN.max_ms,
+        let began = Instant::now();
+        let patience = if matches!(next.what, What::Pointer { .. }) {
+            BEFORE_AIM
+        } else {
+            BETWEEN
         };
-        self.manager.watch(member, row, since, longer).await
+        let mut seen = self.manager.watch(member, row, since, patience).await?;
+        let first_ms = seen.first_ms;
+        let small = act.sets_off() && self.is_small(member, row, &seen);
+        let mut quiet_ms = ACKNOWLEDGED_MS;
+        while seen.movement == Movement::Changed && small && seen.still_ms < quiet_ms {
+            let left = patience
+                .max_ms
+                .saturating_sub(began.elapsed().as_millis() as u64);
+            if left == 0 {
+                seen.movement = Movement::StillChanging;
+                break;
+            }
+            let rest = (quiet_ms - seen.still_ms).min(left);
+            let rest = Patience {
+                change_ms: rest,
+                quiet_ms: 0,
+                max_ms: rest,
+            };
+            let more = self
+                .manager
+                .watch(member, row, Some(seen.revision), rest)
+                .await?;
+            if more.movement == Movement::Unchanged {
+                break;
+            }
+            if seen.still_ms + more.first_ms >= PART_MS {
+                quiet_ms = SECOND_MS;
+            }
+            seen = more;
+        }
+        crate::observe::event(
+            "desktop_between",
+            &[
+                ("op", &act.op),
+                ("state", &seen.movement.name()),
+                ("first_ms", &first_ms),
+                ("took_ms", &began.elapsed().as_millis()),
+                ("small", &small),
+            ],
+        );
+        Ok(seen)
     }
 
     /// Why a look at the desktop failed, in the word the session ended with if it has ended.
@@ -771,7 +842,7 @@ impl Desktop {
         let mut stopped: Option<(String, bool)> = None;
         for (at, act) in acts.iter().enumerate() {
             if at > 0 && acts[at - 1].before(act) {
-                let seen = self.between(member, row, before, &acts[at - 1]).await;
+                let seen = self.between(member, row, before, &acts[at - 1], act).await;
                 let movement = seen.map_or("unavailable", |seen| seen.movement.name());
                 results[at - 1]["screen"] = json!(movement);
                 before = seen.ok().map(|seen| seen.revision).or(before);

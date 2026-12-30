@@ -300,6 +300,9 @@ pub(crate) struct Watched {
     pub(crate) waited_ms: u64,
     /// Where it changed since the revision asked about.
     pub(crate) damage: Option<Rect>,
+    /// With a change: how long it took until the first of it was seen, and how long the desktop had been still at the end.
+    pub(crate) first_ms: u64,
+    pub(crate) still_ms: u64,
 }
 
 /// What the worker may answer to a settle; `None` for anything else.
@@ -321,7 +324,11 @@ fn watched(result: &Value) -> Option<Watched> {
                 && area.y + area.height <= 2160
         })?),
     };
-    (fields.len() == 4 + usize::from(damage.is_some())
+    let (first_ms, still_ms) = match damage {
+        None => (0, 0),
+        Some(_) => (number("first_ms")?, number("still_ms")?),
+    };
+    (fields.len() == if damage.is_some() { 7 } else { 4 }
         && (movement == Movement::Unchanged) == damage.is_none())
     .then_some(Watched {
         movement,
@@ -329,6 +336,8 @@ fn watched(result: &Value) -> Option<Watched> {
         painted: number("painted")?,
         waited_ms: number("waited_ms")?,
         damage,
+        first_ms,
+        still_ms,
     })
 }
 
