@@ -968,65 +968,145 @@ fn changing_the_quota_and_lifetime_leaves_old_files_and_other_people_alone() {
     assert!(again.items("bob", "").is_empty());
 }
 
-#[test]
-#[ignore = "writes and seals a GiB on disk"]
-fn a_gibibyte_keep_does_not_delay_another_members_list_or_keep() {
-    use std::time::{Duration, Instant};
+/// The one thread of this runtime serves everybody. Somebody's file is being saved, and they ask for their files, delete one and
+/// are counted meanwhile: each of these waits for the file, and the requests of the others are answered as if nothing were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn who_waits_for_their_own_large_file_keeps_nobody_else_waiting() {
+    use std::{sync::mpsc, time::Duration};
     let dir = tempfile::tempdir().unwrap();
     let (vault, usage) = vault_over(&dir.path().join("evidence"));
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, _) = page(&mut live, 1);
+    assert_eq!(vault.keep(&mut live, "alice", "s", &id).status, "OK");
+    type Ask = fn(&EvidenceVault, String) -> bool;
+    let asks: [(&str, Ask); 4] = [
+        ("list", |vault, _| vault.items("alice", "s").len() == 1),
+        ("report", |vault, _| vault.report().len() == 1),
+        ("read", |vault, id| {
+            let operation = ArtifactOp::Read {
+                id,
+                options: Default::default(),
+            };
+            let read = vault.serve::<VaultEnv>(None, "alice", "s", operation);
+            matches!(
+                read,
+                Ok(Some(ArtifactAnswer::Read(
+                    reach_artifact::ReadOutcome::Data { .. }
+                )))
+            )
+        }),
+        ("delete", |vault, id| {
+            vault.delete_owned("alice", "", "s", &id).unwrap()
+        }),
+    ];
+    for (name, ask) in asks {
+        let (held, is_held) = mpsc::channel();
+        let (saved, is_saved) = mpsc::channel::<()>();
+        let store = vault.store("alice");
+        let saving = thread::spawn(move || {
+            let _file = store.lock().unwrap();
+            held.send(()).unwrap();
+            // It ends by itself, so that a failure is a failure and no test that never ends.
+            is_saved.recv_timeout(Duration::from_secs(5)).is_ok()
+        });
+        is_held.recv().unwrap();
+        let (asked, id) = (vault.clone(), id.clone());
+        let waiting = tokio::spawn(async move { ask(&asked, id) });
+        let start = std::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::spawn(async {}).await.unwrap();
+        let other = start.elapsed();
+        assert!(other < Duration::from_secs(2), "{name}: others {other:?}");
+        assert!(!waiting.is_finished(), "{name} waits for the file");
+        saved.send(()).unwrap();
+        assert!(saving.join().unwrap(), "{name}");
+        assert!(waiting.await.unwrap(), "{name}");
+    }
+}
+
+/// One person keeps `files` files of `size` bytes, one after the other, while another one lists and keeps small ones all the time.
+/// Answers how often they did, and what the longest of it took.
+fn keeps_beside_large_ones(size: u64, files: u64) -> (u32, std::time::Duration) {
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let (vault, _) = vault_over(&dir.path().join("evidence"));
+    // What people work with is counted apart from what they keep, as in the service.
+    let usage = Arc::new(SharedUsage::default());
+    usage.set_policy(vault.limits.clone());
     let mut l = vault.limits.get();
-    let size = 1u64 << 30;
     l.file_bytes = size;
     l.browser_bytes = size;
     l.member_bytes = size;
     l.working_bytes = 2 * size;
-    l.kept_bytes = size;
-    l.kept_files = 200;
+    l.kept_bytes = files * size;
+    l.vault_bytes = l.vault_bytes.max(2 * files * size);
+    l.kept_files = 1000;
     vault.limits.apply(l);
-    let mut alice = super::tests::spooled(&dir.path().join("alice"), &usage);
+    let mut full = super::tests::spooled(&dir.path().join("full"), &usage);
     let mut bob = session(dir.path(), &usage, "bob");
-    let (small, _) = page(&mut bob, 8);
     let path = dir.path().join("zeros");
     let source = fs::File::create(&path).unwrap();
     source.set_len(size + 1).unwrap();
-    let refused = alice.ingest(&path, "too-big.bin", None);
+    let refused = full.ingest(&path, "too-big.bin", None);
     assert_eq!(refused.status, "FILE_TOO_LARGE");
     assert_eq!(refused.data.unwrap()["limit_bytes"], size);
-    source.set_len(size).unwrap();
     let mut hash = Sha256::new();
-    for _ in 0..1024 {
+    for _ in 0..size / MIB as u64 {
         hash.update(vec![0; MIB]);
     }
     let sha = format!("{:x}", hash.finalize());
-    let saved = alice.ingest(&path, "big.bin", None).data.unwrap();
-    assert_eq!(saved["sha256"], sha);
-    let id = saved["id"].as_str().unwrap();
-    thread::scope(|scope| {
-        let saving = scope.spawn(|| vault.keep(&mut alice, "alice", "s", id));
-        let start = Instant::now();
-        while *vault.pending.lock().unwrap() == 0 {
-            assert!(!saving.is_finished() && start.elapsed() < Duration::from_secs(10));
-            thread::sleep(Duration::from_millis(1));
-        }
-        let start = Instant::now();
-        assert!(vault.items("bob", "").is_empty());
-        assert_eq!(vault.keep(&mut bob, "bob", "s", &small).status, "OK");
-        assert_eq!(vault.items("bob", "").len(), 1);
-        eprintln!("Other member listed and kept in {:?}", start.elapsed());
-        assert!(start.elapsed() < Duration::from_millis(500));
-        // And as quickly at any time until the large file is there: its bytes do not all wait for the disk at once.
-        let (mut longest, mut times) = (Duration::ZERO, 0u8);
-        while !saving.is_finished() {
-            let (another, _) = page(&mut bob, 9 + times);
+    let (mut longest, mut times) = (Duration::ZERO, 0u32);
+    for n in 0..files {
+        let mut alice = super::tests::spooled(&dir.path().join(format!("alice-{n}")), &usage);
+        // The store takes the file itself.
+        fs::File::create(&path).unwrap().set_len(size).unwrap();
+        let saved = alice.ingest(&path, "big.bin", None);
+        assert_eq!(saved.status, "OK", "file {n}: {:?}", saved.data);
+        let saved = saved.data.unwrap();
+        assert_eq!(saved["sha256"], sha);
+        let id = saved["id"].as_str().unwrap();
+        thread::scope(|scope| {
+            let saving = scope.spawn(|| vault.keep(&mut alice, "alice", "s", id));
             let start = Instant::now();
-            let kept = vault.keep(&mut bob, "bob", "s", &another);
-            assert_eq!(kept.status, "OK", "after {times}: {:?}", kept.data);
-            longest = longest.max(start.elapsed());
-            times += 1;
-            thread::sleep(Duration::from_millis(1000));
-        }
-        eprintln!("Other member kept {times} times meanwhile, the longest in {longest:?}");
-        assert!(times > 10 && longest < Duration::from_millis(500));
-        assert_eq!(saving.join().unwrap().data.unwrap()["sha256"], sha);
-    });
+            while *vault.pending.lock().unwrap() == 0 {
+                assert!(!saving.is_finished() && start.elapsed() < Duration::from_secs(10));
+                thread::sleep(Duration::from_millis(1));
+            }
+            // At any time until the large file is there: its bytes do not all wait for the disk at once.
+            while !saving.is_finished() {
+                let (small, _) = page(&mut bob, 9 + (times % 200) as u8);
+                let start = Instant::now();
+                let kept = vault.keep(&mut bob, "bob", "s", &small);
+                assert_eq!(kept.status, "OK", "after {times}: {:?}", kept.data);
+                times += 1;
+                assert_eq!(vault.items("bob", "").len(), times as usize);
+                longest = longest.max(start.elapsed());
+                thread::sleep(Duration::from_millis(100));
+            }
+            assert_eq!(saving.join().unwrap().data.unwrap()["sha256"], sha);
+        });
+        alice.close();
+    }
+    eprintln!(
+        "{files} of {size} bytes: another member kept {times} times, the longest in {longest:?}"
+    );
+    assert_eq!(vault.items("alice", "").len(), files as usize);
+    (times, longest)
+}
+
+/// What people do: files of 100 MiB. Nobody else notices.
+#[test]
+#[ignore = "writes and seals a GiB on disk"]
+fn keeping_100_mib_does_not_delay_another_members_list_or_keep() {
+    let (times, longest) = keeps_beside_large_ones(100 * MIB as u64, 10);
+    assert!(times > 10 && longest < std::time::Duration::from_millis(500));
+}
+
+/// The extreme, which the default limits do not even allow. How long the longest wait was is written down and depends on the
+/// disk; that the file is whole, nothing is refused and nobody waits for the end of it has to be so on any.
+#[test]
+#[ignore = "writes and seals a GiB on disk"]
+fn a_gibibyte_keep_does_not_stop_another_members_list_or_keep() {
+    let (times, longest) = keeps_beside_large_ones(1 << 30, 1);
+    assert!(times > 10 && longest < std::time::Duration::from_secs(5));
 }

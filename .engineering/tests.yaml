@@ -629,7 +629,7 @@ scenarios:
     timeout_seconds: 300
     agent_default: false
     scope: integration
-    name: A very large file is kept whole and holds nobody up
+    name: Large files are kept whole and hold nobody up
     level: integration
     domains:
       - core
@@ -638,9 +638,10 @@ scenarios:
       - preflight
     platforms:
       - linux
-    command: "cd poc/reach-core && cargo test --locked -p reach-core --lib a_gibibyte_keep_does_not_delay_another_members_list_or_keep -- --ignored --test-threads=1 --nocapture"
+    command: "cd poc/reach-core && cargo test --locked -p reach-core --lib another_members_list_or_keep -- --ignored --test-threads=1 --nocapture"
     invariants:
-      - "One person keeps a file of 1 GiB while another one lists and keeps files without waiting for it, and its SHA-256 is right"
+      - "One person keeps ten files of 100 MiB while another one lists and keeps files all the time: each of it within 500 ms, and every SHA-256 is right"
+      - "The same with one file of 1 GiB, more than the default limits allow: it is whole, nothing is refused and nobody waits for its end; the longest wait is written to the log as a reference"
     release_gate: false
 
   - id: POC-NATIVE-PROCESS-001

@@ -12,7 +12,7 @@ mod public;
 mod public_soc;
 mod soc_analysis;
 mod view;
-use crate::evidence::{digest, Durable, EvidenceVault};
+use crate::evidence::{aside, digest, when_free, Durable, EvidenceVault};
 use axum::http::HeaderMap;
 use futures_util::future::BoxFuture;
 use reach_artifact::{ArtifactStore, Env, SharedUsage, Spool, StoreConfig};
@@ -2998,11 +2998,18 @@ impl Workers {
                 (answer, _) => answer,
             };
         };
-        let mut store = artifacts.lock().unwrap();
-        match self
-            .evidence
-            .serve_work(Some(&mut *store), member, site, work, operation)
-        {
+        let mut store = when_free(&artifacts);
+        // To keep a file is to copy it whole.
+        let answer = if matches!(&operation, ArtifactOp::Retain { .. }) {
+            aside(|| {
+                self.evidence
+                    .serve_work(Some(&mut *store), member, site, work, operation)
+            })
+        } else {
+            self.evidence
+                .serve_work(Some(&mut *store), member, site, work, operation)
+        };
+        match answer {
             Ok(Some(ArtifactAnswer::Reply(list))) if listing => {
                 Some(self.listed(member, work, site, Some(&control), list))
             }
@@ -3090,7 +3097,7 @@ impl Workers {
             if !reach_lease::work::valid_id(&work) || !self.work_open(member, &work) {
                 continue;
             }
-            let reply = store.lock().unwrap().list();
+            let reply = when_free(&store).list();
             rows.extend(crate::artifacts::live_items(reply.data, &work, &site));
         }
         rows
@@ -4368,7 +4375,7 @@ impl Workers {
             .get(&(a.member.clone(), s.work.clone(), s.site.clone()))
             .map(|entry| entry.artifacts.clone())
             .ok_or("DENIED")?;
-        let mut store = store.lock().unwrap();
+        let mut store = when_free(&store);
         if !self.settings.works.is_current(&s.work, s.generation) {
             return Err("DENIED");
         }

@@ -821,7 +821,7 @@ impl Workers {
                     // The review of this very analysis is there already, and its target is still as it was. Its events were
                     // read then and not now, so it says that it is the one of before.
                     let key = step_key(&review.receipt_body(site, page, tenant, &allocation));
-                    let kept = artifacts.lock().unwrap().generated_step(&key);
+                    let kept = crate::evidence::when_free(&artifacts).generated_step(&key);
                     if let Some(mut data) = kept {
                         check()?;
                         data["from_before"] = json!(true);

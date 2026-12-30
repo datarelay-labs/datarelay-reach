@@ -65,6 +65,24 @@ impl Env for VaultEnv {
 
 pub(crate) type MemberEvidence = Arc<Mutex<ArtifactStore<VaultEnv>>>;
 
+/// Does `work`, which may take long, without keeping a thread from the requests of everybody else.
+pub(crate) fn aside<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor::MultiThread};
+    match Handle::try_current() {
+        Ok(runtime) if runtime.runtime_flavor() == MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
+/// A store is held for as long as a file is put into it, which for a large one takes a while. Whoever asks for something in
+/// it meanwhile waits, and nobody else with them: the thread that waits serves no other request.
+pub(crate) fn when_free<T>(store: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match store.try_lock() {
+        Ok(held) => held,
+        Err(_) => aside(|| store.lock().unwrap()),
+    }
+}
+
 /// Where kept evidence is put on disk, and what seals it.
 pub(crate) struct Durable {
     root: PathBuf,
@@ -186,7 +204,7 @@ impl EvidenceVault {
         let Some(store) = self.peek(member) else {
             return Vec::new();
         };
-        let listed = store.lock().unwrap().list();
+        let listed = when_free(&store).list();
         listed
             .data
             .and_then(|data| data["artifacts"].as_array().cloned())
@@ -284,7 +302,7 @@ impl EvidenceVault {
             }
         }
         let store = self.store(member);
-        let mut vault = store.lock().unwrap();
+        let mut vault = when_free(&store);
         let size = evidence.size();
         let limits = self.limits.get();
         let mut pending = self.pending.lock().unwrap();
@@ -526,7 +544,7 @@ impl EvidenceVault {
         site: &str,
         id: &str,
     ) -> std::io::Result<bool> {
-        let _guard = self.gate.lock().unwrap();
+        let _guard = when_free(&self.gate);
         if !self
             .owner_items(member, site, work)
             .iter()
@@ -537,7 +555,7 @@ impl EvidenceVault {
         let Some(store) = self.peek(member) else {
             return Ok(false);
         };
-        let mut store = store.lock().unwrap();
+        let mut store = when_free(&store);
         if let Some(directory) = self.directory(member) {
             std::fs::remove_file(directory.join(id).join(RECORD))?;
         }
@@ -596,9 +614,7 @@ impl EvidenceVault {
                     return Ok(Some(ArtifactAnswer::Read(live.read(&id, &options))));
                 }
                 Ok(match self.peek(member) {
-                    Some(kept) => Some(ArtifactAnswer::Read(
-                        kept.lock().unwrap().read(&id, &options),
-                    )),
+                    Some(kept) => Some(ArtifactAnswer::Read(when_free(&kept).read(&id, &options))),
                     None => live.map(|live| ArtifactAnswer::Read(live.read(&id, &options))),
                 })
             }
@@ -614,7 +630,7 @@ impl EvidenceVault {
                     live.acknowledge(&ticket, start, length);
                 }
                 if let Some(kept) = self.peek(member) {
-                    kept.lock().unwrap().acknowledge(&ticket, start, length);
+                    when_free(&kept).acknowledge(&ticket, start, length);
                 }
                 Ok(Some(ArtifactAnswer::Done))
             }
@@ -623,7 +639,7 @@ impl EvidenceVault {
             ))),
             (ArtifactOp::Retain { id }, None) => Ok(self.peek(member).map(|kept| {
                 // Already kept (or nothing): the answer says where it is.
-                let mut reply = kept.lock().unwrap().retain(&id);
+                let mut reply = when_free(&kept).retain(&id);
                 if let Some(Value::Object(data)) = reply.data.as_mut() {
                     data.insert("preserved".into(), json!("member"));
                 }
@@ -668,7 +684,7 @@ impl EvidenceVault {
     pub(crate) fn forget(&self, member: &str) {
         let removed = self.members.lock().unwrap().remove(member);
         if let Some(store) = removed {
-            store.lock().unwrap().close();
+            when_free(&store).close();
         }
         let Some(durable) = &self.durable else {
             return;
@@ -737,7 +753,7 @@ impl EvidenceVault {
         let members = self.members.lock().unwrap().clone();
         members
             .iter()
-            .map(|(member, store)| (digest(member), store.lock().unwrap().capture_usage()))
+            .map(|(member, store)| (digest(member), when_free(store).capture_usage()))
             .collect()
     }
 }

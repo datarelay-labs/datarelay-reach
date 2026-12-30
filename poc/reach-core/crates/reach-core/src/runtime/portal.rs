@@ -217,7 +217,7 @@ impl MemberPortal {
         let result = match s.work.as_str() {
             "member" if s.generation == 0 && !s.desktop => {
                 let store = vault.peek(&a.member).ok_or("DENIED")?;
-                let mut store = store.lock().unwrap();
+                let mut store = crate::evidence::when_free(&store);
                 access(&mut store, &vault, a, s, op)?
             }
             _ if s.desktop => {
