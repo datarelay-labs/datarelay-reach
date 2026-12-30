@@ -63,7 +63,6 @@ impl Standing {
 pub(crate) struct NativeWrites {
     path: Option<PathBuf>,
     standing: Mutex<Standing>,
-    pub(crate) uncertain_limit: usize,
     /// The requests a call of this Core still works on, each with how many calls.
     underway: Mutex<HashMap<Uuid, usize>>,
 }
@@ -98,7 +97,6 @@ impl NativeWrites {
     pub(crate) fn new(config: &Config) -> Self {
         Self {
             path: config.source.clone(),
-            uncertain_limit: config.native_uncertain_per_person.unwrap_or(16),
             standing: Mutex::new(Standing::of(config)),
             underway: Mutex::default(),
         }

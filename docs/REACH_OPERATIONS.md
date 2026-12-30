@@ -151,8 +151,9 @@ The Core refuses to start when `access/applications.json` in the state cannot be
 
 **The desktop section and SIGHUP.** `systemctl kill -s HUP --kill-whom=main reach-core-dev` reads the members file again without ending
 anything that did not change: networks, desktops and who has them hold at once, a desktop that moved, went away or is not somebody's any
-more is closed for them, and a file with a mistake in it is refused as a whole (`roster_reload_failed`). Only adding the `rdp` section to
-a server without one, or taking it away, needs a restart. The journal says `desktops_reloaded` with what changed and what ended.
+more is closed for them, and a file with a mistake in it is refused as a whole (`roster_reload_failed`). A missing roster `rdp` section means no file desktops. Add or remove it with SIGHUP.
+The verified worker runtime in `core.json` still requires a restart. Use Administration → Operation to turn Remote Desktop
+off or on without changing network rules or registrations. The journal says `desktops_reloaded` with what changed and what ended.
 
 **Worker policy.** At first start Core writes generation 1 to `administration/capacity.json` in the state store.
 The total comes from `max_workers`. The personal limit comes from `member_workers`, then the legacy

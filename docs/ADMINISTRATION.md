@@ -287,3 +287,16 @@ reach-core account reset-mfa CONFIG USERNAME                    # the authentica
 ```
 
 As root, with everything running: `reach-edge status /etc/reach-edge/edge.json`, and `restore` to end a trial.
+
+## Operation
+
+A Platform Administrator can change desktop and browser session times, sign-in protection and limits per person.
+Review the changes, tick each risk you accept and confirm your password when asked. Use the default removes a choice
+and brings back the installation value or, if there is none, the built-in default. A shorter session can end immediately.
+Turning Remote Desktop off ends open desktops. People must sign in to Windows again after you turn it on.
+
+Reach counts submissions per person. It counts password failures across people and desktops for a domain account,
+and on one desktop for a local account. A desktop override follows the registration when renamed.
+A hold shows who last tried the account, never its name. Check the password before releasing one hold.
+Windows may lock the account if its password is still wrong. After server recovery, Reach waits for the longest
+account failure window or lock hold because it cannot tell what Windows counted since the backup.

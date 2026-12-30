@@ -14,6 +14,7 @@ mod native_builds;
 mod native_writes;
 mod node;
 mod observe;
+mod operating;
 mod owner_projection;
 mod pages;
 mod parcel;
@@ -260,8 +261,6 @@ fn assemble_with(
         &roster.members,
     )
     .map_err(invalid)?;
-    // The roster's desktop targets and the worker runtime go together: serving targets without a verified worker, or a
-    // worker without targets, would silently drop or invent a capability.
     // Admission looks at what the workers hold and at whether the group is stalling, not at its clean file cache. The
     // browser workers and the desktop workers draw on this one budget.
     let scheduler = Arc::new(
@@ -297,7 +296,7 @@ fn assemble_with(
         stated: config.network != config::Network::default(),
     };
     let native_writes = Arc::new(native_writes::NativeWrites::new(&config));
-    let prober = Arc::new(OpenSslProber::new(config.openssl).map_err(invalid)?);
+    let prober = Arc::new(OpenSslProber::new(config.openssl.clone()).map_err(invalid)?);
     let key = secret_bytes(&config.state_key_file, 32)?;
     let mut state_key = Zeroizing::new([0; 32]);
     if key.len() != state_key.len() {
@@ -334,6 +333,7 @@ fn assemble_with(
                 &platform_key,
                 backup,
                 migrate::Files {
+                    config: &config,
                     desktop: roster.desktop.as_ref(),
                     access: &policy,
                 },
@@ -393,16 +393,16 @@ fn assemble_with(
         observe::say(&json!({"event":"artifact_spool_swept","count":leftovers}).to_string());
     }
     // The desktop service keeps its failed-attempt record in the state store, so it is built once the store is open.
+    let operating = operating::Live::open(&config, &store)?;
+    let empty = config::DesktopRoster::default();
     let desktop_service = match (&roster.desktop, &config.rdp) {
-        (Some(raw), Some(runtime)) => {
+        (raw, Some(runtime)) => {
+            let raw = raw.as_ref().unwrap_or(&empty);
             let people = desktop_people(&roster.members, &auth);
             let targets = Arc::new(desktop::Targets::new(raw, &people)?);
             targets.attach(store.clone(), Arc::new(resolver()))?;
             targets.bind_people(auth.clone());
-            let policies = desktop::Policies::from_config(
-                runtime.auth_policy.as_ref(),
-                Some(&targets.aliases()),
-            )?;
+            desktop::Policies::from_config(runtime.auth_policy.as_ref(), Some(&targets.aliases()))?;
             let manager = desktop::Manager::configured(
                 targets.clone(),
                 Arc::new(
@@ -410,11 +410,11 @@ fn assemble_with(
                 ),
                 runtime.capacity,
                 runtime.member_capacity,
-                policies,
+                operating.get().policies().clone(),
                 &state_key,
                 Arc::new(desktop::StateLedger(store.clone())),
             );
-            manager.limit_sessions(runtime.idle_ms, runtime.lifetime_ms);
+            manager.bind_operating(operating.clone());
             Some(desktop::Desktop::new(auth.clone(), targets, manager))
         }
         (None, None) => None,
@@ -434,7 +434,17 @@ fn assemble_with(
             config.work_sessions.unwrap_or(12),
             Some(config.work_idle_ms),
         )
-        .map_err(|_| invalid("work session state unavailable"))?,
+        .map_err(|_| invalid("work session state unavailable"))?
+        .with_limits({
+            let live = operating.clone();
+            move || {
+                let s = live.get();
+                (
+                    s.work("work_sessions") as usize,
+                    Some(s.work("work_idle_ms")),
+                )
+            }
+        }),
     );
     migrate::upgrade_works(&store)?;
     // Nothing a previous run's Core held (browsers, pages, references) exists any more: the work sessions keep their
@@ -515,17 +525,14 @@ fn assemble_with(
             state_key,
             artifact_root,
             evidence_root,
-            idle: Duration::from_millis(config.idle_ms),
+            operating: operating.clone(),
             headless: !config.headed,
             native_reads: config.native_reads,
             #[cfg(test)]
             native_dormant: config.native_dormant,
             native_builds: native_builds.clone(),
             native_writes,
-            session_max_age_ms: config.session_state.max_age_ms,
             session_periodic_ms: config.session_state.periodic_ms,
-            // A site needs a browser of its own, so no more sites than the member may hold browsers.
-            site_capacity: config.member_sites.unwrap_or(3).min(4),
         },
         stopping.clone(),
     );
@@ -597,9 +604,9 @@ fn assemble_with(
         CallbackPolicy::new(&config.redirects).map_err(invalid)?,
     );
     enrollment_config.max_grants = reach_gateway::oauth::MAX_GRANTS;
-    enrollment_config.max_grants_per_member = config
-        .max_grants_per_member
-        .unwrap_or(config::DEFAULT_GRANTS_PER_MEMBER);
+    enrollment_config.member_limit = Some(Arc::new(move || {
+        operating.get().work("max_grants_per_member") as usize
+    }));
     let mut enrollment = Enrollment::new(enrollment_config, runtime.clone(), Some(grants))?
         .with_browser_consent(console.clone())
         .map_err(invalid)?;
@@ -760,10 +767,10 @@ pub(crate) fn reload_roster(
 ) -> io::Result<Reloaded> {
     let roster = Config::read_roster(path)?;
     let policy = access.read_file(roster.policy)?;
-    // The desktops and their networks are read and checked as a whole before anything is replaced. Only whether there are
-    // any at all is fixed: without the section the service that opens them was not built.
+    let empty = config::DesktopRoster::default();
     let file = match (&roster.desktop, desktop) {
-        (Some(raw), Some(service)) => {
+        (raw, Some(service)) => {
+            let raw = raw.as_ref().unwrap_or(&empty);
             let people = desktop_people(&roster.members, auth);
             let file = service.targets.read_file(raw, &people)?;
             if !service.manager.limits_fit(&file.aliases()) {
@@ -772,11 +779,7 @@ pub(crate) fn reload_roster(
             Some((file, service))
         }
         (None, None) => None,
-        _ => {
-            return Err(invalid(
-                "Remote Desktop is turned on or off only with a restart",
-            ))
-        }
+        _ => return Err(invalid("Desktop targets require an RDP worker runtime")),
     };
     // The state is written first: when that fails, nothing of the file is taken over.
     access.adopt(policy)?;
@@ -1746,6 +1749,7 @@ mod tests {
             "listen":"127.0.0.1:0","origin":ORIGIN,"state_dir":root.path().join("state"),
             "state_key_file":key,"members_file":members,"node":"/bin/sh","openssl":"/bin/sh",
             "worker_script":"/bin/sh",
+            "rdp":{"worker":"/bin/sh","worker_sha256":"ab".repeat(32),"directory":root.path().join("rdp"),"capacity":4,"member_capacity":2},
             "owner":{"secret_file":secret,"target_origin":"https://site.example","target_pin_file":pin,"account":"owner"}
         }).to_string()).unwrap();
         let application = assemble(
@@ -2280,6 +2284,29 @@ mod tests {
             }
             bare(name, arguments)
         };
+        if !team {
+            let actor = reach_gateway::member::console::api::Asker {
+                id: "admin".into(),
+                edge: None,
+            };
+            for enabled in [false, true] {
+                let mut policy = operating::read(&application.platform)["policy"].clone();
+                policy["desktop"]["enabled"] = json!(enabled);
+                operating::change(
+                    &application.platform,
+                    &actor,
+                    "save",
+                    json!({"expected":policy["generation"],"policy":policy}),
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    application.desktop_manager.as_ref().unwrap().enabled(),
+                    enabled
+                );
+                assert_eq!(told(&tool("site_list", json!({})).0.await)["status"], "OK");
+            }
+        }
         // What one ordinary tool call takes of the state directory's lock (read with `--nocapture`, alone).
         let lock_before = reach_state::lock_stats::snapshot();
         let (reply, _) = tool("site_list", json!({}));
@@ -3015,7 +3042,7 @@ mod tests {
         }
 
         #[test]
-        fn desktop_targets_and_the_worker_runtime_go_together() {
+        fn targets_require_a_runtime_and_a_runtime_can_start_without_targets() {
             let root = tempfile::tempdir().unwrap();
             let targets_only = config(
                 root.path(),
@@ -3025,7 +3052,8 @@ mod tests {
             assert!(build(targets_only).is_err());
             let other = tempfile::tempdir().unwrap();
             let runtime_only = config(other.path(), &roster(&[("rick", "a")], None), true);
-            assert!(build(runtime_only).is_err());
+            let app = build(runtime_only).unwrap();
+            assert!(app.desktop_service.unwrap().targets.all().is_empty());
         }
 
         #[test]
@@ -3131,7 +3159,7 @@ mod tests {
             stranger["targets"][0]["members"] = json!(["nobody"]);
             let mut unreadable = moved.clone();
             unreadable["allowCidrs"] = json!(["10.0.0.0/8", "nonsense"]);
-            for desktop in [Some(outside), Some(stranger), Some(unreadable), None] {
+            for desktop in [Some(outside), Some(stranger), Some(unreadable)] {
                 write(&roster(&[("rick", "a")], desktop));
                 assert!(reload().is_err());
             }
@@ -3145,6 +3173,12 @@ mod tests {
             let again = reload().unwrap();
             assert_eq!((again.added, again.removed, again.members), (0, 0, 2));
             assert!(again.desktops.is_empty());
+            write(&roster(&[("rick", "a"), ("kim", "c")], None));
+            assert_eq!(reload().unwrap().desktops.len(), 1);
+            assert!(targets.all().is_empty());
+            write(&next);
+            reload().unwrap();
+            assert_eq!(targets.for_member("kim").len(), 1);
         }
     }
 }

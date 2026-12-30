@@ -922,7 +922,7 @@ pub(super) fn session_attention(names: &HashMap<String, String>, data: &Summary)
 }
 
 /// The pages under Administration. Who may do what is asked again by every call they make.
-const TASKS: [(&str, &str, &str); 15] = [
+const TASKS: [(&str, &str, &str); 16] = [
     ("https", "HTTPS", "server"),
     ("users", "User Management", "admin"),
     ("groups", "Groups", "admin"),
@@ -938,6 +938,7 @@ const TASKS: [(&str, &str, &str); 15] = [
     ("audit", "Audit", "admin"),
     ("health", "System Health", "server"),
     ("capacity", "Capacity", "server"),
+    ("operating", "Operation", "server"),
 ];
 
 pub(super) fn is_task(id: &str) -> bool {

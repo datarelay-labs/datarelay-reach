@@ -101,20 +101,15 @@ pub(crate) struct Settings {
     pub artifact_root: PathBuf,
     /// Where what members asked to keep is put, sealed, so that it outlives a restart of the Core.
     pub evidence_root: PathBuf,
-    pub idle: Duration,
+    pub operating: Arc<crate::operating::Live>,
     pub headless: bool,
     pub native_reads: bool,
     #[cfg(test)]
     pub(crate) native_dormant: bool,
     pub(crate) native_builds: Arc<crate::native_builds::NativeBuilds>,
     pub(crate) native_writes: Arc<crate::native_writes::NativeWrites>,
-    /// Saved sign-ins older than this are dropped (the Node `sessionState.maxAgeMs`).
-    pub session_max_age_ms: u64,
     /// An open, signed-in session is saved this often while it runs (the Node `sessionState.periodicMs`).
     pub session_periodic_ms: u64,
-    /// How many registered sites one member may have open at once (the Node `capacity`, three). Opening one more
-    /// closes the least recently used, with its sign-in saved.
-    pub site_capacity: usize,
 }
 
 /// The browser to close for room, from (key, ended, the AI has it, last used): one that has already ended first, else the
@@ -276,7 +271,11 @@ enum Admission {
 /// Only this Work may recycle an idle page at its own site limit.
 /// The account limit belongs to the scheduler, across Works and groups.
 fn admit(slots: &[Slot], others_in_work: usize, work_capacity: usize) -> Admission {
-    if slots.iter().filter(|slot| slot.own).count() + others_in_work < work_capacity {
+    let held = slots.iter().filter(|slot| slot.own).count() + others_in_work;
+    if held > work_capacity {
+        return Admission::Full("work_session_sites");
+    }
+    if held < work_capacity {
         return Admission::Room;
     }
     slots
@@ -1505,7 +1504,11 @@ impl Workers {
                     })
                     .unzip();
                 let (others_in_work, _) = self.reserved.others(member, work, &own);
-                match admit(&slots, others_in_work, self.settings.site_capacity) {
+                match admit(
+                    &slots,
+                    others_in_work,
+                    self.settings.operating.get().work("member_sites") as usize,
+                ) {
                     Admission::Room => {
                         return Ok(seat.unwrap_or_else(|| self.reserved.reserve(&own)));
                     }
@@ -1630,7 +1633,7 @@ impl Workers {
             &self.settings.state_key,
             member,
             site,
-            self.settings.session_max_age_ms,
+            self.settings.operating.get().work("max_age_ms"),
         )
         .unwrap_or(Saved::Ended("unreadable"));
         // Control given back on a site that keeps nothing leaves an empty record: no sign-in that could have ended.
@@ -1695,7 +1698,7 @@ impl Workers {
             &lease.member,
             work,
             &site,
-            settings.session_max_age_ms,
+            settings.operating.get().work("max_age_ms"),
         )
         .map_err(|_| SiteActivation::OutcomeUnknown)?;
         let headless = settings.headless;
@@ -2661,8 +2664,8 @@ impl Workers {
                     Some("login_wait_expired".to_owned())
                 } else if entry.control.last_activity.lock().unwrap().elapsed()
                     >= idle_limit(
-                        self.settings.idle,
-                        Duration::from_millis(self.settings.session_max_age_ms),
+                        Duration::from_millis(self.settings.operating.get().work("idle_ms")),
+                        Duration::from_millis(self.settings.operating.get().work("max_age_ms")),
                         entry.control.replaceable(),
                     )
                     && !entry.control.running()

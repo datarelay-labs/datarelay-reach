@@ -377,6 +377,9 @@ fn refused_before_dispatch(reply: &reach_supervisor::Reply) -> bool {
 impl Manager {
     /// The member's active session for the target, with its worker.
     pub(super) fn active(&self, member: &str, row: &Arc<Row>) -> Option<(Arc<Entry>, Arc<Live>)> {
+        if !self.enabled() {
+            return None;
+        }
         let entry = self.entry(member, row)?;
         let live = {
             let session = entry.session();

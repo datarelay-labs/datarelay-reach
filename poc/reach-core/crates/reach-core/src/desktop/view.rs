@@ -61,6 +61,9 @@ fn word(delivery: Delivery) -> &'static str {
 }
 
 impl Backend for ViewBackend {
+    fn enabled(&self) -> bool {
+        self.manager.enabled()
+    }
     fn target(&self, member: &str, id: &str) -> Option<desktop_login::Target> {
         let row = self.targets.ticket_row(member, id)?;
         let (entry, _) = self.manager.active(member, &row)?;
@@ -68,6 +71,9 @@ impl Backend for ViewBackend {
     }
 
     fn standing(&self, member: &str, target: &desktop_login::Target) -> Standing {
+        if !self.manager.enabled() {
+            return Standing::Ended("turned_off");
+        }
         match self.row(member, target) {
             Some(row) => self.manager.standing(target.session, member, &row),
             // The Work it belonged to is over, or the desktop is not the member's any more.

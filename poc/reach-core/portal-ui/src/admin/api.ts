@@ -90,7 +90,7 @@ async function send(path: string, body?: unknown): Promise<unknown> {
 }
 
 /** Codes that say that nothing was changed. */
-const REFUSED = new Set(["NOT_SENT", "INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED", "OUTSIDE", "NAME_OUTSIDE", "NETWORK_OUTSIDE", "CERTIFICATE_OUTSIDE"]);
+const REFUSED = new Set(["RISK", "NOT_SENT", "INVALID", "FORBIDDEN", "WRONG_PASSWORD", "STALE", "REFUSED", "PAUSED", "NOT_OFFERED", "OUTSIDE", "NAME_OUTSIDE", "NETWORK_OUTSIDE", "CERTIFICATE_OUTSIDE"]);
 /** A refusal the shared pages know as one, with the code for Reach's own pages. */
 class Refused extends OperationRefused {
   constructor(readonly code: string, message: string, readonly hint = "") {

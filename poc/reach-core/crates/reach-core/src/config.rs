@@ -196,7 +196,7 @@ impl Default for SessionState {
     }
 }
 
-fn session_max_age_ms() -> u64 {
+pub(crate) fn session_max_age_ms() -> u64 {
     86_400_000
 }
 
@@ -258,7 +258,7 @@ pub(crate) struct AuthPolicyConfig {
 }
 
 /// The central roster's `rdp` block: the address allow-list and the targets with the members who may use them.
-#[derive(Clone, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DesktopRoster {
     #[serde(rename = "allowCidrs")]
@@ -277,11 +277,11 @@ pub(crate) struct DesktopTarget {
     pub members: Vec<String>,
 }
 
-fn idle_ms() -> u64 {
+pub(crate) fn idle_ms() -> u64 {
     900_000
 }
 
-fn work_idle_ms() -> u64 {
+pub(crate) fn work_idle_ms() -> u64 {
     86_400_000
 }
 

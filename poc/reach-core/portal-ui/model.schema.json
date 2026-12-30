@@ -1452,6 +1452,7 @@
                 "backup",
                 "audit",
                 "capacity",
+                "operating",
                 "health"
               ]
             },
@@ -1481,6 +1482,7 @@
                   "retention",
                   "backup",
                 "capacity",
+                "operating",
                   "health",
                   "support",
                   "alerts",

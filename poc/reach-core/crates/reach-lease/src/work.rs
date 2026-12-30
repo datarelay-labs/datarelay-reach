@@ -182,8 +182,7 @@ impl From<&Record> for Scope {
 
 pub struct WorkRegistry {
     store: StateStore,
-    per_member: usize,
-    ttl_ms: Option<u64>,
+    limits: Arc<dyn Fn() -> (usize, Option<u64>) + Send + Sync>,
     clock: Clock,
     /// The calls running in each work session, and when the last one ended. Only this process has calls, so it is kept here.
     calls: Arc<Mutex<HashMap<WorkId, Calls>>>,
@@ -265,8 +264,7 @@ impl WorkRegistry {
         }
         let registry = Self {
             store,
-            per_member,
-            ttl_ms,
+            limits: Arc::new(move || (per_member, ttl_ms)),
             clock,
             calls: Arc::default(),
         };
@@ -412,7 +410,8 @@ impl WorkRegistry {
     /// work session costs a durable write per grain and not one per call, which every other call of the Core would
     /// otherwise wait behind. A work session is then closed for being idle at most one grain earlier than the limit says.
     fn touch_grain_ms(&self) -> u64 {
-        self.ttl_ms
+        (self.limits)()
+            .1
             .map_or(60_000, |ttl| (ttl / 100).clamp(1, 60_000))
     }
 
@@ -424,7 +423,15 @@ impl WorkRegistry {
 
     /// How many work sessions a member may hold open at once.
     pub fn limit(&self) -> usize {
-        self.per_member
+        (self.limits)().0
+    }
+
+    pub fn with_limits(
+        mut self,
+        limits: impl Fn() -> (usize, Option<u64>) + Send + Sync + 'static,
+    ) -> Self {
+        self.limits = Arc::new(limits);
+        self
     }
 
     /// Opens a new work session for the member, bound to the principal.
@@ -435,7 +442,7 @@ impl WorkRegistry {
         let label = clean_label(label)?;
         self.transition(|book, now, txn| {
             let team = Self::owner_team(txn, member)?;
-            if book.open_count(member) >= self.per_member {
+            if book.open_count(member) >= self.limit() {
                 return Err(Error::Refused(Refusal::Capacity));
             }
             let record = Record {
@@ -491,7 +498,7 @@ impl WorkRegistry {
                 Self::touch(record, now, grain);
                 return Ok(record.clone());
             }
-            if book.open_count(member) >= self.per_member {
+            if book.open_count(member) >= self.limit() {
                 return Err(Error::Refused(Refusal::Capacity));
             }
             let record = Record {
@@ -739,7 +746,7 @@ impl WorkRegistry {
 
     /// Closes the work sessions idle past the limit; the caller closes their contexts.
     pub fn expire(&self) -> Result<Vec<Record>, Error> {
-        let Some(ttl) = self.ttl_ms else {
+        let Some(ttl) = (self.limits)().1 else {
             return Ok(Vec::new());
         };
         let now = (self.clock)();

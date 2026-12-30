@@ -615,6 +615,9 @@ impl Desktop {
                 return Some(status("AMBIGUOUS_SITE"));
             }
         }
+        if !self.manager.enabled() {
+            return Some(BindingReply::Status(super::off()));
+        }
         let asked = match self.manager.asked(member, &row) {
             Ok(asked) => asked,
             Err(code) => return Some(status(code)),
@@ -752,7 +755,7 @@ impl Desktop {
                 "status": "OK", "site_id": row.id, "kind": "desktop", "control": "human",
                 "control_url": issued.url,
                 // The desktop does not wait for the person longer than it waits for anybody.
-                "expires_in_s": issued.expires_in_s.min(self.manager.idle_ms() / 1000),
+                "expires_in_s": issued.expires_in_s.min(self.manager.times(&row.id).0 / 1000),
             })),
             Err(code) => BindingReply::Status(json!({"status": public(code), "site_id": row.id})),
         }

@@ -612,7 +612,11 @@ fn ask_restore(state_dir: &Path, job: &Restore) -> Result<(), Refused> {
 impl Server {
     fn check(&self) -> impl FnOnce(&reach_state::Txn) -> io::Result<()> + Send + 'static {
         let (key, mode) = (self.key.clone(), self.mode.clone());
-        move |txn| migrate::verify_startup_history(&mode, &key, txn)
+        let operating = self.workers.settings.operating.clone();
+        move |txn| {
+            operating.validate(txn)?;
+            migrate::verify_startup_history(&mode, &key, txn)
+        }
     }
 
     pub(crate) async fn backups(&self) -> Answer {
@@ -1674,7 +1678,16 @@ impl Server {
         let engines = self
             .engines
             .iter()
-            .map(|(name, on)| format!("{name} {}", if *on { "on" } else { "off" }))
+            .map(|(name, on)| {
+                format!(
+                    "{name} {}",
+                    if *on && (*name != "RDP" || self.workers.settings.operating.get().enabled()) {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let mut facts = vec![
@@ -1684,6 +1697,9 @@ impl Server {
             json!({"id": "uptime", "label": "Running for", "value": format!("{} h {} min", up / 3600, up / 60 % 60)}),
             json!({"id": "engines", "label": "Engines", "value": engines}),
         ];
+        if self.workers.settings.operating.unreadable {
+            facts.push(json!({"id":"operating","label":"Operation","value":"Cannot read the operating settings. Reach is using the installation defaults. Check the state store."}));
+        }
         if let Some(build) = option_env!("REACH_BUILD_SHA").filter(|sha| !sha.is_empty()) {
             facts.push(json!({"id": "build", "label": "Build", "value": build}));
         }
@@ -1698,7 +1714,14 @@ impl Server {
 
 impl Platform for Server {
     fn offers(&self) -> Vec<&'static str> {
-        let mut areas = vec!["retention", "backup", "health", "capacity", "support"];
+        let mut areas = vec![
+            "retention",
+            "backup",
+            "health",
+            "capacity",
+            "support",
+            "operating",
+        ];
         if self.curl.is_some() {
             areas.push("alerts");
         }
@@ -1711,6 +1734,7 @@ impl Platform for Server {
     fn read<'a>(&'a self, area: &'a str) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             match area {
+                "operating" => Ok(crate::operating::read(self)),
                 "capacity" => Ok(self.workers.settings.supervisor.scheduler().report()),
                 "network" => self.network().await,
                 "retention" => self.retention().await,
@@ -1731,6 +1755,7 @@ impl Platform for Server {
     ) -> BoxFuture<'a, Answer> {
         Box::pin(async move {
             match area {
+                "operating" => crate::operating::change(self, asker, action, input).await,
                 "capacity" if action == "preview" => {
                     crate::admission::change(self, asker, action, input).await
                 }

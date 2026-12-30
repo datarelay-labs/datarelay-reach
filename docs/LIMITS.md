@@ -112,9 +112,32 @@ answer says how many bytes arrived.
 
 ## What needs a restart
 
-Networks, names and certificates of applications, networks and desktops of Remote Desktop, capacity, retention, alerts, address
-and certificate of Reach, accounts and groups change while Reach runs. A restart is needed for the times and paths in `core.json`
-and for turning Remote Desktop on at all. They are set once per installation.
+Administration changes take effect while Reach runs. Operation stores only the choices an administrator made.
+Clearing a choice uses the installation setting, then the built-in default. Editing the installation file itself
+requires a restart except where the table says SIGHUP. A lower count leaves existing sessions open.
+
+| Setting | When and why |
+|---|---|
+| `listen`, `origin` | Restart to bind the listener and construct the trusted public origin, OAuth issuer and browser checks. Use Network for a managed address change. |
+| `state_dir`, `state_startup`, `state_key_file` | Restart to lock the store, check its history and derive the keys for sealed data. Changing a key alone cannot move a store. |
+| `members_file` | Restart to change the path. SIGHUP rereads members, application policy and the optional desktop list at the current path. |
+| `node`, `worker_script`, `worker_manifest_sha256`, `PLAYWRIGHT_BROWSERS_PATH` | Restart to verify the installed browser program and packages and construct the worker launcher. |
+| `openssl`, `client_metadata` | Restart to build the certificate probe and the OAuth metadata resolver with their program paths and trust rules. |
+| `owner` | Restart to install or remove the owner routes and load the secret, account, target and pin. |
+| `edge` | Restart to select the management socket and origin file. The edge service manages addresses and certificates live. |
+| `redirects` | Restart to rebuild the OAuth callback allow-list used throughout authorization. |
+| `network` | Restart to change the installation policy used to seed application access. Use Application access to change networks, names and pins live. |
+| `headed` | Restart to change how browser processes launch. |
+| `work_binding`, `work_audit` | Restart to change how the router assigns calls to Work and records them. |
+| `native_reads` | Restart to enable the Native read implementation and its worker bindings. |
+| `native_builds_file`, `native_write_tenants`, `native_change_actions` | Restart to change the builds path. SIGHUP reads its contents and the write permissions again. |
+| `native_dormant` | Test builds only. The fixture selects inactive Native operations at startup. |
+| `max_workers`, `member_workers`, `member_contexts`, `rdp.capacity`, `rdp.member_capacity` | Startup seeds for the scheduler. Use Capacity to change the stored worker policy live. |
+| `ISOC_BROWSER_WORKER_MAX`, `ISOC_BROWSER_WORKER_MAX_FDS`, `ISOC_BROWSER_WORKER_RETRY_AFTER_S` | Restart to read the scheduler environment and calculate resource budgets. |
+| `idle_ms`, `work_idle_ms`, `work_sessions`, `member_sites`, `max_grants_per_member`, `native_uncertain_per_person` | Change live under Operation, Work and browsers. |
+| `session_state` | Change `max_age_ms` in Operation. Restart to set the periodic save interval `periodic_ms` used by the browser save loop. |
+| `rdp` | Restart to verify the worker program and digest and prepare its private directory. Operation changes availability, idle time, lifetime and sign-in protection live. File overrides under `rdp.auth_policy.targets` use aliases. |
+| `RUNTIME_DIRECTORY` | The service manager supplies the directory for restart status when starting Core. |
 
 ## Not part of this version
 

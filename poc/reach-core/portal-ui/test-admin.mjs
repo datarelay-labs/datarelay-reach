@@ -244,6 +244,40 @@ test("sign-in and Administration", async (t) => {
     await close(p);
   });
 
+  await t.test("Operation saves only the reviewed risks and keeps the draft after a stale generation", async () => {
+    for (const [width,scheme] of [[390,"dark"],[1366,"light"]]) {
+      const report = {generation:1,policy:{generation:1,desktop:{},work:{}},available:true,targets:[],holds:[],
+        desktop:{enabled:{value:true,default:true,source:"default",least:0,most:1}},
+        work:{work_sessions:{value:12,default:12,source:"default",least:1,most:64}}};
+      let stale=true;
+      start(model("operating",{offers:["operating"]}), {
+        "GET operating":()=>[200,report],
+        "POST operating/preview":()=>[200,{changes:[{name:"Remote Desktop",before:true,after:false}],
+          risks:[{id:"end-1",text:"One session will end.",scope:"Jump"}]}],
+        "POST operating/save":({policy})=>{
+          if(stale){stale=false; report.generation=2; report.policy.generation=2; return [409,{error:"STALE",message:"Review again."}];}
+          report.policy=policy; report.desktop.enabled.value=false; return [200,{}];
+        },
+      });
+      const p=await open(PORTAL+"administration/operating",{width,scheme});
+      const toggle=p.getByLabel("Remote Desktop enabled");
+      await toggle.uncheck();
+      for (const generation of [1,2]) {
+        await p.getByRole("button",{name:"Review changes"}).click();
+        const save=p.getByRole("button",{name:"Save",exact:true});
+        await save.waitFor();
+        assert.ok(await save.isDisabled());
+        await p.getByLabel(/One session will end/).check();
+        assert.ok(await fits(p));
+        await save.click();
+        await p.getByText(generation===1?"Review again.":"Saved and applied.").waitFor();
+        assert.equal(await toggle.isChecked(),false);
+        assert.deepEqual(sent("operating/save").at(-1),{expected:generation,policy:{generation,work:{},desktop:{enabled:false}},accepted:["end-1"]});
+      }
+      await close(p);
+    }
+  });
+
   await t.test("capacity previews the generation and saves only the reviewed limits", async () => {
     const policy = {generation:1,total:10,browser_floor:1,desktop_floor:2,personal:4,personal_desktops:1,places:2};
     const line = {held:{alice:1},waiting:[{person:"bob",place:1,wait_ms:320,reason:"class_full"}]};

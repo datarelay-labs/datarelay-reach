@@ -1,3 +1,4 @@
+import {Operation} from "./operation";
 import {Capacity} from "./capacity";
 import type { ReactNode } from "react";
 import {
@@ -64,6 +65,7 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
   };
   const capacity = {...groups, id:"reach.capacity", label:"Capacity", description:"Running workers, waiting people and limits.", target:{kind:"path" as const,path:HOME+"/capacity"}};
   const extra = admin.authority === "server" && admin.offers.includes("capacity") ? [capacity] : [];
+  if (admin.authority === "server" && admin.offers.includes("operating")) extra.push({...capacity, id:"reach.operating", label:"Operation", description:"Remote Desktop, sign-ins, Work and browsers.", target:{kind:"path",path:HOME+"/operating"}});
   const applications = {
     id: "reach.application-access", label: "Application access", description: "The networks, names and certificates of the applications Reach may open. A change holds at once, without a restart.",
     availability: "supported" as const, access: "manage" as const, target: { kind: "path" as const, path: HOME + "/application-access" },
@@ -85,7 +87,7 @@ function more(admin: Admin): AdministrationExtensionGroup[] {
 
 const PAGES: Record<Exclude<Admin["task"], "hub">, (props: { admin: Admin }) => ReactNode> = {
   https: Https, network: Network, "application-access": ApplicationAccess, "desktop-networks": DesktopNetworks, users: Users, groups: Groups, password: Password, mfa: Mfa, sessions: Sessions, timezone: Timezone,
-  retention: Retention, backup: Backup, audit: Audit, health: HealthPage, capacity: Capacity,
+  retention: Retention, backup: Backup, audit: Audit, health: HealthPage, capacity: Capacity, operating: Operation,
 };
 
 export function Administration({ admin }: { admin: Admin }) {

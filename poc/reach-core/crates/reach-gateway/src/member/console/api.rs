@@ -31,6 +31,7 @@ pub struct Refused {
     pub message: String,
     /// What the page can offer to do about it, as a value of its own.
     pub hint: Option<String>,
+    pub risks: Vec<Value>,
 }
 
 impl Refused {
@@ -40,6 +41,7 @@ impl Refused {
             code,
             message: message.into(),
             hint: None,
+            risks: Vec::new(),
         }
     }
     pub(super) fn hint(mut self, hint: String) -> Self {
@@ -125,6 +127,9 @@ fn answered(answer: Answer) -> (StatusCode, Value) {
         Ok(value) => (StatusCode::OK, value),
         Err(why) => {
             let mut told = json!({"error": why.code, "message": why.message});
+            if why.code == "RISK" {
+                told["risks"] = json!(why.risks);
+            }
             if why.code == "BUSY" {
                 told["retry_after_s"] = json!(2);
             }
