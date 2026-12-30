@@ -38,6 +38,18 @@ const mine = () => control === "offered" || control === "held";
 // Longer than an input waits for its answer: whoever returns control is asked about a lost one the first time.
 const flushLimitMs = 40000;
 let failedInputs = 0, acknowledgedFailures = 0;
+// A long text goes in parts, each cut between two characters as a person sees them. When one does not arrive the rest is not
+// sent, and the page says how much of the text is there.
+let unfinished = "";
+const partsOf = text => textParts(text,512) ?? Array.from(text);
+const longText = total => ({total,arrived:0,over:false});
+function arrived(long,count,ok) {
+  if (!long || long.over) return;
+  if (ok) { long.arrived += count; return; }
+  long.over = true;
+  unfinished = long.arrived + " of " + long.total + " characters arrived for certain. Look at the picture before you go on.";
+  status.textContent = unfinished;
+}
 async function drained(pending) {
   // What was typed just before the hand-back must reach the product first.
   // The wait ends when the queue is flushed and acknowledged, bounded by this viewer's own limit. If input is
@@ -58,7 +70,7 @@ async function drained(pending) {
     } else {
       acknowledgedFailures = failedInputs;
       submit.textContent = "Return control without that input";
-      status.textContent = "Some input has not reached the " + (DESKTOP ? "desktop" : "page") + ". Re-enter it if needed before returning control.";
+      status.textContent = unfinished || "Some input has not reached the " + (DESKTOP ? "desktop" : "page") + ". Re-enter it if needed before returning control.";
     }
     return false;
   }
@@ -80,6 +92,7 @@ function show(next = control, link = bar.dataset.link) {
   if (before !== next && next !== "returning") {
     if (LIVE && !mine()) {
       failedInputs = acknowledgedFailures = 0;
+      unfinished = "";
       submit.textContent = "Return control";
     }
     entered(next,before);

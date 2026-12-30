@@ -507,20 +507,33 @@ impl<W: AsyncWrite + Unpin> Control<W> {
         let Command::InputText { controller, text } = command else {
             return session.input(command).await.map(|()| None);
         };
-        let characters: Vec<char> = text.chars().collect();
-        for (index, piece) in characters.chunks(TYPED_AT_ONCE).enumerate() {
-            if index > 0 {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut clusters = text.graphemes(true).peekable();
+        let mut sent = 0;
+        while let Some(first) = clusters.next() {
+            let mut piece = first.to_owned();
+            let mut count = first.chars().count();
+            while let Some(next) = clusters.peek() {
+                let more = next.chars().count();
+                if count + more > TYPED_AT_ONCE {
+                    break;
+                }
+                count += more;
+                piece.push_str(clusters.next().unwrap());
+            }
+            if sent > 0 {
                 tokio::time::sleep(TYPING_PAUSE).await;
                 if self.over() {
-                    return Ok(Some(index * TYPED_AT_ONCE));
+                    return Ok(Some(sent));
                 }
             }
             session
                 .input(&Command::InputText {
                     controller: *controller,
-                    text: piece.iter().collect(),
+                    text: piece,
                 })
                 .await?;
+            sent += count;
         }
         Ok(None)
     }
@@ -1509,7 +1522,7 @@ pub(crate) mod tests {
     #[test]
     fn a_long_text_is_typed_in_short_pieces_with_a_pause_and_arrives_whole() {
         runtime().block_on(async {
-            timeout(Duration::from_secs(20), async {
+            timeout(Duration::from_secs(100), async {
                 let (client, worker) = tokio::io::duplex(8192);
                 let mut client = Client::new(client);
                 let (reader, writer) = tokio::io::split(worker);
@@ -1530,11 +1543,17 @@ pub(crate) mod tests {
                 assert_eq!(reply(&mut client).await["state"], "active");
                 let ai = json!({"owner":"ai","epoch":0});
                 // The longest text there is, of characters that take two UTF-16 units each.
-                for text in [
+                let started_all = tokio::time::Instant::now();
+                let mixed = "한😀é한가".repeat(62);
+                for text in std::iter::repeat_n(mixed, 20).chain([
+                    "한😀é한가".repeat(10),
                     "🙂".repeat(512),
                     "0123456789한글값".repeat(8),
                     "short".into(),
-                ] {
+                ]) {
+                    if text == "🙂".repeat(512) {
+                        eprintln!("10000 sent in {:?}", started_all.elapsed());
+                    }
                     typed.lock().unwrap().clear();
                     let started = tokio::time::Instant::now();
                     client.id += 1;
@@ -1558,6 +1577,9 @@ pub(crate) mod tests {
                     let whole: String = typed.iter().map(|(_, piece)| piece.as_str()).collect();
                     assert_eq!(whole, text);
                     for (_, piece) in typed.iter() {
+                        if text.starts_with('한') {
+                            assert!(piece.ends_with('가'));
+                        }
                         assert!(piece.encode_utf16().count() <= 16, "{piece}");
                     }
                     for pair in typed.windows(2) {

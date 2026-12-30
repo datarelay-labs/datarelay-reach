@@ -413,7 +413,8 @@ impl Manager {
         let Some((entry, live)) = self.active(member, row) else {
             return Delivery::Rejected(Rejection::NotReady);
         };
-        self.input_on((entry, live), actor, epoch, input).await
+        self.input_on((entry, live), actor, epoch, input, None)
+            .await
     }
 
     pub(super) async fn input_on(
@@ -422,6 +423,7 @@ impl Manager {
         actor: Actor,
         epoch: u64,
         input: Input,
+        call: Option<(tokio_util::sync::CancellationToken, Option<Instant>)>,
     ) -> Delivery {
         // One input is with the desktop at a time. Only so many wait behind it; the others are told at once to come again.
         let Some(place) = Waiting::new(&entry) else {
@@ -436,6 +438,16 @@ impl Manager {
             if entry.moving.load(Ordering::Acquire) > 0 {
                 return Delivery::Rejected(Rejection::NotReady);
             }
+            let mut deadline_ms = INPUT_DEADLINE_MS;
+            if let Some((cancel, end)) = call {
+                if let Some(end) = end {
+                    deadline_ms = deadline_ms
+                        .min(end.saturating_duration_since(Instant::now()).as_millis() as u64);
+                }
+                if cancel.is_cancelled() || deadline_ms == 0 {
+                    return Delivery::Rejected(Rejection::NotReady);
+                }
+            }
             let admitted = entry.session().gate.admit(actor, epoch, &input);
             let admission = match admitted {
                 Ok(admission) => admission,
@@ -445,7 +457,7 @@ impl Manager {
                 input.operation(),
                 input.args(admission.controller),
                 RequestOptions {
-                    deadline_ms: INPUT_DEADLINE_MS,
+                    deadline_ms,
                     cancel: None,
                 },
             );
@@ -467,6 +479,7 @@ impl Manager {
                     .result
                     .as_ref()
                     .and_then(|result| result["typed"].as_u64())
+                    .filter(|n| matches!(&input,Input::Text(t) if *n < t.chars().count() as u64))
                     .map_or(Delivery::Unknown, Delivery::Partial),
                 "REJECTED" => {
                     let reason = reply

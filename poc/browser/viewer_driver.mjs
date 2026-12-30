@@ -270,8 +270,9 @@ export function createViewerDriverHost({note=()=>{}}={}){
      };
      if(exact(body,["kind","key"])&&body.kind==="key"&&allowedKey.has(body.key))invoke=()=>page.keyboard.press(body.key);
      if(exact(body,["kind","text"])&&body.kind==="text"&&typeof body.text==="string"&&body.text.length<=2048&&
-        !/[\x00-\x1f\x7f-\x9f]/u.test(body.text))invoke=async()=>{
-         if(!composing.has(page))return page.keyboard.type(body.text);
+        !/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(body.text))invoke=async()=>{
+         // Lines and tabs of a pasted text are text: the keys of these names would send a form or leave the field.
+         if(!composing.has(page))return /[\t\n]/u.test(body.text)?page.keyboard.insertText(body.text):page.keyboard.type(body.text);
          composing.delete(page);
          await inputMethodSend(page,"Input.insertText",{text:body.text});
        };

@@ -51,7 +51,8 @@ To watch and to act are asked for apart, on the server, at every request, and ag
 - **Take control** first stops new requests of the AI (`HUMAN_CONTROL`), then waits up to 60 seconds for the one that runs. It is neither
   cancelled nor sent again, and it gets its own answer. If it does not end, control stays with the AI and the page says so.
 - Then control moves. What the AI had observed is no longer good, and the pages stay as they are.
-- **Return control** stops accepting new input and waits for queued input in order. If an answer is missing or input was refused,
+- A long paste goes in order in parts of up to 512 Unicode code points. Wait for it to finish before returning control. If it stops, check the confirmed count and the screen before continuing. The live viewer sends a Korean composition when it ends.
+- **Return control** stops new paste parts and waits for other queued input in order. If an answer is missing or input was refused,
   control stays with the person. Check the picture before deciding whether to re-enter anything or return without that input.
   Each input has 35 seconds for its answer (Reach itself gives up after 30). A timeout means the input may already have arrived. Reach drops dependent input
   and lets you choose **Return control without that input**. Reach never replays an uncertain write. After hand-back the page watches and the AI observes afresh.

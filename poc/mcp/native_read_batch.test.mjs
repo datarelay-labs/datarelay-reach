@@ -364,7 +364,7 @@ test("the Browser listing is product-agnostic and the Native API carrier lists o
     const validateAction=new AjvJsonSchemaValidator().getValidator(tool("act_ref").inputSchema);
     const ref={revision:token,ref:token};
     for(const action of [
-      {kind:"type",text:"a"},{kind:"type",text:"😀".repeat(1000)},
+      {kind:"type",text:"a"},{kind:"type",text:"😀".repeat(10000)},
       {kind:"dblclick"},{kind:"contextclick"},{kind:"drag",target_ref:token},{kind:"slide",value:0.5},
       {kind:"press",key:"Enter"},{kind:"press",key:"Tab",modifiers:["Shift"]},
       {kind:"press",key:"a",modifiers:["Control"]},{kind:"press",key:"c",modifiers:["Shift","Alt"]},
@@ -378,7 +378,7 @@ test("the Browser listing is product-agnostic and the Native API carrier lists o
       ...[NaN,Infinity,-Infinity].map(value=>({kind:"slide",value})),
       {kind:"click",value:0},{kind:"fill",text:"x",target_ref:token},
       {kind:"dblclick",text:"x"},{kind:"contextclick",key:"Enter"},
-      {kind:"type"},{kind:"type",text:""},{kind:"type",text:"a".repeat(1001)},
+      {kind:"type"},{kind:"type",text:""},{kind:"type",text:"a".repeat(10001)},
       {kind:"press",key:"a"},{kind:"press",key:"a",modifiers:[]},
       {kind:"press",key:"F1",modifiers:["Alt"]},{kind:"press",key:"Enter",modifiers:["Shift","Shift"]},
       {kind:"press",key:"Enter",modifiers:["Control","Shift","Alt","Meta"]},

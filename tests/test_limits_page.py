@@ -1,4 +1,5 @@
 """docs/LIMITS.md tells people numbers. A row with a source has to say what the code says."""
+import json
 import re
 import unittest
 from pathlib import Path
@@ -23,11 +24,29 @@ class Limits(unittest.TestCase):
     def test_browser_and_desktop_text_limits(self):
         page = (REPO / "docs/UNIVERSAL_BROWSER.md").read_text()
         policy = (REPO / "poc/browser/universal_policy.mjs").read_text()
+        limit = constant("reach-core/src/desktop/mcp.rs", "MAX_TYPED")
+        self.assertEqual(limit, 10_000)
+        self.assertIn(f"refFillMaxLength={limit};", policy)
+        self.assertIn("refTypeMaxLength=refFillMaxLength;", policy)
         for action in ("fill", "type"):
-            limit = int(re.search(rf"ref{action.title()}MaxLength\s*=\s*(\d+)", policy)[1])
             self.assertRegex(page, rf"`{action}`[^.]*?up to {limit:,} characters")
-        desktop = constant("reach-core/src/desktop/control.rs", "MAX_TEXT_CODE_POINTS")
-        self.assertIn(f"RDP accepts up to {desktop} Unicode code points", page)
+        self.assertIn(f"RDP accepts up to {limit:,} Unicode code points", page)
+        for name in ("REACH_SKILL", "LIMITS", "WORKER_PROTOCOL"):
+            self.assertIn(f"{limit:,} Unicode code points", (REPO / f"docs/{name}.md").read_text())
+        wire = constant("reach-core/src/desktop/control.rs", "MAX_TEXT_CODE_POINTS")
+        self.assertEqual(wire, 512)
+        self.assertIn(f"(1..={wire}).contains(&count)", (REPO / "poc/rdp/worker/src/main.rs").read_text())
+        self.assertIn(f"textParts(text,{wire})", (REPO / "poc/mcp/viewer/shell.js").read_text())
+        self.assertIn(f"{wire} Unicode code points", (REPO / "docs/LIVE_VIEWER.md").read_text())
+        catalog = json.loads((REPO / "poc/reach-core/contract/gateway_catalog.json").read_text())
+        for profile in ("generic", "desktop"):
+            tools = {tool["name"]: tool for tool in catalog["profiles"][profile]}
+            for name in ("browser_act_ref", "browser_batch"):
+                self.assertIn(f"{limit} Unicode code points", tools[name]["description"])
+                schema = json.dumps(tools[name]["inputSchema"])
+                lengths = re.findall(r'"text": \{(?:"type": "string", |"minLength": 1, )?"maxLength": (\d+)', schema)
+                self.assertIn(str(limit), lengths)
+                self.assertLessEqual(set(lengths), {"256", str(limit)})
 
     def test_every_number_with_a_source_is_the_one_of_the_code(self):
         rows = ROW.findall((REPO / "docs/LIMITS.md").read_text(encoding="utf-8"))

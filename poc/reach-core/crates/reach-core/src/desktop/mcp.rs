@@ -47,8 +47,8 @@ const REVISION_TTL_MS: u64 = 10 * 60 * 1000;
 pub(super) const WHEEL_UNITS_PER_100_PIXELS: i64 = 120;
 const MAX_WHEEL_STEP: i64 = 255;
 /// The longest text one call enters, and what one input of it holds.
-const MAX_TYPED: usize = 10_000;
-const TYPED_AT_ONCE: usize = 512;
+pub(super) const MAX_TYPED: usize = 10_000;
+
 /// The longest side of a desktop preview.
 pub(super) const PREVIEW_EDGE: u16 = 1280;
 /// A region whose longest side is shorter than this is enlarged so that it reaches about it, at most four times.
@@ -481,9 +481,11 @@ pub(super) fn drag_path(from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// A text as the inputs that enter it: what fits one input at a time, and a line break as the key a person presses.
-/// `None` for a text that is empty, longer than one call takes, or holds a control character that is no line break.
+/// A text as the inputs that enter it: what fits one input at a time, cut between two characters as a person sees them, and a
+/// line break as the key a person presses. `None` for a text that is empty, longer than one call takes, or holds a control
+/// character that is no line break.
 pub(super) fn typed(text: &str) -> Option<Vec<Input>> {
+    use unicode_segmentation::UnicodeSegmentation;
     let text = text.replace("\r\n", "\n");
     if text.is_empty() || text.chars().count() > MAX_TYPED {
         return None;
@@ -495,9 +497,20 @@ pub(super) fn typed(text: &str) -> Option<Vec<Input>> {
                 &json!({"type": "input_key", "action": "press", "key": "Enter", "modifiers": []}),
             )?);
         }
-        let characters: Vec<char> = line.chars().collect();
-        for part in characters.chunks(TYPED_AT_ONCE) {
-            let part: String = part.iter().collect();
+        let mut part = String::new();
+        let mut held = 0;
+        for cluster in line.graphemes(true) {
+            let size = cluster.chars().count();
+            if held + size > super::control::MAX_TEXT_CODE_POINTS && held > 0 {
+                inputs.push(Input::from_json(
+                    &json!({"type": "input_text", "text": std::mem::take(&mut part)}),
+                )?);
+                held = 0;
+            }
+            part.push_str(cluster);
+            held += size;
+        }
+        if held > 0 {
             inputs.push(Input::from_json(
                 &json!({"type": "input_text", "text": part}),
             )?);
@@ -508,7 +521,7 @@ pub(super) fn typed(text: &str) -> Option<Vec<Input>> {
 
 #[cfg(test)]
 #[test]
-fn a_drag_passes_the_way_and_a_text_is_entered_line_by_line() {
+fn a_drag_passes_the_way_and_a_text_is_entered_line_by_line_and_never_cut_in_a_character() {
     assert_eq!(drag_path((10, 20), (30, 40)), [(30, 40)]);
     let way = drag_path((10, 400), (300, 20));
     assert_eq!((way.len(), way.last()), (8, Some(&(300, 20))));
@@ -531,6 +544,9 @@ fn a_drag_passes_the_way_and_a_text_is_entered_line_by_line() {
         shape("one\r\ntwo\n\nfour").unwrap(),
         ["3", "Enter", "3", "Enter", "Enter", "4"]
     );
+    assert!(shape("a\tb").is_none());
+    assert_eq!(shape(&("x".repeat(511) + "한👩‍💻")).unwrap(), ["511", "6"]);
+    assert_eq!(shape(&"😀".repeat(MAX_TYPED)).unwrap().len(), 20);
     assert_eq!(shape(&"가".repeat(1100)).unwrap(), ["512", "512", "76"]);
     for refused in ["", "a\u{1b}[2J", &"x".repeat(MAX_TYPED + 1)] {
         assert!(typed(refused).is_none());
@@ -1064,7 +1080,17 @@ impl Desktop {
         row: &Arc<Row>,
         controller: Controller,
         inputs: Vec<Input>,
+        deadline: Option<Instant>,
     ) -> Result<(), Value> {
+        let characters: usize = inputs
+            .iter()
+            .map(|input| match input {
+                Input::Text(t) => t.chars().count(),
+                _ => 0,
+            })
+            .sum();
+        let pinned = self.manager.active(member, row);
+        let mut sent = 0;
         let mut held = false;
         let mut last_up = None;
         for (taken, input) in inputs.into_iter().enumerate() {
@@ -1080,14 +1106,61 @@ impl Desktop {
                 held = true;
                 last_up = button.map(|button| (button, *x, *y));
             }
-            let outcome = self
-                .manager
-                .input(member, row, Actor::Ai, controller.epoch, input)
-                .await;
-            if let Delivery::Partial(typed) = outcome {
-                return Err(json!({"status": "OUTCOME_UNKNOWN",
-                    "data": {"effect": "dispatched", "reason": "text_cut_short",
-                        "inputs_delivered": taken, "characters_typed": typed}}));
+            let count = match &input {
+                Input::Text(t) => t.chars().count(),
+                _ => 0,
+            };
+            let stopped = if self.cancel.is_cancelled() {
+                Some("CANCELLED")
+            } else if deadline.is_some_and(|end| Instant::now() >= end) {
+                Some("DEADLINE_REACHED")
+            } else {
+                None
+            };
+            let outcome = match (&pinned, self.manager.active(member, row)) {
+                (Some((_, original)), Some((entry, live)))
+                    if Arc::ptr_eq(original, &live) && stopped.is_none() =>
+                {
+                    self.manager
+                        .input_on(
+                            (entry, live),
+                            Actor::Ai,
+                            controller.epoch,
+                            input,
+                            Some((self.cancel.clone(), deadline)),
+                        )
+                        .await
+                }
+                _ => Delivery::Rejected(Rejection::NotReady),
+            };
+            if count > 0 {
+                let message = "Look at the screen first. Continue from the first missing character. Do not repeat the text.";
+                match outcome {
+                    Delivery::Delivered => {
+                        sent += count;
+                        continue;
+                    }
+                    Delivery::Unknown => {
+                        return Err(
+                            json!({"status":"OUTCOME_UNKNOWN","data":{"characters":characters,
+                        "delivered_at_least":sent,"delivered_at_most":sent+count,"message":message,"effect":"unknown"}}),
+                        )
+                    }
+                    Delivery::Partial(n) => sent += n as usize,
+                    Delivery::Rejected(_) => (),
+                }
+                let reason = stopped.unwrap_or_else(|| {
+                    if matches!(outcome, Delivery::Partial(_)) {
+                        "text_cut_short"
+                    } else {
+                        delivered(outcome, self.manager.controller(member, row)).unwrap_err()
+                    }
+                });
+                return Err(
+                    json!({"status":if sent>0 {"PARTIAL"} else {reason},"data":{"characters":characters,
+                    "delivered":sent,"inputs_delivered":taken,"characters_typed":sent,"reason":reason,"message":message,
+                    "effect":if sent>0 {"dispatched"} else {"none"}}}),
+                );
             }
             // The button is up when the desktop took it, and not when it was to be sent.
             if lets_go && outcome == Delivery::Delivered {

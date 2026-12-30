@@ -12,7 +12,6 @@ export const universalPointActions=Object.freeze(["click","hover","dblclick","co
 export const refPressKeys=Object.freeze(["Enter","Escape","Tab","ArrowDown","ArrowUp","ArrowLeft","ArrowRight",
   "Space","Backspace","Delete","Home","End","PageDown","PageUp"]);
 export const refPressModifiers=Object.freeze(["Control","Shift","Alt","Meta"]);
-export const refTypeMaxLength=1000;
-// A whole text is put into a field in one step, so its length costs no time; a query, a rule or a paragraph fits.
 export const refFillMaxLength=10000;
+export const refTypeMaxLength=refFillMaxLength;
 export const upstreamDocumentHeader="x-isoc-upstream-document";
