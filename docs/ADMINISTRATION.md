@@ -216,6 +216,7 @@ themselves.
 - **Backup files.** Format 2 wraps the state key and seals the snapshot with Argon2id and AES-256-GCM.
   Choose a passphrase of 12 to 128 characters. Keep it separately. The file goes in parts; a part whose answer was lost is asked
   for again, and a file that did not arrive whole is not saved. Import verifies the file before listing it. Format 1 is refused.
+  While Reach prepares an export, wait for it to finish before starting another export or upload, even in another window.
   Evidence, retired Native segments, external configuration, the roster and edge credentials need separate protection.
   A local snapshot alone does not replace a portable export.
 - **Recovery review.** The platform administrator who exported the snapshot must be present and enabled in it.

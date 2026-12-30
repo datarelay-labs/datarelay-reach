@@ -85,6 +85,43 @@ fn part(whole: &[u8], offset: usize, bytes: &[u8]) -> Value {
 }
 
 #[test]
+fn an_upload_holds_disk_space_between_parts_and_releases_it_on_completion_or_removal() {
+    use reach_artifact::{
+        store::{DiskReservation, FilePolicy},
+        Limits,
+    };
+
+    struct Policy(Arc<()>);
+    impl FilePolicy for Policy {
+        fn limits(&self) -> Limits {
+            Limits::default()
+        }
+        fn kept(&self) -> (usize, u64) {
+            (1, 10)
+        }
+        fn reserve(&self, _: &Path, bytes: u64) -> Option<DiskReservation> {
+            assert_eq!(bytes, 6);
+            Some(self.0.clone())
+        }
+    }
+
+    for finish in [true, false] {
+        let mut f = fixture("writing");
+        let policy = Arc::new(Policy(Arc::new(())));
+        f.usage.set_policy(policy.clone());
+        let whole = b"abcdef";
+        assert_eq!(f.store.put(&part(whole, 0, b"abc")).status, "OK");
+        assert_eq!(Arc::strong_count(&policy.0), 2);
+        if finish {
+            assert_eq!(f.store.put(&part(whole, 3, b"def")).status, "OK");
+        } else {
+            f.store.close();
+        }
+        assert_eq!(Arc::strong_count(&policy.0), 1);
+    }
+}
+
+#[test]
 fn a_part_whose_answer_was_lost_is_sent_again_and_the_file_is_the_same() {
     let mut f = fixture("twice");
     let whole = b"abcdef";

@@ -104,6 +104,7 @@ pub(crate) struct EvidenceVault {
     durable: Option<Durable>,
     members: Mutex<HashMap<String, MemberEvidence>>,
     pub limits: Arc<crate::file_limits::Files>,
+    /// Plain bytes against the vault quota, including memory-only evidence.
     pending: Mutex<u64>,
     gate: Mutex<()>,
     /// What a start found and could not read: whose directory it is in, and where it is.
@@ -314,14 +315,15 @@ impl EvidenceVault {
             };
         };
         let new = !vault.has(id);
-        if new
-            && self.durable.as_ref().is_some_and(|d| {
-                d.root.is_dir()
-                    && !crate::file_limits::fits(&d.root, *pending + size + size / 100 + 65536)
-            })
-        {
-            return Reply::refused("DISK_FULL");
-        }
+        let _writing = if let Some(d) = self.durable.as_ref().filter(|_| new) {
+            let Some(guard) = crate::file_limits::reserve(&d.root, size + size / 100 + 65536)
+            else {
+                return Reply::refused("DISK_FULL");
+            };
+            Some(guard)
+        } else {
+            None
+        };
         *pending += size;
         drop(pending);
         let mut reply = vault.accept_work_evidence(evidence, site, work, &spared);

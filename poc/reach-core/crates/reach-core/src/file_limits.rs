@@ -1,7 +1,7 @@
 //! Live limits shared by working stores, the evidence vault and backup transfers.
 use reach_artifact::{Limits, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_ITEMS};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::Path, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -54,12 +54,72 @@ impl Disk {
         2_000_000_000.max(self.total.div_ceil(20))
     }
     pub fn fits(&self, bytes: u64) -> bool {
-        self.free >= self.reserve().saturating_add(bytes)
+        self.free
+            .checked_sub(self.reserve())
+            .is_some_and(|room| bytes <= room)
     }
 }
 
-pub(crate) fn fits(path: &Path, bytes: u64) -> bool {
-    crate::platform::free(path).is_some_and(|(free, total)| Disk { free, total }.fits(bytes))
+static WRITING: reach_sync::Mutex<BTreeMap<u64, u64>> = reach_sync::Mutex::new(BTreeMap::new());
+
+pub(crate) struct Reservation {
+    device: u64,
+    bytes: u64,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.bytes == 0 {
+            return;
+        }
+        let mut writing = WRITING.lock().unwrap();
+        let held = writing.get_mut(&self.device).unwrap();
+        *held -= self.bytes;
+        if *held == 0 {
+            writing.remove(&self.device);
+        }
+    }
+}
+
+fn claim(device: u64, bytes: u64, space: impl FnOnce() -> Option<Disk>) -> Option<Reservation> {
+    let mut writing = WRITING.lock().unwrap();
+    let total = writing
+        .get(&device)
+        .copied()
+        .unwrap_or_default()
+        .checked_add(bytes)?;
+    if !space()?.fits(total) {
+        return None;
+    }
+    if bytes > 0 {
+        writing.insert(device, total);
+    }
+    Some(Reservation { device, bytes })
+}
+
+pub(crate) fn reserve(path: &Path, bytes: u64) -> Option<Reservation> {
+    let device = path.metadata().ok()?.dev();
+    claim(device, bytes, || {
+        crate::platform::free(path).map(|(free, total)| Disk { free, total })
+    })
+}
+
+#[test]
+fn concurrent_writes_share_the_disk_reserve_until_their_guards_drop() {
+    let space = || {
+        Some(Disk {
+            free: 2_000_000_010,
+            total: 4_000_000_000,
+        })
+    };
+    let first = claim(u64::MAX, 6, space).unwrap();
+    assert!(claim(u64::MAX, 5, space).is_none());
+    let second = claim(u64::MAX, 4, space).unwrap();
+    assert!(claim(u64::MAX - 1, 10, space).is_some());
+    drop(first);
+    assert!(claim(u64::MAX, 7, space).is_none());
+    drop(second);
+    assert!(claim(u64::MAX, 10, space).is_some());
 }
 
 impl FileLimits {
@@ -129,8 +189,8 @@ impl reach_artifact::store::FilePolicy for Files {
         let f = self.get();
         (f.kept_files, f.kept_bytes)
     }
-    fn fits(&self, path: &Path, bytes: u64) -> bool {
-        fits(path, bytes)
+    fn reserve(&self, path: &Path, bytes: u64) -> Option<reach_artifact::store::DiskReservation> {
+        Some(Arc::new(reserve(path, bytes)?))
     }
 }
 

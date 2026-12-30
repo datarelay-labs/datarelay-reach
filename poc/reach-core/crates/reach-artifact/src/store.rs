@@ -97,10 +97,12 @@ pub trait Env {
     fn authenticated(&self) -> bool;
 }
 
+pub type DiskReservation = Arc<dyn Send + Sync>;
+
 pub trait FilePolicy: Send + Sync {
     fn limits(&self) -> Limits;
     fn kept(&self) -> (usize, u64);
-    fn fits(&self, path: &Path, bytes: u64) -> bool;
+    fn reserve(&self, path: &Path, bytes: u64) -> Option<DiskReservation>;
 }
 
 /// Byte counters shared by every store in the process (`globalFileBytes`, `attachmentBytes`).
@@ -484,6 +486,7 @@ struct Entry {
     size: u64,
     hash: Sha256,
     upload: Option<(String, String)>,
+    writing: Option<DiskReservation>,
     /// Its bytes are on disk sealed (kept evidence of a store that has a sealer).
     sealed: bool,
 }
@@ -1076,17 +1079,21 @@ impl<E: Env> ArtifactStore<E> {
         reply
     }
 
-    /// Reserves `bytes` for a file whose current reservation is `reserved`; the caller records the reservation.
-    fn reserve(&mut self, reserved: u64, bytes: u64, path: Option<&Path>) -> &'static str {
-        if bytes + reserved > self.limits().file {
-            return "FILE_TOO_LARGE";
+    fn reserve(
+        &mut self,
+        bytes: u64,
+        path: Option<&Path>,
+    ) -> Result<Option<DiskReservation>, &'static str> {
+        if bytes > self.limits().file {
+            return Err("FILE_TOO_LARGE");
         }
         let shared = self.shared.clone();
-        if let (Some(policy), Some(spool)) = (shared.policy.get(), &self.spool) {
-            if !policy.fits(&spool.directory, bytes) {
-                return "DISK_FULL";
+        let writing = match (shared.policy.get(), &self.spool) {
+            (Some(policy), Some(spool)) => {
+                Some(policy.reserve(&spool.directory, bytes).ok_or("DISK_FULL")?)
             }
-        }
+            _ => None,
+        };
         let _reserving = shared.reserving.lock();
         let (temp_binding, temp_global) = self
             .spool
@@ -1113,7 +1120,7 @@ impl<E: Env> ArtifactStore<E> {
             || held_by_member(self) > member
             || shared.held_bytes() > global
         {
-            return "FILE_QUOTA";
+            return Err("FILE_QUOTA");
         }
         if !fits(self)
             && !self.reclaim(&fits, &move |store, freed, _| {
@@ -1129,10 +1136,10 @@ impl<E: Env> ArtifactStore<E> {
                     && held_by_member(store).saturating_sub(freed) + bytes <= member
             })
         {
-            return "FILE_QUOTA";
+            return Err("FILE_QUOTA");
         }
         self.charge(bytes);
-        "OK"
+        Ok(writing)
     }
 
     fn reserve_memory(&mut self, count: usize, bytes: u64) -> Option<Vec<String>> {
@@ -1234,6 +1241,7 @@ impl<E: Env> ArtifactStore<E> {
             size: 0,
             hash: Sha256::new(),
             upload: None,
+            writing: None,
             sealed: false,
         };
         self.file_items += 1;
@@ -1275,6 +1283,7 @@ impl<E: Env> ArtifactStore<E> {
             return Reply::status("DOWNLOAD_FAILED");
         };
         let entry = &mut self.entries[at];
+        entry.writing = None;
         entry.kind = kind;
         let mut meta = Map::new();
         meta.insert("id".into(), json!(entry.id));
@@ -1379,6 +1388,7 @@ impl<E: Env> ArtifactStore<E> {
             size: bytes.len() as u64,
             hash: Sha256::new(),
             upload: None,
+            writing: None,
             sealed: false,
         };
         refresh(&mut entry, &self.limits(), now);
@@ -1594,10 +1604,10 @@ impl<E: Env> ArtifactStore<E> {
             if let Err(reply) = self.create_entry(id.clone(), name, retention) {
                 return Ok(reply);
             }
-            let status = self.reserve(0, bytes, None);
-            if status != "OK" {
-                return Ok(self.refusal(status, bytes));
-            }
+            let _writing = match self.reserve(bytes, None) {
+                Ok(guard) => guard,
+                Err(status) => return Ok(self.refusal(status, bytes)),
+            };
             self.set_reserved(&id, bytes);
             if chunks.is_empty() {
                 self.append(&id, &[])
@@ -1789,12 +1799,15 @@ impl<E: Env> ArtifactStore<E> {
                 if let Err(reply) = self.create_entry(id.clone(), name, Retention::Deliverable) {
                     return reply;
                 }
-                let status = self.reserve(0, total, None);
-                if status != "OK" {
-                    self.remove(&id, None);
-                    return self.refusal(status, total);
-                }
+                let writing = match self.reserve(total, None) {
+                    Ok(guard) => guard,
+                    Err(status) => {
+                        self.remove(&id, None);
+                        return self.refusal(status, total);
+                    }
+                };
                 if let Some(at) = self.position(&id) {
+                    self.entries[at].writing = writing;
                     self.entries[at].reserved += total;
                     self.entries[at].upload =
                         Some((upload_id.to_string(), format!("{description:?}")));
@@ -1851,10 +1864,10 @@ impl<E: Env> ArtifactStore<E> {
             return Reply::status("DOWNLOAD_FAILED");
         };
         let size = info.len();
-        let status = self.reserve(0, size, Some(path));
-        if status != "OK" {
-            return self.refusal(status, size);
-        }
+        let _writing = match self.reserve(size, Some(path)) {
+            Ok(guard) => guard,
+            Err(status) => return self.refusal(status, size),
+        };
         self.set_reserved(id, size);
         if let Some(spool) = self.spool.as_ref() {
             spool.forget_temporary(path);
@@ -2132,10 +2145,10 @@ impl<E: Env> ArtifactStore<E> {
             if let Err(reply) = self.create_entry(id.clone(), name, Retention::Deliverable) {
                 return Ok(reply);
             }
-            let status = self.reserve(0, size, None);
-            if status != "OK" {
-                return Ok(self.refusal(status, size));
-            }
+            let _writing = match self.reserve(size, None) {
+                Ok(guard) => guard,
+                Err(status) => return Ok(self.refusal(status, size)),
+            };
             self.set_reserved(&id, size);
             if size == 0 {
                 self.append(&id, &[])
@@ -2726,6 +2739,7 @@ impl<E: Env> ArtifactStore<E> {
             size,
             hash: Sha256::new(),
             upload: None,
+            writing: None,
             sealed: true,
         };
         SharedUsage::add(&self.shared.sealed_bytes, size);
@@ -2816,10 +2830,7 @@ impl<E: Env> ArtifactStore<E> {
             .directory
             .join(id);
         let path = directory.join(format!("{id}.png"));
-        let status = self.reserve(0, bytes, None);
-        if status != "OK" {
-            return Err(status);
-        }
+        let _writing = self.reserve(bytes, None)?;
         let disk = Disk {
             directory: directory.clone(),
             path: path.clone(),

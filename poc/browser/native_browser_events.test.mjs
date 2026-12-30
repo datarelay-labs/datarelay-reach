@@ -122,3 +122,42 @@ test("an upstream refusal says whether the answer was JSON, HTML, text, empty or
  assert.deepEqual(events.filter(event=>event.kind==="browser_request").map(event=>event.reply),["json","html","text","empty","other","json"]);
  assert.doesNotMatch(JSON.stringify([events,failures]),/private-value|charset/u);
 });
+
+test("same-address downloads keep each page's length and ignore overlapping requests even after expiry",async t=>{
+ const responses=createDownloadResponses(),url=origin+"/file";
+ let now=1000;
+ t.mock.method(Date,"now",()=>now);
+ async function tab(){
+   const page={},session=new EventEmitter();
+   session.send=async()=>{};
+   await observeNativeDownloadHeaders({newCDPSession:async()=>session},page,{origin,mode:()=>"AI",downloadResponses:responses});
+   return {
+     start(requestId){
+       session.emit("Network.requestWillBeSent",{requestId,request:{url},type:"Document"});
+     },
+     headers(requestId,length){
+       session.emit("Network.responseReceivedExtraInfo",{requestId,statusCode:200,
+         headers:{"Content-Disposition":"attachment","Content-Length":String(length),"Content-Type":"text/plain"}});
+       session.emit("Network.loadingFailed",{requestId});
+     },
+     take:()=>responses.take(url,true,page)?.bytes
+   };
+ }
+ const a=await tab(),b=await tab();
+ a.start("1");b.start("1");
+ a.headers("1",3);b.headers("1",7);
+ assert.equal(a.take(),3);
+ assert.equal(b.take(),7);
+ a.start("2");a.headers("2",5);
+ now+=10001;
+ a.start("3");a.headers("3",9);
+ assert.equal(a.take(),undefined);
+ assert.equal(a.take(),undefined);
+ a.start("4");a.start("5");
+ a.headers("5",12);
+ assert.equal(a.take(),undefined);
+ a.headers("4",4);
+ assert.equal(a.take(),undefined);
+ a.start("6");a.headers("6",11);
+ assert.equal(a.take(),11);
+});
