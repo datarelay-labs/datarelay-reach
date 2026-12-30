@@ -70,19 +70,26 @@ export function observeNativeBrowser(context,{origin,publicContext=false,mode,la
 export async function observeNativeDownloadHeaders(context,page,{origin,publicContext=false,mode,downloadResponses}){
  const session=await context.newCDPSession(page);
  const requests=new Map();
- session.on("Network.requestWillBeSent",({requestId,request})=>{
+ session.on("Network.requestWillBeSent",({requestId,request,type})=>{
+   const redirected=requests.get(requestId);
+   if(redirected?.download)downloadResponses.finished(redirected.url,page,redirected.download);
    requests.delete(requestId);
    if(mode()!=="AI"||!(publicContext?publicWebUrl(request.url):sameOrigin(request.url,origin)))return;
    if(requests.size>=128)requests.delete(requests.keys().next().value);
-   requests.set(requestId,request.url);
+   requests.set(requestId,{url:request.url,download:type==="Document"?downloadResponses.begin(request.url,page):undefined});
  });
  session.on("Network.responseReceivedExtraInfo",({requestId,statusCode,headers})=>{
-   const url=requests.get(requestId);
+   const {url,download}=requests.get(requestId)??{};
    if(!url||mode()!=="AI"||statusCode<200||statusCode>=300)return;
    const lower=Object.fromEntries(Object.entries(headers).map(([name,value])=>[name.toLowerCase(),value]));
-   downloadResponses.note(url,lower["content-type"],attachment(lower["content-disposition"]),lower);
+   downloadResponses.note(url,lower["content-type"],attachment(lower["content-disposition"]),lower,download);
  });
- for(const event of ["Network.loadingFinished","Network.loadingFailed"])
-   session.on(event,({requestId})=>requests.delete(requestId));
+ session.on("Network.loadingFinished",({requestId})=>{
+   const item=requests.get(requestId);
+   if(item?.download)downloadResponses.finished(item.url,page,item.download);
+   requests.delete(requestId);
+ });
+ // Chromium reports a navigation handed to the download manager as aborted.
+ session.on("Network.loadingFailed",({requestId})=>requests.delete(requestId));
  await session.send("Network.enable");
 }

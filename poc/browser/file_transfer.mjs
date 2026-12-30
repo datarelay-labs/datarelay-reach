@@ -14,26 +14,63 @@ export function uploadAttachmentBudget(concurrent,reservationMs=Infinity){
 export function createDownloadResponses(){
  const responses=new Map();
  const key=url=>createHash("sha256").update(url.split("#",1)[0]).digest("hex");
+ // A download has a page and URL but no CDP request ID. Once two requests overlap,
+ // neither event order nor expiry can identify which file was announced first.
+ let lengths=new WeakMap();
  return {
-   note(url,type,attachment=false,headers={}){
+   begin(url,page){
+     let pending=lengths.get(page);
+     if(pending===null)return;
+     if(!pending){
+       pending=new Map();
+       lengths.set(page,pending);
+     }
+     const id=key(url),previous=pending.get(id);
+     if(previous){
+       previous.count++;
+       previous.ambiguous=true;
+       return previous;
+     }
+     // Never evict an unclaimed response in favour of a newer one at the same URL.
+     if(pending.size>=128){
+       lengths.set(page,null);
+       return;
+     }
+     const item={count:1};
+     pending.set(id,item);
+     return item;
+   },
+   finished(url,page,request){
+     const pending=lengths.get(page),id=key(url);
+     if(request&&pending?.get(id)===request&&--request.count===0)pending.delete(id);
+   },
+   note(url,type,attachment=false,headers={},request){
      const length=headers["content-length"];
      const bytes=!headers["content-encoding"]&&/^\d+$/u.test(length)?Number(length):undefined;
+     const id=key(url),now=Date.now(),previous=responses.get(id);
+     if(request&&attachment){
+       request.bytes=bytes;
+       request.expires=now+10000;
+     }
      if(!mimeValue(type))type=undefined;
      if(type===undefined&&bytes===undefined)return;
      if(responses.size>=128)responses.delete(responses.keys().next().value);
-     const id=key(url),now=Date.now(),previous=responses.get(id);
      const current=previous?.expires>now?previous:null;
      if(current?.attachment&&!attachment)return;
      responses.set(id,{type:current&&current.attachment===attachment&&current.type!==type?null:type,
-       attachment,bytes,expires:now+10000});
+       attachment,expires:now+10000});
    },
-   take(url,details=false){
+   take(url,details=false,page=null){
      if(!url.startsWith("https:"))return undefined;
-     const id=key(url),item=responses.get(id);
+     const id=key(url),item=responses.get(id),now=Date.now();
      responses.delete(id);
-     if(item?.expires>Date.now())return details?item:item.type;
+     const pending=lengths.get(page),request=pending?.get(id);
+     if(request&&--request.count===0)pending.delete(id);
+     const type=item?.expires>now?item.type:undefined;
+     const bytes=!request?.ambiguous&&request?.expires>now?request.bytes:undefined;
+     return details?{type,bytes}:type;
    },
-   clear:()=>responses.clear()
+   clear(){responses.clear();lengths=new WeakMap();}
  };
 }
 
@@ -167,7 +204,7 @@ export function createBrowserFileTransfer(artifacts,responses,spool,canReceive,o
        timer=setTimeout(()=>resolve(null),receiveLimitMs);
        timer.unref();
      });
-     const response=responses?.take(download.url(),true);
+     const response=responses?.take(download.url(),true,state.page);
      const path=await Promise.race([download.path(),timeout]);
      state.downloading=false;
      if(state.status||!path)return {status:state.status??"DOWNLOAD_CANCELED"};

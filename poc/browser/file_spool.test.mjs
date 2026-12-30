@@ -319,13 +319,14 @@ test("a short download or a browser failure never publishes a finished file",asy
  const path=join(root,"part"),url="https://example.test/file";
  await writeFile(path,"cut");
  const responses=createDownloadResponses(),context=new EventEmitter();
+ const page={};
  let published=0;
  const transfer=createBrowserFileTransfer({ingest:async()=>{published++;return {status:"OK",data:{id:"bad"}};}},responses,null,()=>true);
  transfer.listen(context);
  for(const [length,failure] of [["4",null],["3","failed"]]){
-   responses.note(url,"text/plain",true,{"content-length":length});
+   responses.note(url,"text/plain",true,{"content-length":length},responses.begin(url,page));
    const mark=transfer.mark();
-   context.emit("download",{url:()=>url,path:async()=>path,suggestedFilename:()=>"file",failure:async()=>failure,cancel:async()=>{},delete:async()=>{}});
+   context.emit("download",{page:()=>page,url:()=>url,path:async()=>path,suggestedFilename:()=>"file",failure:async()=>failure,cancel:async()=>{},delete:async()=>{}});
    assert.deepEqual(await transfer.settle(mark,1000),{downloads:[],failures:["DOWNLOAD_FAILED"],pending:0});
  }
  assert.equal(published,0);

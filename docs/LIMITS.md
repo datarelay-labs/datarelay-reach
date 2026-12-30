@@ -82,7 +82,7 @@ and accounts it touches and has to be accepted ([Operation](ADMINISTRATION.md#op
 | 640 MiB of working files per person, 1.5 GiB for everybody | The next file is refused and says whose room is full. Nothing of another person gives way for it | |
 | 32 kept files, 512 MiB per person, for 24 hours | What Reach kept by itself after a download gives way, oldest first, and the answer names it. What somebody asked to keep stays, and another one is refused. The page shows until when each is kept | `reach-artifact/src/store.rs MAX_EVIDENCE_ITEMS` |
 | 4 GiB of kept files on the server | The next one is refused. Nothing of another person gives way for it | `reach-core/src/evidence.rs VAULT_BYTES / 1024 / 1024 / 1024` |
-| 2 GB of the disk stay free, or 5 % of a larger one | A file, a kept file or a backup that would go below is refused before anything is written (`DISK_FULL`) | |
+| 2 GB of the disk stay free, or 5 % of a larger one | Reach counts writes in progress on the same disk before accepting a working file, kept file, backup, export or upload part (`DISK_FULL` for files) | |
 
 All of these but the free space are set under *Administration, Operation* ([Files and backups](ADMINISTRATION.md#operation)), up to
 2 GiB for one file and 30 days. More than the disk has room for cannot be saved. A smaller number deletes nothing: what is there

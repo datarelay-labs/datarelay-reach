@@ -54,8 +54,7 @@ pub(crate) struct Server {
     pub mode: crate::config::StateStartup,
     /// Ends the Core so that the service manager starts it again.
     pub restart: CancellationToken,
-    /// A backup file that is on its way in, in parts.
-    pub upload: Arc<reach_sync::Mutex<Option<Upload>>>,
+    pub upload: Arc<reach_sync::Mutex<Transfer>>,
     pub started: Instant,
     pub engines: Vec<(&'static str, bool)>,
 }
@@ -89,6 +88,71 @@ async fn restore_drains_existing_calls_and_takes_no_new_ones() {
     })
     .await
     .unwrap();
+}
+
+#[derive(Default)]
+pub(crate) struct Transfer {
+    preparing: Option<String>,
+    ready: Option<Upload>,
+}
+
+impl Transfer {
+    fn available(&self, owner: &str) -> Result<(), Refused> {
+        if let Some(who) = &self.preparing {
+            return Err(Refused::conflict(if who == owner {
+                "Your other window is preparing a backup. Wait for it to finish."
+            } else {
+                "Another administrator is preparing a backup. Try again later."
+            }));
+        }
+        if let Some(u) = self
+            .ready
+            .as_ref()
+            .filter(|u| !u.complete && u.owner != owner && u.at.elapsed() <= UPLOAD_TIME)
+        {
+            return Err(Refused::conflict(if u.download {
+                "Another administrator is downloading a backup. Try again later."
+            } else {
+                "Another administrator is uploading a backup. Try again later."
+            }));
+        }
+        Ok(())
+    }
+}
+
+struct Preparing(Arc<reach_sync::Mutex<Transfer>>);
+
+impl Preparing {
+    fn start(slot: &Arc<reach_sync::Mutex<Transfer>>, owner: &str) -> Result<Self, Refused> {
+        let mut transfer = slot.lock().unwrap();
+        transfer.available(owner)?;
+        transfer.ready = None;
+        transfer.preparing = Some(owner.to_owned());
+        Ok(Self(slot.clone()))
+    }
+}
+
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().preparing = None;
+    }
+}
+
+#[test]
+fn preparing_a_backup_blocks_both_administrators_until_packing_ends() {
+    let slot = Default::default();
+    let packing = Preparing::start(&slot, "private-id").unwrap();
+    for (owner, who) in [
+        ("private-id", "Your other window"),
+        ("other", "Another administrator"),
+    ] {
+        assert!(Preparing::start(&slot, owner).is_err());
+        let refusal = slot.lock().unwrap().available(owner).unwrap_err();
+        assert!(refusal.message.starts_with(who));
+        assert!(!refusal.message.contains("private-id"));
+    }
+    drop(packing);
+    assert!(Preparing::start(&slot, "other").is_ok());
 }
 
 pub(crate) struct Upload {
@@ -143,11 +207,8 @@ impl Upload {
                     "A part is missing. Send the next part in order.",
                 ));
             }
-            if !crate::file_limits::fits(directory, part.len() as u64) {
-                return Err(unavailable(
-                    "Disk space is low. Free space before uploading.",
-                ));
-            }
+            let _writing = crate::file_limits::reserve(directory, part.len() as u64)
+                .ok_or_else(|| unavailable("Disk space is low. Free space before uploading."))?;
             if self.file.write_all_at(part, at).is_err() {
                 self.file
                     .set_len(at)
@@ -444,9 +505,11 @@ fn take(
     let created = crate::now();
     let id = format!("b{created}");
     let place = directory.join(&id);
+    let mut writing = None;
     store.snapshot_backup_checked(&place, |txn| {
         check(txn)?;
-        if !crate::file_limits::fits(directory, txn.snapshot_bytes()) {
+        writing = crate::file_limits::reserve(directory, txn.snapshot_bytes());
+        if writing.is_none() {
             return Err(io::Error::from_raw_os_error(libc::ENOSPC));
         }
         Ok(())
@@ -900,14 +963,12 @@ impl Server {
             .into_iter()
             .find(|b| valid_backup(&input.id) && b.id == input.id)
             .ok_or_else(|| Refused::conflict("This backup is not there any more."))?;
-        if !crate::file_limits::fits(
+        let preparing = Preparing::start(&self.upload, &asker.id)?;
+        let writing = crate::file_limits::reserve(
             &directory,
             backup.bytes + backup.bytes / 100 + backup.files * 8192 + 65536,
-        ) {
-            return Err(unavailable(
-                "Disk space is low. Free space before exporting a backup.",
-            ));
-        }
+        )
+        .ok_or_else(|| unavailable("Disk space is low. Free space before exporting a backup."))?;
         let backup_id = backup.id.clone();
         let name = format!(
             "reach-backup-{}-{}.reachbackup",
@@ -916,7 +977,8 @@ impl Server {
         );
         let state_key = self.workers.settings.state_key.clone();
         let exporter = asker.id.clone();
-        let file = apart(move || -> Result<_, Unfit> {
+        let (file, preparing) = apart(move || -> Result<_, Unfit> {
+            let _writing = writing;
             let mut file = tempfile::tempfile_in(&directory)?;
             parcel::pack(
                 &directory.join(&backup.id),
@@ -927,21 +989,14 @@ impl Server {
                 &mut file,
             )?;
             file.rewind()?;
-            Ok(file)
+            Ok((file, preparing))
         })
         .await?
         .map_err(|_| unavailable("The backup could not be sealed."))?;
         let id = uuid::Uuid::new_v4().to_string();
         {
             let mut slot = self.upload.lock().unwrap();
-            if slot.as_ref().is_some_and(|u| {
-                !u.complete && u.owner != asker.id && u.at.elapsed() <= UPLOAD_TIME
-            }) {
-                return Err(Refused::conflict(
-                    "Another administrator is transferring a backup.",
-                ));
-            }
-            *slot = Some(Upload {
+            slot.ready = Some(Upload {
                 id: id.clone(),
                 owner: asker.id.clone(),
                 file,
@@ -953,6 +1008,7 @@ impl Server {
                 at: Instant::now(),
             });
         }
+        drop(preparing);
         let mut answer = self.download(asker, &id, 0)?;
         answer["name"] = json!(name);
         Ok(answer)
@@ -961,6 +1017,7 @@ impl Server {
     fn download(&self, asker: &Asker, id: &str, at: u64) -> Answer {
         let mut slot = self.upload.lock().unwrap();
         let transfer = slot
+            .ready
             .as_mut()
             .filter(|u| {
                 u.download && u.owner == asker.id && u.id == id && u.at.elapsed() <= UPLOAD_TIME
@@ -990,22 +1047,16 @@ impl Server {
             .map_err(|_| Refused::invalid("Invalid request."))?;
         let mut slot = self.upload.lock().unwrap();
         if slot
+            .ready
             .as_ref()
             .is_some_and(|up| up.at.elapsed() > UPLOAD_TIME)
         {
-            *slot = None;
+            slot.ready = None;
         }
         match &input.upload {
             None => {
-                if slot
-                    .as_ref()
-                    .is_some_and(|up| !up.complete && up.owner != asker.id)
-                {
-                    return Err(Refused::conflict(
-                        "Another administrator is bringing a file in. Try again in a few minutes.",
-                    ));
-                }
-                *slot = Some(Upload {
+                slot.available(&asker.id)?;
+                slot.ready = Some(Upload {
                     id: uuid::Uuid::new_v4().to_string(),
                     owner: asker.id.clone(),
                     file: tempfile::tempfile_in(&self.state_dir)
@@ -1020,6 +1071,7 @@ impl Server {
             }
             Some(id) => {
                 if !slot
+                    .ready
                     .as_ref()
                     .is_some_and(|up| !up.download && up.id == *id && up.owner == asker.id)
                 {
@@ -1027,7 +1079,7 @@ impl Server {
                 }
             }
         }
-        let Some(upload) = slot.as_mut() else {
+        let Some(upload) = slot.ready.as_mut() else {
             return Err(Refused::conflict("Choose the file again."));
         };
         upload.receive(input.at as u64, &part, &self.state_dir)
@@ -1037,7 +1089,7 @@ impl Server {
     async fn import(&self, asker: &Asker, input: Import) -> Answer {
         let mut bytes = {
             let mut slot = self.upload.lock().unwrap();
-            if !slot.as_ref().is_some_and(|up| {
+            if !slot.ready.as_ref().is_some_and(|up| {
                 !up.download
                     && up.id == input.upload
                     && up.owner == asker.id
@@ -1045,7 +1097,7 @@ impl Server {
             }) {
                 return Err(Refused::conflict("Choose the file again."));
             }
-            slot.take().unwrap().file
+            slot.ready.take().unwrap().file
         };
         bytes
             .rewind()
@@ -1054,15 +1106,18 @@ impl Server {
         let key = self.workers.settings.state_key.clone();
         let (auth, asked) = (self.auth.clone(), asker.id.clone());
         let limits = self.workers.evidence().limits.clone();
-        if !bytes
+        let destination = if directory.exists() {
+            &directory
+        } else {
+            &self.state_dir
+        };
+        let writing = bytes
             .metadata()
-            .is_ok_and(|m| crate::file_limits::fits(&self.state_dir, m.len()))
-        {
-            return Err(unavailable(
-                "Disk space is low. Free space before importing.",
-            ));
-        }
+            .ok()
+            .and_then(|m| crate::file_limits::reserve(destination, m.len()))
+            .ok_or_else(|| unavailable("Disk space is low. Free space before importing."))?;
         let made = apart(move || {
+            let _writing = writing;
             let still = || auth.server_admin(&asked);
             import_checked(
                 &store,
