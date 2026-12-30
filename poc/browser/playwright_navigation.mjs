@@ -1,3 +1,4 @@
+import {textParts} from "./text_parts.mjs";
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
 import {observeWithin,takingControl,callEnded,callTimeLeft,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
@@ -14,7 +15,10 @@ import {parseDialogInput} from "./dialog_control.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
   Reflect.ownKeys(value).length===fields.length&&fields.every(key=>Object.hasOwn(value,key));
 const text=value=>typeof value==="string"&&value.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(value);
-const fillText=value=>typeof value==="string"&&value.length<=refFillMaxLength&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value);
+const fillText=value=>typeof value==="string"&&Array.from(value).length<=refFillMaxLength&&!/\p{Surrogate}/u.test(value)&&!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(value);
+// The longest text that is typed key by key, and the size of the parts of a longer one: 512 code points take some milliseconds, so
+// that nobody waits for control, and a text of the full length makes twenty of them.
+const keyedTextLength=1000,insertedPart=512;
 const opaque=value=>typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value);
 // Generic Browser Core actions on any observed in-scope page. Nothing here names a product page, route or label:
 // the target is a current document-bound reference, the action uses native Playwright actionability, and the effect it
@@ -144,7 +148,7 @@ const validAction=input=>typeof input?.kind==="string"&&genericRefActions.has(in
   opaque(input.revision)&&opaque(input.ref)&&(!["request_effect","execute_effect"].includes(input.kind)||typeof input.effect_id==="string"&&/^[a-z][a-z0-9_-]{0,47}$/u.test(input.effect_id))&&
   (input.kind!=="fill"||fillText(input.text))&&(input.kind!=="choose"||text(input.text))&&
   (input.kind!=="type"||typeof input.text==="string"&&input.text.length>0&&
-    input.text.length<=2*refTypeMaxLength&&Array.from(input.text).length<=refTypeMaxLength)&&
+    fillText(input.text))&&
   (input.kind!=="drag"||opaque(input.target_ref))&&(input.kind!=="slide"||Number.isFinite(input.value))&&
   (input.kind!=="press"||validPress(input))&&(input.kind!=="check"||typeof input.checked==="boolean");
 const pointCoordinates=({x,y})=>Number.isSafeInteger(x)&&Number.isSafeInteger(y);
@@ -531,7 +535,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(denial)return publicFacts?
           {...denial,data:publicResponseFacts(result.data.http_status)}:denial;
       }
-      if(!await authorized())return {status:"AUTH_REQUIRED"};
+      if(!await authorized()){
+        if(result.status==="PARTIAL"||result.status==="OUTCOME_UNKNOWN"){
+          const {characters,delivered,delivered_at_least,delivered_at_most,message}=result.data??{};
+          if(characters!==undefined)return {status:result.status,data:{characters,delivered,delivered_at_least,delivered_at_most,message}};
+        }
+        return {status:"AUTH_REQUIRED"};
+      }
       return page.isClosed?.()?await onClosed():result;
     }catch(error){
       if(page.isClosed?.())return await onClosed();
@@ -737,7 +747,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   // Where a text goes in a rich-text editor. Its end is the rule, but a person who moves in it with a key or clicks into it has
   // said where they are, and the next text belongs there: before a signature, between two paragraphs, in the middle of a line.
-  async function typeAtCaret(input,element,stillCurrent,replaceSelection,expires=Infinity,placed=false){
+  async function typeAtCaret(input,element,stillCurrent,replaceSelection,expires,placed,progress){
     const holds=placed&&await element.evaluate(node=>{
       const selection=node.ownerDocument.getSelection();
       return node.isContentEditable&&node.getRootNode().activeElement===node&&selection.rangeCount>0&&
@@ -794,17 +804,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       view.__isocTyping=state;
       return true;
     },credentialFields).catch(()=>false)===true;
-    const size=guarded?16:1,characters=Array.from(input.text);
+    // Up to a length each character is a key of its own (Enter for a line feed), as from a keyboard. A longer text is put in as
+    // from the clipboard, in parts: control, sign-in, focus and time are looked at before each one.
+    const inserted=progress.characters>keyedTextLength;
+    const characters=Array.from(input.text),size=guarded?16:1;
+    const parts=inserted?textParts(input.text,insertedPart)??Array.from(new Intl.Segmenter().segment(input.text),({segment})=>segment):
+      Array.from({length:Math.ceil(characters.length/size)},(_,at)=>characters.slice(at*size,(at+1)*size).join(""));
+    const generation=clientGeneration;
     try{
-      for(let at=0;at<characters.length;at+=size){
+      for(const part of parts){
+        if(generation!==clientGeneration||inserted&&progress.delivered&&!(await verify()).authenticated)return null;
         // A text takes as long as it has keys, so what is bounded is the call and not the text: `ensureCallLives` ends it.
-        if(!await hasKeyboardFocus(element)||performance.now()>=expires)throw Error("Keyboard target unavailable");
-        ensureCallLives();await page.keyboard.type(characters.slice(at,at+size).join(""),{delay:0});
+        if(!await hasKeyboardFocus(element)||performance.now()>=expires||callEnded())return null;
+        ensureCallLives();
+        progress.pending=progress.last=Array.from(part).length;
+        if(inserted)await page.keyboard.insertText(part);else await page.keyboard.type(part,{delay:0});
+        progress.delivered+=progress.pending;
+        delete progress.pending;
       }
     }finally{
-      if(guarded&&await element.evaluate(node=>node.ownerDocument.defaultView.__isocTyping?.end()??false).catch(()=>false)===true)
-        throw Error("Keyboard target unavailable");
+      if(guarded&&await element.evaluate(node=>node.ownerDocument.defaultView.__isocTyping?.end()??false).catch(()=>false)===true&&progress.pending===undefined&&progress.last){
+        // The field lost the keys of the last part somewhere in it.
+        progress.pending=progress.last;progress.delivered-=progress.last;
+      }
     }
+    if(progress.pending!==undefined)return null;
     return {expected:before===false?null:before.start+input.text+before.end};
   }
   const disposeHandles=handles=>Promise.allSettled(handles.map(handle=>handle.dispose()));
@@ -1232,7 +1256,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         }catch{return result;}
       }
       const isInput=node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement;
-      return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
+      return {rich:false,length:isInput?Array.from(node.value).length:null,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
     };
   // A field that was not watched for long after it was filled is read once more when the page has come to rest.
   async function heldField(element,input,typed){
@@ -1267,7 +1291,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const deadline=performance.now()+actionTimeout();
       const remaining=()=>Math.max(1,Math.min(actionTimeout(),Math.ceil(deadline-performance.now())));
       let detail={};
-      const unverified=(facts={},timing={})=>({status:"OUTCOME_UNVERIFIED",data:{outcome_detail:"outcome_unverified",...timing,
+      const progress=["type","fill"].includes(kind)?{characters:Array.from(input.text).length,delivered:0}:null;
+      const interrupted=()=>{
+        const {characters,delivered,pending}=progress;
+        return {status:pending!==undefined?"OUTCOME_UNKNOWN":delivered?"PARTIAL":"OUTCOME_UNVERIFIED",
+          data:{characters,...(pending!==undefined?{delivered_at_least:delivered,delivered_at_most:delivered+pending}:{delivered}),
+            message:"Look at the field first. Continue from the first missing character. Do not repeat the text.",
+            outcome_facts:{dispatched:pending!==undefined?"unknown":delivered>0,value_confirmed:"unknown"}}};
+      };
+      const unverified=(facts={},timing={})=>({status:"OUTCOME_UNVERIFIED",data:{...progress,outcome_detail:"outcome_unverified",...timing,
         ...(dispatched?{reason:"dispatched_but_unverified",message:"The action was dispatched but its effect could not be verified."}:{}),outcome_facts:{...(dispatchAttempted?unobservedExpectation(input.expect):{}),...facts,dispatched:dispatched||(!dispatchAttempted?false:"unknown")}}});
       try{
         const tab=kind==="select"&&role==="tab";
@@ -1313,10 +1345,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         else if(kind==="slide")slide=await slideTo(input.value,slider,element,stillCurrent,actionTimeout);
         else if(kind==="hover")await element.hover(whileCallLives({timeout:actionTimeout()}));
         else if(kind==="scroll")await element.scrollIntoViewIfNeeded(whileCallLives({timeout:actionTimeout()}));
-        else if(kind==="fill")await element.fill(input.text,whileCallLives({timeout:actionTimeout()}));
-        else if(kind==="type"){
-          typed=await typeAtCaret(input,element,stillCurrent,replaceSelection,reservation?.expires,placed);
-          if(!typed)return {status:"OUTCOME_UNVERIFIED",data:{outcome_facts:{value_confirmed:"unknown"}}};
+        else if(kind==="fill"){
+          // The whole text is put in at once: there is no half of it.
+          progress.pending=progress.characters;
+          await element.fill(input.text,whileCallLives({timeout:actionTimeout()}));
+          progress.delivered=progress.characters;delete progress.pending;
+        }else if(kind==="type"){
+          typed=await typeAtCaret(input,element,stillCurrent,replaceSelection,reservation?.expires??Infinity,placed,progress);
+          delete progress.last;
+          if(!typed)return interrupted();
         }else if(kind==="check")await element.setChecked(input.checked,whileCallLives({timeout:actionTimeout()}));
         else if(kind==="choose")chosen=await element.selectOption({label:input.text},whileCallLives({timeout:actionTimeout()}));
         else if(kind==="press"&&input.modifiers?.length)await pressChord(input,element,stillCurrent,actionTimeout);
@@ -1351,12 +1388,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(facts.value_confirmed!==true)return unverified(facts);
         }
         if(kind==="type"){
-          const confirmed=typed.expected===null||!await documentCurrent()?"unknown":
-            await element.evaluate((node,{selector,expected})=>
-              !node.isConnected||node.closest(selector)?"unknown":node.value===expected,
-            {selector:credentialFields,expected:typed.expected}).catch(()=>"unknown");
-          facts.value_confirmed=confirmed;
-          if(confirmed!==true)return unverified(facts);
+          const read=await documentCurrent()?await element.evaluate((node,{selector,expected})=>{
+            if(!node.isConnected||node.closest(selector)||expected===null)return null;
+            return {match:node.value===expected,length:Array.from(node.value).length};
+          },{selector:credentialFields,expected:typed.expected}).catch(()=>null):null;
+          facts.value_confirmed=read?.match??"unknown";
+          progress.field_characters=read?.length??null;
+          progress.field_state=!read?"unreadable":read.match?"same":read.length<Array.from(typed.expected).length?"shorter":"changed";
+          if(!read?.match)return unverified(facts);
         }
         if(selection||kind==="choose"){
           const confirmed=selection?await readSelection().catch(()=>false):
@@ -1371,6 +1410,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         })))return unverified(facts);
         if(kind==="fill"){
           const filled=await element.evaluate(fieldContent,input.text).catch(()=>null);
+          progress.field_characters=filled?.length??null;
+          progress.field_state=filled?.match?"same":!filled?"unreadable":filled.length<progress.characters?"shorter":"changed";
           if(filled?.rich&&filled.match===false&&filled.shape)diagnostic({...filled.shape,kind:"fill_rich_mismatch"});
           // The value is confirmed against the element that was filled; a page that moved its own address meanwhile has not
           // replaced it. Anything that did replace the document or the element is still refused.
@@ -1394,9 +1435,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         }
         if(reservation?.brief)reservation.unwatched.push(await heldField(element,input,typed));
         return {status:"OK",data:{...shown,...(changed?shownAfter:{}),
-          outcome,...detail,...expectedDetail(facts),
+          outcome,...progress,...detail,...expectedDetail(facts),
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
       }catch(error){
+        if(progress&&(progress.pending!==undefined||progress.delivered<progress.characters))return interrupted();
         const reason=["click","select","dblclick","contextclick","hover"].includes(kind)&&!dispatched&&dispatchAttempted?neverPressed(error):null;
         if(reason){
           if(scrolled)await askedOf(page,scrollBack(scrolled),1000);
@@ -1423,7 +1465,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   const actRef=(...args)=>saysNothingSent(()=>performRef(...args));
   const actPoint=(...args)=>saysNothingSent(()=>performPoint(...args));
+  const textCount=input=>["type","fill"].includes(input?.kind)&&typeof input.text==="string"?Array.from(input.text).length:0;
+  const tooLong=characters=>({status:"INVALID_INPUT",data:{characters,delivered:0,most:refTypeMaxLength,effect:"none"}});
   async function performRef(input,reservation=null,binding=null){
+    if(textCount(input)>refTypeMaxLength)return tooLong(textCount(input));
     if(!validProfileAction(input))return invalid();
     const actionTimeout=()=>budget(timeout,reservation);
     return run(async()=>{
@@ -2059,6 +2104,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return {...result,observation:{status,...(data?{data}:{})}};
   };
   async function batch(input,until=performance.now()+batchDeadlineMs){
+    if(Array.isArray(input?.steps)&&input.steps.length<=batchMaxSteps){
+      const count=input.steps.reduce((n,step)=>n+textCount(step?.args),0);
+      if(count>refTypeMaxLength)return tooLong(count);
+    }
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
          typeof step.op==="string"&&Object.hasOwn(batchOperations,step.op)&&batchValidators[step.op](step.args)&&

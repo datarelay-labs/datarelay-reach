@@ -262,6 +262,17 @@ async fn requires_login(plane: &dyn Plane, member: &str, site: &str) -> BindingR
     }
 }
 
+/// The sign-in ended in the moment of an action. Whether that was done is not known, and it is told with the link.
+fn after_action(mut asked: BindingReply, body: &Value) -> BindingReply {
+    if body["data"]["effect"] == "unknown" {
+        if let BindingReply::Status(said) = &mut asked {
+            said["data"] = json!({"effect": "unknown",
+                "recovery": "Sign in and look at the page before the action is repeated."});
+        }
+    }
+    asked
+}
+
 /// The site is open and the AI may act in it: while the person has the browser it does not, a closed site is opened (a
 /// restored sign-in continues, otherwise the person is asked to sign in), and anything else the open refuses is passed on.
 pub(crate) async fn ready_site(
@@ -489,7 +500,10 @@ pub(crate) async fn page_tool(
     }
     Some(match outcome {
         Bare(body) if body["status"] == "AUTH_REQUIRED" => {
-            return Some(requires_login(plane, member, &id).await)
+            return Some(after_action(
+                requires_login(plane, member, &id).await,
+                &body,
+            ))
         }
         Bare(body) => reply({
             let mut body = body;
@@ -502,7 +516,10 @@ pub(crate) async fn page_tool(
         Gone | NotSent => scoped(json!({"status": "BROWSER_UNAVAILABLE"})),
         Done { body, .. } => {
             if body["status"] == "AUTH_REQUIRED" {
-                return Some(requires_login(plane, member, &id).await);
+                return Some(after_action(
+                    requires_login(plane, member, &id).await,
+                    &body,
+                ));
             }
             // An answer from a browser that has meanwhile ended or been taken over is not an answer.
             let still = plane
@@ -518,6 +535,9 @@ pub(crate) async fn page_tool(
             }
             if operation == "preview" {
                 return Some(preview(body, &id, &page));
+            }
+            if body["data"]["stop_reason"] == "AUTH_REQUIRED" {
+                body["login_url"] = json!(plane.link(&id));
             }
             scoped(body)
         }

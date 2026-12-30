@@ -23,7 +23,42 @@ use serde_json::Map;
 /// How many steps one batch takes, how long it may go on, and how much it types.
 pub(super) const MAX_STEPS: usize = 8;
 pub(super) const BATCH_TIME: Duration = Duration::from_secs(30);
-const MAX_BATCH_TYPED: usize = 2_000;
+/// The same for one act. A long text takes that long: what of it is entered by then is told, and the caller goes on from there.
+pub(super) const ACT_TIME: Duration = Duration::from_secs(45);
+/// More text than one call takes, or a character no key gives: nothing of the call is sent, and the answer says why.
+fn text_refusal<'a>(steps: impl Iterator<Item = &'a Map<String, Value>>) -> Option<BindingReply> {
+    let (mut characters, mut control) = (0, false);
+    for step in steps.filter(|step| step.get("kind").is_some_and(|kind| kind == "type")) {
+        let text = step.get("text").and_then(Value::as_str).unwrap_or_default();
+        characters += text.chars().count();
+        control |= text
+            .replace("\r\n", "\n")
+            .chars()
+            .any(|c| c.is_control() && c != '\n');
+    }
+    let message = if characters > MAX_TYPED {
+        "One call takes 10,000 characters of text, over all its steps."
+    } else if control {
+        "A line feed presses Enter. For Tab and other keys use a press between two texts, in one batch."
+    } else {
+        return None;
+    };
+    Some(BindingReply::Status(
+        json!({"status": "INVALID_INPUT", "data": {"effect": "none",
+        "characters": characters, "delivered": 0, "most": MAX_TYPED, "message": message}}),
+    ))
+}
+
+/// What is said of a text that was sent. RDP tells nobody what the program made of it.
+fn receipt(mut body: Value, act: &Act) -> Value {
+    let characters = act.characters();
+    if characters > 0 {
+        body["data"] = json!({"characters": characters, "delivered": characters,
+            "message": "Sent. Look at the screen for what the program took."});
+    }
+    body
+}
+
 /// How long the desktop has to be still for a picture of it to be worth looking at. A program draws an answer in a few bursts
 /// with some tens of milliseconds between them.
 const QUIET_MS: u64 = 120;
@@ -162,7 +197,7 @@ impl Act {
                 let text = rest.get("text")?.as_str()?;
                 What::Text {
                     inputs: typed(text)?,
-                    characters: text.chars().count(),
+                    characters: text.replace("\r\n", "\n").chars().count(),
                 }
             }
             "press" if !rest.contains_key("text") => {
@@ -435,7 +470,14 @@ impl Desktop {
                 wheel_inputs(*pixels, at).ok_or_else(|| json!({"status": "INVALID_INPUT"}))?
             }
         };
-        self.send(member, row, controller, inputs).await
+        self.send(
+            member,
+            row,
+            controller,
+            inputs,
+            matches!(act.what, What::Text { .. }),
+        )
+        .await
     }
 
     /// Where the desktop stands before something is done to it, to know afterwards what is new.
@@ -697,6 +739,9 @@ impl Desktop {
         let Some(then) = Then::take(&mut rest) else {
             return status("INVALID_INPUT");
         };
+        if let Some(reply) = text_refusal(std::iter::once(&rest)) {
+            return reply;
+        }
         let act = match name {
             "browser_act_point" => Act::point(&rest),
             "browser_act_ref" => Act::surface(&rest),
@@ -717,16 +762,20 @@ impl Desktop {
             None => None,
         };
         let body = match self.act(member, row, controller, &act).await {
-            Ok(()) => json!({
-                "status": "OK", "site_id": row.id, "kind": "desktop", "outcome": "DELIVERED",
-            }),
+            Ok(()) => receipt(
+                json!({"status":"OK","site_id":row.id,"kind":"desktop","outcome":"DELIVERED"}),
+                &act,
+            ),
             Err(body) => body,
         };
         match then {
             // What was refused before anything was sent changed nothing, so there is nothing to look for.
             Some(then)
                 if drive::running()
-                    && matches!(body["status"].as_str(), Some("OK" | "OUTCOME_UNKNOWN")) =>
+                    && matches!(
+                        body["status"].as_str(),
+                        Some("OK" | "OUTCOME_UNKNOWN" | "PARTIAL")
+                    ) =>
             {
                 self.see(
                     member,
@@ -760,6 +809,10 @@ impl Desktop {
         if steps.is_empty() || steps.len() > MAX_STEPS {
             return status("INVALID_INPUT");
         }
+        if let Some(reply) = text_refusal(steps.iter().filter_map(|step| step["args"].as_object()))
+        {
+            return reply;
+        }
         // All of them are read before any is sent.
         let mut acts = Vec::with_capacity(steps.len());
         for (at, step) in steps.iter().enumerate() {
@@ -781,10 +834,6 @@ impl Desktop {
                         "reason": "a_step_on_a_desktop_is_act_point_act_ref_type_or_press_or_scroll"}}));
             };
             acts.push(act);
-        }
-        if acts.iter().map(Act::characters).sum::<usize>() > MAX_BATCH_TYPED {
-            return BindingReply::Status(json!({"status": "INVALID_INPUT",
-                "data": {"effect": "none", "reason": "too_much_text_for_one_batch", "most": MAX_BATCH_TYPED}}));
         }
         let controller = match self.ai_turn(member, row) {
             Ok(controller) => controller,
@@ -818,14 +867,19 @@ impl Desktop {
                 break;
             }
             match self.act(member, row, controller, act).await {
-                Ok(()) => results.push(json!({"op": act.op, "status": "OK", "executed": true,
-                    "dispatched": true, "outcome": "DELIVERED"})),
+                Ok(()) => results.push(receipt(
+                    json!({"op": act.op, "status": "OK", "executed": true,
+                    "dispatched": true, "outcome": "DELIVERED"}),
+                    act,
+                )),
                 Err(mut body) => {
                     let code = body["status"].as_str().unwrap_or_default().to_owned();
-                    let uncertain = code == "OUTCOME_UNKNOWN";
+                    let uncertain = matches!(code.as_str(), "OUTCOME_UNKNOWN" | "PARTIAL");
                     body["op"] = json!(act.op);
                     body["executed"] = json!(uncertain);
-                    body["dispatched"] = if uncertain {
+                    body["dispatched"] = if code == "PARTIAL" {
+                        json!(true)
+                    } else if uncertain {
                         json!("unknown")
                     } else {
                         json!(false)

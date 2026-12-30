@@ -11,7 +11,7 @@ let revision = 0, epoch = 0;
 let trouble = "";
 const say = text => { status.textContent = trouble || text; };
 const complain = text => { trouble = text; say(text); };
-const calm = () => { if (trouble) { trouble = ""; status.textContent = ""; } };
+const calm = () => { unfinished = ""; if (trouble) { trouble = ""; status.textContent = ""; } };
 const noted = state => {
   if (state.epoch == null) return;
   if (!Number.isSafeInteger(state.epoch) || state.epoch < epoch) return false;
@@ -50,25 +50,28 @@ const lost = () => {
   enable(false);
   line += 1;
   settle();
-  complain("Some of what you typed may not have arrived. Wait for a new picture before typing again.");
+  complain((unfinished || "Some of what you typed may not have arrived.") + " Wait for a new picture before typing again.");
 };
 const finishInput = (result,own) => {
   if (result.status === "OK") return;
   failedInputs++;
   if (own !== undefined && result.status !== "NOT_CONTROLLER") { if (own === line) lost(); return; }
   if (result.status === "UNKNOWN") { lost(); return; }
-  if (result.status === "NOT_CONTROLLER") say("Control moved. The toolbar says who has it.");
+  if (result.status === "NOT_CONTROLLER") say(("Control moved. The toolbar says who has it. " + unfinished).trim());
   else if (result.status === "NOT_READY" || result.status === "VIEWER_UNAVAILABLE") complain("The desktop did not take that. Try again in a moment.");
   else if (result.status === "OUT_OF_BOUNDS") say("That point is outside the desktop.");
 };
-function send(action,own) {
+function send(action,own,long,count = 0) {
   if (!acts()) return;
   const asked = epoch, before = losses;
   // To let go of a key or a button is never dropped: the desktop may have the press whose answer was lost.
   const frees = action.action === "up";
-  chain = chain.then(() => (!frees && before !== losses || own !== undefined && own !== line ? {status:"OK"} : post("input",{epoch:asked,input:action})))
+  chain = chain.then(() => (!frees && before !== losses || own !== undefined && own !== line || long?.over ? {status:"OK"} : post("input",{epoch:asked,input:action})))
     // No answer: the desktop may have it.
-    .catch(() => ({status:"UNKNOWN"})).then(result => finishInput(result,own));
+    .catch(() => ({status:"UNKNOWN"})).then(result => {
+      arrived(long,count,result.status === "OK");
+      finishInput(result,own);
+    });
 }
 function sendMove(x,y) {
   // A pointer that passes over what was only offered does not take it.
@@ -240,11 +243,12 @@ capture.addEventListener("keyup",event=>{
   if (/^Meta/.test(event.code)) release();
 });
 function type(value,own) {
-  const lines = value.replace(/\r\n?/g,"\n").split("\n");
-  lines.forEach((text,index)=>{
-    const clean = Array.from(text.replace(/[\u0000-\u001f\u007f-\u009f]/g,""));
-    for (let at = 0; at < clean.length; at += 512) send({type:"input_text",text:clean.slice(at,at + 512).join("")},own);
-    if (index < lines.length - 1) tap("Enter",own);
+  const text = value.replace(/\r\n?/g,"\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g,"");
+  const lines = text.split("\n").map(partsOf), total = Array.from(text).length;
+  const long = total > 512 || lines.length > 2 ? longText(total) : undefined;
+  lines.forEach((parts,index)=>{
+    for (const part of parts) send({type:"input_text",text:part},own,long,Array.from(part).length);
+    if (index < lines.length - 1) send({type:"input_key",action:"press",key:"Enter",modifiers:[]},own,long,1);
   });
 }
 document.addEventListener("paste",event=>{

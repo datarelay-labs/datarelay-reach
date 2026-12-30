@@ -1,3 +1,4 @@
+import {textParts} from "../browser/text_parts.mjs";
 import {readFileSync} from "node:fs";
 
 const brandAsset=name=>readFileSync(new URL("../reach-core/portal-ui/assets/brand/"+name,import.meta.url),"utf8");
@@ -147,7 +148,7 @@ export const desktopHtml=live(loginHtml)
 
 export const loginCss="\n"+part("viewer.css");
 const shell=part("shell.js"),adapters={browser:part("browser.js"),desktop:part("desktop.js")};
-const scriptOf=(kind,values)=>("\n"+shell+adapters[kind]).replace(/__(CONTINUE|GENERIC|LIVE|DESKTOP|VIEWER_HEARTBEAT|ADDRESS_WARNING)__/g,(_,name)=>
+const scriptOf=(kind,values)=>("\n"+shell+"\n"+textParts.toString()+"\n"+adapters[kind]).replace(/__(CONTINUE|GENERIC|LIVE|DESKTOP|VIEWER_HEARTBEAT|ADDRESS_WARNING)__/g,(_,name)=>
   JSON.stringify({CONTINUE:null,GENERIC:false,LIVE:false,DESKTOP:kind==="desktop",VIEWER_HEARTBEAT:viewerHeartbeatMs,ADDRESS_WARNING:addressWarning,...values}[name]));
 // `continueUrl` (a fixed same-origin path) sends this tab on to finish the OAuth connection after a hand-back.
 // Without it the viewer keeps its original messages.

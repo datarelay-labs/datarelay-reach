@@ -31,7 +31,7 @@ function desktop(screen){
   state.inputs.push(input);
   if(state.delay)await pause(state.delay);
   if(input.type==="input_text")await screen.keyboard.insertText(input.text);
-  if(input.type==="input_key"&&input.action!=="up"&&input.key==="Backspace")await screen.keyboard.press("Backspace");
+  if(input.type==="input_key"&&input.action!=="up"&&["Backspace","Enter"].includes(input.key))await screen.keyboard.press(input.key);
   if(input.type==="input_key"&&input.action!=="up"&&/^Key/.test(input.key))await screen.keyboard.insertText(input.key[3].toLowerCase());
   if(input.type==="input_key"&&input.action!=="up"&&input.key==="Space")await screen.keyboard.insertText(" ");
   if(input.type==="input_pointer"&&input.action==="down")await screen.mouse.click(input.x,input.y);
@@ -122,6 +122,15 @@ test("the person watches, takes control, writes and returns it, in one page",asy
  const typed=()=>desk.screen.evaluate(()=>document.querySelector("textarea").value);
  for(let i=0;i<60&&await typed()!=="hello 한글";i++)await pause(50);
  assert.equal(await typed(),"hello 한글",JSON.stringify([desk.inputs,desk.refused,desk.epoch,await said(page),await page.evaluate(()=>[document.getElementById("status").textContent,document.activeElement?.id])]));
+ // A long text from the clipboard: every line of it, in order, no character cut and none twice.
+ const line="\ud55c\ud83d\ude00e\u0301\u1112\u1161\u11ab\uac00".repeat(156),paste=[line,"",line,line,line,line,line,line,line].join("\n");
+ await page.evaluate(text=>{
+  const clipboardData=new DataTransfer();
+  clipboardData.setData("text/plain",text);
+  document.dispatchEvent(new ClipboardEvent("paste",{clipboardData,cancelable:true}));
+ },paste);
+ for(let i=0;i<300&&await typed()!=="hello \ud55c\uae00"+paste;i++)await pause(50);
+ assert.ok(await typed()==="hello \ud55c\uae00"+paste,"it arrived as it was");
  await page.waitForTimeout(500);
  await shot(page,"rdp-02-your-control");
  await page.click("#more");

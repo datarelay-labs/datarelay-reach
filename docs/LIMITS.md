@@ -30,10 +30,10 @@ exist already. **Another group** means storage of its own ([ADMINISTRATION](ADMI
 | A browser unused for 15 minutes ends (`idle_ms`) | The next call opens it again from the saved sign-in | |
 | A Work unused for 24 hours ends (`work_idle_ms`) | Its files that were not kept go with it. Open a new one | |
 | A saved sign-in is used for 24 hours (`session_state.max_age_ms`) | The person signs in again. The application itself may end it earlier, and Reach says which of the two it was | |
-| 8 steps and 30 seconds in one `browser_batch`; on a desktop also 2,000 typed characters | It stops at the first step that fails, when the person takes control, or when the caller has gone, and says what was done and what was not. No step is sent twice | `reach-core/src/desktop/steps.rs MAX_STEPS` |
+| 8 steps and 30 seconds in one `browser_batch` | It stops at the first step that fails, when the person takes control, or when the caller has gone, and says what was done and what was not. No step is sent twice | `reach-core/src/desktop/steps.rs MAX_STEPS` |
 | `then_observe` on a desktop waits 10 seconds at most (`wait_ms`), 2 by itself | The answer says `still_changing`, or `unchanged`, and shows the desktop as it is then | `reach-core/src/desktop/steps.rs MAX_WAIT_MS / 1000` |
 | A working picture of a desktop is 1280 pixels at its longest side | `browser_preview` with `rect` shows a part at its own size or larger; `browser_capture` stores the original pixels | `reach-core/src/desktop/mcp.rs PREVIEW_EDGE` |
-| `fill` 10,000 characters, `type` 1,000 | Refused before anything is typed. For more, use several calls or a file | |
+| 10,000 Unicode code points of text in one `fill`, `type` or batch, on a page and on a desktop | Refused before anything is typed. A desktop takes about 200 a second and one call types for 45 seconds at most: the answer says how far the text came, and the AI goes on from there | `reach-core/src/desktop/mcp.rs MAX_TYPED` |
 
 **One sign-in, several Works.** The saved sign-in to an application is the person's: every Work of theirs begins with it and has a
 browser of its own. What the application itself keeps per account (a chosen customer, a filter that is saved there) is shared, as
@@ -68,7 +68,6 @@ Query Preview reads at most 7 days, up to 8 indexes and offsets up to 100,000; l
 | A desktop unused for 5 minutes ends, and any after 60 minutes (`rdp.idle_ms`, `rdp.lifetime_ms`, up to 24 hours) | The person signs in to Windows again: a Windows password is never kept | |
 | 2 failed Windows sign-ins of one account within 30 minutes | Reach sends no further password for it until the time it shows. Domain controllers lock accounts after a few more, and Windows cannot tell Reach how many are left. An account is counted over all desktops and people | `reach-core/src/desktop/policy.rs DEFAULT_FAILURES` |
 | 12 Windows sign-ins per person and hour | The page says when the next one is possible | `reach-core/src/desktop/policy.rs DEFAULT_MEMBER_SUBMISSIONS` |
-| 512 characters of text in one action | The text is typed up to there and the answer says how far. Read the screen, then go on | `reach-core/src/desktop/control.rs MAX_TEXT_CODE_POINTS` |
 | 512 MiB of memory per desktop worker | That desktop ends and says so; others go on | `reach-core/src/desktop/budget.rs MEMORY_BYTES / 1024 / 1024` |
 
 These protect Windows accounts and the server; an operator can change the sign-in policy per desktop (`rdp.auth_policy`). A page

@@ -41,7 +41,7 @@ pub(crate) struct Controller {
 }
 
 const MAX_COORDINATE: u64 = 8191;
-const MAX_TEXT_CODE_POINTS: usize = 512;
+pub(super) const MAX_TEXT_CODE_POINTS: usize = 512;
 const MODIFIERS: [&str; 4] = ["Alt", "Control", "Meta", "Shift"];
 
 /// One input for the desktop. Only the closed vocabulary below exists, and every value was checked when it was

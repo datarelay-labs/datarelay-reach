@@ -1010,7 +1010,9 @@ async fn inputs_wait_for_the_first_frame_and_then_reach_the_worker_under_the_con
     );
     assert_eq!(
         requests_of(&probe, "input_pointer"),
-        [json!({"action": "move", "x": 100, "y": 200, "controller": {"owner": "ai", "epoch": 0}})]
+        [
+            json!({"action": "move", "x": 100, "y": 200, "desktop_size": [1920, 1080], "controller": {"owner": "ai", "epoch": 0}})
+        ]
     );
     assert_eq!(
         h.manager
@@ -2918,7 +2920,7 @@ async fn the_ai_observes_a_desktop_and_points_at_it_under_the_controllers_epoch(
         assert_eq!(done["status"], "OK", "{kind}: {done}");
         assert_eq!(done["outcome"], "DELIVERED");
         let requests = requests_of(&probe, "input_pointer");
-        let mut expected = json!({"action": action, "x": 100, "y": 200, "controller": who});
+        let mut expected = json!({"action": action, "x": 100, "y": 200, "desktop_size": [1920, 1080], "controller": who});
         if let Some(button) = button {
             expected["button"] = json!(button);
         }
@@ -6180,7 +6182,7 @@ async fn a_batch_with_a_step_that_is_not_one_sends_nothing_at_all() {
         assert_eq!(answer["data"]["step"], 1, "{bad}");
         assert_eq!(answer["data"]["effect"], "none");
     }
-    let long = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "a".repeat(1000)}});
+    let long = json!({"op": "act_ref", "args": {"revision": revision, "ref": surface, "kind": "type", "text": "a".repeat(3334)}});
     for steps in [
         json!([]),
         json!(vec![good.clone(); 9]),
@@ -6292,6 +6294,10 @@ async fn a_step_that_may_have_been_taken_in_part_ends_the_batch_and_is_not_repea
     assert_eq!(body["status"], "PARTIAL");
     assert_eq!(body["data"]["complete"], false, "{body}");
     assert_eq!(body["data"]["stopped_at"], 1);
+    assert_eq!(body["status"], "PARTIAL");
+    assert_eq!(body["data"]["results"][0]["data"]["delivered"], 3);
+    assert_eq!(body["data"]["results"][1]["data"]["delivered_at_least"], 0);
+    assert_eq!(body["data"]["results"][1]["data"]["delivered_at_most"], 3);
     assert_eq!(body["data"]["stop_reason"], "OUTCOME_UNKNOWN");
     assert_eq!(body["data"]["results"][1]["dispatched"], "unknown");
     assert_eq!(body["data"]["not_executed"], 1);
@@ -6439,17 +6445,16 @@ async fn a_picture_from_before_control_went_away_and_came_back_is_nothing_to_act
         if what == "settle" {
             look["since"] = json!(revision);
         }
-        let (manager, other) = (h.manager.clone(), row.clone());
+        // Control moves while the worker is at it. The worker of the test does one thing at a time, so it is not asked.
+        let entry = h.manager.entry("rick", &row).unwrap();
         let away = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(40)).await;
-            manager
-                .transfer("rick", &other, Actor::Human)
-                .await
-                .unwrap();
-            manager.transfer("rick", &other, Actor::Ai).await.unwrap()
+            entry.session().gate.advance(Actor::Human);
+            entry.session().gate.advance(Actor::Ai);
+            entry.session().gate.controller()
         });
         let answer = drive(&h, "browser_preview", look).await;
-        assert_eq!(away.await.unwrap().epoch, 2);
+        assert_eq!(away.await.unwrap().unwrap().epoch, 2);
         assert_eq!(answer["status"], "NOT_READY", "{what}: {answer}");
         assert!(answer.get("content").is_none());
     }
@@ -6530,4 +6535,49 @@ async fn cancellation_during_a_drag_stops_after_the_first_move() {
     };
     assert_eq!(body["data"]["results"][0]["data"]["inputs_delivered"], 1);
     assert_eq!(body["data"]["stop_reason"], "CANCELLED");
+}
+
+#[tokio::test]
+async fn desktop_text_counts_the_confirmed_prefix_and_never_replays_a_lost_part() {
+    for lost in [false, true] {
+        let h = harness(4, 2);
+        h.fake.script(
+            Script::standard().handling(move |probe, operation, args, id| {
+                if operation == "input_text" && args["text"].as_str()?.starts_with('b') {
+                    return Some(if lost {
+                        Answer::bare("UNKNOWN")
+                    } else {
+                        Answer::with("REJECTED", json!({"reason":"NOT_CONTROLLER"}))
+                    });
+                }
+                well_behaved(probe, operation, args, id)
+            }),
+        );
+        let (_, revision, surface) = observed_desktop(&h).await;
+        let act = |text: String| json!({"site_id":"Jump","revision":revision,"ref":surface,"kind":"type","text":text});
+        let probe = h.fake.probe(0);
+        for text in ["한".repeat(10001), "a\tb".into()] {
+            let reply = drive(&h, "browser_act_ref", act(text.clone())).await;
+            assert_eq!(reply["status"], "INVALID_INPUT");
+            assert_eq!(reply["data"]["characters"], text.chars().count());
+            assert_eq!(reply["data"]["delivered"], 0);
+        }
+        assert!(requests_of(&probe, "input_text").is_empty());
+        let reply = drive(
+            &h,
+            "browser_act_ref",
+            act("😀".repeat(512) + &"b".repeat(600)),
+        )
+        .await;
+        assert_eq!(reply["data"]["characters"], 1112, "{reply}");
+        if lost {
+            assert_eq!(reply["status"], "OUTCOME_UNKNOWN");
+            assert_eq!(reply["data"]["delivered_at_least"], 512);
+            assert_eq!(reply["data"]["delivered_at_most"], 1024);
+        } else {
+            assert_eq!(reply["status"], "PARTIAL");
+            assert_eq!(reply["data"]["delivered"], 512);
+        }
+        assert_eq!(requests_of(&probe, "input_text").len(), 2);
+    }
 }

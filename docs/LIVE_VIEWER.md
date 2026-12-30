@@ -51,6 +51,8 @@ To watch and to act are asked for apart, on the server, at every request, and ag
 - **Take control** first stops new requests of the AI (`HUMAN_CONTROL`), then waits up to 60 seconds for the one that runs. It is neither
   cancelled nor sent again, and it gets its own answer. If it does not end, control stays with the AI and the page says so.
 - Then control moves. What the AI had observed is no longer good, and the pages stay as they are.
+- **A long paste** goes in parts of up to 512 Unicode code points, in order and never cut inside a character. When one does not arrive, the rest is not sent
+  and the page says how many characters are there for certain. Lines of a paste stay lines: on a page as text, on a desktop with Enter.
 - **Return control** stops accepting new input and waits for queued input in order. If an answer is missing or input was refused,
   control stays with the person. Check the picture before deciding whether to re-enter anything or return without that input.
   Each input has 35 seconds for its answer (Reach itself gives up after 30). A timeout means the input may already have arrived. Reach drops dependent input

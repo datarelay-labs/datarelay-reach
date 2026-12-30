@@ -1082,12 +1082,13 @@ test("type and chords validate before dispatch, refuse credential targets and ne
  const type={...target,kind:"type",text:"!"};
  const chord={...target,kind:"press",key:"Enter",modifiers:["Control","Shift"]};
  for(const input of [
-   {...type,text:""},{...type,text:"x".repeat(1001)},
+   {...type,text:""},{...type,text:"x".repeat(10001)},
    {...chord,key:"F1"},{...chord,key:"a",modifiers:[]},{...chord,modifiers:["Control","Control"]},
    {...chord,modifiers:["Control","Shift","Alt","Meta"]},{...chord,modifiers:["Super"]}
  ]){
-   assert.deepEqual(await ui.act_ref(input),{status:"INVALID_INPUT"});
-   assert.deepEqual(await ui.batch({steps:[{op:"act_ref",args:input}]}),{status:"INVALID_INPUT"});
+   const refused=input.text?.length===10001?{status:"INVALID_INPUT",data:{characters:10001,most:10000,delivered:0,effect:"none"}}:{status:"INVALID_INPUT"};
+   assert.deepEqual(await ui.act_ref(input),refused);
+   assert.deepEqual(await ui.batch({steps:[{op:"act_ref",args:input}]}),refused);
  }
  credential=true;
  node.value="credential-canary";
@@ -1111,7 +1112,8 @@ test("type and chords validate before dispatch, refuse credential targets and ne
  assert.deepEqual([...held],[]);
  protectOnInput=true;
  const interrupted=await ui.act_ref({...type,text:"ab"});
- assert.equal(interrupted.status,"OUTCOME_UNVERIFIED");
+ assert.equal(interrupted.status,"PARTIAL");
+ assert.equal(interrupted.data.delivered,1);
  assert.equal(interrupted.data.outcome_facts.value_confirmed,"unknown");
  assert.deepEqual(typed,["!","!","a"]);
 });

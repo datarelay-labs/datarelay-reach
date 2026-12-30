@@ -1747,3 +1747,56 @@ test("a text goes where a key or a click put the caret in a rich-text editor, an
   assert.equal(await notes.inputValue(),"zero! one two".slice(0,at)+"?"+"zero! one two".slice(at));
  }finally{await browser.close();}
 });
+
+test("a long text goes in at the caret in order, and a stop in it is told to the character and never repaired by itself",{timeout:60000},async()=>{
+ const browser=await chromium.launch({headless:true,chromiumSandbox:true});
+ try{
+  const page=await browser.newPage();
+  await page.route(origin+"/**",route=>route.fulfill({contentType:"text/html; charset=utf-8",body:'<main><textarea aria-label="Notes">abcd</textarea></main>'}));
+  await page.goto(origin+"/notes");
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  // Composed and decomposed Hangul, an emoji, a combining accent, in lines as somebody writes them: 10,000 code points.
+  const line="\ud55c\ud83d\ude00e\u0301\u1112\u1161\u11ab".repeat(11)+"\n";
+  const notes=page.locator("textarea"),text=Array.from(line.repeat(200)).slice(0,10000).join("");
+  const act=async(kind,more)=>{
+   const {data}=await ui.observe({view:"interactive"});
+   return ui.act_ref({kind,...more,revision:data.revision,ref:data.items.find(item=>item.name==="Notes").ref});
+  };
+  const over=await ui.batch({steps:[{op:"act_ref",args:{kind:"type",text}},{op:"act_target",args:{kind:"fill",text:"!"}}]});
+  assert.deepEqual(over,{status:"INVALID_INPUT",data:{characters:10001,most:10000,delivered:0,effect:"none"}});
+  for(const kind of ["type","fill"])assert.deepEqual((await act(kind,{text:text+"!"})).data,over.data);
+  assert.equal(await notes.inputValue(),"abcd");
+  assert.equal((await act("press",{key:"Home"})).status,"OK");
+  assert.equal((await act("press",{key:"ArrowRight"})).status,"OK");
+  const typed=await act("type",{text});
+  assert.equal(typed.status,"OK",JSON.stringify(typed).slice(0,600));
+  assert.equal(typed.data.delivered,10000);
+  assert.equal(await notes.inputValue(),"a"+text+"bcd");
+  const filled=await act("fill",{text});
+  assert.equal(filled.status,"OK",JSON.stringify(filled).slice(0,600));
+  assert.equal(await notes.inputValue(),text);
+  // The page keeps less than it was given.
+  await notes.evaluate(node=>{node.value="ab";node.maxLength=4;});
+  const short=await act("type",{text:"12345"});
+  assert.deepEqual([short.status,short.data.field_state,short.data.field_characters],["OUTCOME_UNVERIFIED","shorter",4]);
+  assert.equal(await notes.inputValue(),"ab12");
+  const insert=page.keyboard.insertText.bind(page.keyboard);
+  for(const lost of [false,true]){
+   await notes.evaluate(node=>{node.removeAttribute("maxlength");node.value="";});
+   let sends=0;
+   page.keyboard.insertText=async part=>{
+    sends++;
+    await insert(part);
+    if(lost&&sends===2)throw Error("reply lost");
+    if(!lost)ui.clearClientState();
+   };
+   const result=await act("type",{text});
+   assert.equal(result.status,lost?"OUTCOME_UNKNOWN":"PARTIAL",JSON.stringify(result).slice(0,600));
+   const at=result.data.delivered??result.data.delivered_at_least;
+   assert.ok(at>500&&at<=512,"a part ends between two characters as a person sees them: "+at);
+   if(lost)assert.ok(result.data.delivered_at_most>at&&result.data.delivered_at_most<=1024);
+   assert.equal(sends,lost?2:1);
+   assert.equal(await notes.inputValue(),Array.from(text).slice(0,lost?result.data.delivered_at_most:at).join(""));
+  }
+ }finally{await browser.close();}
+});

@@ -25,12 +25,16 @@ pub(super) struct AiCall {
 tokio::task_local! {pub(super) static AI_CALL:AiCall;}
 
 impl AiCall {
-    pub(super) fn new(cancel: tokio_util::sync::CancellationToken, asked: Option<&super::Asked>) -> Self {
+    pub(super) fn new(
+        cancel: tokio_util::sync::CancellationToken,
+        asked: Option<&super::Asked>,
+        time: Duration,
+    ) -> Self {
         let entry = asked.map(|guard| guard.0.clone());
         let size = entry.as_ref().map(|entry| entry.session().gate.size());
         Self {
             cancel,
-            until: Instant::now() + steps::BATCH_TIME,
+            until: Instant::now() + time,
             entry,
             size,
         }
@@ -548,6 +552,7 @@ impl Manager {
                     .result
                     .as_ref()
                     .and_then(|result| result["typed"].as_u64())
+                    .filter(|typed| matches!(&input, Input::Text(text) if *typed < text.chars().count() as u64))
                     .map_or(Delivery::Unknown, Delivery::Partial),
                 "REJECTED" => {
                     let reason = reply

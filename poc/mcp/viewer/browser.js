@@ -191,7 +191,7 @@ async function post(action) {
 async function deliver(action) {
   for (let attempt = 0; attempt < 6 && !stopped; attempt++) {
     try {
-      const {epoch,viewerStream,preview,...inputAction} = action;
+      const {epoch,viewerStream,preview,long,...inputAction} = action;
       const headers = {"Content-Type":"application/json"};
       if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
       const response = await fetch("input",{signal:inputSignal(),method:"POST",headers,body:JSON.stringify(inputAction)});
@@ -251,7 +251,14 @@ function dropPreview(showing = previewing) {
 async function pump() {
   if (pumping) return;
   pumping = true;
-  try { while (queue.length && !stopped) await post(queue.shift()); }
+  try {
+    while (queue.length && !stopped) {
+      const action = queue.shift();
+      if (action.long?.over) continue;
+      const ok = await post(action);
+      arrived(action.long,Array.from(action.text ?? "").length,ok);
+    }
+  }
   finally { pumping = false; }
 }
 function enqueue(action) {
@@ -280,7 +287,7 @@ function enqueue(action) {
   if (action.kind === "compose") { previewing = action.text !== ""; previewSeq++; }
   else if (action.kind === "text") { action.preview = previewing ? previewSeq : 0; previewing = false; }
   const last = queue[queue.length - 1];
-  if (action.kind === "text" && last?.kind === "text" && last.viewerStream === action.viewerStream && last.text.length + action.text.length <= 2000) last.text += action.text;
+  if (action.kind === "text" && last?.kind === "text" && !action.long && !last.long && last.viewerStream === action.viewerStream && last.text.length + action.text.length <= 2000) last.text += action.text;
   else if (action.kind === "move" && last?.kind === "move") queue[queue.length - 1] = action;
   // A click moves the pointer itself, so a pointer move still waiting in front of it would only delay it.
   else if (action.kind === "click" && last?.kind === "move") queue[queue.length - 1] = action;
@@ -296,11 +303,13 @@ function enqueue(action) {
   void pump();
   return true;
 }
-// The product accepts printable text only: line breaks, tabs and other control characters are dropped here
-// (a pasted password often carries a trailing newline).
+// A sign-in accepts printable text only: line breaks, tabs and other control characters are dropped here (a pasted password
+// often carries a trailing newline). In a page of the application lines and tabs are part of the text.
 function sendText(raw) {
-  const text = Array.from(String(raw).replace(/[\u0000-\u001f\u007f-\u009f]/gu,""));
-  for (let at = 0; at < text.length; at += 1000) enqueue({kind:"text",text:text.slice(at,at + 1000).join("")});
+  const text = LIVE ? String(raw).replace(/\r\n?/gu,"\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/gu,"") :
+    String(raw).replace(/[\u0000-\u001f\u007f-\u009f]/gu,"");
+  const parts = partsOf(text), long = parts.length > 1 ? longText(Array.from(text).length) : undefined;
+  for (const part of parts) if (!enqueue({kind:"text",text:part,...(long ? {long} : {})})) { arrived(long,0,false); break; }
 }
 function flushCapture() {
   const value = capture.value;

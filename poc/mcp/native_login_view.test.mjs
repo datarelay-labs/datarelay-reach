@@ -236,3 +236,18 @@ test("a timed out browser write drops dependent text and the next explicit retur
  await returnControl();
  assert.deepEqual(requests.map(([path])=>path),["input","return"]);
 });
+
+test("a long paste stops where a part of it did not arrive and says how much is there, and its lines stay lines",async()=>{
+ const script=liveScript.slice(0,liveScript.lastIndexOf("void connect();"))+'show("held"); acknowledgedStream="fixture";';
+ let sent=0;
+ const {element,requests}=viewer(async()=>({ok:++sent!==3,status:sent===3?502:204}),script);
+ const capture=element("capture"),text="\ud55c\ud83d\ude00e\u0301\u1112\u1161\u11ab\n".repeat(1250);
+ capture.value=text.replaceAll("\n","\r\n");
+ capture.events.input({});
+ await new Promise(resolve=>setTimeout(resolve,100));
+ const parts=requests.map(([,body])=>JSON.parse(body).text);
+ assert.equal(parts.length,3,"nothing goes after the one that did not arrive");
+ assert.ok(text.startsWith(parts.join("")));
+ for(const part of parts)assert.match(part,/\n$/u,"a part ends with a whole character");
+ assert.equal(element("status").textContent,"1024 of 10000 characters arrived for certain. Look at the picture before you go on.");
+});
