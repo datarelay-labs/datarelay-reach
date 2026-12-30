@@ -6540,36 +6540,58 @@ async fn after_the_second_part_of_an_answer_the_long_rest_is_not_asked_for_again
 
 #[tokio::test]
 async fn a_picture_from_before_control_went_away_and_came_back_is_nothing_to_act_on() {
-    // The worker takes its time to say what the desktop did, or to take the picture.
-    let slow = |what: &'static str| {
-        harness_with_handler(move |probe, operation, args, id| {
+    // Control moves while the worker says what the desktop did, or while it takes the picture: within its answer, and not some
+    // milliseconds after the call, which on a busy machine is after the answer.
+    for (what, look) in [("settle", json!({"wait_ms": 50})), ("capture", json!({}))] {
+        let moves: Arc<Mutex<Option<Arc<Entry>>>> = Arc::default();
+        let meanwhile = moves.clone();
+        let h = harness_with_handler(move |probe, operation, args, id| {
             if operation == what && (what == "settle" || args["format"] == "working") {
-                std::thread::sleep(Duration::from_millis(150));
+                if let Some(entry) = meanwhile.lock().unwrap().take() {
+                    entry.session().gate.advance(Actor::Human);
+                    entry.session().gate.advance(Actor::Ai);
+                }
             }
             well_behaved(probe, operation, args, id)
-        })
-    };
-    for (what, look) in [("settle", json!({"wait_ms": 50})), ("capture", json!({}))] {
-        let h = slow(what);
+        });
         let (row, revision, _) = observed_desktop(&h).await;
         let mut look = look;
         look["site_id"] = json!("Jump");
         if what == "settle" {
             look["since"] = json!(revision);
         }
-        let (manager, other) = (h.manager.clone(), row.clone());
-        let away = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            manager
-                .transfer("rick", &other, Actor::Human)
-                .await
-                .unwrap();
-            manager.transfer("rick", &other, Actor::Ai).await.unwrap()
-        });
+        let (entry, _) = h.manager.active("rick", &row).unwrap();
+        *moves.lock().unwrap() = Some(entry.clone());
         let answer = drive(&h, "browser_preview", look).await;
-        assert_eq!(away.await.unwrap().epoch, 2);
+        assert!(moves.lock().unwrap().is_none(), "{what}: control moved");
+        assert_eq!(entry.session().gate.controller().unwrap().epoch, 2);
         assert_eq!(answer["status"], "NOT_READY", "{what}: {answer}");
         assert!(answer.get("content").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_picture_given_just_before_control_went_away_and_came_back_is_nothing_to_act_on() {
+    // The answer was right when it was given. What it handed out is not good for anything once control has moved.
+    for unchanged in [true, false] {
+        let h = harness(4, 2);
+        let (row, revision, _) = observed_desktop(&h).await;
+        let mut look = json!({"site_id": "Jump", "wait_ms": 50});
+        if unchanged {
+            look["since"] = json!(revision);
+        }
+        let answer = drive(&h, "browser_preview", look).await;
+        let (said, _) = seen_of(&answer);
+        let screen = &said["screen"];
+        assert_eq!(screen["picture"].is_null(), unchanged, "{answer}");
+        let given = screen["revision"].as_str().unwrap().to_owned();
+        for to in [Actor::Human, Actor::Ai] {
+            h.manager.transfer("rick", &row, to).await.unwrap();
+        }
+        let click = json!({"site_id": "Jump", "revision": given, "x": 5, "y": 6, "kind": "click"});
+        let refused = drive(&h, "browser_act_point", click).await;
+        assert_eq!(refused["status"], "REVISION_CHANGED", "{refused}");
+        assert!(actions_of(&h.fake.probe(0)).is_empty());
     }
 }
 
