@@ -217,6 +217,7 @@ pub struct File {
     pub bytes: u64,
     pub mime: String,
     pub expires: String,
+    pub quota: Option<(usize, usize, u64, u64)>,
 }
 pub struct Chunk {
     pub name: String,
@@ -638,6 +639,7 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) ->
             "filename": filename(&file.name, &file.kind, &file.sha, &file.mime), "at": file.at,
             "kind": file.kind, "sha": file.sha, "bytes": file.bytes.to_string(),
             "source": format!("{surface} {name}"), "work": source, "expires": file.expires,
+            "quota":file.quota,
             "retention": if s.work == "member" { "Kept" } else { "Temporary" }
         }));
         for (op, label) in [
@@ -2056,6 +2058,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                         bytes: 123,
                         mime: "image/png".into(),
                         expires: "2027-01-01".into(),
+                        quota: None,
                     })
                     .collect())
             })

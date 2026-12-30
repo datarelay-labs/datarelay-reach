@@ -170,6 +170,11 @@ function decisionContext(){
 }
 
 async function operation(name,args,signal,until){
+ if(args?.fileLimits!==undefined){
+   const {applyFileLimits}=await import("../browser/file_spool.mjs");
+   if(!applyFileLimits(args.fileLimits))return {status:"INVALID_INPUT"};
+   delete args.fileLimits;
+ }
  if(name==="allocate"){
    // The Core stages a saved state into the directory before a registered open; the directory must exist first.
    if(retired||opening)return {status:"BROWSER_UNAVAILABLE"};

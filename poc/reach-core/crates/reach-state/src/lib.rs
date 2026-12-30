@@ -1260,6 +1260,13 @@ fn relative(namespace: &str, key: &str) -> io::Result<PathBuf> {
 }
 
 impl Txn {
+    pub fn snapshot_bytes(&self) -> u64 {
+        self.tree
+            .values()
+            .map(|entry| entry.bytes.as_ref().map_or(0, |b| b.len() as u64) + 8192)
+            .sum()
+    }
+
     pub fn get(&self, namespace: &str, key: &str) -> io::Result<Option<&[u8]>> {
         match self.tree.get(&relative(namespace, key)?) {
             Some(Entry {

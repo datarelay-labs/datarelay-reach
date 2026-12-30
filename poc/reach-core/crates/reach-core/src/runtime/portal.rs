@@ -92,6 +92,17 @@ pub(crate) fn access<E: Env>(
                 mime: text("mime_type"),
                 bytes: item["bytes"].as_u64().ok_or("UNAVAILABLE")?,
                 expires: text("expires_at"),
+                quota: if kept {
+                    let l = vault.limits.get();
+                    Some((
+                        items.len(),
+                        l.kept_files,
+                        vault.usage().owner_bytes(&a.member),
+                        l.kept_bytes,
+                    ))
+                } else {
+                    None
+                },
             });
         }
         return Ok(Answer::Files(files));

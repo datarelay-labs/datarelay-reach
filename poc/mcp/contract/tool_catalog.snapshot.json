@@ -2,39 +2,39 @@
   "tools": {
     "artifact_fetch": {
       "generic": {
-        "sha256": "cbb539ad86e4338ef4d2dab6035fcfac2169985621a1f63a5f2629bfa1791493",
+        "sha256": "3a8790f6752d7367b70171fac1b1db093f6deefdbefbb9dc5da11bd8e61cf602",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       },
       "workspace": {
-        "sha256": "a76cdd08458923e5d4f0bf7924a04441539c80bfe5f660453a8bf872acc1af9b",
+        "sha256": "e926d26ae03d5adacb3916f50e45c48922c3428e29717ef99bcb181585125774",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       },
       "registered_workspace": {
-        "sha256": "aec151e54e4d8697186a512b1126166a0f288a53130d2e78d80d3624b5234dff",
+        "sha256": "31688aa91e9ba7cddb49ac552aa6939eee914d055fe335c852527ffd48cd950a",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       },
       "public_context": {
-        "sha256": "aec151e54e4d8697186a512b1126166a0f288a53130d2e78d80d3624b5234dff",
+        "sha256": "31688aa91e9ba7cddb49ac552aa6939eee914d055fe335c852527ffd48cd950a",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       },
       "registered_workspace_with_public_context": {
-        "sha256": "aec151e54e4d8697186a512b1126166a0f288a53130d2e78d80d3624b5234dff",
+        "sha256": "31688aa91e9ba7cddb49ac552aa6939eee914d055fe335c852527ffd48cd950a",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       },
       "desktop": {
-        "sha256": "aec151e54e4d8697186a512b1126166a0f288a53130d2e78d80d3624b5234dff",
+        "sha256": "31688aa91e9ba7cddb49ac552aa6939eee914d055fe335c852527ffd48cd950a",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       },
       "registered_native_workspace": {
-        "sha256": "aec151e54e4d8697186a512b1126166a0f288a53130d2e78d80d3624b5234dff",
+        "sha256": "31688aa91e9ba7cddb49ac552aa6939eee914d055fe335c852527ffd48cd950a",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       },
       "registered_native_workspace_with_public_context": {
-        "sha256": "aec151e54e4d8697186a512b1126166a0f288a53130d2e78d80d3624b5234dff",
+        "sha256": "31688aa91e9ba7cddb49ac552aa6939eee914d055fe335c852527ffd48cd950a",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       },
       "browser_native_helpers": {
-        "sha256": "cbb539ad86e4338ef4d2dab6035fcfac2169985621a1f63a5f2629bfa1791493",
+        "sha256": "3a8790f6752d7367b70171fac1b1db093f6deefdbefbb9dc5da11bd8e61cf602",
         "description_sha256": "92dd39652d9986061849fdb625be8f024a2264a46e18e7e7d86d0a026c6d445d"
       }
     },
@@ -720,35 +720,35 @@
     },
     "file_put": {
       "generic": {
-        "sha256": "b9944034805363a668ddd2c243984b83eb98a65f44148ab8ed28090eddc1471e",
+        "sha256": "f3cb485d0ddfebeeae8258a27935616e7da1cb1990d870db268dfb8c634c5956",
         "description_sha256": "a1eafe49139cc189c5b52f0ed0227b0ab35e9e4fdcd8d7c21cf96e77dc9e22f2"
       },
       "workspace": {
-        "sha256": "ad73cd7c4795e6814ad486a65a5ffed357aac59ab5ff3306c3343d952f927eca",
+        "sha256": "fd870bd5315b07953fe02a989b5a5e00a3e297cf8238279736cd88d0c68d5e4e",
         "description_sha256": "a1eafe49139cc189c5b52f0ed0227b0ab35e9e4fdcd8d7c21cf96e77dc9e22f2"
       },
       "registered_workspace": {
-        "sha256": "46a1551c8ad2fb6d8d698a989c2c9cf5496decfae02e1c01b98751399976c79f",
+        "sha256": "27c2b4774d4e3d5d8999d2f050456b42017934865083fd44bf487639fb540640",
         "description_sha256": "a1eafe49139cc189c5b52f0ed0227b0ab35e9e4fdcd8d7c21cf96e77dc9e22f2"
       },
       "public_context": {
-        "sha256": "46a1551c8ad2fb6d8d698a989c2c9cf5496decfae02e1c01b98751399976c79f",
+        "sha256": "27c2b4774d4e3d5d8999d2f050456b42017934865083fd44bf487639fb540640",
         "description_sha256": "a1eafe49139cc189c5b52f0ed0227b0ab35e9e4fdcd8d7c21cf96e77dc9e22f2"
       },
       "registered_workspace_with_public_context": {
-        "sha256": "46a1551c8ad2fb6d8d698a989c2c9cf5496decfae02e1c01b98751399976c79f",
+        "sha256": "27c2b4774d4e3d5d8999d2f050456b42017934865083fd44bf487639fb540640",
         "description_sha256": "a1eafe49139cc189c5b52f0ed0227b0ab35e9e4fdcd8d7c21cf96e77dc9e22f2"
       },
       "desktop": {
-        "sha256": "46a1551c8ad2fb6d8d698a989c2c9cf5496decfae02e1c01b98751399976c79f",
+        "sha256": "27c2b4774d4e3d5d8999d2f050456b42017934865083fd44bf487639fb540640",
         "description_sha256": "a1eafe49139cc189c5b52f0ed0227b0ab35e9e4fdcd8d7c21cf96e77dc9e22f2"
       },
       "registered_native_workspace_with_public_context": {
-        "sha256": "46a1551c8ad2fb6d8d698a989c2c9cf5496decfae02e1c01b98751399976c79f",
+        "sha256": "27c2b4774d4e3d5d8999d2f050456b42017934865083fd44bf487639fb540640",
         "description_sha256": "a1eafe49139cc189c5b52f0ed0227b0ab35e9e4fdcd8d7c21cf96e77dc9e22f2"
       },
       "browser_native_helpers": {
-        "sha256": "b9944034805363a668ddd2c243984b83eb98a65f44148ab8ed28090eddc1471e",
+        "sha256": "f3cb485d0ddfebeeae8258a27935616e7da1cb1990d870db268dfb8c634c5956",
         "description_sha256": "a1eafe49139cc189c5b52f0ed0227b0ab35e9e4fdcd8d7c21cf96e77dc9e22f2"
       }
     },
@@ -1149,6 +1149,7 @@
       "DIALOG_UNAVAILABLE",
       "DIALOG_UNKNOWN",
       "DISCONNECTED_BY_SERVER",
+      "DISK_FULL",
       "DOWNLOAD_CANCELED",
       "DOWNLOAD_FAILED",
       "EFFECT_BLOCKED",
@@ -1249,7 +1250,7 @@
       "UNCHANGED",
       "active"
     ],
-    "contracts_sha256": "7b12e183a73501fd048127d73f1b1497b91f55580971f08dc3c89d574509d5b8"
+    "contracts_sha256": "c66e7c118d359264a3bbfa2a76c978ef9351674a552810bb39d0b4fbf467a380"
   },
   "state_files": {
     "oauth-grants.enc": {

@@ -65,23 +65,29 @@ Query Preview reads at most 7 days, up to 8 indexes and offsets up to 100,000; l
 |---|---|---|
 | 1024 desktops registered in the portal | Refused with the number | `reach-core/src/desktop/registry.rs LIMIT` |
 | 64 networks | Put several into one | `reach-core/src/desktop/networks.rs LIMIT` |
-| A desktop unused for 5 minutes ends, and any after 60 minutes (`rdp.idle_ms`, `rdp.lifetime_ms`, up to 24 hours) | The person signs in to Windows again: a Windows password is never kept | |
+| A desktop unused for 5 minutes ends, and any after 60 minutes, until an administrator says otherwise (up to 24 hours) | The person signs in to Windows again: a Windows password is never kept. To watch a desktop does not keep it open | |
 | 2 failed Windows sign-ins of one account within 30 minutes | Reach sends no further password for it until the time it shows. Domain controllers lock accounts after a few more, and Windows cannot tell Reach how many are left. An account is counted over all desktops and people | `reach-core/src/desktop/policy.rs DEFAULT_FAILURES` |
 | 12 Windows sign-ins per person and hour | The page says when the next one is possible | `reach-core/src/desktop/policy.rs DEFAULT_MEMBER_SUBMISSIONS` |
 | 512 characters of text in one action | The text is typed up to there and the answer says how far. Read the screen, then go on | `reach-core/src/desktop/control.rs MAX_TEXT_CODE_POINTS` |
 | 512 MiB of memory per desktop worker | That desktop ends and says so; others go on | `reach-core/src/desktop/budget.rs MEMORY_BYTES / 1024 / 1024` |
 
-These protect Windows accounts and the server; an operator can change the sign-in policy per desktop (`rdp.auth_policy`). A page
-for it does not exist on purpose: loosening it can lock people out of their company's network.
+These protect Windows accounts and the server. An administrator changes the times and the numbers of sign-ins under
+*Administration, Operation*, for all desktops or for one, while Reach runs. What makes a protection weaker is said with the people
+and accounts it touches and has to be accepted ([Operation](ADMINISTRATION.md#operation)).
 
 ## Files and evidence
 
 | Limit | What happens, and what to do | Source |
 |---|---|---|
-| 320 MiB for a file, 384 MiB per browser | The download is refused and the reason named. Others that run go on | |
-| 96 files a browser keeps at a time | The oldest one that was read gives way. One that nobody read is not deleted for a new one without telling | |
-| 32 kept files, 512 MiB per person, for 24 hours | Keeping another one is refused aloud, or makes room from files that were read. The page shows until when each is kept | `reach-artifact/src/store.rs MAX_EVIDENCE_ITEMS` |
-| 4 GiB of kept files on the server | The same, for everybody together | `reach-core/src/evidence.rs VAULT_BYTES / 1024 / 1024 / 1024` |
+| 320 MiB for a file, 384 MiB and 96 files per browser | A file that is too large is refused with the limit. When a browser has no room, files that were read give way, oldest first; one that nobody read stays, and the new one is refused | |
+| 640 MiB of working files per person, 1.5 GiB for everybody | The next file is refused and says whose room is full. Nothing of another person gives way for it | |
+| 32 kept files, 512 MiB per person, for 24 hours | What Reach kept by itself after a download gives way, oldest first, and the answer names it. What somebody asked to keep stays, and another one is refused. The page shows until when each is kept | `reach-artifact/src/store.rs MAX_EVIDENCE_ITEMS` |
+| 4 GiB of kept files on the server | The next one is refused. Nothing of another person gives way for it | `reach-core/src/evidence.rs VAULT_BYTES / 1024 / 1024 / 1024` |
+| 2 GB of the disk stay free, or 5 % of a larger one | A file, a kept file or a backup that would go below is refused before anything is written (`DISK_FULL`) | |
+
+All of these but the free space are set under *Administration, Operation* ([Files and backups](ADMINISTRATION.md#operation)), up to
+2 GiB for one file and 30 days. More than the disk has room for cannot be saved. A smaller number deletes nothing: what is there
+stays until its own time. A kept file has the time that held when it was kept.
 
 “Downloaded” means that Reach has the file. Whether ChatGPT or Claude has it is a second step: the client fetches it, and its
 answer says how many bytes arrived.
@@ -90,7 +96,7 @@ answer says how many bytes arrived.
 
 | Limit | What happens, and what to do | Source |
 |---|---|---|
-| 50 backups | The next one by hand is refused until one is deleted. Turn on deleting by age in Retention: it always keeps the newest | `reach-core/src/platform.rs BACKUPS` |
+| 50 backups, until an administrator says otherwise under Operation | The next one by hand is refused until one is deleted. Turn on deleting by age in Retention: it always keeps the newest | `reach-core/src/platform.rs BACKUPS` |
 | Deleting by age is off at first | Nothing an administrator did not ask for is deleted. System Health tells when backups or the audit pile up | |
 | 5 or 10 people who work at the same time need the sizes of [REACH_OPERATIONS](REACH_OPERATIONS.md#2-hardware) | People wait, and see that they wait and why. Capacity in Administration shows who waits | |
 
@@ -112,32 +118,32 @@ answer says how many bytes arrived.
 
 ## What needs a restart
 
-Administration changes take effect while Reach runs. Operation stores only the choices an administrator made.
-Clearing a choice uses the installation setting, then the built-in default. Editing the installation file itself
-requires a restart except where the table says SIGHUP. A lower count leaves existing sessions open.
+Nothing an administrator changes in the portal does. What is decided there is kept apart from the installation file and goes before
+it; *Use ... again* takes the decision back. The file itself is read at the start, except for the members file, which
+`SIGHUP` reads again.
 
-| Setting | When and why |
+**Changed while Reach runs**
+
+| Setting of the file | Where |
 |---|---|
-| `listen`, `origin` | Restart to bind the listener and construct the trusted public origin, OAuth issuer and browser checks. Use Network for a managed address change. |
-| `state_dir`, `state_startup`, `state_key_file` | Restart to lock the store, check its history and derive the keys for sealed data. Changing a key alone cannot move a store. |
-| `members_file` | Restart to change the path. SIGHUP rereads members, application policy and the optional desktop list at the current path. |
-| `node`, `worker_script`, `worker_manifest_sha256`, `PLAYWRIGHT_BROWSERS_PATH` | Restart to verify the installed browser program and packages and construct the worker launcher. |
-| `openssl`, `client_metadata` | Restart to build the certificate probe and the OAuth metadata resolver with their program paths and trust rules. |
-| `owner` | Restart to install or remove the owner routes and load the secret, account, target and pin. |
-| `edge` | Restart to select the management socket and origin file. The edge service manages addresses and certificates live. |
-| `redirects` | Restart to rebuild the OAuth callback allow-list used throughout authorization. |
-| `network` | Restart to change the installation policy used to seed application access. Use Application access to change networks, names and pins live. |
-| `headed` | Restart to change how browser processes launch. |
-| `work_binding`, `work_audit` | Restart to change how the router assigns calls to Work and records them. |
-| `native_reads` | Restart to enable the Native read implementation and its worker bindings. |
-| `native_builds_file`, `native_write_tenants`, `native_change_actions` | Restart to change the builds path. SIGHUP reads its contents and the write permissions again. |
-| `native_dormant` | Test builds only. The fixture selects inactive Native operations at startup. |
-| `max_workers`, `member_workers`, `member_contexts`, `rdp.capacity`, `rdp.member_capacity` | Startup seeds for the scheduler. Use Capacity to change the stored worker policy live. |
-| `ISOC_BROWSER_WORKER_MAX`, `ISOC_BROWSER_WORKER_MAX_FDS`, `ISOC_BROWSER_WORKER_RETRY_AFTER_S` | Restart to read the scheduler environment and calculate resource budgets. |
-| `idle_ms`, `work_idle_ms`, `work_sessions`, `member_sites`, `max_grants_per_member`, `native_uncertain_per_person` | Change live under Operation, Work and browsers. |
-| `session_state` | Change `max_age_ms` in Operation. Restart to set the periodic save interval `periodic_ms` used by the browser save loop. |
-| `rdp` | Restart to verify the worker program and digest and prepare its private directory. Operation changes availability, idle time, lifetime and sign-in protection live. File overrides under `rdp.auth_policy.targets` use aliases. |
-| `RUNTIME_DIRECTORY` | The service manager supplies the directory for restart status when starting Core. |
+| `max_workers`, `member_workers`, `member_contexts`, `rdp.capacity`, `rdp.member_capacity` | Capacity. The file only says what it begins with |
+| `idle_ms`, `work_idle_ms`, `work_sessions`, `member_sites`, `max_grants_per_member`, `native_uncertain_per_person`, and `max_age_ms` of `session_state` | Operation, *Work and browsers* |
+| `rdp.idle_ms`, `rdp.lifetime_ms`, `rdp.auth_policy`, and whether there is Remote Desktop at all | Operation, *Remote Desktop* |
+| Sizes, numbers and times of files, number of backups | Operation, *Files and backups* |
+| `network`, and the networks, names, certificates and desktops of the `members_file` | Application access, Remote Desktop networks, Applications |
+| `origin`, and the certificate | Network and HTTPS, where `edge` is set up |
+| People, groups, their rights, alerts, retention, timezone | Their own pages |
+| The content of `members_file`, `native_builds_file`; `native_write_tenants`, `native_change_actions` | `SIGHUP` reads them again |
+
+**Read once at the start, and why**
+
+| Setting | Why |
+|---|---|
+| `listen`, `edge`, `redirects`, `owner` | The socket, the service in front and the routes of sign-in are built from them. To change them is to install Reach differently |
+| `state_dir`, `state_startup`, `state_key_file`, `members_file` | Where the state and its key are. Another folder is another Reach; a key that changes under an open state could not read it |
+| `node`, `worker_script`, `worker_manifest_sha256`, `PLAYWRIGHT_BROWSERS_PATH`, `openssl`, `client_metadata`, `rdp` (`worker`, `worker_sha256`, `directory`) | Programs and the digests they have to have. They are checked before anything runs, and an update replaces all of them together |
+| `headed`, `work_binding`, `work_audit`, `native_reads`, the interval `periodic_ms` of `session_state`, `ISOC_BROWSER_WORKER_MAX`, `ISOC_BROWSER_WORKER_MAX_FDS`, `ISOC_BROWSER_WORKER_RETRY_AFTER_S`, `RUNTIME_DIRECTORY` | How the program itself runs. The installer sets them, and no administrator needs another value |
+| `native_dormant` | For test builds only |
 
 ## Not part of this version
 

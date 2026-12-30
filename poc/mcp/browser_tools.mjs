@@ -174,8 +174,8 @@ tools.push(["artifact_list","List the current browser session's file and capture
  ["file_put","Stage one ordered base64 file chunk in the current browser session. Use a fresh upload_id for each file and repeat its name, MIME type, byte count and whole-file SHA-256 on every call. When an answer was lost, send the same chunk again: it is not stored twice. INVALID_OFFSET keeps what is there and gives next_offset, where the upload goes on.",{...model({
    upload_id:fileId,name:{type:"string",minLength:1,maxLength:1024,pattern:"^[^\\x00-\\x1f\\x7f]+$"},
    mime_type:{type:"string",maxLength:256,pattern:"^[\\w!#$&^.+*-]+/[\\w!#$&^.+*-]+(?:;[ -~]*)?$"},
-   total_bytes:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER},
-   sha256:{type:"string",pattern:"^[a-f0-9]{64}$"},offset:{type:"integer",minimum:0,maximum:Number.MAX_SAFE_INTEGER},
+   total_bytes:{type:"integer",minimum:0,maximum:2**31},
+   sha256:{type:"string",pattern:"^[a-f0-9]{64}$"},offset:{type:"integer",minimum:0,maximum:2**31-1},
    // The padded tail also constrains the unused bits to match Buffer's canonical encoding.
    data_base64:{type:"string",maxLength:699052,pattern:"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$"}
  }),if:{properties:{total_bytes:{minimum:1}}},then:{properties:{data_base64:{minLength:1}}}}]);

@@ -2080,6 +2080,77 @@ async fn an_idle_session_is_closed_by_the_tick_and_a_busy_one_is_not() {
     assert_eq!(h.state("rick", "Lab").0, "disconnected");
 }
 
+#[tokio::test]
+async fn remote_desktop_is_turned_off_and_on_while_everything_else_runs() {
+    let h = harness(6, 3);
+    let live = crate::operating::Live::installed();
+    h.manager.bind_operating(live.clone());
+    active(&h, "Jump").await;
+    h.login("tester2", "Lab").await;
+    assert_eq!(h.manager.live_count(), 2);
+
+    live.decide(json!({"generation": 1, "desktop": {"enabled": false}}));
+    // Nothing is opened from that moment on, and what is open ends with the next round and says why.
+    assert_eq!(h.login("rick", "Lab").await.status, "DESKTOP_OFF");
+    h.manager.tick().await;
+    assert_eq!(h.manager.live_count(), 0);
+    let listed = h.desktop.tool("rick", "desktop_list", &json!({})).await;
+    assert!(listed.to_string().contains("turned_off"), "{listed}");
+    assert_eq!(
+        h.submit("tester2", "Lab", b"a", b"b").await.status,
+        "DESKTOP_OFF"
+    );
+    // Who has which desktop did not change.
+    assert_eq!(h.row("rick", "Jump").alias, "Jump");
+
+    live.decide(json!({"generation": 2}));
+    active(&h, "Jump").await;
+    assert_eq!(h.manager.live_count(), 1);
+}
+
+#[tokio::test]
+async fn a_new_time_holds_for_open_desktops_and_one_desktop_can_have_its_own() {
+    let h = harness(6, 3);
+    let live = crate::operating::Live::installed();
+    h.manager.bind_operating(live.clone());
+    active(&h, "Jump").await;
+    active(&h, "Lab").await;
+    let jump = h.row("rick", "Jump").id.clone();
+    advance(4 * MINUTE);
+    live.decide(
+        json!({"generation": 1, "desktop": {"idle_ms": 3 * MINUTE, "targets": {jump: {"idle_ms": 30 * MINUTE}}}}),
+    );
+    h.manager.tick().await;
+    assert_eq!(h.state("rick", "Lab").0, "disconnected");
+    assert_eq!(h.state("rick", "Jump").0, "active");
+    // Somebody looks on all the time, as the viewer does. That is no use of the desktop, and it ends all the same.
+    let cookie = sign_in(&h, "rick");
+    let ask = || Ask {
+        cookie: Some(&cookie),
+        ..Ask::default()
+    };
+    let watch = format!(
+        "/native-login/desktop-view/watch/{}",
+        h.row("rick", "Jump").key()
+    );
+    let place = view(&h, "GET", &watch, ask()).await;
+    let path = place.headers["location"].to_str().unwrap().to_owned();
+    let proof = proof_of(&view(&h, "GET", &path, ask()).await);
+    for minute in 4..30 {
+        assert_eq!(
+            h.state("rick", "Jump").0,
+            "active",
+            "after {minute} minutes"
+        );
+        advance(MINUTE);
+        let frame = format!("{path}/frame");
+        let seen = view(&h, "GET", &frame, asking(&cookie, &proof, None)).await;
+        assert_eq!(seen.code, 200);
+        h.manager.tick().await;
+    }
+    assert_eq!(h.state("rick", "Jump").0, "disconnected");
+}
+
 /// The number the deploy asks for before it restarts the Core is the number of sessions a restart would end. It follows every
 /// way a session ends, for every member, and leaves nothing behind that would block a deploy for good.
 #[tokio::test]

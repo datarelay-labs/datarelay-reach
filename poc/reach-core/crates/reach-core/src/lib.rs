@@ -8,6 +8,7 @@ mod check;
 mod config;
 mod desktop;
 mod evidence;
+mod file_limits;
 mod migrate;
 mod native;
 mod native_builds;
@@ -536,6 +537,7 @@ fn assemble_with(
         },
         stopping.clone(),
     );
+    workers.evidence().limits.apply(operating.get().files());
 
     let mut core_runtime = runtime::CoreRuntime::new(auth.clone())
         .with_works(works.clone())

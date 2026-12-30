@@ -9,14 +9,23 @@ const setting=(key,fallback)=>{
  return value;
 };
 // Lifetime defaults come from the workflow in artifact_lifetime_measurement.test.mjs.
-export const fileLimits=Object.freeze({
+const limits={
  file:setting("MAX_BYTES",320*MiB),binding:setting("BINDING_BYTES",384*MiB),
- global:setting("GLOBAL_BYTES",1024*MiB),items:setting("ITEMS",16),
+ global:setting("GLOBAL_BYTES",1536*MiB),items:setting("ITEMS",96),
  ttl:setting("TTL_MS",3600000),maxLifetime:setting("MAX_LIFETIME_MS",3600000),
  relay:setting("RELAY_BYTES",1024*MiB),
  // How long a fully delivered file stays readable for a client retry; capped by ttl and maxLifetime.
  redelivery:setting("REDELIVERY_MS",600000)
-});
+};
+export const fileLimits=Object.freeze(Object.defineProperties({},Object.fromEntries(
+ Object.keys(limits).map(key=>[key,{enumerable:true,get:()=>limits[key]}]))));
+// Each worker owns one binding. Stores and the proxy keep a reference to the same limits.
+export function applyFileLimits(values){
+ const keys=["file","binding","global","items","relay"];
+ if(!values||keys.some(key=>!Number.isSafeInteger(values[key])||values[key]<1)||values.file>2**31)return false;
+ for(const key of keys)limits[key]=values[key];
+ return true;
+}
 export const fileChunk=512*1024;
 export const fileId=value=>typeof value==="string"&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(value);
 export const mimeValue=value=>typeof value==="string"&&value.length<=256&&

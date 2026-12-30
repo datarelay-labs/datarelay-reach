@@ -15,7 +15,7 @@ sizes at which something ends, are in [LIMITS](LIMITS.md).
 |---|---|---|
 | Browser sessions | Per member sites, saved sign-in restore, observe, act, capture, artifacts | VERIFIED (WP3 runs, live use); 5 and 10 member load VERIFIED |
 | Native RDP desktops | Sign-in by the Owner in the native login view, observe, click, keys (71 key vocabulary), text, resize (FHD, QHD, UHD), capture, take over and hand back | VERIFIED live against the customer jumphost (read-only actions) and by the Windows-free suites (496 workspace tests, 51 worker tests, 144 Node tests); real Windows behavior (DPI, layouts, reconnect on drop) UNVERIFIED, TEST_PLAN RW-01 to RW-08 |
-| Artifact Engine | Temporary artifacts (session, memory or spool), explicit `artifact_retain` into sealed persistent evidence (24 h, 4 GiB vault cap) | VERIFIED live for Browser captures across a service restart and an upgrade (AL-PERSIST-LIVE); RDP frame live DESIGNED |
+| Artifact Engine | Temporary artifacts (session, memory or spool), explicit `artifact_retain` into sealed persistent evidence (24 h and 4 GiB as installed; Administration, Operation) | VERIFIED live for Browser captures across a service restart and an upgrade (AL-PERSIST-LIVE); RDP frame live DESIGNED |
 | Production | Not deployed, not changed | UNVERIFIED |
 
 ## 2. Hardware
@@ -27,7 +27,7 @@ Measured on dev (8 vCPU, 29 GB) with Browser workers (TEST_PLAN, WP-D re-measure
 | 5 | 1.94 | 1.96 GB | 41 | 1025 |
 | 10 | 3.24 | 3.40 GB | 81 | 2010 |
 
-Recommended: 5 users 8 vCPU and 16 GB; 10 users 16 vCPU and 32 GB (about 4 GB headroom for RDP sessions, which are not in the measurement). Disk: the Core state directory plus up to 4 GiB of evidence plus up to 80 MiB of spool per desktop session; keep at least twice the evidence cap free. The service unit limits memory at 6 GB (high) and 7 GB (max); size those from the measured peaks before a bigger deployment. A trial with one or two members would fit in 4 vCPU and 8 GB (an estimate, not measured). Each desktop session may use up to 512 MiB of worker memory by its budget (not measured at that level). These are measurements on one host, not a guarantee for another.
+Recommended: 5 users 8 vCPU and 16 GB; 10 users 16 vCPU and 32 GB (about 4 GB headroom for RDP sessions, which are not in the measurement). Disk: the Core state directory plus 1.5 GiB of working files and 4 GiB of evidence (more when Operation says so) plus up to 80 MiB of spool per desktop session; keep at least twice the evidence cap free. The service unit limits memory at 6 GB (high) and 7 GB (max); size those from the measured peaks before a bigger deployment. A trial with one or two members would fit in 4 vCPU and 8 GB (an estimate, not measured). Each desktop session may use up to 512 MiB of worker memory by its budget (not measured at that level). These are measurements on one host, not a guarantee for another.
 
 ### 2.1 Candidate host prod-atlas (read-only survey, 2026-12-16)
 
@@ -230,14 +230,14 @@ There is no change of the key while the Core serves.
 - A manual backup is a copy of the state directory (any time; an item copied mid-save has no `record.rcev` yet and is discarded on restore) plus the key file.
 - Start time grows with the vault: restore verifies every byte at about 70 MiB/s (measured 62 to 70 MiB/s, TEST_PLAN WP-D), so a vault near its 4 GiB cap needs about one minute at start (extrapolated, not measured at that size). Keeping a 14.4 MB UHD frame took 281 ms and reading it back 74 ms.
 - Recover: stop the service, restore the state directory and the key file with their owner and modes, start the service, and read `evidence_restored kept=N discarded=M` in the journal. Items that fail their size or SHA-256 check, belong to another member, are expired or are not sealed with this key are removed and counted.
-- Limits: 4 GiB of evidence per Core (a save beyond it is refused with `FILE_QUOTA` and the artifact stays with its session), and the per member limits of the artifact store.
+- Limits: the room for kept files of one person and of everybody ([LIMITS](LIMITS.md#files-and-evidence)), changed under Administration, Operation. A save beyond them is refused with `ARTIFACT_LIMIT` or `FILE_QUOTA`, one the disk has no room for with `DISK_FULL`, and the file stays with its session.
 
 ## 8. Monitoring
 
 - `/health` (local): `artifacts.evidence` (per member items, files, bytes), `held_bytes`, `file_bytes`, `sessions` and desktops.
 - Journal events to watch: `evidence_restored` (kept and discarded counts at start), `evidence_discarded reason=` (`not a member`, `not an item`, `not its own`, `expired`, `does not open`), `desktop_ended reason=`, `desktop_reclaimed clean=`, `session_restore reason=`.
 - Suggested alerts: a start with `discarded` above 0 that was not an expected expiry; `FILE_QUOTA` refusals; free disk under twice the evidence cap; Core memory near the unit's high limit; a `desktop_reclaimed clean=false`.
-- The tick (every 250 ms) ends idle and over-age sessions: browsers by `idle_ms` (900000 ms in the dev configuration), desktops by 5 min idle and 60 min lifetime, and a desktop session over its budget (512 MiB worker memory, 64 open files, 80 MiB spool) is ended.
+- The tick (every 250 ms) ends idle and over-age sessions: browsers by `idle_ms` (900000 ms in the dev configuration), desktops by 5 min idle and 60 min lifetime unless Operation says otherwise, and a desktop session over its budget (512 MiB worker memory, 64 open files, 80 MiB spool) is ended.
 
 ### Portal sign-ins
 
@@ -373,7 +373,7 @@ steps above bring the new library in. Until then the Core runs with the old one.
 | Return to the Node gateway | `rollback-core.sh` as root: stops the Core, verifies the legacy state is untouched, backs up what the Core changed, starts the Node gateway, deletes nothing; sign-ins or grants made while the Core served must be made again |
 | Service does not start | `check-config` output; key file mode or path; state directory owner |
 | Evidence missing after a start | Journal `evidence_discarded` reasons; a wrong or replaced key file; a restore from the wrong backup; the 24 h lifetime |
-| Disk full | `FILE_QUOTA` refusals leave artifacts with their sessions; free space, sign members out (deletes their evidence) or wait for expiry |
+| Disk full | `DISK_FULL` refusals leave artifacts with their sessions, and System Health warns before; free space, sign members out (deletes their evidence) or wait for expiry |
 | A desktop session stuck | Close it with `desktop_close`; the Core reclaims its worker, spool and slot (`desktop_reclaimed`) |
 | Account lockout risk | Sign-in attempts are counted per account and survive a restart; wait for the stated retry time |
 
