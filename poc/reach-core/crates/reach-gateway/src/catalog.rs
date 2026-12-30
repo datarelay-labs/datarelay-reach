@@ -738,8 +738,37 @@ pub fn attach_invalid_field(result: &mut Value, tool: &Value, arguments: &Value)
             result["data"]["allowed"] = values.clone();
         }
     }
+    if reason == "not_allowed_here" {
+        if let Some((told, values)) = taken_only_for(&tool["inputSchema"], arguments, &field) {
+            result["data"]["only_for"] = json!({ told: values });
+        }
+    }
     result["data"]["field"] = json!(field);
     result["data"]["reason"] = json!(reason);
+}
+
+/// The field, and its values, on which one hangs that a call may not have as it is: `text` is only for kind type, fill or choose.
+/// Read from the listed schema; in a batch from the form of the step.
+fn taken_only_for(schema: &Value, arguments: &Value, field: &str) -> Option<(String, Value)> {
+    if let Some(rest) = field.strip_prefix("steps[") {
+        let (at, name) = rest.split_once("].args.")?;
+        let step = &arguments["steps"][at.parse::<usize>().ok()?];
+        let form = schema["properties"]["steps"]["items"]["oneOf"]
+            .as_array()?
+            .iter()
+            .find(|form| form["properties"]["op"]["enum"][0] == step["op"])?;
+        return taken_only_for(&form["properties"]["args"], &step["args"], name);
+    }
+    if let Some((outer, name)) = field.split_once('.') {
+        return taken_only_for(&schema["properties"][outer], &arguments[outer], name);
+    }
+    schema["allOf"].as_array()?.iter().find_map(|clause| {
+        let (told, condition) = clause["if"]["properties"].as_object()?.iter().next()?;
+        (clause["else"]["properties"][field] == Value::Bool(false))
+            .then(|| condition.get("enum").cloned())
+            .flatten()
+            .map(|values| (told.clone(), values))
+    })
 }
 
 #[cfg(test)]
@@ -847,7 +876,14 @@ mod tests {
         let then = &shown("browser_act_ref").0["properties"]["then_observe"];
         assert_eq!(
             then["properties"]["view"]["enum"],
-            json!(["interactive", "content", "rows", "preview", "changes"])
+            json!([
+                "interactive",
+                "compact",
+                "content",
+                "rows",
+                "preview",
+                "changes"
+            ])
         );
         assert_eq!(then["required"], json!(["view"]));
         assert_eq!(
@@ -923,9 +959,38 @@ mod tests {
             assert_eq!(answer["data"]["reason"], reason);
             assert_eq!(
                 answer["data"]["allowed"],
-                json!(["interactive", "content", "rows", "preview", "changes"])
+                json!([
+                    "interactive",
+                    "compact",
+                    "content",
+                    "rows",
+                    "preview",
+                    "changes"
+                ])
             );
             assert!(!answer.to_string().contains("controls"));
+        }
+        // And one that a call may not have as it is says with what it would be taken.
+        let listed = tools("registered_workspace_with_public_context").unwrap();
+        let named = |name: &str| listed.iter().find(|tool| tool["name"] == name).unwrap();
+        let select = json!({"revision": "00000000-0000-4000-8000-000000000001", "ref": "00000000-0000-4000-8000-000000000002",
+            "kind": "select", "text": "High"});
+        for (name, arguments, field) in [
+            ("browser_act_ref", select.clone(), "text"),
+            (
+                "browser_batch",
+                json!({"steps": [{"op": "scroll", "args": {"pixels": 5}}, {"op": "act_ref", "args": select}]}),
+                "steps[1].args.text",
+            ),
+        ] {
+            let mut answer = json!({"status": "INVALID_INPUT", "data": {}});
+            attach_invalid_field(&mut answer, named(name), &arguments);
+            assert_eq!(answer["data"]["field"], field);
+            assert_eq!(answer["data"]["reason"], "not_allowed_here");
+            assert_eq!(
+                answer["data"]["only_for"],
+                json!({"kind": ["type", "fill", "choose"]})
+            );
         }
         let mut answer = json!({"status": "INVALID_INPUT", "data": {}});
         attach_invalid_field(&mut answer, tool, &json!({"path": 5}));

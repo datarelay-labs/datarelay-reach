@@ -33,7 +33,7 @@ const batchMaxSteps=12,batchDeadlineMs=30000;
 // Kept back from the time of a call for its answer.
 const lookMarginMs=1000;
 // The look that comes back with an action. It is an observation like any other; what it takes is what the next step needs.
-const thenFields={interactive:["since"],content:[],rows:["limit","table_name","match"]};
+const thenFields={interactive:["since"],compact:["since"],content:[],rows:["limit","table_name","match"]};
 // After these there is nothing to look at, or no right to.
 const unseenAfter=new Set(["AUTH_REQUIRED","BROWSER_BUSY","INVALID_INPUT","FORBIDDEN","BROWSER_UNAVAILABLE","DIALOG_PENDING","CANCELLED","ROUTE_UNAVAILABLE"]);
 // Steps that put a value into a field and read it back. Several of them in a row are one thing a person does: fill in a form.
@@ -2065,7 +2065,13 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     });
   }
   async function batch(input){
-    if(Array.isArray(input?.steps)&&exact(input,["steps"]))input={steps:withRevisions(input.steps)};
+    if(Array.isArray(input?.steps)&&exact(input,["steps"])){
+      input={steps:withRevisions(input.steps)};
+      // A schema cannot say that somebody has to name the revision first, so the answer does.
+      const unnamed=input.steps.findIndex(step=>["act_ref","act_point"].includes(step?.op)&&step.args&&!Object.hasOwn(step.args,"revision"));
+      if(unnamed>=0)return {status:"INVALID_INPUT",data:{effect:"none",step:unnamed,field:`steps[${unnamed}].args.revision`,
+        reason:"the_first_step_that_acts_names_the_revision"}};
+    }
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
          typeof step.op==="string"&&Object.hasOwn(batchOperations,step.op)&&batchValidators[step.op](step.args)&&

@@ -113,6 +113,21 @@ test("a caller whose time runs out still learns what became of the action",{time
  });
 });
 
+test("the look takes the compact view as well, and a batch in which nobody named the revision says so",{timeout:60000},async()=>{
+ await withPage(async({ui,call,refs,log})=>{
+  const seen=await refs(),click={ref:seen.ref("Search"),kind:"click"};
+  const result=await call(()=>ui.act_ref({revision:seen.revision,...click,then_observe:{view:"compact"}}));
+  assert.equal(result.observation.data.view,"compact",JSON.stringify(result).slice(0,300));
+  assert.equal((await log()).length,1);
+  const steps=[{op:"observe",args:{view:"interactive"}},{op:"act_ref",args:click}];
+  const refused=await call(()=>ui.batch({steps}));
+  assert.equal(refused.status,"INVALID_INPUT");
+  assert.deepEqual(refused.data,{effect:"none",step:1,field:"steps[1].args.revision",reason:"the_first_step_that_acts_names_the_revision"});
+  for(const steps of [[null],[{op:"act_ref"}],[{op:"act_ref",args:null}]])assert.equal((await call(()=>ui.batch({steps}))).status,"INVALID_INPUT");
+  assert.equal((await log()).length,1,"nothing was sent");
+ });
+});
+
 test("a batch looks once, after its last step, also when it stopped",{timeout:60000},async()=>{
  await withPage(async({ui,call,refs,log})=>{
   const seen=await refs(),step=(name,kind,more={})=>({op:"act_ref",args:{revision:seen.revision,ref:seen.ref(name),kind,...more}});

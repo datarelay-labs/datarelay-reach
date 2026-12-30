@@ -634,7 +634,7 @@ CONTRACT_ONLY_CHECK = "J00.03-c J06.01-f"
 FACETS = {
 "browser_observe.view": {"J02.01-a": "overview compact", "J02.03-a": "interactive region target", "J02.03-e": "rows", "J02.04-a": "text", "J03.01-a": "content"},
 "browser_act_ref.kind": {"J02.02-a": "open select fill type click check choose slide wait", "J02.02-b": "hover scroll press drag dblclick contextclick", "J02.05-a": "download", "J02.05-b": "upload"},
-**{tool + ".then_observe.view": {"J02.02-a": "interactive content", "J02.03-e": "rows", "J07.02-f": "preview changes"} for tool in ("browser_act_ref", "browser_act_point", "browser_navigate", "browser_scroll", "browser_batch")},
+**{tool + ".then_observe.view": {"J02.02-a": "interactive compact content", "J02.03-e": "rows", "J07.02-f": "preview changes"} for tool in ("browser_act_ref", "browser_act_point", "browser_navigate", "browser_scroll", "browser_batch")},
 "browser_act_ref.key": {"J02.02-b": "Enter Escape Tab ArrowDown ArrowUp ArrowLeft ArrowRight Space Backspace Delete Home End PageDown PageUp"},
 "browser_act_ref.modifiers": {"J02.02-b": "Control Shift Alt Meta"},
 "browser_act_point.kind": {"J02.03-c": "click hover dblclick contextclick", "J06.04-a": "drag"},
