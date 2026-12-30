@@ -333,7 +333,7 @@ async function operation(name,args,signal,until){
    turnTo(args.pageId);
    const input=await operationInput(args);
    if(input===unreadable)return {status:"INVALID_INPUT"};
-   const outcome=await serveUnder(signal,()=>ui[name](input));
+   const outcome=await serveUnder(signal,()=>ui[name](input),until);
    return {body:jsonSafe(outcome),pageIds:binding.listPages().map(({id})=>id)};
  }
  if(!pageOperations.has(name))return {status:"ROUTE_UNAVAILABLE"};
@@ -345,7 +345,7 @@ async function operation(name,args,signal,until){
  if(given===unreadable)return {status:"INVALID_INPUT"};
  // snapshot takes null for "no parameters"; JSON drops an absent input.
  const input=given===undefined&&name==="snapshot"?null:given;
- return {body:await serveUnder(signal,()=>ui[name](input)),pageIds:binding.listPages().map(({id})=>id)};
+ return {body:await serveUnder(signal,()=>ui[name](input),until),pageIds:binding.listPages().map(({id})=>id)};
 }
 
 const unreadable=Symbol("unreadable");

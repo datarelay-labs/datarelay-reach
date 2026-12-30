@@ -1,6 +1,6 @@
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
-import {callEnded,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
+import {callEnded,callTimeLeft,ensureCallLives,whileCallLives,callSends,noteSend} from "./call_signal.mjs";
 import {baselineMainDocument,frameVersion,credentialFields,isDocumentReplacementError,protectedBrowserView,restatedMainDocument,setIsolationReporter,setNavigationProbe,askedOf,pageBusy,pageFree,pageUnresponsive} from "./playwright_protected_view.mjs";
 import {createOutcomeTracker,nextFrame} from "./outcome_tracker.mjs";
 import {defaultDenseNodeThreshold,createSemanticObserver,recordBrowserDiagnostic,staleReference,renderBasis,renderSignals} from "./playwright_semantics.mjs";
@@ -29,7 +29,23 @@ function validPress({key,modifiers=[]}){
 const witnessRoles=new Set(["heading","tab","region","status","columnheader","rowheader","cell","button","link","textbox","searchbox","checkbox","radio","switch","combobox","listitem","row","menuitem","menuitemcheckbox","menuitemradio",
   "treeitem","dialog","alertdialog","option","alert","navigation","main","table"]);
 const timeout=5000;
-const batchMaxSteps=4,batchDeadlineMs=30000;
+const batchMaxSteps=12,batchDeadlineMs=30000;
+// Kept back from the time of a call for its answer.
+const lookMarginMs=1000;
+// The look that comes back with an action. It is an observation like any other; what it takes is what the next step needs.
+const thenFields={interactive:["since"],compact:["since"],content:[],rows:["limit","table_name","match"]};
+// After these there is nothing to look at, or no right to.
+const unseenAfter=new Set(["AUTH_REQUIRED","BROWSER_BUSY","INVALID_INPUT","FORBIDDEN","BROWSER_UNAVAILABLE","DIALOG_PENDING","CANCELLED","ROUTE_UNAVAILABLE"]);
+// A select has options, and "select" with the text of one is what many a client says for picking it: choose, and nothing else. Without a
+// text it presses a tab, an option or a menu item.
+const picksOption=input=>input?.kind==="select"&&Object.getPrototypeOf(input)===Object.prototype&&Object.hasOwn(input,"text")?{...input,kind:"choose"}:input;
+// Steps that put a value into a field and read it back. Several of them in a row are one thing a person does: fill in a form.
+const fieldKinds=new Set(["fill","type","choose","check"]);
+const fieldStep=step=>["act_ref","act_target"].includes(step?.op)&&fieldKinds.has(step.args?.kind)&&!Object.hasOwn(step.args,"expect");
+const otherField=(left,right)=>left.op===right.op&&
+  (left.op==="act_ref"?left.args.ref!==right.args.ref:JSON.stringify(left.args.target)!==JSON.stringify(right.args.target));
+// Refusals that waiting for the page can undo. Nothing was sent for them.
+const maySettle=new Set(["STALE_REFERENCE","TARGET_NOT_FOUND","TARGET_AMBIGUOUS","ELEMENT_NOT_ACTIONABLE"]);
 // H03/H04: a batch step may name its target by role, name and frame instead of a reference known in advance. The step
 // binds to the latest observe step of the same batch and only when exactly one observed control matches; anything else
 // refuses before dispatch and lists what was seen. A bound step is not a new kind of action: the reference it resolves
@@ -73,7 +89,7 @@ function bindTarget({target,results,complete}){
 // An observation that cannot prove the answer (none, a continuation page, a cut-off page) is not the end of the road
 // for a named target: the scope is searched directly instead.
 const observationUndecided=new Set(["no_observation","partial_observation","observation_truncated"]);
-const dispatchingOps=new Set(["navigate","act_ref","act_point","act_target"]);
+const dispatchingOps=new Set(["navigate","act_ref","act_point","act_target","scroll"]);
 const refusedBeforeDispatch=new Set(["BROWSER_BUSY","INVALID_INPUT","TARGET_NOT_FOUND","TARGET_AMBIGUOUS","DIALOG_PENDING"]);
 // true only when the step is known to have dispatched, false only when it is known not to have, otherwise unknown, so
 // that nobody repeats a write that may have happened.
@@ -241,6 +257,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     return invalid();
   };
   const validPoint=withExpectation(validPointAction);
+  const validScroll=input=>exact(input,["pixels"])&&Number.isSafeInteger(input.pixels)&&input.pixels!==0&&Math.abs(input.pixels)<=2000;
+  const validThen=input=>typeof input?.view==="string"&&Object.hasOwn(thenFields,input.view)&&
+    Object.keys(input).every(key=>key==="view"||thenFields[input.view].includes(key))&&validateObserve(input);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
     (!Object.hasOwn(input,"control")&&opaque(input.revision)&&opaque(input.ref)));
   const validProfileAction=withExpectation(input=>input?.kind==="upload"?
@@ -257,7 +276,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       validAction({...rest,revision:boundPlaceholder,ref:boundPlaceholder});
   });
   const batchValidators={navigate:validNavigate,ready:input=>validReady(input,isTarget),act_ref:validProfileAction,act_point:validPoint,act_target:validBoundAction,
-    observe:validateObserve,capture:validBrowserCapture};
+    observe:validateObserve,capture:validBrowserCapture,scroll:validScroll};
   if(![1,2].includes(deviceScaleFactor))throw Error("Unsupported browser device scale factor");
   if(!Number.isInteger(loginDominanceK)||loginDominanceK<0||loginDominanceK>50)
     throw Error("Invalid loginDominanceK");
@@ -603,14 +622,16 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     }
   }
   function witnessMeasure(witnesses,page=mainPage){
-    const idle=page.locator(':not([aria-busy="true"], [aria-busy="true"] *)');
-    const candidates=witnesses.map(({role,name,selected})=>{
-      const visible=page.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true});
-      return {visible,ready:visible.and(idle)};
-    });
-    return ()=>Promise.all(candidates.map(async({visible,ready})=>{
+    const candidates=witnesses.map(({role,name,selected})=>
+      page.getByRole(role,{name,exact:true,...(selected===undefined?{}:{selected})}).filter({visible:true}));
+    // Whether it lies in a busy part is asked of the one that was found. Asked as a selector, every element of the document was tried.
+    const busyAround=nodes=>nodes.length===1?!nodes.some(node=>{
+      for(let at=node;at;at=at.parentElement??at.getRootNode().host)if(at.getAttribute("aria-busy")==="true")return true;
+      return false;
+    }):false;
+    return ()=>Promise.all(candidates.map(async visible=>{
       const count=await visible.count();
-      return {absent:count===0,available:count===1,ready:count===1&&await ready.count()===1};
+      return {absent:count===0,available:count===1,ready:count===1&&await visible.evaluateAll(busyAround)===true};
     }));
   }
   function beginOutcome(expect){
@@ -1140,6 +1161,91 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       }
     },shown,reservation);
   }
+  // What a field holds now, held against what was put into it.
+  const fieldContent=(node,expected)=>{
+      // `state` says what the field holds now without saying its content: the page may have consumed the value (a recipient
+      // chip empties the input) or rewritten it.
+      if(node.isContentEditable){
+        const spaces=text=>text.replace(/\u00a0/g," ");
+        const plain=text=>spaces(text).replace(/\r\n/g,"\n");
+        let hiddenNodes=0,childBlocks=0;
+        function lines(root){
+          const out=[];
+          let cur=null;
+          const open=()=>{if(cur===null)cur="";};
+          const close=()=>{if(cur!==null){out.push(cur);cur=null;}};
+          function walk(node){
+            for(const child of node.childNodes){
+              if(child.nodeType===3&&child.data!==""){
+                open();
+                cur+=child.data;
+              }else if(child.nodeType===1){
+                const style=getComputedStyle(child);
+                if(child.hidden||style.display==="none"||style.visibility==="hidden"){
+                  hiddenNodes++;
+                  continue;
+                }
+                if(child.nodeName==="BR"){open();close();continue;}
+                const block=!style.display.startsWith("inline");
+                if(block&&node===root)childBlocks++;
+                if(block)close();
+                walk(child);
+                if(block)close();
+              }
+            }
+          }
+          walk(root);
+          close();
+          return out;
+        }
+        const exactText=spaces(node.textContent)===spaces(expected);
+        const readLines=lines(node);
+        const rendered=plain(readLines.join("\n")),wanted=plain(expected);
+        const now=wanted.endsWith("\n")?rendered:rendered.replace(/\n+$/u,"");
+        const blank=rendered.trim()==="";
+        // Hidden-only text cannot confirm a visible fill.
+        const match=now===wanted||exactText&&(!blank||wanted==="");
+        const result={rich:true,match,state:match?"same":blank?"emptied":"changed"};
+        if(match)return result;
+        try{
+          const read=readLines.length?rendered.split("\n"):[],asked=wanted.split("\n");
+          let first=0;
+          while(first<read.length&&first<asked.length&&read[first]===asked[first])first++;
+          const actual=read[first],desired=asked[first];
+          let kind="other";
+          if(actual===undefined&&desired!==undefined)kind="missing";
+          else if(desired===undefined&&actual!==undefined)kind="extra";
+          else if(actual!==undefined&&desired!==undefined){
+            if(actual.replace(/[ \t]/gu,"")===desired.replace(/[ \t]/gu,""))kind="spaces";
+            else if(actual.toLowerCase()===desired.toLowerCase())kind="case";
+          }
+          const clampDelta=delta=>Math.max(-999,Math.min(999,delta));
+          const content=node.textContent;
+          return {...result,shape:{
+            lines_read:read.length,lines_asked:asked.length,
+            leading_blank:read[0]===""&&asked[0]!=="",trailing_blank:read.at(-1)===""&&asked.at(-1)!=="",
+            blank_lines_read:read.filter(line=>line==="").length,blank_lines_asked:asked.filter(line=>line==="").length,
+            hidden_nodes:Math.min(99,hiddenNodes),zero_width:Math.min(99,(content.match(/[\u200B\u200C\u200D\u2060\uFEFF]/gu)??[]).length),
+            nbsp:Math.min(999,(content.match(/\u00A0/gu)??[]).length),
+            text_content_length_delta:clampDelta(plain(content).length-wanted.length),
+            lines_length_delta:clampDelta(rendered.length-wanted.length),
+            first_diff_line:actual===undefined&&desired===undefined?-1:Math.min(999,first),first_diff_kind:kind,
+            child_blocks:Math.min(99,childBlocks),br_count:Math.min(99,node.querySelectorAll?.("br").length??0)
+          }};
+        }catch{return result;}
+      }
+      const isInput=node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement;
+      return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
+    };
+  // A field that was not watched for long after it was filled is read once more when the page has come to rest.
+  async function heldField(element,input,typed){
+    const held=await element.evaluateHandle(node=>node);
+    const holds=async()=>input.kind==="fill"?(await held.evaluate(fieldContent,input.text))?.match===true:
+      input.kind==="check"?await held.isChecked()===input.checked:
+      input.kind==="choose"?await held.evaluate((node,label)=>node.selectedOptions.length===1&&node.selectedOptions[0].label===label,input.text):
+      typed?.expected==null||await held.evaluate((node,expected)=>node.value===expected,typed.expected);
+    return {holds:()=>holds().catch(()=>false),is:node=>held.evaluate((own,other)=>own===other,node).catch(()=>false),letGo:()=>held.dispose().catch(()=>{})};
+  }
   async function genericAct(input,data,element,stillCurrent,actionTimeout,reservation,frame,documentCurrent=stillCurrent){
     const role=data.role,kind=input.kind;
     const replaceSelection=selectAllTarget?.revision===input.revision&&selectAllTarget.ref===input.ref;
@@ -1229,7 +1335,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           facts=redactOutcome(settled.facts);
           detail={outcome_detail:settled.outcome,phase_ms:settled.phase_ms};
         }else{
-          facts=contextFacts??await settleOutcome(mark,reservation,{deadline:kind==="type"?performance.now()+actionTimeout():deadline});
+          facts=contextFacts??await settleOutcome(mark,reservation,{deadline:kind==="type"?performance.now()+actionTimeout():deadline,
+            ...(reservation?.brief?{quietMs:0}:{})});
           detail={outcome_detail:"dispatched"};
         }
         if(facts.page_closed||detail.outcome_detail==="outcome_unverified"){
@@ -1266,81 +1373,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           return box.width>0&&box.height>0&&box.left<innerWidth&&box.right>0&&box.top<innerHeight&&box.bottom>0;
         })))return unverified(facts);
         if(kind==="fill"){
-          const filled=await element.evaluate((node,expected)=>{
-            // `state` says what the field holds now without saying its content: the page may have consumed the value (a recipient
-            // chip empties the input) or rewritten it.
-            if(node.isContentEditable){
-              const spaces=text=>text.replace(/\u00a0/g," ");
-              const plain=text=>spaces(text).replace(/\r\n/g,"\n");
-              let hiddenNodes=0,childBlocks=0;
-              function lines(root){
-                const out=[];
-                let cur=null;
-                const open=()=>{if(cur===null)cur="";};
-                const close=()=>{if(cur!==null){out.push(cur);cur=null;}};
-                function walk(node){
-                  for(const child of node.childNodes){
-                    if(child.nodeType===3&&child.data!==""){
-                      open();
-                      cur+=child.data;
-                    }else if(child.nodeType===1){
-                      const style=getComputedStyle(child);
-                      if(child.hidden||style.display==="none"||style.visibility==="hidden"){
-                        hiddenNodes++;
-                        continue;
-                      }
-                      if(child.nodeName==="BR"){open();close();continue;}
-                      const block=!style.display.startsWith("inline");
-                      if(block&&node===root)childBlocks++;
-                      if(block)close();
-                      walk(child);
-                      if(block)close();
-                    }
-                  }
-                }
-                walk(root);
-                close();
-                return out;
-              }
-              const exactText=spaces(node.textContent)===spaces(expected);
-              const readLines=lines(node);
-              const rendered=plain(readLines.join("\n")),wanted=plain(expected);
-              const now=wanted.endsWith("\n")?rendered:rendered.replace(/\n+$/u,"");
-              const blank=rendered.trim()==="";
-              // Hidden-only text cannot confirm a visible fill.
-              const match=now===wanted||exactText&&(!blank||wanted==="");
-              const result={rich:true,match,state:match?"same":blank?"emptied":"changed"};
-              if(match)return result;
-              try{
-                const read=readLines.length?rendered.split("\n"):[],asked=wanted.split("\n");
-                let first=0;
-                while(first<read.length&&first<asked.length&&read[first]===asked[first])first++;
-                const actual=read[first],desired=asked[first];
-                let kind="other";
-                if(actual===undefined&&desired!==undefined)kind="missing";
-                else if(desired===undefined&&actual!==undefined)kind="extra";
-                else if(actual!==undefined&&desired!==undefined){
-                  if(actual.replace(/[ \t]/gu,"")===desired.replace(/[ \t]/gu,""))kind="spaces";
-                  else if(actual.toLowerCase()===desired.toLowerCase())kind="case";
-                }
-                const clampDelta=delta=>Math.max(-999,Math.min(999,delta));
-                const content=node.textContent;
-                return {...result,shape:{
-                  lines_read:read.length,lines_asked:asked.length,
-                  leading_blank:read[0]===""&&asked[0]!=="",trailing_blank:read.at(-1)===""&&asked.at(-1)!=="",
-                  blank_lines_read:read.filter(line=>line==="").length,blank_lines_asked:asked.filter(line=>line==="").length,
-                  hidden_nodes:Math.min(99,hiddenNodes),zero_width:Math.min(99,(content.match(/[\u200B\u200C\u200D\u2060\uFEFF]/gu)??[]).length),
-                  nbsp:Math.min(999,(content.match(/\u00A0/gu)??[]).length),
-                  text_content_length_delta:clampDelta(plain(content).length-wanted.length),
-                  lines_length_delta:clampDelta(rendered.length-wanted.length),
-                  first_diff_line:actual===undefined&&desired===undefined?-1:Math.min(999,first),first_diff_kind:kind,
-                  child_blocks:Math.min(99,childBlocks),br_count:Math.min(99,node.querySelectorAll?.("br").length??0)
-                }};
-              }catch{return result;}
-            }
-            const isInput=node instanceof HTMLInputElement||node instanceof HTMLTextAreaElement;
-            return {rich:false,match:isInput&&node.value===expected,state:!isInput?"changed":node.value===expected?"same":node.value===""?"emptied":"changed"};
-          },input.text).catch(()=>null);
+          const filled=await element.evaluate(fieldContent,input.text).catch(()=>null);
           if(filled?.rich&&filled.match===false&&filled.shape)diagnostic({...filled.shape,kind:"fill_rich_mismatch"});
           // The value is confirmed against the element that was filled; a page that moved its own address meanwhile has not
           // replaced it. Anything that did replace the document or the element is still refused.
@@ -1357,6 +1390,12 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(!changed&&kind==="press"&&input.key==="a"&&input.modifiers?.length===1&&
            ["Control","Meta"].includes(input.modifiers[0]))
           selectAllTarget={revision:input.revision,ref:input.ref};
+        // A field that is set a second time holds what it was given last.
+        for(const field of [...(reservation?.unwatched??[])])if(await field.is(element)){
+          reservation.unwatched.splice(reservation.unwatched.indexOf(field),1);
+          void field.letGo();
+        }
+        if(reservation?.brief)reservation.unwatched.push(await heldField(element,input,typed));
         return {status:"OK",data:{...shown,...(changed?shownAfter:{}),
           outcome,...detail,...expectedDetail(facts),
           ...(facts.document_changed?{document_changed:true}:{}),outcome_facts:facts}};
@@ -1382,7 +1421,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
        ![undefined,false].includes(result.data?.outcome_facts?.dispatched)||result.status==="AUTH_REQUIRED")return result;
     return {...result,data:{...result.data,effect:"none"}};
   }
-  const actRef=(...args)=>saysNothingSent(()=>performRef(...args));
+  const actRef=(input,...rest)=>saysNothingSent(()=>performRef(picksOption(input),...rest));
   const actPoint=(...args)=>saysNothingSent(()=>performPoint(...args));
   async function performRef(input,reservation=null,binding=null){
     if(!validProfileAction(input))return invalid();
@@ -1529,6 +1568,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     },reservation,!["download","drag","slide"].includes(input.kind));
   }
   function actTarget(input,reservation=null,observations={results:[],complete:new WeakSet()}){
+    input=picksOption(input);
     if(!validBoundAction(input))return invalid();
     const {target,...rest}=input;
     return actRef({...rest,revision:boundPlaceholder,ref:boundPlaceholder},reservation,{target,...observations});
@@ -1989,21 +2029,102 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       return {status:"UPSTREAM_ERROR"};
     }
   }
-  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,act_point:actPoint,act_target:actTarget,observe,capture});
+  function scroll(input,reservation=null){
+    if(!validScroll(input))return invalid();
+    const {pixels}=input;
+    return run(async()=>{
+      const surface=location();
+      if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
+      ensureCallLives();await page.mouse.wheel(0,pixels);
+      return location()===surface?{status:"OK",data:{surface}}:{status:"SURFACE_NOT_OBSERVED"};
+    },reservation,false,false,false,true);
+  }
+  const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,act_point:actPoint,act_target:actTarget,observe,capture,scroll});
+  // Does what the call says and then looks, so that the answer to an action is also the start of the next one. The look is a call of
+  // its own in every respect but the way: the same checks run before anything is shown, and what it says is not mixed with what the
+  // action says. It is taken after an action that failed as well, because that is when the caller has to look.
+  const followed=perform=>async input=>{
+    if(!input||Object.getPrototypeOf(input)!==Object.prototype||!Object.hasOwn(input,"then_observe"))return perform(input);
+    const {then_observe:then,...args}=input;
+    if(["preview","changes"].includes(then?.view))
+      return {status:"INVALID_INPUT",data:{effect:"none",field:"then_observe.view",reason:"this_is_a_page",allowed:Object.keys(thenFields)}};
+    if(!validThen(then))return invalid();
+    const result=await perform(args);
+    if(unseenAfter.has(result.status)||result.data?.dialog||result.data?.reason==="page_closed"||callEnded()||page.isClosed?.())return result;
+    // What became of the action is never lost to the look: when the caller's time runs out first, it gets the answer without it.
+    const left=callTimeLeft()-lookMarginMs;
+    if(left<=0)return {...result,observation:{status:"DEADLINE_REACHED"}};
+    let timer;
+    const looked=observe(then).catch(()=>({status:"UPSTREAM_ERROR"}));
+    const {status,data}=await (left===Infinity?looked:Promise.race([looked,
+      new Promise(resolve=>{timer=setTimeout(resolve,left,{status:"DEADLINE_REACHED"});})]));
+    clearTimeout(timer);
+    return {...result,observation:{status,...(data?{data}:{})}};
+  };
+  // A step that names no revision takes the one that the step before it named. It is checked for each step all the same.
+  function withRevisions(steps){
+    let given;
+    return steps.map(step=>{
+      const args=["act_ref","act_target"].includes(step?.op)?picksOption(step.args):step?.args;
+      if(args!==step?.args)step={...step,args};
+      if(!["act_ref","act_point"].includes(step?.op)||!step.args||Object.getPrototypeOf(step.args)!==Object.prototype)return step;
+      if(Object.hasOwn(step.args,"revision")){given=step.args.revision;return step;}
+      return given===undefined?step:{...step,args:{revision:given,...step.args}};
+    });
+  }
   async function batch(input){
+    if(Array.isArray(input?.steps)&&exact(input,["steps"])){
+      input={steps:withRevisions(input.steps)};
+      // A schema cannot say that somebody has to name the revision first, so the answer does.
+      const unnamed=input.steps.findIndex(step=>["act_ref","act_point"].includes(step?.op)&&step.args&&!Object.hasOwn(step.args,"revision"));
+      if(unnamed>=0)return {status:"INVALID_INPUT",data:{effect:"none",step:unnamed,field:`steps[${unnamed}].args.revision`,
+        reason:"the_first_step_that_acts_names_the_revision"}};
+    }
     if(!exact(input,["steps"])||!Array.isArray(input.steps)||input.steps.length<1||input.steps.length>batchMaxSteps||
        !input.steps.every(step=>exact(step,["op","args",...(Object.hasOwn(step??{},"expect")?["expect"]:[])])&&
          typeof step.op==="string"&&Object.hasOwn(batchOperations,step.op)&&batchValidators[step.op](step.args)&&
          (!Object.hasOwn(step,"expect")||isTarget(step.expect))))
       return invalid();
     if(busy||batchReservation)return browserBusy();
-    const reservation={expires:performance.now()+batchDeadlineMs,expect:null,generation:clientGeneration,done:Promise.withResolvers()};
+    const reservation={expires:performance.now()+batchDeadlineMs,expect:null,generation:clientGeneration,done:Promise.withResolvers(),brief:false,unwatched:[]};
     batchReservation=reservation;batchSince=performance.now();
     const results=[],complete=new WeakSet();
     try{
-      for(const step of input.steps){
+      let hurried=false;
+      for(const [at,step] of input.steps.entries()){
         reservation.expect=step.expect??null;
-        const result=await timedStep(()=>batchOperations[step.op](step.args,reservation,step.op==="act_target"?{results,complete}:undefined));
+        // A page may do something of its own some time after a field was filled (a delayed search, a check of the value). One field is
+        // watched for that long; of several in a row the last one is, and that covers what the ones before it set off.
+        const next=input.steps[at+1];
+        reservation.brief=fieldStep(step)&&fieldStep(next)&&otherField(step,next);
+        const perform=()=>timedStep(()=>batchOperations[step.op](step.args,reservation,step.op==="act_target"?{results,complete}:undefined));
+        let result=await perform();
+        // The field before this one was left early, and the page may still have been busy with it. Nothing was sent for this step,
+        // so it is tried once more on the page at rest.
+        if(hurried&&maySettle.has(result.status)&&dispatchMarker(step.op,result).dispatched===false&&tracker&&!callEnded()&&performance.now()<reservation.expires){
+          await tracker.settle(await tracker.begin(),{maxMs:budget(3000,reservation),requestQuiet:true});
+          result=await perform();
+        }
+        if(reservation.brief&&result.status==="OK"&&reservation.unwatched.length)reservation.unwatched.at(-1).step=at;
+        hurried=reservation.brief&&result.status==="OK";
+        if(!reservation.brief&&reservation.unwatched.length&&result.status!=="AUTH_REQUIRED"){
+          const fields=reservation.unwatched.splice(0);
+          const held=await Promise.all(fields.map(field=>field.holds()));
+          await Promise.all(fields.map(field=>field.letGo()));
+          // What a field was given is no longer in it now that the page has come to rest: that step did not do what it said.
+          const lost=fields.filter((_,i)=>!held[i]).map(field=>field.step);
+          for(const index of lost){
+            const {data}=results[index];
+            Object.assign(results[index],{status:"OUTCOME_UNVERIFIED",data:{...data,outcome:"OUTCOME_UNVERIFIED",outcome_detail:"outcome_unverified",
+              outcome_facts:{...data?.outcome_facts,value_confirmed:false}}});
+          }
+          // Where this step failed itself, that is what the batch ends with, below.
+          if(lost.length&&result.status==="OK"){
+            results.push({op:step.op,...result,executed:true,...dispatchMarker(step.op,result)});
+            return {status:"OK",data:{complete:false,stopped_at:lost[0],stop_reason:"OUTCOME_UNVERIFIED",not_executed:input.steps.length-results.length,
+              recovery:"The page changed the value of an earlier field after it was filled. The steps up to here were dispatched. Observe the page before deciding; do not repeat the batch blindly.",results}};
+          }
+        }
         if(result.status==="AUTH_REQUIRED"){
           if(!results.some(entry=>entry.dispatched===true||entry.dispatched==="unknown")){
             const {phase_ms,...failure}=result;
@@ -2027,7 +2148,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           not_executed:input.steps.length-results.length,recovery:recoveryHint(step.op,reason,marker.dispatched,result.data?.request_failures),results}};
       }
       return {status:"OK",data:{complete:true,results}};
-    }finally{batchReservation=null;batchSince=null;reservation.done.resolve();}
+    }finally{for(const field of reservation.unwatched)void field.letGo();batchReservation=null;batchSince=null;reservation.done.resolve();}
   }
   // Answers or reads the dialogs of this page. The dialog_id is only known to this page's session.
   async function dialogTool(input){
@@ -2045,23 +2166,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),
     // Keeping evidence beyond a session is the Rust Core's evidence store; this reference worker keeps nothing beyond its session.
     artifact_retain:input=>exact(input,["id"])&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(input.id)?{status:"NOT_IMPLEMENTED"}:invalid(),
-    file_put:artifacts.put}:{}),capture,preview,act_ref:actRef,act_point:actPoint,ready,observe,navigate,batch,clearClientState,
+    file_put:artifacts.put}:{}),capture,preview,act_ref:followed(input=>actRef(input)),act_point:followed(input=>actPoint(input)),
+    ready,observe,navigate:followed(input=>navigate(input)),batch:followed(batch),clearClientState,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});
       return run(async()=>location()?semantics.resolve(input,scope):{status:"SURFACE_NOT_OBSERVED"},null,false,false,false,true);
     },
     snapshot:(parameters=null)=>parameters!==null?invalid():observe({view:"compact"}),
-    scroll:input=>{
-      if(!exact(input,["pixels"])||!Number.isSafeInteger(input.pixels)||input.pixels===0||Math.abs(input.pixels)>2000)
-        return Promise.resolve({status:"INVALID_INPUT"});
-      const {pixels}=input;
-      return run(async()=>{
-        const surface=location();
-        if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
-        ensureCallLives();await page.mouse.wheel(0,pixels);
-        return location()===surface?{status:"OK",data:{surface}}:{status:"SURFACE_NOT_OBSERVED"};
-      },null,false,false,false,true);
-    }
+    scroll:followed(input=>scroll(input))
   });
 }

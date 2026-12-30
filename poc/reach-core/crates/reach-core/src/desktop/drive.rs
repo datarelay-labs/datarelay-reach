@@ -81,6 +81,8 @@ pub(crate) struct CaptureRequest {
     pub(crate) max_edge: Option<u16>,
     /// The picture is enlarged this many times (a closer look at a small region).
     pub(crate) zoom: Option<u8>,
+    /// A picture to look at while working: a JPEG where that is smaller. It is never kept as evidence.
+    pub(crate) working: bool,
 }
 
 impl CaptureRequest {
@@ -142,7 +144,7 @@ fn grab(
     // When it is, if this is a use of the desktop. To look on is not one.
     used: Option<u64>,
 ) -> Grabbed {
-    let mut args = json!({"format": "png"});
+    let mut args = json!({"format": if request.working { "working" } else { "png" }});
     if let Some(revision) = request.revision {
         args["revision"] = json!(revision);
     }
@@ -192,6 +194,7 @@ fn grab(
         cropped: request.damage_only,
         region: request.region,
         scaled: request.max_edge.is_some() || request.zoom.is_some(),
+        working: request.working,
     };
     let parsed = match (&reply.result, &reply.spool) {
         (Some(result), Some(spool)) => frame::parse(result, spool, live.handle.generation(), asked),
@@ -249,6 +252,102 @@ pub(crate) enum View {
     NotModified,
     Frame(Viewed),
     Failed(&'static str),
+}
+
+/// How long a change of the desktop is waited for, how long it has to rest then, and how long is waited altogether.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Patience {
+    pub(crate) change_ms: u64,
+    pub(crate) quiet_ms: u64,
+    pub(crate) max_ms: u64,
+}
+
+impl Patience {
+    /// Not at all: only where the desktop stands now.
+    pub(crate) const NONE: Self = Self {
+        change_ms: 0,
+        quiet_ms: 0,
+        max_ms: 0,
+    };
+}
+
+/// What the desktop did while it was watched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Movement {
+    Changed,
+    Unchanged,
+    StillChanging,
+}
+
+impl Movement {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::Unchanged => "unchanged",
+            Self::StillChanging => "still_changing",
+        }
+    }
+}
+
+/// How the desktop stood when a wait was over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Watched {
+    pub(crate) movement: Movement,
+    /// The revision of the picture.
+    pub(crate) revision: u64,
+    /// The last revision that showed more than a blinking caret.
+    pub(crate) painted: u64,
+    pub(crate) waited_ms: u64,
+    /// Where it changed since the revision asked about.
+    pub(crate) damage: Option<Rect>,
+    /// With a change: how long it took until the first of it was seen, and how long the desktop had been still at the end.
+    pub(crate) first_ms: u64,
+    pub(crate) still_ms: u64,
+}
+
+/// What the worker may answer to a settle; `None` for anything else.
+fn watched(result: &Value) -> Option<Watched> {
+    let fields = result.as_object()?;
+    let number = |name: &str| fields.get(name)?.as_u64().filter(|n| *n <= MAX_REVISION);
+    let movement = match fields.get("state")?.as_str()? {
+        "changed" => Movement::Changed,
+        "unchanged" => Movement::Unchanged,
+        "still_changing" => Movement::StillChanging,
+        _ => return None,
+    };
+    let damage = match fields.get("damage") {
+        None => None,
+        Some(value) => Some(frame::rect(value).filter(|area| {
+            area.width > 0
+                && area.height > 0
+                && area.x + area.width <= 3840
+                && area.y + area.height <= 2160
+        })?),
+    };
+    let (first_ms, still_ms) = match damage {
+        None => (0, 0),
+        Some(_) => (number("first_ms")?, number("still_ms")?),
+    };
+    (fields.len() == if damage.is_some() { 7 } else { 4 }
+        && (movement == Movement::Unchanged) == damage.is_none())
+    .then_some(Watched {
+        movement,
+        revision: number("revision")?,
+        painted: number("painted")?,
+        waited_ms: number("waited_ms")?,
+        damage,
+        first_ms,
+        still_ms,
+    })
+}
+
+/// A picture to look at while working. It is checked like any frame and not kept.
+#[derive(Debug)]
+pub(crate) struct Picture {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) frame: Box<Frame>,
+    /// Who had the desktop, and in which epoch, while it was taken.
+    pub(crate) held: Option<Controller>,
 }
 
 /// A place in the line of inputs in front of a desktop.
@@ -521,8 +620,10 @@ impl Manager {
             .revision
             .is_none_or(|revision| (1..=MAX_REVISION).contains(&revision));
         let since_ok = request.since.is_none_or(|since| since <= MAX_REVISION);
+        // What is kept is evidence, and evidence is the pixels as they are.
         if !revision_ok
             || !since_ok
+            || request.working
             || !request.valid()
             || (request.revision.is_some() && request.since.is_some())
         {
@@ -649,6 +750,107 @@ impl Manager {
         })
         .await
         .unwrap_or(Captured::Failed("NOT_READY"))
+    }
+
+    /// Watches the desktop until it has changed since `since` and rests, or the patience is over. Inputs, a hand-over of control
+    /// and everything else go on meanwhile. `Err` when the worker does not say (it is busy with another watch, or it has ended).
+    pub(crate) async fn watch(
+        self: &Arc<Self>,
+        member: &str,
+        row: &Arc<Row>,
+        since: Option<u64>,
+        patience: Patience,
+    ) -> Result<Watched, &'static str> {
+        let Some((entry, live)) = self.active(member, row) else {
+            return Err("NOT_READY");
+        };
+        let (manager, now) = (self.clone(), (self.clock)());
+        tokio::task::spawn_blocking(move || {
+            let mut args = json!({
+                "change_ms": patience.change_ms, "quiet_ms": patience.quiet_ms, "max_ms": patience.max_ms,
+            });
+            if let Some(since) = since {
+                args["since_revision"] = json!(since);
+            }
+            let reply = live.handle.request(
+                "settle",
+                args,
+                RequestOptions {
+                    deadline_ms: patience.max_ms + CONTROL_DEADLINE_MS,
+                    cancel: None,
+                },
+            );
+            entry.session().touched = now;
+            match reply.status.as_str() {
+                "OK" => match reply.result.as_ref().and_then(watched) {
+                    Some(seen) => Ok(seen),
+                    None => {
+                        manager.breach(&entry, "BAD_FRAME");
+                        Err("BAD_FRAME")
+                    }
+                },
+                _ => Err(failure_code(&reply)),
+            }
+        })
+        .await
+        .unwrap_or(Err("NOT_READY"))
+    }
+
+    /// A picture of the desktop, or of a part of it, to look at while working. A revision for it is the caller's to ask for.
+    pub(crate) async fn look(
+        self: &Arc<Self>,
+        member: &str,
+        row: &Arc<Row>,
+        request: CaptureRequest,
+    ) -> Result<Picture, &'static str> {
+        let request = CaptureRequest {
+            working: true,
+            ..request
+        };
+        if !request.valid() || request.revision.is_some() || request.since.is_some() {
+            return Err("BAD_CONTROL");
+        }
+        let Some((entry, live)) = self.active(member, row) else {
+            return Err("NOT_READY");
+        };
+        let (manager, now) = (self.clone(), (self.clock)());
+        let held = entry.session().gate.controller();
+        tokio::task::spawn_blocking(move || {
+            let until = Instant::now() + FIRST_PICTURE;
+            let (frame, bytes) = loop {
+                // One picture at a time for everybody who asks, the person's viewer too.
+                let grabbed = {
+                    let _looking = entry.looking.lock().unwrap();
+                    grab(&manager, &entry, &live, request, Some(now))
+                };
+                match grabbed {
+                    Grabbed::Frame(frame, bytes) => break (frame, bytes),
+                    Grabbed::NotModified => return Err("BAD_FRAME"),
+                    // No picture yet, or the one encoder of the worker has another one in hand.
+                    Grabbed::Failed("NOT_READY")
+                        if entry.session().state == "active" && Instant::now() < until =>
+                    {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Grabbed::Failed(code) => return Err(code),
+                }
+            };
+            let mut session = entry.session();
+            session.touched = now;
+            if session.gate.is_ready() {
+                session.gate.set_size(frame.width, frame.height);
+            } else {
+                session.gate.mark_ready(frame.width, frame.height);
+            }
+            // A picture from before control went away and came back shows nothing to act on.
+            if session.gate.controller() != held {
+                return Err("NOT_READY");
+            }
+            drop(session);
+            Ok(Picture { bytes, frame, held })
+        })
+        .await
+        .unwrap_or(Err("NOT_READY"))
     }
 
     /// The whole picture of the desktop for the person's viewer; `since` is the revision the viewer already shows.

@@ -11,10 +11,14 @@
 //! | `browser_observe`, `browser_snapshot`    | size, controller, a revision, and the one surface to act on     |
 //! | `browser_act_point`                      | pointer input (click, hover, double and context click, drag)    |
 //! | `browser_act_ref` (`type`, `press`)      | text and key input on the surface                               |
-//! | `browser_scroll`                         | wheel input at the middle of the desktop                        |
+//! | `browser_scroll`                         | wheel input where the pointer is                                |
+//! | `browser_batch`                          | up to twelve of these inputs in one call (`steps`)               |
+//! | `browser_preview`                        | a working picture, reduced; or a part, or only what is new      |
 //! | `artifact_list`, `_fetch`, `_view`       | the frames the session kept                                     |
 //! | `auth_status`, `authenticate`, `site_login`, `site_close`, `logout` | state, the Native Login link, close          |
 //! | `site_request_control`                   | control to the person, and the link of the native viewer        |
+//!
+//! The inputs and a batch of them take `then_observe`: the answer then brings the picture of what came of them (`steps`).
 //!
 //! Everything else a browser can do has no meaning for a desktop and answers `NOT_IMPLEMENTED`. Control moves to the
 //! person with `site_request_control`, which answers with the link of the native viewer; it comes back when the person
@@ -40,18 +44,18 @@ const MAX_REVISIONS: usize = 8;
 /// How long an observation stays good.
 const REVISION_TTL_MS: u64 = 10 * 60 * 1000;
 /// The wheel units one scrolled pixel is worth (one notch is 120 units, a notch is about a hundred pixels).
-const WHEEL_UNITS_PER_100_PIXELS: i64 = 120;
+pub(super) const WHEEL_UNITS_PER_100_PIXELS: i64 = 120;
 const MAX_WHEEL_STEP: i64 = 255;
 /// The longest text one call enters, and what one input of it holds.
 const MAX_TYPED: usize = 10_000;
 const TYPED_AT_ONCE: usize = 512;
 /// The longest side of a desktop preview.
-const PREVIEW_EDGE: u16 = 1280;
+pub(super) const PREVIEW_EDGE: u16 = 1280;
 /// A region whose longest side is shorter than this is enlarged so that it reaches about it, at most four times.
 const REGION_READABLE_EDGE: u64 = 640;
 
 /// How many times a region of the given longest side is enlarged; `None` when it is left at its own size.
-fn region_zoom(longest: u64) -> Option<u8> {
+pub(super) fn region_zoom(longest: u64) -> Option<u8> {
     let times = (REGION_READABLE_EDGE / longest.max(1)).min(4);
     (times >= 2).then_some(times as u8)
 }
@@ -92,6 +96,16 @@ struct Token {
     height: u32,
     epoch: u64,
     at: u64,
+    /// The worker's number of the frame it was handed out for.
+    frame: u64,
+}
+
+/// The last picture of the whole desktop the AI was given, or the last of a part that brought it up to date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Shown {
+    pub(super) frame: u64,
+    /// The last revision in it that showed more than a blinking caret.
+    pub(super) painted: u64,
 }
 
 /// What the AI has seen of one desktop session.
@@ -99,12 +113,16 @@ struct Token {
 pub(super) struct Observed {
     surface: Option<String>,
     latest: Option<(u32, u32)>,
+    frame: u64,
+    /// What was shown last, and to whom the desktop belonged and what size it had then.
+    shown: Option<(Shown, u64, (u32, u32))>,
     tokens: VecDeque<Token>,
 }
 
 impl Observed {
-    fn record(&mut self, width: u32, height: u32) {
+    fn record(&mut self, width: u32, height: u32, frame: u64) {
         self.latest = Some((width, height));
+        self.frame = frame;
     }
 
     fn surface(&mut self) -> String {
@@ -123,6 +141,7 @@ impl Observed {
             height,
             epoch,
             at: now,
+            frame: self.frame,
         });
         while self.tokens.len() > MAX_REVISIONS {
             self.tokens.pop_front();
@@ -154,7 +173,7 @@ impl Observed {
     }
 }
 
-fn status(code: &str) -> BindingReply {
+pub(super) fn status(code: &str) -> BindingReply {
     BindingReply::Status(json!({ "status": code }))
 }
 
@@ -162,7 +181,7 @@ fn status(code: &str) -> BindingReply {
 /// under way, so the step found no worker, or one that was not ready) is not a wait and not a fault of the step: the
 /// session is gone, so it says so, in the word the session ended with, and every later call says the same instead of
 /// `NOT_READY` again. A step that already says why the session is gone keeps its word.
-fn refusal(state: &str, last_result: Option<&str>, code: &str) -> BindingReply {
+pub(super) fn refusal(state: &str, last_result: Option<&str>, code: &str) -> BindingReply {
     if state == "disconnected"
         && !matches!(code, "DISCONNECTED_BY_SERVER" | "CANCELLED" | "BAD_CONTROL")
     {
@@ -176,7 +195,7 @@ fn refusal(state: &str, last_result: Option<&str>, code: &str) -> BindingReply {
 }
 
 /// A code the desktop session may give, as the one the tool catalogue knows.
-fn public(code: &str) -> &'static str {
+pub(super) fn public(code: &str) -> &'static str {
     match code {
         "NOT_READY" => "NOT_READY",
         "BAD_FRAME" => "BAD_FRAME",
@@ -271,7 +290,23 @@ impl Manager {
     }
 
     /// Remembers a frame the AI is about to be told of, and hands out a revision for it.
-    fn observed(&self, member: &str, row: &Arc<Row>, frame: Option<&Frame>) -> Option<String> {
+    pub(super) fn observed(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        frame: Option<&Frame>,
+    ) -> Option<String> {
+        self.observed_as(member, row, frame, None)
+    }
+
+    /// The same for a frame whose picture the AI is given: `shown` says what it has seen with it.
+    pub(super) fn observed_as(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        frame: Option<&Frame>,
+        shown: Option<Shown>,
+    ) -> Option<String> {
         let entry = self.entry(member, row)?;
         let now = (self.clock)();
         let epoch = entry.session().gate.controller()?.epoch;
@@ -281,19 +316,53 @@ impl Manager {
         };
         let mut observed = entry.observed.lock().unwrap();
         if let Some(frame) = frame {
-            observed.record(frame.width, frame.height);
+            observed.record(frame.width, frame.height, frame.revision);
+            if let Some(shown) = shown {
+                observed.shown = Some((shown, epoch, (frame.width, frame.height)));
+            }
         } else if let (None, Some((width, height))) = (observed.latest, known) {
-            observed.record(width, height);
+            observed.record(width, height, 0);
         }
         observed.issue(epoch, now)
     }
 
-    fn surface(&self, member: &str, row: &Arc<Row>) -> Option<String> {
+    /// What the AI has seen last, as long as the desktop has the same size and nobody else had it in between.
+    pub(super) fn last_shown(&self, member: &str, row: &Arc<Row>) -> Option<Shown> {
+        let entry = self.entry(member, row)?;
+        let (epoch, size) = {
+            let session = entry.session();
+            (session.gate.controller()?.epoch, session.gate.size())
+        };
+        let observed = entry.observed.lock().unwrap();
+        observed
+            .shown
+            .filter(|(_, then, of)| *then == epoch && *of == size)
+            .map(|(shown, _, _)| shown)
+    }
+
+    /// The frame a revision was handed out for, if it is still known.
+    pub(super) fn frame_of_token(
+        &self,
+        member: &str,
+        row: &Arc<Row>,
+        revision: &str,
+    ) -> Option<u64> {
+        self.revision_holds(member, row, revision).ok()?;
+        let entry = self.entry(member, row)?;
+        let observed = entry.observed.lock().unwrap();
+        observed
+            .tokens
+            .iter()
+            .find(|token| token.id == revision)
+            .map(|token| token.frame)
+    }
+
+    pub(super) fn surface(&self, member: &str, row: &Arc<Row>) -> Option<String> {
         Some(self.entry(member, row)?.observed.lock().unwrap().surface())
     }
 
     /// Whether `revision` is still what the desktop looks like to the AI.
-    fn revision_holds(
+    pub(super) fn revision_holds(
         &self,
         member: &str,
         row: &Arc<Row>,
@@ -316,13 +385,13 @@ impl Manager {
         result
     }
 
-    fn size(&self, member: &str, row: &Arc<Row>) -> Option<(u32, u32)> {
+    pub(super) fn size(&self, member: &str, row: &Arc<Row>) -> Option<(u32, u32)> {
         let entry = self.entry(member, row)?;
         let session = entry.session();
         session.gate.is_ready().then(|| session.gate.size())
     }
 
-    fn wheel_point(&self, member: &str, row: &Arc<Row>) -> Option<(u64, u64)> {
+    pub(super) fn wheel_point(&self, member: &str, row: &Arc<Row>) -> Option<(u64, u64)> {
         let entry = self.entry(member, row)?;
         let session = entry.session();
         session.gate.is_ready().then(|| session.gate.wheel_point())
@@ -330,12 +399,47 @@ impl Manager {
 }
 
 /// The public tool writes a letter or a digit as itself, as for a page; the desktop's keyboard names the key.
-fn key_code(key: &str) -> String {
+pub(super) fn key_code(key: &str) -> String {
     match key.as_bytes() {
         [letter @ b'a'..=b'z'] => format!("Key{}", char::from(letter.to_ascii_uppercase())),
         [digit @ b'0'..=b'9'] => format!("Digit{}", char::from(*digit)),
         _ => key.to_owned(),
     }
+}
+
+/// The wheel inputs that scroll by so many pixels at `(x, y)`.
+pub(super) fn wheel_inputs(pixels: i64, (x, y): (u64, u64)) -> Option<Vec<Input>> {
+    // Scrolling down turns the wheel towards the user, which is the negative direction.
+    let mut remaining = -pixels * WHEEL_UNITS_PER_100_PIXELS / 100;
+    let mut inputs = Vec::new();
+    while remaining != 0 {
+        let step = remaining.clamp(-MAX_WHEEL_STEP, MAX_WHEEL_STEP);
+        inputs.push(Input::from_json(&json!({
+            "type": "input_pointer", "action": "wheel", "x": x, "y": y, "delta": step,
+        }))?);
+        remaining -= step;
+    }
+    (!inputs.is_empty()).then_some(inputs)
+}
+
+/// The part of a desktop a caller names.
+pub(super) fn rect_of(value: &Value) -> Option<Rect> {
+    let rect = value
+        .as_object()
+        .filter(|rect| only(rect, &["x", "y", "width", "height"]))?;
+    Some(Rect {
+        x: coordinate(rect.get("x"))?,
+        y: coordinate(rect.get("y"))?,
+        width: coordinate(rect.get("width"))?,
+        height: coordinate(rect.get("height"))?,
+    })
+}
+
+pub(super) fn inside(part: Rect, (width, height): (u32, u32)) -> bool {
+    part.width > 0
+        && part.height > 0
+        && part.x.saturating_add(part.width) <= u64::from(width)
+        && part.y.saturating_add(part.height) <= u64::from(height)
 }
 
 fn delivered(outcome: Delivery, controller_now: Option<Controller>) -> Result<(), &'static str> {
@@ -352,7 +456,7 @@ fn delivered(outcome: Delivery, controller_now: Option<Controller>) -> Result<()
     }
 }
 
-fn pointer(action: &str, x: u64, y: u64, button: Option<&str>) -> Option<Input> {
+pub(super) fn pointer(action: &str, x: u64, y: u64, button: Option<&str>) -> Option<Input> {
     let mut input = json!({"type": "input_pointer", "action": action, "x": x, "y": y});
     if let Some(button) = button {
         input["button"] = json!(button);
@@ -362,7 +466,7 @@ fn pointer(action: &str, x: u64, y: u64, button: Option<&str>) -> Option<Input> 
 
 /// The points a held button is moved through. An application that starts a drag at a threshold, or follows what the
 /// pointer passes, sees nothing of one jump from the start to the end.
-fn drag_path(from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
+pub(super) fn drag_path(from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
     let far = from.0.abs_diff(to.0).max(from.1.abs_diff(to.1));
     let steps = far.div_ceil(48).clamp(1, 10);
     let between = |a: u64, b: u64, step: u64| {
@@ -379,7 +483,7 @@ fn drag_path(from: (u64, u64), to: (u64, u64)) -> Vec<(u64, u64)> {
 
 /// A text as the inputs that enter it: what fits one input at a time, and a line break as the key a person presses.
 /// `None` for a text that is empty, longer than one call takes, or holds a control character that is no line break.
-fn typed(text: &str) -> Option<Vec<Input>> {
+pub(super) fn typed(text: &str) -> Option<Vec<Input>> {
     let text = text.replace("\r\n", "\n");
     if text.is_empty() || text.chars().count() > MAX_TYPED {
         return None;
@@ -433,12 +537,12 @@ fn a_drag_passes_the_way_and_a_text_is_entered_line_by_line() {
     }
 }
 
-fn coordinate(value: Option<&Value>) -> Option<u64> {
+pub(super) fn coordinate(value: Option<&Value>) -> Option<u64> {
     value?.as_u64()
 }
 
 /// The keys of `map` are all among `allowed`.
-fn only(map: &Map<String, Value>, allowed: &[&str]) -> bool {
+pub(super) fn only(map: &Map<String, Value>, allowed: &[&str]) -> bool {
     map.keys().all(|key| allowed.contains(&key.as_str()))
 }
 
@@ -545,9 +649,10 @@ impl Desktop {
                 self.observe_tool(member, &row, name, &rest).await
             }
             "browser_preview" => self.preview_tool(member, &row, &rest).await,
-            "browser_act_point" => self.point_tool(member, &row, &rest).await,
-            "browser_act_ref" => self.ref_tool(member, &row, &rest).await,
-            "browser_scroll" => self.scroll_tool(member, &row, &rest).await,
+            "browser_act_point" | "browser_act_ref" | "browser_scroll" => {
+                self.act_tool(member, &row, name, &rest).await
+            }
+            "browser_batch" => self.batch_tool(member, &row, &rest).await,
             "artifact_retain" => {
                 // A frame is kept in the member's evidence (it outlives the session); the answer says where it is kept.
                 let id = rest
@@ -654,7 +759,7 @@ impl Desktop {
     }
 
     /// The controller of an active desktop, or the status that says why there is none.
-    fn active(&self, member: &str, row: &Arc<Row>) -> Result<Controller, BindingReply> {
+    pub(super) fn active(&self, member: &str, row: &Arc<Row>) -> Result<Controller, BindingReply> {
         match self.manager.state(member, row).0 {
             "active" => self
                 .manager
@@ -666,7 +771,7 @@ impl Desktop {
     }
 
     /// The controller of an active desktop when it is the AI's turn to act.
-    fn ai_turn(&self, member: &str, row: &Arc<Row>) -> Result<Controller, BindingReply> {
+    pub(super) fn ai_turn(&self, member: &str, row: &Arc<Row>) -> Result<Controller, BindingReply> {
         let controller = self.active(member, row)?;
         if controller.owner == Actor::Human {
             return Err(status("HUMAN_CONTROL"));
@@ -836,19 +941,7 @@ impl Desktop {
         rest: &Map<String, Value>,
         controller: Controller,
     ) -> BindingReply {
-        let Some(wanted) = rest
-            .get("rect")
-            .and_then(Value::as_object)
-            .filter(|rect| only(rect, &["x", "y", "width", "height"]))
-            .and_then(|rect| {
-                Some(Rect {
-                    x: coordinate(rect.get("x"))?,
-                    y: coordinate(rect.get("y"))?,
-                    width: coordinate(rect.get("width"))?,
-                    height: coordinate(rect.get("height"))?,
-                })
-            })
-        else {
+        let Some(wanted) = rest.get("rect").and_then(rect_of) else {
             return status("INVALID_INPUT");
         };
         // The size of the desktop is known from its first frame.
@@ -857,14 +950,10 @@ impl Desktop {
                 return refused;
             }
         }
-        let Some((width, height)) = self.manager.size(member, row) else {
+        let Some(size) = self.manager.size(member, row) else {
             return status("NOT_READY");
         };
-        if wanted.width == 0
-            || wanted.height == 0
-            || wanted.x.saturating_add(wanted.width) > u64::from(width)
-            || wanted.y.saturating_add(wanted.height) > u64::from(height)
-        {
+        if !inside(wanted, size) {
             return status("INVALID_INPUT");
         }
         let zoom = region_zoom(wanted.width.max(wanted.height));
@@ -899,37 +988,23 @@ impl Desktop {
         }
     }
 
-    /// The desktop as a picture the model can look at: the whole desktop reduced to a size that is read in one glance, taken
-    /// back to the desktop by the factor the answer gives.
-    async fn preview_tool(
-        &self,
-        member: &str,
-        row: &Arc<Row>,
-        rest: &Map<String, Value>,
-    ) -> BindingReply {
-        if !rest.is_empty() {
-            return status("INVALID_INPUT");
+    /// The size of the desktop, taken from a first look when nothing has been looked at yet.
+    pub(super) async fn known_size(&self, member: &str, row: &Arc<Row>) -> Option<(u32, u32)> {
+        if let Some(size) = self.manager.size(member, row) {
+            return Some(size);
         }
-        if let Err(refused) = self.active(member, row) {
-            return refused;
-        }
-        let request = CaptureRequest {
-            max_edge: Some(PREVIEW_EDGE),
-            ..CaptureRequest::default()
-        };
-        let (data, _revision) = match self.frame_of(member, row, request).await {
-            Ok(frame) => frame,
-            Err(refused) => return refused,
-        };
-        let Some(id) = data.get("id").and_then(Value::as_str) else {
-            return status("BAD_FRAME");
-        };
-        let source = SessionArtifacts {
-            manager: &self.manager,
-            row,
-        };
-        let view: Map<String, Value> = [("id".to_owned(), json!(id))].into_iter().collect();
-        artifacts::serve(&source, member, Some(row.id.clone()), "artifact_view", view).await
+        self.manager
+            .look(
+                member,
+                row,
+                CaptureRequest {
+                    max_edge: Some(64),
+                    ..CaptureRequest::default()
+                },
+            )
+            .await
+            .ok()?;
+        self.manager.size(member, row)
     }
 
     async fn observe_tool(
@@ -978,18 +1053,18 @@ impl Desktop {
                 "ref": surface, "role": "desktop", "name": row.alias,
                 "actions": ["click", "dblclick", "contextclick", "hover", "drag", "type", "press", "scroll"],
             }],
-            "next": "browser_capture",
+            "next": "browser_preview",
         }))
     }
 
     /// Sends the inputs one after another, and stops at the first one the desktop did not take.
-    async fn send(
+    pub(super) async fn send(
         &self,
         member: &str,
         row: &Arc<Row>,
         controller: Controller,
         inputs: Vec<Input>,
-    ) -> BindingReply {
+    ) -> Result<(), Value> {
         let mut held = false;
         let mut last_up = None;
         for (taken, input) in inputs.into_iter().enumerate() {
@@ -1010,7 +1085,7 @@ impl Desktop {
                 .input(member, row, Actor::Ai, controller.epoch, input)
                 .await;
             if let Delivery::Partial(typed) = outcome {
-                return BindingReply::Status(json!({"status": "OUTCOME_UNKNOWN",
+                return Err(json!({"status": "OUTCOME_UNKNOWN",
                     "data": {"effect": "dispatched", "reason": "text_cut_short",
                         "inputs_delivered": taken, "characters_typed": typed}}));
             }
@@ -1031,180 +1106,12 @@ impl Desktop {
                 }
                 if taken > 0 {
                     // Part of it is on the desktop already: the call is not one to repeat as it is.
-                    return BindingReply::Status(json!({"status": "OUTCOME_UNKNOWN",
+                    return Err(json!({"status": "OUTCOME_UNKNOWN",
                         "data": {"effect": "dispatched", "reason": code, "inputs_delivered": taken}}));
                 }
-                return status(code);
+                return Err(json!({ "status": code }));
             }
         }
-        BindingReply::Status(json!({
-            "status": "OK", "site_id": row.id, "kind": "desktop", "outcome": "DELIVERED",
-        }))
-    }
-
-    async fn point_tool(
-        &self,
-        member: &str,
-        row: &Arc<Row>,
-        rest: &Map<String, Value>,
-    ) -> BindingReply {
-        let (Some(revision), Some(x), Some(y), Some(kind)) = (
-            rest.get("revision").and_then(Value::as_str),
-            coordinate(rest.get("x")),
-            coordinate(rest.get("y")),
-            rest.get("kind").and_then(Value::as_str),
-        ) else {
-            return status("INVALID_INPUT");
-        };
-        let target = match (kind, rest.get("to")) {
-            ("drag", Some(to)) => to
-                .as_object()
-                .filter(|to| to.len() == 2)
-                .and_then(|to| Some((coordinate(to.get("x"))?, coordinate(to.get("y"))?))),
-            ("drag", None) => None,
-            (_, None) => Some((0, 0)),
-            (_, Some(_)) => None,
-        };
-        let Some((to_x, to_y)) = target else {
-            return status("INVALID_INPUT");
-        };
-        if !only(rest, &["revision", "x", "y", "kind", "to"]) {
-            return status("INVALID_INPUT");
-        }
-        let inputs = match kind {
-            "hover" => vec![pointer("move", x, y, None)],
-            "click" => vec![pointer("click", x, y, Some("left"))],
-            "dblclick" => vec![pointer("double_click", x, y, Some("left"))],
-            "contextclick" => vec![pointer("click", x, y, Some("right"))],
-            "drag" => {
-                let mut inputs = vec![
-                    pointer("move", x, y, None),
-                    pointer("down", x, y, Some("left")),
-                ];
-                inputs.extend(
-                    drag_path((x, y), (to_x, to_y))
-                        .into_iter()
-                        .map(|(x, y)| pointer("move", x, y, None)),
-                );
-                inputs.push(pointer("up", to_x, to_y, Some("left")));
-                inputs
-            }
-            _ => return status("INVALID_INPUT"),
-        };
-        let Some(inputs) = inputs.into_iter().collect::<Option<Vec<_>>>() else {
-            return status("INVALID_INPUT");
-        };
-        let controller = match self.ai_turn(member, row) {
-            Ok(controller) => controller,
-            Err(refused) => return refused,
-        };
-        if let Err(code) = self.manager.revision_holds(member, row, revision) {
-            return status(code);
-        }
-        self.send(member, row, controller, inputs).await
-    }
-
-    async fn ref_tool(
-        &self,
-        member: &str,
-        row: &Arc<Row>,
-        rest: &Map<String, Value>,
-    ) -> BindingReply {
-        if !only(
-            rest,
-            &["revision", "ref", "kind", "text", "key", "modifiers"],
-        ) {
-            return status("INVALID_INPUT");
-        }
-        let (Some(revision), Some(surface), Some(kind)) = (
-            rest.get("revision").and_then(Value::as_str),
-            rest.get("ref").and_then(Value::as_str),
-            rest.get("kind").and_then(Value::as_str),
-        ) else {
-            return status("INVALID_INPUT");
-        };
-        let input = match kind {
-            "type" if !rest.contains_key("key") && !rest.contains_key("modifiers") => {
-                rest.get("text").and_then(Value::as_str).and_then(typed)
-            }
-            "press" if !rest.contains_key("text") => {
-                let mut modifiers: Vec<String> = match rest.get("modifiers") {
-                    None => Vec::new(),
-                    Some(Value::Array(items)) => {
-                        let names: Option<Vec<String>> = items
-                            .iter()
-                            .map(|item| item.as_str().map(str::to_owned))
-                            .collect();
-                        match names {
-                            Some(names) => names,
-                            None => return status("INVALID_INPUT"),
-                        }
-                    }
-                    Some(_) => return status("INVALID_INPUT"),
-                };
-                modifiers.sort();
-                rest.get("key").and_then(Value::as_str).and_then(|key| {
-                    Input::from_json(&json!({"type": "input_key", "action": "press",
-                                             "key": key_code(key), "modifiers": modifiers}))
-                    .map(|input| vec![input])
-                })
-            }
-            _ => None,
-        };
-        let Some(inputs) = input else {
-            return status("INVALID_INPUT");
-        };
-        let controller = match self.ai_turn(member, row) {
-            Ok(controller) => controller,
-            Err(refused) => return refused,
-        };
-        if let Err(code) = self.manager.revision_holds(member, row, revision) {
-            return status(code);
-        }
-        if self.manager.surface(member, row).as_deref() != Some(surface) {
-            return status("STALE_REFERENCE");
-        }
-        self.send(member, row, controller, inputs).await
-    }
-
-    async fn scroll_tool(
-        &self,
-        member: &str,
-        row: &Arc<Row>,
-        rest: &Map<String, Value>,
-    ) -> BindingReply {
-        let pixels = rest
-            .get("pixels")
-            .and_then(Value::as_i64)
-            .filter(|pixels| *pixels != 0 && (-2000..=2000).contains(pixels));
-        let (true, Some(pixels)) = (only(rest, &["pixels"]), pixels) else {
-            return status("INVALID_INPUT");
-        };
-        let controller = match self.ai_turn(member, row) {
-            Ok(controller) => controller,
-            Err(refused) => return refused,
-        };
-        let Some((x, y)) = self.manager.wheel_point(member, row) else {
-            return status("NOT_OBSERVED");
-        };
-        // Scrolling down turns the wheel towards the user, which is the negative direction.
-        let mut remaining = -pixels * WHEEL_UNITS_PER_100_PIXELS / 100;
-        let mut inputs = Vec::new();
-        while remaining != 0 {
-            let step = remaining.clamp(-MAX_WHEEL_STEP, MAX_WHEEL_STEP);
-            let input = Input::from_json(&json!({
-                "type": "input_pointer", "action": "wheel",
-                "x": x, "y": y, "delta": step,
-            }));
-            let Some(input) = input else {
-                return status("INVALID_INPUT");
-            };
-            inputs.push(input);
-            remaining -= step;
-        }
-        if inputs.is_empty() {
-            return status("INVALID_INPUT");
-        }
-        self.send(member, row, controller, inputs).await
+        Ok(())
     }
 }

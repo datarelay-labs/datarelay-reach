@@ -4,7 +4,9 @@ import {AsyncLocalStorage} from "node:async_hooks";
 // have gone on, so nothing of the call may reach the page after that. Every place that is about to press, type or navigate asks
 // here, however deep below the call it is, and what waits inside the browser for its moment is given the signal itself.
 const calls=new AsyncLocalStorage();
-export const serveUnder=(signal,run)=>calls.run({signal,sends:0},run);
+export const serveUnder=(signal,run,until=null)=>calls.run({signal,sends:0,until},run);
+// How many milliseconds the caller still waits, on `performance.now()`. Without a deadline there is no end to it.
+export const callTimeLeft=()=>{const until=calls.getStore()?.until;return until==null?Infinity:until-performance.now();};
 export const callEnded=()=>calls.getStore()?.signal?.aborted===true;
 export function ensureCallLives(){if(callEnded())throw Error("The call has ended");noteSend();}
 // How many times the call was about to send something to the page. An action that was refused before the first of them did nothing,

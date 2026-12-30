@@ -16,8 +16,24 @@ pub(crate) const SPOOL_BYTES: usize = 80 * 1024 * 1024;
 const MAX_HANDLES: usize = 8;
 
 pub(crate) struct EncodedCapture {
-    png: Vec<u8>,
+    bytes: Vec<u8>,
     sha256: String,
+    jpeg: bool,
+}
+
+impl EncodedCapture {
+    fn new(bytes: Vec<u8>, jpeg: bool) -> Self {
+        let sha256 = format!("{:x}", Sha256::digest(&bytes));
+        Self {
+            bytes,
+            sha256,
+            jpeg,
+        }
+    }
+
+    pub fn format(&self) -> &'static str {
+        if self.jpeg { "jpeg" } else { "png" }
+    }
 }
 
 pub(crate) struct Spool {
@@ -78,7 +94,7 @@ impl Spool {
         generation: u64,
         capture: EncodedCapture,
     ) -> io::Result<Value> {
-        if !self.can_reserve(capture.png.len()) {
+        if !self.can_reserve(capture.bytes.len()) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let path = self.path(id);
@@ -86,7 +102,12 @@ impl Spool {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
 
-        let EncodedCapture { png, sha256 } = capture;
+        let media = if capture.jpeg {
+            "image/jpeg"
+        } else {
+            "image/png"
+        };
+        let EncodedCapture { bytes, sha256, .. } = capture;
         let temporary = path.with_extension("partial");
         let mut file = OpenOptions::new()
             .mode(0o600)
@@ -94,7 +115,7 @@ impl Spool {
             .create_new(true)
             .open(&temporary)?;
         let published = (|| {
-            file.write_all(&png)?;
+            file.write_all(&bytes)?;
             drop(file);
             fs::rename(&temporary, &path)
         })();
@@ -102,10 +123,10 @@ impl Spool {
             let _ = fs::remove_file(temporary);
             return Err(error);
         }
-        self.handles.insert(id, png.len());
+        self.handles.insert(id, bytes.len());
         Ok(json!({
-            "id": format!("{id:016x}"), "byteLength": png.len().to_string(),
-            "sha256": sha256, "mediaType": "image/png",
+            "id": format!("{id:016x}"), "byteLength": bytes.len().to_string(),
+            "sha256": sha256, "mediaType": media,
             "ownerGeneration": generation.to_string(),
         }))
     }
@@ -343,6 +364,24 @@ fn adler_combine(first: u32, second: u32, second_length: usize) -> u32 {
     (low | (high << 16)) as u32
 }
 
+/// How large all bands together have become, and how large they may.
+struct Size {
+    so_far: std::sync::atomic::AtomicUsize,
+    most: usize,
+}
+
+impl Size {
+    fn add(&self, bytes: usize) -> io::Result<()> {
+        let before = self
+            .so_far
+            .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        if before + bytes > self.most {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(())
+    }
+}
+
 /// Filters and deflates rows `rows` of the picture; the last band ends the deflate stream, the others leave it open
 /// on a byte boundary for the band that follows.
 fn encode_band(
@@ -350,6 +389,7 @@ fn encode_band(
     rows: std::ops::Range<usize>,
     last: bool,
     cancelled: &(impl Fn() -> bool + Sync),
+    size: &Size,
 ) -> io::Result<Band> {
     let stride = usize::from(frame.width) * BPP;
     let mut deflater = DeflateEncoder::new(Vec::new(), Compression::fast());
@@ -363,12 +403,16 @@ fn encode_band(
         &frame.pixels[(rows.start - 1) * stride..rows.start * stride]
     };
     let (mut adler, mut length) = (1u32, 0usize);
+    let mut counted = 0usize;
     for row in frame.pixels[rows.start * stride..rows.end * stride].chunks_exact(stride) {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
         let line = &filtered[filter_row(row, previous, &mut filtered)];
         deflater.write_all(line)?;
+        let written = deflater.get_ref().len();
+        size.add(written - counted)?;
+        counted = written;
         adler = adler_update(adler, line);
         length += line.len();
         previous = row;
@@ -391,12 +435,21 @@ pub(crate) fn encode_png(
     frame: &Frame<'_>,
     cancelled: impl Fn() -> bool + Sync,
 ) -> io::Result<EncodedCapture> {
+    encode_bounded(frame, cancelled, MAX_CAPTURE_BYTES)
+}
+
+fn encode_bounded(
+    frame: &Frame<'_>,
+    cancelled: impl Fn() -> bool + Sync,
+    most: usize,
+) -> io::Result<EncodedCapture> {
     let bytes = usize::from(frame.width) * BPP * usize::from(frame.height);
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     encode_png_in_bands(
         frame,
         cancelled,
         (bytes / BAND_MIN_BYTES).clamp(1, MAX_BANDS.min(cores)),
+        most,
     )
 }
 
@@ -404,6 +457,7 @@ fn encode_png_in_bands(
     frame: &Frame<'_>,
     cancelled: impl Fn() -> bool + Sync,
     bands: usize,
+    most: usize,
 ) -> io::Result<EncodedCapture> {
     if !valid_dimensions(frame) {
         return Err(io::ErrorKind::InvalidData.into());
@@ -417,6 +471,10 @@ fn encode_png_in_bands(
         .collect();
     let last = ranges.len() - 1;
     let cancelled = &cancelled;
+    let size = &Size {
+        so_far: std::sync::atomic::AtomicUsize::new(0),
+        most,
+    };
     let results: Vec<io::Result<Band>> = std::thread::scope(|scope| {
         let handles: Vec<_> = ranges
             .iter()
@@ -424,11 +482,17 @@ fn encode_png_in_bands(
             .skip(1)
             .map(|(index, range)| {
                 let range = range.clone();
-                scope.spawn(move || encode_band(frame, range, index == last, cancelled))
+                scope.spawn(move || encode_band(frame, range, index == last, cancelled, size))
             })
             .collect();
         // The first band is done on this thread while the others are on theirs.
-        let mut results = vec![encode_band(frame, ranges[0].clone(), last == 0, cancelled)];
+        let mut results = vec![encode_band(
+            frame,
+            ranges[0].clone(),
+            last == 0,
+            cancelled,
+            size,
+        )];
         results.extend(handles.into_iter().map(|handle| {
             handle
                 .join()
@@ -449,7 +513,7 @@ fn encode_png_in_bands(
         length += band.length;
     }
     data.extend_from_slice(&adler.to_be_bytes());
-    if data.len() + 57 > MAX_CAPTURE_BYTES {
+    if data.len() + 57 > most.min(MAX_CAPTURE_BYTES) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut header = [0; 13];
@@ -461,8 +525,44 @@ fn encode_png_in_bands(
     png_chunk(&mut png, b"IHDR", &header);
     png_chunk(&mut png, b"IDAT", &data);
     png_chunk(&mut png, b"IEND", &[]);
-    let sha256 = format!("{:x}", Sha256::digest(&png));
-    Ok(EncodedCapture { png, sha256 })
+    Ok(EncodedCapture::new(png, false))
+}
+
+/// How good a working picture is as a JPEG. The letters of a desktop reduced to two thirds are read as well as in the PNG, and
+/// colour is kept at full detail, because the letters of a selection or a link are told from their ground by colour alone.
+const WORKING_QUALITY: u8 = 80;
+
+/// A picture to look at while working: a PNG as long as that is small, as it is for flat windows and tables, and a JPEG otherwise. It
+/// is made for the eye and is no evidence; that is what `encode_png` is for.
+pub(crate) fn encode_working(
+    frame: &Frame<'_>,
+    cancelled: impl Fn() -> bool + Sync,
+) -> io::Result<EncodedCapture> {
+    if !valid_dimensions(frame) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // One bit for a pixel, about what the JPEG of a busy desktop takes. The PNG is given up as soon as it is larger.
+    let small = usize::from(frame.width) * usize::from(frame.height) / 8;
+    match encode_bounded(frame, &cancelled, small) {
+        Ok(png) => return Ok(png),
+        Err(_) if cancelled() => return Err(io::ErrorKind::Interrupted.into()),
+        Err(_) => {}
+    }
+    let mut jpeg = Vec::new();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut jpeg, WORKING_QUALITY);
+    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+    encoder
+        .encode(
+            frame.pixels,
+            frame.width,
+            frame.height,
+            jpeg_encoder::ColorType::Rgba,
+        )
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+    if cancelled() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    Ok(EncodedCapture::new(jpeg, true))
 }
 
 /// The decoder side of the PNG filters this encoder may choose.
@@ -604,7 +704,7 @@ mod tests {
         let reference = started.elapsed();
         eprintln!(
             "encode_png {total:?}; filtering now {filtering:?}, as first written {reference:?}; png {} bytes",
-            encoded.png.len()
+            encoded.bytes.len()
         );
     }
 
@@ -725,13 +825,15 @@ mod tests {
             pixels: &pixels,
         };
         let capture = encode_png(&frame, || false).unwrap();
-        assert!((32 * 1024 * 1024 - 1024 * 1024..=MAX_CAPTURE_BYTES).contains(&capture.png.len()));
+        assert!(
+            (32 * 1024 * 1024 - 1024 * 1024..=MAX_CAPTURE_BYTES).contains(&capture.bytes.len())
+        );
         assert_eq!(
             capture.sha256,
-            format!("{:x}", Sha256::digest(&capture.png))
+            format!("{:x}", Sha256::digest(&capture.bytes))
         );
-        let size = u32::from_be_bytes(capture.png[33..37].try_into().unwrap()) as usize;
-        let mut decoded = flate2::read::ZlibDecoder::new(&capture.png[41..41 + size]);
+        let size = u32::from_be_bytes(capture.bytes[33..37].try_into().unwrap()) as usize;
+        let mut decoded = flate2::read::ZlibDecoder::new(&capture.bytes[41..41 + size]);
         let mut row = vec![0; stride + 1];
         let mut above = Vec::new();
         for original in pixels.chunks_exact(stride) {
@@ -770,11 +872,11 @@ mod tests {
             pixels: &pixels,
         };
         for bands in [1, 2, 3, 4, 7, 200] {
-            let capture = encode_png_in_bands(&frame, || false, bands).unwrap();
-            let size = u32::from_be_bytes(capture.png[33..37].try_into().unwrap()) as usize;
+            let capture = encode_png_in_bands(&frame, || false, bands, MAX_CAPTURE_BYTES).unwrap();
+            let size = u32::from_be_bytes(capture.bytes[33..37].try_into().unwrap()) as usize;
             // The decoder checks the zlib header and the Adler-32 over everything, so a wrong combination of the
             // bands' sums fails here.
-            let mut decoded = flate2::read::ZlibDecoder::new(&capture.png[41..41 + size]);
+            let mut decoded = flate2::read::ZlibDecoder::new(&capture.bytes[41..41 + size]);
             let mut all = Vec::new();
             decoded.read_to_end(&mut all).unwrap();
             assert_eq!(
@@ -842,13 +944,13 @@ mod tests {
         )
         .unwrap();
         assert!(
-            capture.png.len() < pixels.len() / 20,
+            capture.bytes.len() < pixels.len() / 20,
             "{} of {}",
-            capture.png.len(),
+            capture.bytes.len(),
             pixels.len()
         );
-        let size = u32::from_be_bytes(capture.png[33..37].try_into().unwrap()) as usize;
-        let mut decoded = flate2::read::ZlibDecoder::new(&capture.png[41..41 + size]);
+        let size = u32::from_be_bytes(capture.bytes[33..37].try_into().unwrap()) as usize;
+        let mut decoded = flate2::read::ZlibDecoder::new(&capture.bytes[41..41 + size]);
         let mut row = vec![0; stride + 1];
         let mut above = Vec::new();
         for original in pixels.chunks_exact(stride) {
@@ -856,6 +958,50 @@ mod tests {
             let line = unfilter(row[0], &row[1..], &above);
             assert_eq!(line, original);
             above = line;
+        }
+    }
+
+    #[test]
+    fn a_working_picture_is_a_png_while_that_is_small_and_a_jpeg_otherwise() {
+        let (width, height) = (320u16, 200u16);
+        let picture = |noise: bool| -> Vec<u8> {
+            let mut seed = 7u32;
+            (0..usize::from(width) * usize::from(height))
+                .flat_map(|at| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let shade = (at % 199) as u8 / 2;
+                    let grain = if noise { (seed >> 28) as u8 } else { 0 };
+                    let value = if noise { shade + grain } else { 240 };
+                    [value, value, value, 255]
+                })
+                .collect()
+        };
+        for (noise, media) in [(true, "jpeg"), (false, "png")] {
+            let pixels = picture(noise);
+            let frame = Frame {
+                width,
+                height,
+                revision: 1,
+                damage: [0, 0, width, height],
+                pixels: &pixels,
+            };
+            let working = encode_working(&frame, || false).unwrap();
+            let evidence = encode_png(&frame, || false).unwrap();
+            assert_eq!(working.format(), media);
+            assert_eq!(evidence.format(), "png");
+            assert!(working.bytes.len() <= evidence.bytes.len());
+            let magic: &[u8] = if noise {
+                &[0xff, 0xd8, 0xff]
+            } else {
+                b"\x89PNG"
+            };
+            assert!(working.bytes.starts_with(magic));
+            assert!(encode_working(&frame, || true).is_err());
+            let short = Frame {
+                pixels: &pixels[4..],
+                ..frame
+            };
+            assert!(encode_working(&short, || false).is_err());
         }
     }
 
