@@ -66,7 +66,8 @@ stand_in uname <<<'echo "Linux ${ARCH:-x86_64}"'
 stand_in getent <<<'exit 0'
 stand_in df <<'EOF'
 [[ -n ${DISK:-} ]] || exec /usr/bin/df "$@"
-printf '1M-blocks Avail\n%9s %5s\n' $DISK
+[[ $DISK != none ]] || { printf '1B-blocks Avail\n        -     -\n'; exit; }
+awk '{printf "1B-blocks Avail\n%d %d\n", $1 * 1048576, $2 * 1048576}' <<<"$DISK"
 EOF
 stand_in curl <<'EOF'
 url=${*: -1}
@@ -171,13 +172,11 @@ MIN_DISK='' DISK="299271 21595" ends 3 "one MB too little" 1.0.0 "${INSTALL[@]}"
 MIN_DISK='' DISK="299271 21596" ends 0 "just enough" 1.0.0 preflight --host reach.example.com
 MIN_DISK='' DISK="20000 8539" ends 3 "too little on a small disk" 1.0.0 "${INSTALL[@]}"; says "too little on a small disk" "Reach needs 8540 MiB there: 1908 MiB"
 MIN_DISK='' DISK="20000 8540" ends 0 "just enough on a small disk" 1.0.0 preflight --host reach.example.com
-# What was kept counts for its room; the rest of a state does not.
-mkdir -p "$REACH_ROOT/var/lib/reach/state/metadata"
-head -c 3M /dev/zero >"$REACH_ROOT/var/lib/reach/state/metadata/other"
-MIN_DISK='' DISK="20000 8539" ends 3 "a state without files" 1.0.0 preflight --host reach.example.com
-mkdir "$REACH_ROOT/var/lib/reach/state/evidence"
-head -c 3M /dev/zero >"$REACH_ROOT/var/lib/reach/state/evidence/file"
-MIN_DISK='' DISK="20000 8537" ends 0 "a state with files" 1.0.0 preflight --host reach.example.com
+# A state that is here has limits of its own: the programs and what stays free are asked for, and the rest is not guessed at.
+mkdir -p "$REACH_ROOT/var/lib/reach/state"
+MIN_DISK='' DISK="20000 2907" ends 3 "a state and too little room" 1.0.0 preflight --host reach.example.com; says "a state and too little room" "Reach needs 2908 MiB there: 1908 MiB"
+MIN_DISK='' DISK="20000 2908" ends 0 "a state and just enough" 1.0.0 preflight --host reach.example.com; says "a state and just enough" "System Health"
+MIN_DISK='' DISK=none ends 3 "a df that names no size" 1.0.0 preflight --host reach.example.com; says "a df that names no size" "cannot be read with df"
 rm -r "$REACH_ROOT/var/lib/reach"
 ends 2 "no name" 1.0.0 install
 ends 2 "a name that is none" 1.0.0 install --host localhost
