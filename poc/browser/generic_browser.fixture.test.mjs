@@ -75,8 +75,8 @@ test("D6 Chromium captures record the page url and title they show",{timeout:600
     assert.equal((await ui.navigate(input)).status,"INVALID_INPUT");
    const shot=await ui.capture({kind:"viewport"});
    assert.equal(shot.status,"OK",JSON.stringify(shot));
-   assert.deepEqual([shot.data.source_url,shot.data.source_title],[registered.origin+"/source-facts","Source facts"]);
-   assert.equal(shot.data.source_url_redacted,true);
+   assert.deepEqual([shot.data.source_url,shot.data.source_title],[registered.origin+"/source-facts?id=7","Source facts"]);
+   assert.equal(Object.hasOwn(shot.data,"source_url_redacted"),false);
   });
  }finally{await registered.close();}
 });
