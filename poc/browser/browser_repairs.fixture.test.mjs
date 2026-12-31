@@ -135,8 +135,8 @@ test("records that read alike are all given, and the table is still complete",as
   assert.deepEqual([answer.data.complete,answer.data.total_rows,answer.data.gaps],[true,60,0]);
  }finally{await page.close();}
 });
-for(const limit of [5,200])
-test("a table that another one has taken the place of is not read on in it: "+limit,async()=>{
+for(const [limit,within] of [[5,"beside"],[200,"beside"],[200,"in the same scrolled part"]])
+test("a table that another one has taken the place of is not read on in it: "+limit+", "+within,async()=>{
  const page=await browser.newPage({viewport:{width:500,height:360}});
  try{
   await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(60)}));
@@ -146,7 +146,9 @@ test("a table that another one has taken the place of is not read on in it: "+li
   let first=await ui.observe({view:"rows",limit});
   if(limit===5)first=await ui.observe({view:"rows",row_cursor:first.data.row_cursor,limit});
   assert.equal(first.status,"OK",JSON.stringify(first));
-  await page.evaluate(()=>{const other=document.querySelector("[role=grid]").cloneNode(true);other.querySelector("#port").style.height="100px";document.body.prepend(other);});
+  if(within==="beside")await page.evaluate(()=>{const other=document.querySelector("[role=grid]").cloneNode(true);other.querySelector("#port").style.height="100px";document.body.prepend(other);});
+  // The records of the other one stand in the very part that is scrolled.
+  else await page.evaluate(()=>{const own=document.querySelector("[role=grid]"),other=own.cloneNode(false);own.replaceWith(other);other.append(...own.childNodes);});
   const next=await ui.observe({view:"rows",row_cursor:first.data.row_cursor,limit:50});
   assert.deepEqual([next.status,next.data.reason],["STALE_REFERENCE",limit===5?"observation_changed":"table_replaced"],JSON.stringify(next));
  }finally{await page.close();}

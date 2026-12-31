@@ -454,7 +454,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   return {row_index,cells,...(merged.length?{merged}:{}),...(withControls?controlsOf(parts,slice.length):{})};
  };
  // What a row is known by while its table is scrolled: its number, its key, what stands in it and where it stands (given_rows.mjs).
- const markOf=({parts,cells})=>({number:parts.find(part=>part.index)?.index??null,key:parts.find(part=>part.key)?.key??null,text:JSON.stringify(cells),
+ const markOf=({parts,cells})=>({number:parts.find(part=>part.index)?.index??null,key:parts.find(part=>part.key)?.key??null,cells,
   top:parts[0].rect.top,height:parts[0].rect.height});
  const marks=[];
  // The place of an element in its document, to ask later whether it still stands there.

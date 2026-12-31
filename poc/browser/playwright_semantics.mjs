@@ -1085,7 +1085,9 @@ export function createSemanticObserver(page,fileTransfer=false,
      let virtual=previous?.virtual&&row_cursor!==undefined?previous.virtual:null;
      if(!virtual&&scrolls&&!match&&held){
        const port=(await held.evaluateHandle(({port})=>port).catch(()=>null))?.asElement(),place=await port?.evaluate(scrollState).catch(()=>null);
-       if(port&&place)virtual={port,top:place.top,rows:givenRows(),collected:0,gaps:0,columns:JSON.stringify(data.columns),order,started:false,total:data.paging?.total};
+       // The table itself as well: what scrolls it can hold another one beside it.
+       const own=port&&place?(await held.evaluateHandle(({table})=>table).catch(()=>null))?.asElement():null;
+       if(own)virtual={port,own,top:place.top,rows:givenRows(),collected:0,gaps:0,columns:JSON.stringify(data.columns),order,started:false,total:data.paging?.total};
      }
      if(virtual){virtual.rows.fresh(marks,virtual.top);virtual.collected+=data.rows.length;}
      const token=resume||virtual?randomUUID():null;
@@ -1195,6 +1197,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(!virtual?.port)return;
    const {port,top,left}=virtual;
    virtual.port=null;
+   await virtual.own.dispose().catch(()=>{});
    if(!callEnded())await port.evaluate(putBack,{top,left}).catch(()=>{});
    await port.dispose().catch(()=>{});
  }
@@ -1219,7 +1222,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      last=await extractRows(page,{table:previous.table,limit:rowLimits.max,frames,marks:true,hold:!same});
      // The table that is read now has to be the one that is scrolled: another one can have taken its number since the last call.
      if(!same&&last.status==="OK"){
-       same=await last.held.evaluate(({elements},port)=>!elements.length||port.contains(elements[0]),virtual.port).catch(()=>false);
+       same=await last.held.evaluate(({table},own)=>table===own,virtual.own).catch(()=>false);
        await last.held.dispose().catch(()=>{});
        if(!same)return changed("table_replaced");
      }
@@ -1249,7 +1252,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,
      paging:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
      ...(virtual.total===undefined?{[more||!full?"at_least":"total_rows"]:virtual.rows.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
-     complete:!more&&full,row_cursor:token,truncated:more||!full,...(full?{}:virtual.rows.unsure&&!more?{stopped:"rows_moved"}:stopped?{stopped}:{}),counts:{...counts,rows:virtual.collected},
+     complete:!more&&full,row_cursor:token,truncated:more||!full,rows_known_by:virtual.rows.known_by,...(full?{}:virtual.rows.unsure&&!more?{stopped:"rows_moved"}:stopped?{stopped}:{}),counts:{...counts,rows:virtual.collected},
      ...(more?{next_step:"pass row_cursor to go on"}:full?{}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
  }
 

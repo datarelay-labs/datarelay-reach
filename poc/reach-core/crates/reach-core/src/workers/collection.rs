@@ -101,7 +101,10 @@ pub(crate) fn shown_address(url: &str) -> String {
     let rest = rest.split_once('/').map_or("", |(_, rest)| rest);
     let rest: String = rest
         .split_inclusive(['/', '?', '&', '#', ';'])
-        .filter(|part| !part.contains("redacted"))
+        .filter(|part| {
+            let part = part.trim_end_matches(['/', '?', '&', '#', ';']);
+            part.split_once('=').map_or(part, |(_, value)| value) != "redacted"
+        })
         .collect();
     let rest = rest.as_str();
     let speaks = [
@@ -307,6 +310,10 @@ fn an_address_an_earlier_version_kept_is_shown_only_as_far_as_it_signs_nobody_in
         ),
         (
             "https://reports.example/reset/AbCd123456?access_token=REDACTED",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/a?access_token=REDACTED-AbCd1234567890",
             "https://reports.example",
         ),
         (

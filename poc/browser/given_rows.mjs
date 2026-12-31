@@ -1,88 +1,82 @@
 // Which rows of a table that draws its rows while it is scrolled were given already, and whether that can be told for sure.
 //
-// A row is known by the number the page gives it; else by its key; else by what stands in it together with where it stands in the
-// scrolled content, because two records can read alike. Rows that stand elsewhere than they did mean that the table was ordered anew or
-// got new records in between: then rows may have been passed over, and the reading does not call itself complete.
+// A row is known by the number the page gives it; else by its key; else by the place where it stands in the scrolled content. Text alone
+// never tells one row from another, because two records can read alike. At a place that was read once nothing is given a second time.
+// What does not fit to what was read before (a table that was ordered anew, got new records or measured its rows again) makes the
+// reading unsure, and then it does not call itself complete.
 
 /** Closer to each other than half of the lower one: the same place, measured again. */
 const together=(left,right)=>Math.abs(left.y-right.y)<Math.min(left.height,right.height)*0.45;
 const middle=values=>values.sort((a,b)=>a-b)[Math.floor(values.length/2)];
-
-/** How many rows two windows share when `now` begins `shift` rows after `before` does, or 0 when they do not agree. */
-function shared(before,now,shift){
- let rows=0;
- for(let at=Math.max(0,-shift);at<now.length&&at+shift<before.length;at++,rows++)if(now[at].text!==before[at+shift].text)return 0;
- return rows;
-}
+const bandOf=y=>Math.floor(y/32);
+/** One record of which a value changed by itself, such as a clock: most of its cells are the same. */
+const alike=(left,right)=>left.text===right.text||left.cells.length===right.cells.length&&
+ left.cells.filter((cell,at)=>cell===right.cells[at]).length*2>left.cells.length;
 
 export function givenRows(){
- const numbers=new Map(),keys=new Map(),texts=new Map(),covered=[];
- let window=[],size=0,unsure=false;
- const listed=(map,name)=>map.get(name)??[];
- const add=(map,name,row)=>{const rows=map.get(name);if(rows)rows.push(row);else map.set(name,[row]);};
+ const numbers=new Map(),keys=new Map(),places=new Map(),covered=[],by=new Set();
+ let size=0,unsure=false;
+ const ofKey=key=>keys.get(key)??[];
+ const read=row=>covered.some(([from,to])=>row.y+row.height/2>from&&row.y+row.height/2<to);
  /** The row that was given for this one, or undefined. */
  const given=row=>{
   if(row.number!==null)return numbers.get(row.number);
-  if(row.key!==null){
-   const same=listed(keys,row.key);
-   // A key with other values at another place is the key of a place in the window, not of a record.
-   return same.find(old=>together(old,row))??same.find(old=>old.text===row.text);
+  // A key with other values at another place is the key of a place in the window, not of a record.
+  if(row.key!==null)return ofKey(row.key).find(old=>together(old,row))??ofKey(row.key).find(old=>old.text===row.text);
+  for(let band=bandOf(row.y-row.height/2);band<=bandOf(row.y+row.height/2);band++){
+   const old=places.get(band)?.find(old=>together(old,row));
+   if(old)return old;
   }
-  return listed(texts,row.text).find(old=>together(old,row));
+  return undefined;
  };
- /** A page may place its rows a little off each time. By how much, in this window. */
+ /** A page may place its rows a little off each time. By how much, in this window, is known where rows have a number or a key. */
  function drift(rows){
   const moves=rows.flatMap(row=>{
-   const old=row.number!==null?numbers.get(row.number):row.key!==null?listed(keys,row.key).find(({text})=>text===row.text):undefined;
+   const old=row.number!==null?numbers.get(row.number):row.key!==null?ofKey(row.key).find(({text})=>text===row.text):undefined;
    return old?[old.y-row.y]:[];
   });
-  if(moves.length){
-   const move=middle(moves);
-   // By a row or more: something came or went before them. Numbers say it by themselves.
-   if(rows.some(({number})=>number===null)&&Math.abs(move)>=middle(rows.map(({height})=>height)))unsure=true;
-   return move;
-  }
-  const plain=rows.every(({number,key})=>number===null&&key===null);
-  if(!plain||!window.length||rows.some(given))return 0;
-  // Nothing stands where it stood: either everything is new, or the order of the rows says which ones they are.
-  const near=[],far=[];
-  for(let shift=1-rows.length;shift<window.length;shift++){
-   const count=shared(window,rows,shift),at=Math.max(0,-shift);
-   // One row that reads alike is no order. Its window is new as a whole then, which is told as a gap.
-   if(count<2)continue;
-   const move=window[at+shift].y-rows[at].y;
-   (Math.abs(move)<rows[at].height*3?near:far).push({count,move});
-  }
-  if(near.length>1||far.length)unsure=true;
-  return near.length?near.reduce((best,next)=>next.count>best.count?next:best).move:0;
+  if(!moves.length)return 0;
+  const move=middle(moves);
+  // By a row or more: something came or went before them, or was measured anew. Numbers say it by themselves.
+  if(rows.some(({number})=>number===null)&&Math.abs(move)>=middle(rows.map(({height})=>height)))unsure=true;
+  return move;
  }
- function look(row,old){
+ /** Whether a row is new. */
+ function isNew(row){
+  const old=given(row);
   if(row.number!==null){
    // The same record under another number.
-   const before=row.key===null?undefined:listed(keys,row.key).find(({text})=>text===row.text);
-   if(before&&before.number!==row.number)unsure=true;
-   if(old&&row.key!==null&&old.key!==row.key&&old.text!==row.text)unsure=true;
-  }else if(old){if(!together(old,row))unsure=true;}
-  // Something new at a place that was read before.
-  else if(covered.some(([from,to])=>row.y+row.height/2>from&&row.y+row.height/2<to))unsure=true;
+   const before=row.key===null?undefined:ofKey(row.key).find(({text})=>text===row.text);
+   if(before&&before.number!==row.number||old&&row.key!==null&&old.key!==row.key&&!alike(old,row))unsure=true;
+   return !old;
+  }
+  if(old){if(!together(old,row)||row.key===null&&!alike(old,row))unsure=true;return false;}
+  if(!read(row))return true;
+  // Something else at a place that was read before.
+  unsure=true;
+  return row.key!==null;
  }
  return Object.freeze({
   get size(){return size;},get unsure(){return unsure;},
+  /** By what the rows were told apart, the weakest that was needed. */
+  get known_by(){return ["place","key","number"].find(what=>by.has(what));},
   /** Which of the rows of a window are new, by their place in it. `scrolled` is how far the table is scrolled. */
   fresh(marks,scrolled){
-   const read=marks.map(({number,key,text,top,height})=>({number,key,text,y:top+scrolled,height:Math.max(1,height)}));
-   const by=drift(read),now=read.map(row=>({...row,y:row.y+by})),fresh=[];
-   now.forEach((row,at)=>{const old=given(row);look(row,old);if(!old)fresh.push(at);});
+   const measured=marks.map(({number,key,cells,top,height})=>({number,key,cells,text:JSON.stringify(cells),y:top+scrolled,height:Math.max(1,height)}));
+   const off=drift(measured),now=measured.map(row=>({...row,y:row.y+off})),fresh=[];
+   now.forEach((row,at)=>{if(isNew(row))fresh.push(at);});
    for(const at of fresh){
     const row=now[at];
     size++;
+    by.add(row.number!==null?"number":row.key!==null?"key":"place");
     if(row.number!==null)numbers.set(row.number,row);
-    if(row.key!==null)add(keys,row.key,row);
-    if(row.number===null&&row.key===null)add(texts,row.text,row);
+    if(row.key!==null)keys.set(row.key,[...ofKey(row.key),row]);
+    if(row.number===null&&row.key===null)places.set(bandOf(row.y),[...(places.get(bandOf(row.y))??[]),row]);
    }
    if(now.length){
-    covered.push([Math.min(...now.map(({y})=>y)),Math.max(...now.map(({y,height})=>y+height))]);
-    window=now;
+    const from=Math.min(...now.map(({y})=>y)),to=Math.max(...now.map(({y,height})=>y+height)),last=covered.at(-1);
+    if(last&&from<=last[1]&&to>=last[0])covered[covered.length-1]=[Math.min(from,last[0]),Math.max(to,last[1])];
+    else covered.push([from,to]);
    }
    return fresh;
   }
