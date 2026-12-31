@@ -618,7 +618,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // What the restored page showed. That a page came up is no proof of a sign-in, and an empty one not even of the page.
   let restoredPage=null;
   const restoreEvidence=()=>restoredPage===null?{}:{page:restoredPage};
-  async function restoreSession(){
+  async function restoreSession(times={}){
+    const since=performance.now();
     restoreRefusal=null;
     const refuse=reason=>{restoreRefusal=reason;return false;};
     if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return refuse("expired");
@@ -633,6 +634,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         },
         settle:()=>page.waitForLoadState("networkidle",{timeout:3000}).catch(()=>{}),
         sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
+      times.watched=Math.round(performance.now()-since);
       if(!quiet)return refuse("sign_in_form");
       restoredPage=quiet==="blank"?"blank":"shown";
     }
@@ -646,6 +648,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       ready=await humanReady(page,reason=>{restoreRefusal=reason;});
       if(ready||restoreRefusal!=="proof_navigated")break;
     }
+    times.proven=Math.round(performance.now()-since)-(times.watched??0);
     if(!ready)return restoreRefusal===null?refuse("not_ready"):false;
     return await returnControl(page,true)||refuse(handbackRefusal??"handback_refused");
   }

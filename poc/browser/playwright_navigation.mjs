@@ -2097,8 +2097,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       const deadline=(start??performance.now())+budget(15000,reservation);
       if(expect&&(performance.now()>=deadline||reservation&&performance.now()>=reservation.expires))return {status:"DEADLINE_REACHED"};
       startOutcomeDispatch(mark);
-      const response=await page.goto(destination.href,whileCallLives({waitUntil:"domcontentloaded",
-        timeout:expect?Math.max(1,Math.min(budget(15000,reservation),Math.ceil(deadline-performance.now()))):budget(15000,reservation)}));
+      const response=await measurePhase("document_wait",()=>page.goto(destination.href,whileCallLives({waitUntil:"domcontentloaded",
+        timeout:expect?Math.max(1,Math.min(budget(15000,reservation),Math.ceil(deadline-performance.now()))):budget(15000,reservation)})));
       tracker?.dispatched(mark);
       const failureFacts=publicContext&&response?{data:publicResponseFacts(response.status())}:{};
       if(publicContext){

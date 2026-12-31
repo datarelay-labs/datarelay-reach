@@ -335,13 +335,17 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      throw Error("Authenticated human control lease required");
    note("viewer_attached");
    if(restoreState!==undefined){
-     let restored=false,loaded=false;
+     let restored=false,loaded=false,loadedAt;
+     const began=performance.now(),times={};
      try{
        await page.waitForLoadState("domcontentloaded",{timeout:15000});
+       loadedAt=performance.now();
        requireActive();
        loaded=true;
-       restored=await binding.restoreSession();
+       restored=await binding.restoreSession(times);
      }catch{}
+     // How long the page took to come, how long it was watched for a sign-in form, and how long the proof of the account took.
+     try{onDiagnostic?.({kind:"restore_timed",ms:Math.round(performance.now()-began),...(loadedAt===undefined?{}:{loaded:Math.round(loadedAt-began)}),...times});}catch{}
      // A failed restore says which step refused it, as one fixed word.
      const reason=restored?undefined:!loaded?"load_failed":binding.restoreFailure?.()??"restore_error";
      try{await onRestoreResult?.(restored?{outcome:"RESTORED",...binding.restoreEvidence?.()}:{outcome:"FAILED",reason});}catch{}

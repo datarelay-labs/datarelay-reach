@@ -21,6 +21,10 @@ export function explained(event){
    data={kind:"request_refused",source:event.source,method:typeof event.method==="string"?event.method.toLowerCase():undefined,
      dest:event.destination,category:event.category,asked_as:typeof event.mode==="string"?event.mode.toLowerCase():undefined,
      status:event.status,route:alias===undefined?undefined:parseInt(alias,16),reply:event.reply,ms:event.ms};
+ }else if(event.kind==="slow_call"){
+   data={kind:event.kind,operation:event.operation,ms:event.ms,waited:event.waited,read:event.read,response:event.document_response,loaded:event.document_loaded};
+ }else if(event.kind==="restore_timed"){
+   data={kind:event.kind,ms:event.ms,loaded:event.loaded,watched:event.watched,proven:event.proven};
  }else return null;
  const out={};
  for(const [key,value] of Object.entries(data)){

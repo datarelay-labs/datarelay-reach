@@ -215,6 +215,12 @@ cannot be read. An observation that took longer than a tenth of a second says so
 an answer whose sign-in check could not finish keeps its exact words. While a person has control every browser call, `browser_ready` too,
 answers `HUMAN_CONTROL` at once and says to wait for the person.
 
+**Where the time went.** A page call of two seconds or more carries `timing_ms`: `total`, `waiting_for_page` (the document, and the page until it
+rests), `reading` (what Reach read and checked) and, for a document that came with this call, `document_response` (its server's time to begin the
+answer) and `document_loaded`. What is left of `total` is Reach's own handling. The journal has the same as `browser_diagnostic kind=slow_call`, and
+for a restored sign-in `kind=restore_timed` (`loaded`, `watched`, `proven`) beside `session_restore ms=`. The time between two calls is the AI
+client's and the network's, and no part of this. A page that asks its server for ever is waited for three seconds, not longer.
+
 **A page of many pictures.** `full_page`, `element` and `tile` captures of more than 8 tiles come in several answers. `plan` has the measured size,
 `total_tiles`, `from_tile`, `next` and `complete`; the call with `from_tile` set to `next` goes on. Each tile is a picture of its own in device
 pixels. A page that scrolls inside a part of itself says `scrolls_inside`, and `{kind: "element", ref, revision, whole: true}` takes all that

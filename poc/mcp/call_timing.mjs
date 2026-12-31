@@ -7,7 +7,7 @@ const settlePhases=Object.freeze([
 
 export const callPhases=Object.freeze([
  "http_receive","authorize","session_lookup","body_parse","route_resolve","queue_wait","browser_dispatch",
- "page_settle","ready_wait",...settlePhases,"dom_read","observe_build","capture_encode","artifact_store","response_serialize"
+ "document_wait","page_settle","ready_wait",...settlePhases,"dom_read","observe_build","capture_encode","artifact_store","response_serialize"
 ]);
 const storage=new AsyncLocalStorage();
 const rounded=phases=>Object.fromEntries(callPhases.filter(phase=>Object.hasOwn(phases,phase))

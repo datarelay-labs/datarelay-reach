@@ -1857,6 +1857,7 @@ impl Workers {
                     ("result", &word),
                     ("reason", &reason),
                     ("kept", &kept),
+                    ("ms", &opened_at.elapsed().as_millis()),
                 ],
             );
             if !matches!(verdict, Restore::Restored) && !ready {

@@ -11,6 +11,7 @@ import {capability,channel,clock,credit,now,object,requireProtocol} from "./chan
 import {parkedDecisions} from "./parked_decisions.mjs";
 import {DIAGNOSTIC_WORD,explained} from "./diagnostic_words.mjs";
 import {workerStdio} from "./stdio.mjs";
+import {watchedCall} from "./slow_call.mjs";
 import {publishExport,publishResult,readResult,takeImport} from "./result_spool.mjs";
 import {nodeProblem} from "./node_floor.mjs";
 
@@ -91,6 +92,13 @@ async function resizeWatched(page,size,signal){
  if(signal.aborted||retired||page.isClosed())return false;
  const mine=resizing=(async()=>{await page.setViewportSize(size);return true;})();
  try{return await mine;}finally{resizing=null;}
+}
+// A page call that took long says where its time went, to the caller and to the journal.
+async function timed(name,pageId,work){
+ let outer=null;
+ const body=await watchedCall(name,async()=>{outer=await work();return outer?.body??outer;},
+   {note:diagnostic,page:()=>binding?.watched?.page(pageId)??null});
+ return outer?.body?{...outer,body}:body;
 }
 // The AI acts on this page now.
 function turnTo(pageId){
@@ -495,7 +503,8 @@ function receive(frame,release){
    try{
      // When the caller stops waiting, on the clock a long read plans with.
      const until=deadline===0n?null:performance.now()+Number(deadline-now());
-     const body=await operation(payload.operation,payload.args,controller.signal,until,item.takeover.signal);
+     const work=()=>operation(payload.operation,payload.args,controller.signal,until,item.takeover.signal);
+     const body=pageOperations.has(payload.operation)?await timed(payload.operation,payload.args?.pageId,work):await work();
      try{result=await publishResult(directory,body,generation,wire.maxPayload);}
      catch{result=unanswered(body);emit("diagnostic",{kind:"answer_not_delivered"});}
    }catch{
