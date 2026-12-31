@@ -322,3 +322,10 @@ export async function startFixtureIdp({credentials=null,port=0}={}){
  return {origin:"https://127.0.0.3:"+server.address().port,pin,
   setApp:origin=>{callback=origin;},hits:()=>hits,close:()=>new Promise(resolve=>server.close(resolve))};
 }
+
+export const scrollingInventory=`<!doctype html><meta charset=utf-8>
+<style>body{margin:0}section{overflow:auto;height:100px;width:350px}td{height:40px}</style>
+<section aria-label="Stock"><table aria-rowcount="127"><thead><tr><th>Key<th>Actions</thead><tbody>
+${Array.from({length:20},(_,i)=>`<tr data-key="${i}"><td>Item ${i}<td><span title="Inspect"><button aria-expanded="false" onclick="window.hit=this.closest('tr').dataset.key"></button></span><button>Remove</button></tr>`).join("")}
+</tbody></table></section><nav>1 - 20 of 127 <button>Next</button></nav>
+<input role="combobox" aria-label="Start" aria-readonly="true"><button>Calendar</button>`;
