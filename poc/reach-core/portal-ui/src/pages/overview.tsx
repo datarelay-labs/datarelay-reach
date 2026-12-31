@@ -47,16 +47,16 @@ export function Overview({
       <PageSection title="Application readiness">
         <Card>
           {m.readiness.length ? (
-            <table className="reach-table">
-              <thead><tr><th scope="col">Application type</th><th scope="col">Name</th><th scope="col">Status</th></tr></thead>
-              <tbody>
+            <table className="reach-table" role="table">
+              <thead role="rowgroup"><tr role="row">{["Application type", "Name", "Status"].map(name => <th key={name} role="columnheader" scope="col">{name}</th>)}</tr></thead>
+              <tbody role="rowgroup">
                 {m.readiness.map((row, i) => {
                   const link = row.links?.[0];
                   return (
-                    <tr key={i}>
-                      <td>{kindOf(row)}</td>
-                      <th scope="row">{link ? <a href={link.path}>{row.title}</a> : row.title}</th>
-                      <td>{row.connection
+                    <tr key={i} role="row">
+                      <td role="cell">{kindOf(row)}</td>
+                      <th role="rowheader" scope="row">{link ? <a href={link.path}>{row.title}</a> : row.title}</th>
+                      <td role="cell">{row.connection
                         ? <StatePill status={row.connection.status} label={row.connection.label} />
                         : row.auth && <StatusPill state={row.auth} />}</td>
                     </tr>
