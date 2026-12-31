@@ -9,6 +9,7 @@ mod native_fixture;
 mod native_worker;
 use native_worker::PinnedNative;
 mod collection;
+pub(crate) use collection::may_name;
 mod public;
 mod public_soc;
 mod soc_analysis;

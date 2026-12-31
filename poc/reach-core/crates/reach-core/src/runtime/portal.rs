@@ -82,7 +82,9 @@ pub(crate) fn access<E: Env>(
                 Some(s.work.clone())
             };
             let fact = |k: &str| item[k].as_str().unwrap_or_default().to_owned();
-            let page = [fact("source_title"), fact("source_url")]
+            // Also what an earlier version stored: a title that can tell a code is not shown.
+            let title = Some(fact("source_title")).filter(|title| crate::workers::may_name(title));
+            let page = [title.unwrap_or_default(), fact("source_url")]
                 .into_iter()
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()

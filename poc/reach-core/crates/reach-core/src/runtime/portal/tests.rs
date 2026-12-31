@@ -851,7 +851,9 @@ async fn a_revoked_connection_leaves_its_last_name_on_kept_collections() {
         .open("alice", &grant, "Checks")
         .unwrap();
     let mut live = crate::evidence::tests::session(&Default::default(), "alice");
-    let id = crate::evidence::tests::take(&mut live, 5);
+    // The page is named as an earlier version stored it.
+    let source = json!({"url":"https://reports.example/one","title":"Your code is ABCD"});
+    let id = crate::evidence::tests::take_of(&mut live, 5, Some(&source));
     let mut facts = serde_json::Map::from_iter([(
         "connection_ref".into(),
         json!(crate::evidence::digest(&grant)),
@@ -877,6 +879,7 @@ async fn a_revoked_connection_leaves_its_last_name_on_kept_collections() {
         .any(|r| r.id == grant));
     let listed = p.files(&a).await.unwrap();
     assert_eq!(listed[0].client, "Research");
+    assert_eq!(listed[0].page, "https://reports.example/one");
     assert_eq!(
         p.acquire(&a, &listed[0].scope, 0).await.unwrap().sha,
         listed[0].sha

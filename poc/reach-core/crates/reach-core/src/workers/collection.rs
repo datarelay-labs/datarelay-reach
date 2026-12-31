@@ -32,7 +32,7 @@ const KEYS: [&str; 2] = ["pass", "key"];
 
 /// Whether a title may name a file. A file name goes where the page does not: into lists, downloads and other people's folders. A title
 /// that speaks of what signs somebody in, or holds an address, is left out as a whole, because no rule finds the secret in every wording.
-fn may_name(title: &str) -> bool {
+pub(crate) fn may_name(title: &str) -> bool {
     let plain = title.to_lowercase();
     ![
         "password",

@@ -147,6 +147,10 @@ test("a container is taken whole by its tiles, and the page says that it scrolls
   assert.deepEqual([whole.plan.css_height,whole.plan.complete,whole.plan.next],[1500,true,null]);
   assert.equal(whole.captures.at(-1).tile.y+whole.captures.at(-1).tile.height,1500);
   assert.equal(await page.locator("#in").evaluate(node=>node.scrollTop),0);
+  // One that has become small meanwhile has no second part, and does not give its whole picture for one.
+  await page.locator("#in").evaluate(node=>{node.style.height="100px";});
+  const gone=await render({kind:"element",revision:"r",ref:"e",from_tile:1});
+  assert.deepEqual([gone.status,gone.data?.reason],["INVALID_INPUT","beyond_the_last_tile"]);
  }finally{await page.close();}
 });
 

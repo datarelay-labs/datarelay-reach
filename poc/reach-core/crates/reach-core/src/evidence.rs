@@ -1098,7 +1098,15 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn take(store: &mut ArtifactStore<VaultEnv>, mark: u8) -> String {
-        let reply = store.store_captures(&[picture(mark)], "page", None, None, None);
+        take_of(store, mark, None)
+    }
+
+    pub(crate) fn take_of(
+        store: &mut ArtifactStore<VaultEnv>,
+        mark: u8,
+        source: Option<&Value>,
+    ) -> String {
+        let reply = store.store_captures(&[picture(mark)], "page", None, source, None);
         reply.data.unwrap()["id"].as_str().unwrap().to_owned()
     }
 

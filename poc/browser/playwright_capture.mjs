@@ -305,6 +305,8 @@ export async function renderOriginalPng(page,input,{locator,element,dpr,stillCur
        return await captureTiles(page,rect,viewport,{target,options,dpr,stillCurrent,from:input.from_tile});
      }
      if(!fits(bounds,dpr))return {status:"CAPTURE_LIMIT"};
+     // The element has become smaller since the part before: there is no such part any more.
+     if(input.from_tile>0)return {status:"INVALID_INPUT",data:{effect:"none",field:"from_tile",reason:"beyond_the_last_tile",total_tiles:1}};
      return {status:"OK",bytes:await target.screenshot(options),render};
    }
    if(tiled){
