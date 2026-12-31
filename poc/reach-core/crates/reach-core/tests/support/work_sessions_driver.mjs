@@ -533,11 +533,14 @@ async function snapshot_race() {
 async function required() {
   // The Core of this scenario requires every browser, page, artifact and site call to name its work session.
   const chat = await connect("chat");
-  for (const [name, args] of [["site_list", {}], ["browser_navigate", { site_id: SITE, surface: "page", path: "/who" }], ["artifact_list", { site_id: SITE }], ["site_login", { site_id: SITE }]]) {
+  for (const [name, args] of [["site_list", {}], ["browser_navigate", { site_id: SITE, surface: "page", path: "/who" }], ["artifact_retain", { id: "00000000-0000-4000-8000-000000000000" }], ["site_login", { site_id: SITE }]]) {
     const bare = await tool(chat, name, args);
     check(`${name} without a work session is refused by name`, !succeeded(bare) && reasonOf(bare) === "work_session_required", textOf(bare).slice(0, 300));
     check(`${name}'s refusal says nothing was done and what to do`, /"effect":"none"/u.test(textOf(bare)) && /work_open/u.test(textOf(bare)), textOf(bare).slice(0, 300));
   }
+  // What was kept from Works that ended belongs to no open one: it is read without a Work, and asking for it opens none.
+  const kept = await tool(chat, "artifact_list", {});
+  check("artifact_list without a work session lists what ended Works left", succeeded(kept) && words(kept.data).includes('"artifacts":[]'), textOf(kept).slice(0, 300));
   const listing = await tool(chat, "work_list", {});
   check("a refused call opened no default work session", !/"default":true/u.test(textOf(listing)), textOf(listing).slice(0, 300));
   const job = await openWork(chat, "job");
