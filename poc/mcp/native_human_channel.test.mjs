@@ -332,7 +332,7 @@ test("UB13 queued popup input cannot move to the opener after the popup closes",
  listener(popup,true);
  release.resolve();
  assert.equal((await first).status,204);
- assert.equal((await queued).status,409);
+ assert.equal((await queued).status,410);
  assert.equal(started,1);
  assert.equal(openerInputs,0);
  assert.equal((await (await fetch(base+"tabs")).json()).selected,opener.id);
@@ -412,7 +412,7 @@ async function viewportFixture(t,{viewport={width:1280,height:720},returnControl
  return {state,post,stream,origin};
 }
 
-test("the viewer can ask for a larger browser viewport, which is bounded, applied once and restored before hand-back",async t=>{
+test("the viewer can ask for a larger browser viewport, which is bounded, applied once and kept with a hand-back",async t=>{
  const seen=[];
  const h=await viewportFixture(t,{returnControl:async state=>{seen.push({...state.view});return true;}});
  await h.stream();
@@ -423,19 +423,18 @@ test("the viewer can ask for a larger browser viewport, which is bounded, applie
  assert.equal((await h.post("viewport",{width:1920,height:1080})).status,204);
  assert.equal(h.state.sizes.length,1,"the same size is not applied twice");
  assert.equal((await h.post("viewport",{width:9000,height:9000})).status,204);
- assert.deepEqual(h.state.sizes.at(-1),{width:2560,height:1440},"never beyond QHD");
+ assert.deepEqual(h.state.sizes.at(-1),{width:1440,height:1440},"never beyond QHD, and in the window's own proportions");
  assert.equal((await h.post("viewport",{width:1921,height:971})).status,204);
  assert.deepEqual(h.state.sizes.at(-1),{width:1920,height:970},"even pixels, so frames are exactly viewport-sized");
  assert.equal((await h.post("viewport",{width:200,height:100})).status,204);
- assert.deepEqual(h.state.sizes.at(-1),{width:1024,height:576},"never below the smallest desktop layout");
+ assert.deepEqual(h.state.sizes.at(-1),{width:1152,height:576},"never below the smallest desktop layout");
  for(const bad of [{width:"1920",height:1080},{width:1920.5,height:1080},{width:1920},{width:1920,height:1080,extra:1},{width:-1,height:5}])
    assert.equal((await h.post("viewport",bad)).status,422,JSON.stringify(bad));
  assert.equal((await h.post("viewport",{width:1920,height:1080},"https://evil.invalid")).status,403);
- const before=h.state.sizes.length;
+ const before=h.state.sizes.length,left=h.state.sizes.at(-1);
  assert.equal((await h.post("return",{})).status,204);
- assert.deepEqual(h.state.sizes.at(-1),{width:1280,height:720},"the AI gets its original viewport back");
- assert.equal(h.state.sizes.length,before+1);
- assert.deepEqual(seen,[{width:1280,height:720}],"restored before the hand-back is verified");
+ assert.equal(h.state.sizes.length,before,"the page does not move under the AI either");
+ assert.deepEqual(seen,[left],"it stands as the person left it when the hand-back is verified");
 });
 
 test("a screencast that cannot stop still gives the AI its viewport back, and hand-back is refused",async t=>{
@@ -700,7 +699,7 @@ test("C28 a step to another origin still ends the picture and refuses input aime
  const fixture=await c28Channel(t);
  const {stream,reader}=await fixture.open();
  fixture.navigate("https://other.example");
- assert.equal((await fixture.post("input",{kind:"text",text:"secret"},stream)).status,409);
+ assert.equal((await fixture.post("input",{kind:"text",text:"secret"},stream)).status,410);
  assert.deepEqual(fixture.keys,[]);
  try{for(;;){const {done}=await reader.read();if(done)break;}}catch{}
  const next=await fixture.open();
@@ -739,14 +738,14 @@ test("C28 input queued behind a slow one is refused when the sign-in leaves for 
  fixture.navigate("https://other.example");
  release();
  await first;
- assert.equal((await second).status,409);
+ assert.equal((await second).status,410);
  assert.ok(!fixture.keys.includes("secret"),JSON.stringify(fixture.keys));
 });
 test("C28 a step to a page with no origin of its own (about:blank, data:) starts over",{timeout:10000},async t=>{
  const fixture=await c28Channel(t);
  const {stream}=await fixture.open();
  fixture.navigate(null);
- assert.equal((await fixture.post("input",{kind:"text",text:"secret"},stream)).status,409);
+ assert.equal((await fixture.post("input",{kind:"text",text:"secret"},stream)).status,410);
  assert.deepEqual(fixture.keys,[]);
  assert.equal(fixture.stops(),1);
 });

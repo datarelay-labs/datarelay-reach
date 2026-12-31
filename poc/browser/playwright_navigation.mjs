@@ -1,3 +1,4 @@
+import {withStanding} from "./standing.mjs";
 import {textParts} from "./text_parts.mjs";
 import {relateAddresses} from "./address_relation.mjs";
 import {measurePhase,startPhase,timedStep,trackSettleCause} from "../mcp/call_timing.mjs";
@@ -2291,6 +2292,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         // A step that gave up because a person asked for control says so, and not that its time was over.
         if(result.status==="DEADLINE_REACHED"&&takingControl()&&callTimeLeft()>0&&performance.now()<reservation.expires)
           result={...result,status:"HUMAN_CONTROL"};
+        result=withStanding(step.op,result);
         const marker=dispatchMarker(step.op,result);
         const entry={op:step.op,...result,executed:true,...marker};
         results.push(entry);
@@ -2316,13 +2318,14 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(request.action==="status")return {status:"OK",data:dialogs.status()};
     return dialogs.respond(request.action,request.dialog_id,request.text);
   }
+  const told=(op,perform)=>async input=>withStanding(op,await perform(input));
   return Object.freeze({
     dialog:dialogTool,
     ...(transfer?{artifact_list:input=>exact(input,[])?artifacts.list():invalid(),
     // Keeping evidence beyond a session is the Rust Core's evidence store; this reference worker keeps nothing beyond its session.
     artifact_retain:input=>exact(input,["id"])&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(input.id)?{status:"NOT_IMPLEMENTED"}:invalid(),
-    file_put:artifacts.put}:{}),capture,preview,act_ref:followed(input=>actRef(input)),act_point:followed(input=>actPoint(input)),
-    ready,observe,navigate:followed(input=>navigate(input)),batch:followed(batch),clearClientState,
+    file_put:artifacts.put}:{}),capture,preview,act_ref:followed(told("act_ref",actRef)),act_point:followed(told("act_point",actPoint)),
+    ready:told("ready",ready),observe:told("observe",observe),navigate:followed(told("navigate",navigate)),batch:followed(batch),clearClientState,
     inspect_ref:input=>{
       if(!exact(input,["revision","ref"])||!opaque(input.revision)||!opaque(input.ref))
         return Promise.resolve({status:"INVALID_INPUT"});

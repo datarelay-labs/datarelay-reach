@@ -286,6 +286,7 @@ pub(crate) async fn ready_site(
     if let Some(state) = live.as_ref().filter(|live| !live.ready || live.taking) {
         return Err(reply(json!({
             "status": "HUMAN_CONTROL", "site_id": id, "control_url": state.human_link(plane),
+            "next": "Wait until the person returns control. Nothing was sent, and browser_ready or another try does not change that. Then observe the page anew.",
         })));
     }
     if live.is_none() {
@@ -1003,6 +1004,15 @@ mod tests {
             .with_live(false, false, &docs)
             .with_pages(&["p1"])
             .then(done(json!({"status": "OK"})));
+        // To wait or to look is answered in the same way, and at once: the person's control comes before the state of the page.
+        for tool in ["browser_ready", "browser_observe", "browser_navigate"] {
+            let result = call(&plane, tool, json!({"site_id": "Docs"})).await;
+            assert_eq!(result["status"], "HUMAN_CONTROL", "{tool}");
+            assert!(result["next"]
+                .as_str()
+                .unwrap()
+                .starts_with("Wait until the person"));
+        }
         let result = call(&plane, "browser_act_ref", json!({"site_id": "Docs"})).await;
         assert_eq!(result["status"], "HUMAN_CONTROL");
         assert_eq!(result["site_id"], json!(docs.site_id));

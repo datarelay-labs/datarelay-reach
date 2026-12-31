@@ -487,6 +487,7 @@ test("universal readiness waits for tracked mutations and requests after witness
  assert.deepEqual(await ui.ready({...input,quiet_ms:2001}),{status:"INVALID_INPUT"});
 });
 
+const elsewhere="this is not the page that was asked for: observe it and see where it is";
 test("generic navigation refusal reports the actual URL without reloading the source",async()=>{
  const origin="https://fixture.invalid",foreign="https://other.invalid/refused",visited=[];
  let current=origin+"/home";
@@ -498,7 +499,7 @@ test("generic navigation refusal reports the actual URL without reloading the so
  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),
   {effectGate:createEffectGate()});
  assert.deepEqual(await ui.navigate({surface:"page",path:"/destination"}),
-  {status:"SURFACE_NOT_OBSERVED",data:{url_after:foreign}});
+  {status:"SURFACE_NOT_OBSERVED",data:{url_after:foreign,progress:{command:"sent",address:"unknown",document:"unknown",screen:"unknown",data:"unknown",next:elsewhere}}});
  // The page left the permitted destination set, so the previously authorized document is revisited once.
  assert.equal(current,origin+"/home");
  assert.deepEqual(visited,[origin+"/destination",origin+"/home"]);
@@ -1491,7 +1492,7 @@ test("public navigation failures with a response report the sanitized final URL"
   if(status===200)responsePath="/elsewhere";
   const result=await ui.navigate(input);
   assert.equal(result.status,expected);
-  assert.deepEqual(result.data,{http_status:httpStatus,url_after:origin+"/landed",url_redacted:true});
+  assert.deepEqual(result.data,{http_status:httpStatus,url_after:origin+"/landed",url_redacted:true,...(httpStatus===200?{progress:{command:"sent",address:"unknown",document:"unknown",screen:"unknown",data:"unknown",next:elsewhere}}:{})});
  }
  status=null;
  assert.deepEqual(await ui.navigate(input),{status:"UPSTREAM_ERROR"});
@@ -1599,7 +1600,7 @@ test("generic navigation reports a committed redirect or query normalisation ins
  // An address with a path that the client did not ask for is not silently the requested page in ready().
  landing=origin+"/landing";
  await ui.navigate({surface:"page",path:"/"});
- assert.deepEqual(await ui.ready({target:{surface:"page",path:"/"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}});
+ assert.deepEqual(await ui.ready({target:{surface:"page",path:"/"},witnesses:[{role:"heading",name:"Results"}],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch",progress:{screen:"unknown",data:"unknown",next:elsewhere}}});
 });
 
 test("compact projection keeps non-geometric text next to a pointer control",async()=>{

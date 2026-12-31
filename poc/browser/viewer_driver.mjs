@@ -96,7 +96,7 @@ export function createViewerDriverHost({note=()=>{}}={}){
        }
      };
      const drained=target.inputTail.then(clearCompositions).then(()=>target.stream?.stop()).then(()=>true,()=>false)
-       .then(async stopped=>{await restoreViewports(target);return stopped&&!target.streamFailure&&!target.viewportFailure;})
+       .then(async stopped=>{await restoreViewports(target,stopped&&!target.streamFailure);return stopped&&!target.streamFailure&&!target.viewportFailure;})
        .catch(()=>false);
      target.closing=Promise.race([drained,new Promise(resolve=>{
        deadline=setTimeout(()=>resolve(false),5000);
@@ -104,10 +104,10 @@ export function createViewerDriverHost({note=()=>{}}={}){
      })]).finally(()=>clearTimeout(deadline));
      return target.closing;
    }
-   // After a hand-back the AI goes on at the size the person saw, so that the page does not move under either of them. A lease that ends in
-   // any other way leaves the page as it was found.
-   async function restoreViewports(target){
-     if(target.keepViewport){target.resized.clear();return;}
+   // After a clean hand-back the AI goes on at the size the person saw, so that the page does not move under either of them. A lease that
+   // ends in any other way leaves the page as it was found.
+   async function restoreViewports(target,clean){
+     if(clean&&target.keepViewport){target.resized.clear();return;}
      for(const [candidate,original] of target.resized){
        target.resized.delete(candidate);
        try{

@@ -209,6 +209,12 @@ read again, and after four seconds the answer is `STILL_LOADING` with `page_chan
 page that is still loading has `rows_final: false`. `route_changed` is true whenever the address is another one, also while the document
 cannot be read. An observation that took longer than a tenth of a second says so in `phase_ms`.
 
+**Four things, each said for itself.** An action, a navigation or a wait whose result is not plain carries `progress`:
+`command` (`sent`, `not_sent`, `unknown`), `address` (`changed`, `same`, `unknown`), `document` (`new`, `same`, `unknown`), `screen` (`loading`, `ready`,
+`busy`, `unknown`) and `data` (`loading`, `settled`, `unknown`), and `next`, the one step that makes sense. A plain result does not carry it, and
+an answer whose sign-in check could not finish keeps its exact words. While a person has control every browser call, `browser_ready` too,
+answers `HUMAN_CONTROL` at once and says to wait for the person.
+
 **A page of many pictures.** `full_page`, `element` and `tile` captures of more than 8 tiles come in several answers. `plan` has the measured size,
 `total_tiles`, `from_tile`, `next` and `complete`; the call with `from_tile` set to `next` goes on. Each tile is a picture of its own in device
 pixels. A page that scrolls inside a part of itself says `scrolls_inside`, and `{kind: "element", ref, revision, whole: true}` takes all that

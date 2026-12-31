@@ -75,7 +75,7 @@ test("UB13 native viewer switches a same-origin popup, rejects stale input and r
   {stream,text});
  await popup.getByRole("textbox",{name:"Popup text"}).focus();
  await page.getByRole("textbox",{name:"Opener text"}).focus();
- assert.equal(await input(token,"stale opener input"),409);
+ assert.equal(await input(token,"stale opener input"),410,"the person has turned to another tab: it is not sent, and nobody is asked to send it again");
  // As the viewer does: input for a picture that was replaced meanwhile goes to the picture that replaced it.
  let shown=popupToken,answer=await input(shown,"popup only");
  while(answer===409){
@@ -88,7 +88,7 @@ test("UB13 native viewer switches a same-origin popup, rejects stale input and r
  await popup.close();
  await openerPaint;
  await view.waitForFunction(id=>document.querySelector("#tabs").value===id,openerId);
- assert.equal(await input(shown,"late closed tab input"),409);
+ assert.equal(await input(shown,"late closed tab input"),410);
  assert.equal(await page.getByRole("textbox").inputValue(),"");
 
  const [blank]=await Promise.all([page.waitForEvent("popup"),page.getByRole("button",{name:"Open blank tab"}).click()]);

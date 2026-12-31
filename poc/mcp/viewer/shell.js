@@ -410,8 +410,9 @@ function tellActivity(state) {
   if (!text || state.control !== "ai") return;
   const who = state.client || "The AI", place = DESKTOP ? "desktop" : "page";
   const still = (Date.now() - changed) / 1000;
-  const words = state.working ? who + " is working." : state.idle_s >= 10 ? who + " has been idle for " + ago(state.idle_s) + ". The " + place + " shows its last state." : who + " has control. You are watching.";
-  const live = bar.dataset.link === "live" ? still >= 30 ? " Live: the picture has not changed for " + ago(still) + "." : " Live." : "";
+  const idle = !state.working && state.idle_s >= 10;
+  const words = state.working ? who + " is working." : idle ? who + " has been idle for " + ago(state.idle_s) + "." : who + " has control. You are watching.";
+  const live = bar.dataset.link !== "live" ? "" : idle ? " Live: this is the " + place + "'s last state." : still >= 30 ? " Live: no change for " + ago(still) + "." : " Live.";
   if (text.textContent !== words + live) text.textContent = words + live;
 }
 // No picture and no word for ten seconds is a broken line, whatever the last picture showed.

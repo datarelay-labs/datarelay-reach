@@ -68,10 +68,10 @@ test("the bar says whose Work it is, what that AI does and that the picture is l
  assert.equal(world.sized.length,1);
  await view.setViewportSize({width:1440,height:900});
  world.state={...AI,working:true,idle_s:0};
- await until(()=>words(view),text=>text.startsWith("Night shift ChatGPT is working."),"working");
- world.state={...AI,idle_s:190};
  await view.evaluate(()=>{changed-=130000;});
- await until(()=>words(view),text=>text==="Night shift ChatGPT has been idle for 3 minutes. The page shows its last state. Live: the picture has not changed for 2 minutes.","idle, and not broken");
+ await until(()=>words(view),text=>text==="Night shift ChatGPT is working. Live: no change for 2 minutes.","working, and the picture stands");
+ world.state={...AI,idle_s:190};
+ await until(()=>words(view),text=>text==="Night shift ChatGPT has been idle for 3 minutes. Live: this is the page's last state.","idle, and not broken");
  assert.equal(await view.locator("#readiness").evaluate(e=>e.scrollHeight<=e.clientHeight+3),true,"it is read whole");
  assert.equal(await view.locator("#views-choice").isVisible(),false,"one session: nothing to choose");
  await shot("live-2-idle");

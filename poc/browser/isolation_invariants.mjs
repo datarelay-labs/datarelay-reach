@@ -13,10 +13,19 @@ export const forbidden=Object.freeze({status:"FORBIDDEN",data:{credential_isolat
 export const stillLoading=Object.freeze({status:"STILL_LOADING",data:{reason:"document_loading",credential_isolation:"unavailable"}});
 export const loadingCause="navigation_pending";
 
+// What else it may say is how far things are, in fixed words: the page is loading, and what to do next. Nothing of the page.
+function withoutProgress(result,label){
+ if(!result?.data?.progress)return result;
+ const {progress,...data}=result.data,{next,...told}=progress;
+ assert.equal(told.screen,"loading",label+"a page that is awaited is loading: "+JSON.stringify(progress));
+ for(const value of Object.values(told))assert.ok(["sent","unknown","loading"].includes(value),label+JSON.stringify(progress));
+ assert.match(next,/^wait with browser_ready/u);
+ return {...result,data};
+}
 // Which of the two a read answered, after its exact body was checked.
 export function deniedRead(result,label=""){
  const text=JSON.stringify(result);
- if(result?.status==="STILL_LOADING"){assert.deepEqual(result,stillLoading,label+text);return "loading";}
+ if(result?.status==="STILL_LOADING"){assert.deepEqual(withoutProgress(result,label),stillLoading,label+text);return "loading";}
  assert.deepEqual(result,forbidden,label+text);
  return "forbidden";
 }
@@ -24,6 +33,7 @@ export function deniedRead(result,label=""){
 const dispatchedKeys=new Set(["reason","credential_isolation","effect","outcome_facts","downloads","downloads_pending","download_failures","page_ids","opened_pages"]);
 // The action reached the page. It says so (effect dispatched, one fact), never claims a result, never carries page data.
 export function deniedAction(result,label=""){
+ if(result?.data?.reason==="document_loading")result=withoutProgress(result,label);
  const text=JSON.stringify(result);
  assert.equal(result?.status,"OUTCOME_UNVERIFIED",label+text);
  for(const key of Object.keys(result.data))assert.ok(dispatchedKeys.has(key),label+"unexpected "+key+": "+text);
