@@ -1406,6 +1406,8 @@ async function live_viewer() {
   check("and every call of the AI is answered", refused === 0, `${refused} of ${worked + refused}`);
   check(`the picture stays alive for ${seconds} s while the AI works`, lost.length === 0 && seen.size > seconds / 2, words({ lost: lost.slice(0, 2), pictures: seen.size }));
   await shot(page, "02-watching");
+  const named = () => page.locator("#whose").innerText();
+  check("the viewer names the AI and its Work", /^\S.* \u00b7 Watched$/u.test(await named()), await named());
 
   // Whoever watches has nothing to act with, whatever is sent.
   const notes = pageOf(await navigate(ai, undefined, "/notes"));
@@ -1487,7 +1489,7 @@ async function live_viewer() {
   await until(page, view => view.state === "watching" && view.link === "live");
   const read = textOf(await observe(ai, undefined, paper, "compact"));
   check("what the person wrote is on the page the AI goes on with", read.includes("Holds hello 한글"), read.slice(0, 400));
-  check("and the page has its size back", await (async () => (/Window \d+x\d+/u.exec(read)?.[0]) === before)(), `${before} ${/Window \d+x\d+/u.exec(read)?.[0]}`);
+  check("and the page kept its size through all of it", await (async () => (/Window \d+x\d+/u.exec(read)?.[0]) === before)(), `${before} ${/Window \d+x\d+/u.exec(read)?.[0]}`);
 
   // ④ Closing while watching ends the viewer and nothing else; the Portal leads back to the very same session.
   await page.click("#close");
@@ -1534,9 +1536,36 @@ async function live_viewer() {
   check("returning and closing is one step", /Control returned/u.test(gone?.over ?? ""), words(gone ?? await said(page)));
   check("and the AI goes on", succeeded(await observe(ai, undefined, undefined, "compact")));
 
-  // Two windows: the newer one has the picture, and the older says so instead of taking it back for ever.
+  // Two Works of two AI clients on the same application, looked at at the same time: each has its own picture, and each leads to the other.
+  const second = await connect("second", me);
+  second.work = (await openWork(second, "Beside")).id;
+  const entered = await readySite(second, second.work);
+  check("another AI client has the site from the same sign-in", entered.ok, words(entered.last?.data));
+  await navigate(second, second.work, "/notes");
   await Promise.all([page.waitForNavigation(), page.click("#again")]);
   await until(page, view => view.state === "watching" && view.link === "live");
+  const views = await page.evaluate(async () => (await (await fetch("views")).json()).views);
+  const beside = views.find(view => view.work === "Beside");
+  check("the viewer knows both open sessions of the person", views.length === 2 && Boolean(beside) && new Set(views.map(view => view.client)).size === 2, words(views));
+  const two = await context.newPage();
+  await two.goto(new URL(beside.href, ORIGIN).href);
+  await until(two, view => view.state === "watching" && view.link === "live");
+  check("each viewer names its own Work", (await two.locator("#whose").getAttribute("title")).endsWith("Beside") && (await page.locator("#whose").getAttribute("title")).endsWith("Watched"));
+  await two.locator("#views").waitFor({ timeout: 20000 });
+  check("and offers the other one", (await two.locator("#views option").allTextContents()).length === 2);
+  await shot(two, "10-two-works");
+  const seenBy = async window => (await said(window)).picture, [quietOne, movingOne] = [await seenBy(page), await seenBy(two)];
+  await navigate(second, second.work, "/moving");
+  check("what one AI does moves its own picture", await until(two, view => view.picture !== movingOne), words(await said(two)));
+  check("and not the other's", await seenBy(page) === quietOne);
+  await two.close();
+  await tool(second, "work_close", { work_session: second.work });
+  await page.close();
+  page = await context.newPage();
+  await page.goto(address);
+  await until(page, view => view.state === "watching" && view.link === "live");
+
+  // Two windows: the newer one has the picture, and the older says so instead of taking it back for ever.
   const phone = await windows.window(me.cookie, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   const small = await phone.newPage();
   await small.goto(address);
