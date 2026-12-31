@@ -194,9 +194,22 @@ pub(crate) fn answer(ask: &Ask, bound: Option<&str>, data: &Value) -> Value {
                 "ask the person to check the DP account, or open another Work for another tenant",
             ),
         },
-        Ask::Lookup(_) | Ask::Verify(_) => {
+        Ask::Lookup(asked) | Ask::Verify(asked) => {
             out["match"] = data["match"].clone();
             match data["match"].as_str() {
+                // The only one that differs in case or spaces is most likely meant, and still it is not the name that was given: a
+                // Work is bound to a tenant for good, so the name as the DP writes it, or its ID, has to be said.
+                Some("MATCHED")
+                    if selectable(&data["tenants"][0])
+                        && data["tenants"][0]["name"].as_str().map(str::trim)
+                            != Some(asked.trim()) =>
+                {
+                    out["match"] = json!("NOT_EXACT");
+                    out["candidates"] = data["tenants"].clone();
+                    out["next"] = json!(
+                        "if this is the tenant that is meant, say its name as it is written here"
+                    );
+                }
                 Some("MATCHED") if selectable(&data["tenants"][0]) => {
                     out["tenant"] = data["tenants"][0].clone();
                     out["next"] = json!(match bound {
@@ -309,7 +322,18 @@ mod tests {
 
     #[test]
     fn one_match_is_given_several_are_never_chosen_from_and_none_says_nothing_of_others() {
-        let ask = Ask::Lookup("lab".into());
+        let ask = Ask::Lookup("Lab".into());
+        // Another spelling is shown and not taken: neither a lookup nor a check goes on with it by itself.
+        for near in [Ask::Lookup("LAB".into()), Ask::Verify("lab".into())] {
+            let shown = answer(
+                &near,
+                None,
+                &found("MATCHED", json!([{"tenant_id":"t","name":"Lab"}])),
+            );
+            assert_eq!(shown["data"]["match"], "NOT_EXACT");
+            assert!(shown["data"].get("tenant").is_none());
+            assert_eq!(shown["data"]["candidates"][0]["name"], "Lab");
+        }
         let one = answer(
             &ask,
             None,

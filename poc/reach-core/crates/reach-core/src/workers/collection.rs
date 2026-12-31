@@ -22,6 +22,54 @@ fn part(text: &str, default: &str, most: usize) -> String {
     }
 }
 
+/// Whether a title may name a file. A file name goes where the page does not: into lists, downloads and other people's folders. A title
+/// that speaks of what signs somebody in, or holds an address, is left out as a whole, because no rule finds the secret in every wording.
+fn may_name(title: &str) -> bool {
+    let plain = title.to_lowercase();
+    ![
+        "password",
+        "passwd",
+        "passcode",
+        "passphrase",
+        "secret",
+        "token",
+        "credential",
+        "api key",
+        "apikey",
+        "api-key",
+        "access key",
+        "private key",
+        "otp",
+        "one-time",
+        "one time",
+        "verification code",
+        "security code",
+        "login code",
+        "sign-in code",
+        "magic link",
+        "://",
+        "www.",
+        "@",
+        "비밀번호",
+        "패스워드",
+        "토큰",
+        "인증번호",
+        "인증 번호",
+        "인증코드",
+        "인증 코드",
+        "일회용",
+    ]
+    .iter()
+    .any(|word| plain.contains(word))
+        && !plain
+            .split(|c: char| !(c.is_ascii_alphanumeric() || "-_".contains(c)))
+            .any(|word| {
+                word.len() >= 24
+                    && word.contains(|c: char| c.is_ascii_digit())
+                    && word.contains(|c: char| c.is_ascii_alphabetic())
+            })
+}
+
 fn capture_name(app: &str, zone: &str, data: &Map<String, Value>) -> String {
     let time = data
         .get("captured_at")
@@ -35,6 +83,7 @@ fn capture_name(app: &str, zone: &str, data: &Map<String, Value>) -> String {
     let title = data
         .get("source_title")
         .and_then(Value::as_str)
+        .filter(|title| may_name(title))
         .unwrap_or_default();
     let tile = data
         .get("tile")
@@ -108,4 +157,18 @@ fn local_tile_name_keeps_unicode_and_omits_the_address() {
         capture_name("App", "Asia/Seoul", data.as_object().unwrap()),
         "App - AB 日本 - 2025-01-02 030000 - 2 of 5.png"
     );
+    for (title, named) in [
+        ("Password is BlueRiver42", "Page"),
+        ("Sign in: https://example.test/invite/abc", "Page"),
+        ("Reset for kim@example.test", "Page"),
+        ("비밀번호는 BlueRiver42", "Page"),
+        ("Session 4f9d2c71aa0b4e55b1c2d3e4f5a6b7c8", "Page"),
+        ("Case #1106 - 120934 events", "Case #1106 - 120934 events"),
+    ] {
+        let data = json!({"source_title":title,"captured_at":"2025-01-01T18:00:00Z"});
+        assert_eq!(
+            capture_name("App", "UTC", data.as_object().unwrap()),
+            format!("App - {named} - 2025-01-01 180000.png")
+        );
+    }
 }

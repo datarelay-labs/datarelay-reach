@@ -361,6 +361,9 @@ ok "the operator's configuration was taken, with the places of this deployment" 
   "$(jq -r '[.origin,.state_dir,.state_key_file]|join(" ")' "$T/etc/core.json")" "https://reach.example $T/core-state/state $T/etc/session-state.key"
 ok "the unit names them too" bash -c "grep -Fxq 'ExecStart=$T/rel/reach-core $T/etc/core.json' $T/units/reach-core-dev.service && grep -Fxq 'ReadWritePaths=$T/core-state' $T/units/reach-core-dev.service"
 ok "updates of the host do not restart it by themselves" bash -c "grep -Fxq '\$nrconf{override_rc}{qr(^reach-core-dev\.service\$)} = 0;' $T/units/needrestart/conf.d/reach-core.conf"
+rm -f "$T/units/needrestart/conf.d/reach-core.conf"; ln -s "$T/elsewhere" "$T/units/needrestart/conf.d/reach-core.conf"
+run_deploy $SHA1
+ok "a link under the name of that rule is not followed" bash -c "[[ $RC == 0 && -L $T/units/needrestart/conf.d/reach-core.conf && ! -e $T/elsewhere && \$(ls -A $T/units/needrestart/conf.d | wc -l) == 1 ]]"
 mkdir -p "$T/core-state/state/metadata"
 run_rollback
 ok "there is no Node gateway to return to: exit 6, and the Core goes on" is "$RC$([[ -e $S/active.reach-core-dev.service ]] && echo on)" 6on

@@ -73,7 +73,7 @@ To watch and to act are asked for apart, on the server, at every request, and ag
   Each input has 35 seconds for its answer (Reach itself gives up after 30). A timeout means the input may already have arrived. Reach drops dependent input
   and asks once, naming the kind of input and never its content: **Check and try again** or **Return control anyway**. Reach never replays an uncertain write. After hand-back the page watches and the AI observes afresh.
 - An input that Reach knows it did not carry out, because the page went on to another site or the picture changed, is told and not asked
-  about again. A sign-in window that closes itself on Enter took the Enter.
+  about again. A window that closes while an input is sent is told as closed, and the input is not sent again.
 - **Cancel sign-in** is there only while a sign-in goes on. It asks once, closes the page and saves nothing.
 - **Close viewer** or closing the window during takeover withdraws only that window’s request, even if the withdrawal
   reaches Reach first. Closing a second window cannot cancel the first window’s request. If control has already moved, Close viewer

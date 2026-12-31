@@ -124,3 +124,33 @@ test("a container is taken whole by its tiles, and the page says that it scrolls
   assert.equal(await page.locator("#in").evaluate(node=>node.scrollTop),0);
  }finally{await page.close();}
 });
+
+// A page that brings nothing for a while has not shown its end. Only the end of the way is one.
+for(const goesOn of [true,false])
+test("a table that stands still before its end is never called complete: "+(goesOn?"it goes on later":"it stays"),async()=>{
+ const page=await browser.newPage({viewport:{width:500,height:360}});
+ try{
+  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(127,{numbered:false})}));
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  await page.goto(origin);
+  await page.evaluate(()=>{window.held=true;port.addEventListener("scroll",()=>{if(window.held&&port.scrollTop>500)port.scrollTop=500;});});
+  let answer=await ui.observe({view:"rows",limit:200}),calls=0;
+  while(answer.data.row_cursor&&answer.data.stopped!=="waiting_for_rows"){
+   assert.ok(++calls<10);
+   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor,limit:200});
+   assert.equal(answer.status,"OK",JSON.stringify(answer));
+  }
+  assert.deepEqual([answer.data.stopped,answer.data.complete,answer.data.truncated],["waiting_for_rows",false,true]);
+  assert.ok(answer.data.at_least<127);
+  if(goesOn)await page.evaluate(()=>{window.held=false;});
+  for(calls=0;answer.data.row_cursor;){
+   assert.ok(++calls<20);
+   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor,limit:200});
+   assert.equal(answer.status,"OK",JSON.stringify(answer));
+  }
+  if(goesOn)assert.deepEqual([answer.data.collected,answer.data.complete,answer.data.stopped],[127,true,undefined]);
+  else assert.deepEqual([answer.data.complete,answer.data.truncated,answer.data.stopped,answer.data.total_rows],[false,true,"not_advancing",undefined]);
+  // What was scrolled is back where it was when the answer is there, not some time later.
+  assert.equal(await page.evaluate(()=>port.scrollTop),0);
+ }finally{await page.close();}
+});

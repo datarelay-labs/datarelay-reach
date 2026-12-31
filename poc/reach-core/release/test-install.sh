@@ -298,7 +298,7 @@ installed
 key=$(sha256sum <"$REACH_ROOT/etc/reach/session-state.key")
 ends 0 "removing" 1.0.0 remove; says "removing" "Kept:"
 check "the rule about updates goes with it" [ ! -e "$REACH_ROOT/etc/needrestart/conf.d/reach.conf" ]
-echo 'mine' >"$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
+ln -s "$W/elsewhere" "$REACH_ROOT/etc/needrestart/conf.d/reach.conf"; echo 'mine' >"$REACH_ROOT/etc/needrestart/conf.d/reach.conf.new"
 check "nothing runs" bash -c "! ls '$W'/on.*"
 check "no program is left" [ ! -e "$REACH_ROOT/opt/reach" ]
 ends 0 "installing over what was kept" 1.1.0 "${INSTALL[@]}"; says "what was kept" "are used again"
@@ -306,8 +306,13 @@ check "with the same key" [ "$(sha256sum <"$REACH_ROOT/etc/reach/session-state.k
 check "and the same settings" [ "$(setting core.json c.max_workers)" = 7 ]
 check "no account was made anew" [ "$(grep -c 'core account' "$W/log")" = 1 ]
 reach 1.1.0 remove
+check "a link that stands under that name is not followed" [ -L "$REACH_ROOT/etc/needrestart/conf.d/reach.conf" -a ! -e "$W/elsewhere" ]
+check "and a file beside it is not touched" grep -qx mine "$REACH_ROOT/etc/needrestart/conf.d/reach.conf.new"
+rm -f "$REACH_ROOT"/etc/needrestart/conf.d/reach.conf{,.new}; echo 'mine' >"$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
+ends 0 "installing beside a rule of somebody else" 1.1.0 "${INSTALL[@]}"; reach 1.1.0 remove
 check "a rule somebody else wrote stays as it is" grep -qx mine "$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
 rm -f "$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
+check "nothing half written is left beside it" [ -z "$(ls -A "$REACH_ROOT/etc/needrestart/conf.d")" ]
 BROKEN=1.2.0 ends 4 "a failure over what was kept" 1.2.0 "${INSTALL[@]}"
 check "keeps it" [ -s "$REACH_ROOT/etc/reach/session-state.key" -a -s "$REACH_ROOT/var/lib/reach/state/accounts" ]
 reach 1.1.0 "${INSTALL[@]}"

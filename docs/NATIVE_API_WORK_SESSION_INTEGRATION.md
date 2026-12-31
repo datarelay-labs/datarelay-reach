@@ -115,7 +115,7 @@ Test". Three read operations take no tenant ID:
 
 | Operation | Answer |
 |---|---|
-| `work.tenant.lookup` {`name`} | `MATCHED` with one `tenant`, `AMBIGUOUS` with all `candidates` and none chosen, or `NOT_FOUND` with up to five near names. Case, spaces around and between words and Unicode forms do not count |
+| `work.tenant.lookup` {`name`} | `MATCHED` with one `tenant` when the name is written exactly as the DP writes it, `NOT_EXACT` with the one in `candidates` that differs in case or spaces only and is not taken by itself, `AMBIGUOUS` with all `candidates` and none chosen, or `NOT_FOUND` with up to five near names |
 | `work.tenant.list` {`offset`, `limit`} | The tenants this DP account sees, by pages of at most 100, with `total`, `next_offset` and a `revision` |
 | `work.tenant.current` | The tenant this Work has with its present name, or `bound: false` |
 

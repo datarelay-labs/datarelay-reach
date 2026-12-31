@@ -218,7 +218,7 @@ async function deliver(action) {
         if (action.kind === "move") {
           const {cursor} = await response.json();
           if (epoch === pointerEpoch && viewerStream === acknowledgedStream && !stopped) screen.dataset.cursor = cursor;
-        } else status.textContent = "";
+        } else status.textContent = response.status === 202 ? "The window closed after your last input. Check the screen before continuing." : "";
         return true;
       }
       if (unanswered(response)) throw Error("No answer");

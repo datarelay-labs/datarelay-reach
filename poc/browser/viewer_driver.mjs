@@ -14,6 +14,7 @@ const staleInput=Symbol("stale viewer input");
 // The page the input was aimed at has gone meanwhile (it went on to another site, or its window closed). It was not carried out, and
 // there is nothing left to carry it out on.
 const goneInput=Symbol("viewer input for a page that went on");
+const closedInput=Symbol("viewer input whose window closed while it was sent");
 const frameLimit=4*1024*1024, inputLimit=32;
 const allowedKey=new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowLeft","ArrowRight",
   "ArrowUp","ArrowDown","Home","End","Space","Control+a","Shift+ArrowLeft","Shift+ArrowRight","Shift+Home","Shift+End"]);
@@ -297,13 +298,15 @@ export function createViewerDriverHost({note=()=>{}}={}){
        const task=queueInput(async()=>{
          if(!current())return over()?goneInput:refusedInput;
          try{return await invoke();}
-         // A sign-in window that closes itself on Enter took the Enter: its end is the answer to it.
-         catch(error){if(["click","key"].includes(body.kind)&&page.isClosed?.()&&!entry.signal.aborted)return undefined;throw error;}
+         // A sign-in window that closes itself on Enter took the Enter as a rule. Whether it did cannot be proven, so the person is told
+         // that the window closed; there is nothing left to send it to again.
+         catch(error){if(["click","key"].includes(body.kind)&&page.isClosed?.()&&!entry.signal.aborted)return closedInput;throw error;}
        });
        if(!task)return {status:409};
        const output=await task;
        if(!entry.enabled||entry.signal.aborted)return {status:404};
        if(output===staleInput)return {status:412};
+       if(output===closedInput)return {status:202};
        if(output===goneInput)return {status:410};
        if(output===refusedInput)return {status:409};
        if(body.kind==="move")return {status:200,cursor:output};
@@ -314,17 +317,28 @@ export function createViewerDriverHost({note=()=>{}}={}){
      if(!entry.enabled||entry.signal.aborted)return 404;
      if(entry.returning)return 409;
      entry.returning=true;
+     let original=null,clean=false;
      const selected=entry.selected,epoch=entry.epoch,navigation=entry.navigation;
      try{
        const ready=await readiness({fresh:true});
        if(!entry.enabled||entry.signal.aborted)return 404;
        if(!ready||entry.epoch!==epoch||entry.navigation!==navigation)return 425;
+       original=new Map(entry.resized);
        entry.keepViewport=true;
        const complete=await end(entry);
        const verified=await entry.returnControl(selected?.page);
-       return complete&&verified===true?204:409;
+       clean=complete&&verified===true;
+       return clean?204:409;
      }catch{return 409;}
-     finally{entry.returning=false;}
+     finally{
+       // The size the person saw stays only when the page is the AI's again. After any other end the page is as it was found.
+       if(original&&!clean){
+         entry.keepViewport=false;
+         for(const [candidate,size] of original)if(!entry.resized.has(candidate))entry.resized.set(candidate,size);
+         await restoreViewports(entry,false).catch(()=>{});
+       }
+       entry.returning=false;
+     }
    }
    async function cancel(){
      if(!entry.enabled||entry.signal.aborted||!entry.cancelSignIn)return 404;

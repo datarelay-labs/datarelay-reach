@@ -18,7 +18,7 @@ before(async()=>{
 after(async()=>{await browser?.close();first?.close();second?.close();});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
-async function person(){
+async function person({returnControl=async()=>true}={}){
  const context=await browser.newContext(),page=await context.newPage();
  await page.goto("http://127.0.0.1:"+first.address().port);
  const listeners=new Set(),tell=(entry,removed)=>{for(const notify of listeners)notify(entry,removed);},list=[];
@@ -31,7 +31,7 @@ async function person(){
  add(page,null);
  context.on("page",opened=>add(opened,list[0].id));
  const tabs={list:()=>list,find:candidate=>list.find(entry=>entry.page===candidate),get:id=>list.find(entry=>entry.id===id),subscribe:notify=>{listeners.add(notify);return()=>listeners.delete(notify);}};
- const driver=createViewerDriverHost().attach({page,tabs,signal:new AbortController().signal,returnControl:async()=>true});
+ const driver=createViewerDriverHost().attach({page,tabs,signal:new AbortController().signal,returnControl});
  const look=async()=>{
   for(let attempt=0;attempt<60;attempt++){
    const seen=Promise.withResolvers(),answer=driver.openStream({onFrame:()=>seen.resolve(),onStopped(){}});
@@ -46,14 +46,14 @@ async function person(){
  return {context,page,list,driver,look};
 }
 
-test("a sign-in window that closes itself on Enter took the Enter",{timeout:60000},async()=>{
+test("a sign-in window that closes itself on Enter is told as closed, not as an input nobody can account for",{timeout:60000},async()=>{
  const {context,page,list,driver,look}=await person();
  await page.click("#open");
  for(let i=0;i<60&&list.length<2;i++)await pause(50);
  assert.equal(await driver.switchTab({id:list[1].id}),204);
  const stream=await look();
  await list[1].page.focus("#code");
- assert.deepEqual(await driver.input({kind:"key",key:"Enter"},stream),{status:204});
+ assert.deepEqual(await driver.input({kind:"key",key:"Enter"},stream),{status:202});
  assert.equal(list.length,1);
  await driver.end();await context.close();
 });
@@ -72,3 +72,17 @@ test("what comes for a page that has gone on to another site is told as not sent
  assert.deepEqual(await driver.input({kind:"click",x:5,y:5},randomUUID()),{status:409},"a stream nobody has given is no page that went on");
  await driver.end();await context.close();
 });
+
+for(const [given,returnControl] of [["refused",async()=>false],["broken",async()=>{throw Error("no answer");}],["clean",async()=>true]])
+ test("the size a person gave the page stays after a hand-back only when it worked: "+given,{timeout:60000},async()=>{
+  const {context,page,driver,look}=await person({returnControl});
+  await look();
+  const before=page.viewportSize();
+  assert.equal(await driver.viewport({width:1600,height:900}),204);
+  const seen=page.viewportSize();
+  assert.notDeepEqual(seen,before);
+  await look();
+  assert.equal(await driver.giveBack(),given==="clean"?204:409);
+  assert.deepEqual(page.viewportSize(),given==="clean"?seen:before);
+  await context.close();
+ });

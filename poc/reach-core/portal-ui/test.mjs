@@ -568,8 +568,7 @@ test("Chromium", async (t) => {
     const group=summary.locator("..");
     assert.equal(await group.getByRole("button",{name:"Download"}).count(),2);
     assert.ok(await group.getByRole("button",{name:/Keep as member evidence/}).isVisible());
-    assert.ok(await group.getByText(/Morning/).isVisible());
-    assert.ok(await group.getByText(/Evening/).isVisible());
+    for (const name of ["Morning","Evening"]) assert.ok(await group.locator("div",{hasText:name}).first().isVisible(), name);
     assert.ok(await group.getByText(/reports.example/).isVisible());
     assert.equal(new Set(await group.locator('input[name="id"]').evaluateAll(xs=>xs.map(x=>x.value))).size,2);
   });

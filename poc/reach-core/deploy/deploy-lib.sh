@@ -333,9 +333,12 @@ install_unit() {
   mv -f "$UNIT.new" "$UNIT"
   # Security updates of the host do not restart the Core in the middle of somebody's work. needrestart goes on naming it. A file
   # somebody else wrote under this name stays.
-  if [[ -d $(dirname "$RESTART_RULE") && (! -e $RESTART_RULE || $(head -n 1 "$RESTART_RULE") == "$RESTART_RULE_IS") ]]; then
-    printf '%s\n' "$RESTART_RULE_IS" "\$nrconf{override_rc}{qr(^${CORE_UNIT//./\\.}\$)} = 0;" "\$nrconf{override_rc}{qr(^reach-edge\\.service\$)} = 0;" >"$RESTART_RULE"
-    chmod 0644 "$RESTART_RULE"
+  local rule
+  if [[ -d $(dirname "$RESTART_RULE") && ! -L $RESTART_RULE && (! -e $RESTART_RULE || (-f $RESTART_RULE && $(head -n 1 "$RESTART_RULE") == "$RESTART_RULE_IS")) ]]; then
+    rule=$(mktemp "$(dirname "$RESTART_RULE")/.reach-rule.XXXXXX")
+    printf '%s\n' "$RESTART_RULE_IS" "# This file is written anew at every update. Rules of your own belong in another file." "\$nrconf{override_rc}{qr(^${CORE_UNIT//./\\.}\$)} = 0;" "\$nrconf{override_rc}{qr(^reach-edge\\.service\$)} = 0;" >"$rule"
+    chmod 0644 "$rule"
+    mv -fT "$rule" "$RESTART_RULE"
   fi
 }
 RESTART_RULE=${RESTART_RULE:-${UNIT_DIR%/systemd/system}/needrestart/conf.d/reach-core.conf}

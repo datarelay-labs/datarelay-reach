@@ -572,12 +572,35 @@ impl CoreRuntime {
                         return BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"));
                     };
                     self.note_call(&call, None, "member");
-                    let mut answer =
+                    let gone = || BindingReply::Status(tools::status("ARTIFACT_UNAVAILABLE"));
+                    let id = call.arguments.get("id").cloned();
+                    // A call that names an ended Work gets what that Work left and nothing of another one.
+                    let (other, listing) = match &named {
+                        Some(work) if call.name != "artifact_list" => {
+                            let left =
+                                artifacts::artifact_tool(plane, member, "artifact_list", json!({}))
+                                    .await;
+                            let own = matches!(&left, Some(BindingReply::Status(body))
+                                if body["data"]["artifacts"].as_array().is_some_and(|rows| rows
+                                    .iter()
+                                    .any(|row| Some(&row["id"]) == id.as_ref()
+                                        && row["work_session"] == **work)));
+                            (!own, None)
+                        }
+                        work => (false, work.as_deref()),
+                    };
+                    let mut answer = if other {
+                        gone()
+                    } else {
                         artifacts::artifact_tool(plane, member, call.name, call.arguments)
                             .await
-                            .unwrap_or_else(|| {
-                                BindingReply::Status(tools::status("ARTIFACT_UNAVAILABLE"))
-                            });
+                            .unwrap_or_else(gone)
+                    };
+                    if let (Some(work), BindingReply::Status(body)) = (listing, &mut answer) {
+                        if let Some(rows) = body["data"]["artifacts"].as_array_mut() {
+                            rows.retain(|row| row["work_session"] == *work);
+                        }
+                    }
                     if let BindingReply::Status(body) = &mut answer {
                         if body["status"] == "ARTIFACT_UNAVAILABLE" {
                             body["data"] = json!({"message":"Temporary files end with the Work. Use artifact_list for kept files or name the open Work."});
@@ -1300,6 +1323,18 @@ mod tests {
             fetch(&bob, json!({"id":id})).await["status"],
             "ARTIFACT_UNAVAILABLE"
         );
+        // Another ended Work of the same member: named, it answers for itself alone.
+        let works = &app.workers.settings.works;
+        let other = works.open("alice", &alice.connection, "Other").unwrap();
+        works.close("alice", &alice.connection, &other.id).unwrap();
+        let named = json!({"work_session":other.id});
+        let list = run(&app.runtime, &alice, "artifact_list", named).await;
+        assert_eq!(list["data"]["artifacts"], json!([]), "{list}");
+        for tool in ["artifact_fetch", "artifact_view"] {
+            let input = json!({"id":id,"work_session":other.id});
+            let answer = run(&app.runtime, &alice, tool, input).await;
+            assert_eq!(answer["status"], "ARTIFACT_UNAVAILABLE", "{answer}");
+        }
         assert!(app
             .workers
             .settings

@@ -69,4 +69,4 @@ export async function stepPort(port,{start=false}={}){
  return {before:Math.round(before),after:Math.round(port.scrollTop),at_end:port.scrollTop>=port.scrollHeight-port.clientHeight-1,grew:port.scrollHeight>height,connected:port.isConnected};
 }
 export const scrollState=port=>({top:port.scrollTop,connected:port.isConnected});
-export const putBack=(port,top)=>{if(port.isConnected)port.scrollTo({top,behavior:"instant"});};
+export const putBack=(port,{top,left})=>{if(port.isConnected&&(left===undefined||Math.abs(port.scrollTop-left)<=2))port.scrollTo({top,behavior:"instant"});};

@@ -1053,7 +1053,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        if(!live(previous,scope))return refuse("cursor_expired");
        if(!previous.next)return await scrollOn(previous,{limit,shown,counts,frames:readableFrames(),context,finish,refuse,scope});
      }
-     if(row_cursor===undefined)letGoOfTable(previous);
+     if(row_cursor===undefined)await letGoOfTable(previous);
      const mark=await mutationProbe?.();
      if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return refuse("observation_changed",mark);
      // Nobody asked for a table: the one that holds the data is meant. table_index says which it was, other_tables what else there is.
@@ -1188,20 +1188,22 @@ export function createSemanticObserver(page,fileTransfer=false,
    return state.refs.size&&(!revision||state.revision===revision)?{revision:state.revision}:{};
  }
  // What was scrolled to read a table is put back where the person had it.
- function letGoOfTable(state){
+ // It is done before the answer is given. What somebody else has scrolled since, and a page a person has taken over, stay as they are.
+ async function letGoOfTable(state){
    const virtual=state?.virtual;
    if(!virtual?.port)return;
-   const {port,top}=virtual;
+   const {port,top,left}=virtual;
    virtual.port=null;
-   void port.evaluate(putBack,top).catch(()=>{}).finally(()=>port.dispose().catch(()=>{}));
+   if(!callEnded())await port.evaluate(putBack,{top,left}).catch(()=>{});
+   await port.dispose().catch(()=>{});
  }
  // The next rows of a table that only draws those in view. It is scrolled a step at a time with an overlap, so that a row that was passed
  // over is noticed, and a row is given once, however often it is drawn.
  async function scrollOn(previous,{limit=previous.limit??50,shown,counts,frames,context,finish,refuse,scope}){
    const {virtual}=previous,until=performance.now()+6000,rows=[];
-   let ended=false,last=null,quiet=0;
+   let ended=false,stopped=null,last=null,quiet=0;
    if(!virtual?.port)return refuse("cursor_replaced");
-   const changed=reason=>{letGoOfTable(previous);rowPage=null;return {status:"STALE_REFERENCE",data:{reason,collected:virtual.collected,complete:false}};};
+   const changed=async reason=>{await letGoOfTable(previous);rowPage=null;return {status:"STALE_REFERENCE",data:{reason,collected:virtual.collected,complete:false}};};
    const waiting=virtual.waiting??[];
    virtual.waiting=[];
    const take=found=>{for(const row of found)if(rows.length<limit)rows.push(row);else virtual.waiting.push(row);};
@@ -1211,6 +1213,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const first=!virtual.started&&virtual.top>4;
      const step=await virtual.port.evaluate(stepPort,{start:first}).catch(()=>null);
      virtual.started=true;
+     if(step)virtual.left=step.after;
      if(!step?.connected||!inScope(previous,scope))return changed("table_replaced");
      last=await extractRows(page,{table:previous.table,limit:rowLimits.max,frames,seen:[]});
      if(last.status!=="OK"||JSON.stringify(last.columns)!==virtual.columns||virtual.total!==undefined&&last.paging?.total!==virtual.total)return changed("table_changed");
@@ -1220,19 +1223,25 @@ export function createSemanticObserver(page,fileTransfer=false,
      for(const {key} of fresh)virtual.seen.add(key);
      take(fresh.map(({row})=>({...row,row_index:virtual.numbered=(virtual.numbered??virtual.collected-1)+1})));
      quiet=fresh.length?0:quiet+1;
-     if(step.at_end&&!step.grew&&!fresh.length||quiet>=4||virtual.seen.size>=20000)ended=true;
+     if(step.at_end&&!step.grew&&!fresh.length)ended=true;
+     else if(virtual.seen.size>=20000){stopped="row_limit";break;}
+     // Steps that bring nothing new before the end: the page may still be fetching. The caller can go on once, and is told when that brings
+     // nothing either. It is never taken for the end.
+     else if(quiet>=4){stopped=virtual.held?"not_advancing":"waiting_for_rows";break;}
    }
+   virtual.held=stopped==="waiting_for_rows";
+   const over=ended||stopped==="row_limit"||stopped==="not_advancing",more=!over||virtual.waiting.length>0;
+   if(!more)await letGoOfTable(previous);
    const denial=await finish();
    if(denial)return denial;
    virtual.collected+=rows.length;
-   const more=!ended||virtual.waiting.length>0,full=virtual.total===undefined?!virtual.gaps:virtual.collected>=virtual.total;
-   if(!more)letGoOfTable(previous);
+   const full=virtual.total===undefined?ended&&!virtual.gaps:virtual.collected>=virtual.total;
    const token=more?randomUUID():null;
    rowPage={...context,cursor:token,next:null,table:previous.table,virtual,limit};
    return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,
      paging:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
-     ...(virtual.total===undefined?{[more?"at_least":"total_rows"]:virtual.seen.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
-     complete:!more&&full,row_cursor:token,truncated:more||!full,counts:{...counts,rows:virtual.collected},
+     ...(virtual.total===undefined?{[more||!full?"at_least":"total_rows"]:virtual.seen.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
+     complete:!more&&full,row_cursor:token,truncated:more||!full,...(stopped&&!full?{stopped}:{}),counts:{...counts,rows:virtual.collected},
      ...(more?{next_step:"pass row_cursor to go on"}:full?{}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
  }
 

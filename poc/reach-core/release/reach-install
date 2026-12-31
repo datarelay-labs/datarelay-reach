@@ -233,14 +233,18 @@ place_units() {
   sys daemon-reload
   # Security updates of the server restart whatever uses a library they replaced, at any hour. Reach is left out of that, because
   # people and AI clients work in it: needrestart goes on naming it. A file somebody else wrote under this name stays.
-  if [[ -d $(dirname "$RESTART_RULE") && (! -e $RESTART_RULE || $(head -n 1 "$RESTART_RULE") == "$RESTART_RULE_IS") ]]; then
-    printf '%s\n' "$RESTART_RULE_IS" '$nrconf{override_rc}{qr(^reach-(core|edge)\.service$)} = 0;' | put 0644 "$RESTART_RULE"
+  local rule
+  if [[ -d $(dirname "$RESTART_RULE") ]] && { [[ ! -e $RESTART_RULE && ! -L $RESTART_RULE ]] || own_restart_rule; }; then
+    # The folder is not Reach's own: the file is made under a name nobody has, and a link is not followed.
+    rule=$(mktemp "$(dirname "$RESTART_RULE")/.reach-rule.XXXXXX")
+    printf '%s\n' "$RESTART_RULE_IS" "# This file is written anew at every update. Rules of your own belong in another file." '$nrconf{override_rc}{qr(^reach-(core|edge)\.service$)} = 0;' >"$rule"
+    chmod 0644 "$rule"
+    mv -fT "$rule" "$RESTART_RULE"
   fi
 }
 RESTART_RULE_IS="# Written by reach-install: updates of the server do not restart Reach by themselves."
-drop_restart_rule() {
-  [[ ! -e $RESTART_RULE || $(head -n 1 "$RESTART_RULE") != "$RESTART_RULE_IS" ]] || rm -f -- "$RESTART_RULE"
-}
+own_restart_rule() { [[ -f $RESTART_RULE && ! -L $RESTART_RULE && $(head -n 1 "$RESTART_RULE") == "$RESTART_RULE_IS" ]]; }
+drop_restart_rule() { ! own_restart_rule || rm -f -- "$RESTART_RULE"; }
 # The programs are those of a release; everything else in the configuration stays what it is.
 config_for() { # RELEASE CONFIG
   json "$2" 'Object.assign(c,{node:a[0]+"/bin/node",worker_script:a[0]+"/worker/worker-host/worker_main.mjs",worker_manifest_sha256:a[1],rdp:c.rdp&&{...c.rdp,worker:a[0]+"/bin/reach-rdp-worker",worker_sha256:a[2]}})' \
