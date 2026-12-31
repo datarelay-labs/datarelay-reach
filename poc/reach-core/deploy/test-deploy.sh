@@ -65,7 +65,7 @@ setup() {
   TEMPS+=("$T")
   S=$T/sys
   mkdir -p "$T/core-state/state/metadata"
-  mkdir -p "$S" "$T/bin" "$T/legacy/session-state" "$T/legacy/oauth" "$T/etc" "$T/units"
+  mkdir -p "$S" "$T/bin" "$T/legacy/session-state" "$T/legacy/oauth" "$T/etc" "$T/units" "$T/units/needrestart/conf.d"
   head -c 32 /dev/zero >"$T/legacy/session-state/state.key"
   chmod 600 "$T/legacy/session-state/state.key"
   echo '{"grant":1}' >"$T/legacy/oauth/grants.json"
@@ -360,6 +360,7 @@ ok "it has a key of its own, 32 bytes, mode 0600" is "$(stat -c '%a %s' "$T/etc/
 ok "the operator's configuration was taken, with the places of this deployment" is \
   "$(jq -r '[.origin,.state_dir,.state_key_file]|join(" ")' "$T/etc/core.json")" "https://reach.example $T/core-state/state $T/etc/session-state.key"
 ok "the unit names them too" bash -c "grep -Fxq 'ExecStart=$T/rel/reach-core $T/etc/core.json' $T/units/reach-core-dev.service && grep -Fxq 'ReadWritePaths=$T/core-state' $T/units/reach-core-dev.service"
+ok "updates of the host do not restart it by themselves" bash -c "grep -Fxq '\$nrconf{override_rc}{qr(^reach-core-dev\.service\$)} = 0;' $T/units/needrestart/conf.d/reach-core.conf"
 mkdir -p "$T/core-state/state/metadata"
 run_rollback
 ok "there is no Node gateway to return to: exit 6, and the Core goes on" is "$RC$([[ -e $S/active.reach-core-dev.service ]] && echo on)" 6on

@@ -331,7 +331,15 @@ install_unit() {
     "$HERE/reach-core-dev.service.example" >"$UNIT.new"
   chmod 0644 "$UNIT.new"
   mv -f "$UNIT.new" "$UNIT"
+  # Security updates of the host do not restart the Core in the middle of somebody's work. needrestart goes on naming it. A file
+  # somebody else wrote under this name stays.
+  if [[ -d $(dirname "$RESTART_RULE") && (! -e $RESTART_RULE || $(head -n 1 "$RESTART_RULE") == "$RESTART_RULE_IS") ]]; then
+    printf '%s\n' "$RESTART_RULE_IS" "\$nrconf{override_rc}{qr(^${CORE_UNIT//./\\.}\$)} = 0;" "\$nrconf{override_rc}{qr(^reach-edge\\.service\$)} = 0;" >"$RESTART_RULE"
+    chmod 0644 "$RESTART_RULE"
+  fi
 }
+RESTART_RULE=${RESTART_RULE:-${UNIT_DIR%/systemd/system}/needrestart/conf.d/reach-core.conf}
+RESTART_RULE_IS="# Written by the deployment of Reach: updates of the host do not restart it by themselves."
 
 bundle_tool() {
   as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$NODE" --experimental-vm-modules "$HERE/worker-bundle.mjs" "$@"

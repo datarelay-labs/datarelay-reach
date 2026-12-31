@@ -353,10 +353,13 @@ listened again within a second, the portal sign-ins and the saved DP sign-in wer
 seconds later without a sign-in. What such a restart does cost is what any restart costs: open pages are opened again, Windows
 sessions end, and a write that was under way is answered `OUTCOME_UNKNOWN` until it is looked up by its `request_id`.
 
-A host that must not do this to people at work leaves the Core out and restarts it at a quiet time:
+The installer and the deploy script therefore leave Reach's own services out: `/etc/needrestart/conf.d/reach.conf` (deploy script:
+`reach-core.conf`) says so. `remove` takes the installer's file away again, and a file somebody else wrote under that name stays as it is.
+Restart Reach at a quiet time after such an update, when nobody works in it:
 
 ```sh
-echo '$nrconf{override_rc}{qr(^reach-core)} = 0;' > /etc/needrestart/conf.d/reach-core.conf
+needrestart -b | grep -i reach      # is it waiting for a restart?
+systemctl restart reach-core        # the service's name on this host
 ```
 
 `needrestart -b` then still lists it (`NEEDRESTART-SVC`), so the update is not forgotten: an upgrade or the ordinary restart

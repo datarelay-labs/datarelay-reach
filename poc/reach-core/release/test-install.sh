@@ -125,11 +125,18 @@ bundle 1.0.0
 bundle 1.1.0
 bundle 1.2.0
 
+# leaves_out RULE UNIT...: whether needrestart, which reads its rules as Perl, leaves these units alone.
+leaves_out() {
+  perl -e 'our %nrconf; my $file = shift; do $file; %{$nrconf{override_rc}} or die "not read";
+    for my $unit (@ARGV) { grep { $unit =~ $_ && !$nrconf{override_rc}{$_} } keys %{$nrconf{override_rc}} or exit 1 }
+    exit(grep({ "ssh.service" =~ $_ } keys %{$nrconf{override_rc}}) ? 1 : 0)' "$@"
+}
+
 # ---- One server ---------------------------------------------------------------------------------------------------------------
 new_server() {
   W=$T/w
   rm -rf -- "$W"
-  mkdir -p "$W/root/etc/nginx/conf.d" "$W/root/etc/systemd/system" "$W/root/etc/apparmor.d" "$W/root/var" "$W/root/opt" "$W/root/run"
+  mkdir -p "$W/root/etc/nginx/conf.d" "$W/root/etc/systemd/system" "$W/root/etc/apparmor.d" "$W/root/etc/needrestart/conf.d" "$W/root/var" "$W/root/opt" "$W/root/run"
   export W REACH_ROOT=$W/root STANDINS=$BIN
 }
 reach() { # VERSION COMMAND...: with the password on the input
@@ -201,6 +208,8 @@ check "the password is in no argument" bash -c "! grep -q 'first password' '$W/l
 check "the configuration is private" [ "$(stat -c %a "$REACH_ROOT/etc/reach/core.json" "$REACH_ROOT/etc/reach/session-state.key" "$REACH_ROOT/etc/reach/certificate/key.pem" | sort -u)" = 600 ]
 check "the key has its size" [ "$(stat -c %s "$REACH_ROOT/etc/reach/session-state.key")" = 32 ]
 check "the units are filled in" bash -c "! grep -rn '@[A-Z_]*@' '$REACH_ROOT/etc/systemd' '$REACH_ROOT/etc/apparmor.d'"
+RULE=$REACH_ROOT/etc/needrestart/conf.d/reach.conf
+check "updates of the server do not restart it by themselves" leaves_out "$RULE" reach-core.service reach-edge.service
 check "the address service has the first address" [ "$(setting edge.json 'c.initial.host+c.initial.https_port')" = reach.example.com443 ]
 check "the certificate is for the name" openssl x509 -in "$REACH_ROOT/etc/reach/certificate/chain.pem" -noout -checkhost reach.example.com
 ends 0 "the status" 1.0.0 status
@@ -288,6 +297,8 @@ check "what was done since is there" grep -qx withdrawn "$REACH_ROOT/var/lib/rea
 installed
 key=$(sha256sum <"$REACH_ROOT/etc/reach/session-state.key")
 ends 0 "removing" 1.0.0 remove; says "removing" "Kept:"
+check "the rule about updates goes with it" [ ! -e "$REACH_ROOT/etc/needrestart/conf.d/reach.conf" ]
+echo 'mine' >"$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
 check "nothing runs" bash -c "! ls '$W'/on.*"
 check "no program is left" [ ! -e "$REACH_ROOT/opt/reach" ]
 ends 0 "installing over what was kept" 1.1.0 "${INSTALL[@]}"; says "what was kept" "are used again"
@@ -295,6 +306,8 @@ check "with the same key" [ "$(sha256sum <"$REACH_ROOT/etc/reach/session-state.k
 check "and the same settings" [ "$(setting core.json c.max_workers)" = 7 ]
 check "no account was made anew" [ "$(grep -c 'core account' "$W/log")" = 1 ]
 reach 1.1.0 remove
+check "a rule somebody else wrote stays as it is" grep -qx mine "$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
+rm -f "$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
 BROKEN=1.2.0 ends 4 "a failure over what was kept" 1.2.0 "${INSTALL[@]}"
 check "keeps it" [ -s "$REACH_ROOT/etc/reach/session-state.key" -a -s "$REACH_ROOT/var/lib/reach/state/accounts" ]
 reach 1.1.0 "${INSTALL[@]}"

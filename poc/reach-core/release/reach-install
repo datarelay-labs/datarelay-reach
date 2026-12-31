@@ -25,7 +25,7 @@ ETC=$R/etc/reach LIVE=$R/etc/reach/core.json EDGE_CONFIG=$R/etc/reach/edge.json 
 VAR=$R/var/lib/reach EDGE_VAR=$R/var/lib/reach-edge BACKUPS=$R/var/backups/reach
 RUN=$R/run/reach-core EDGE_RUN=$R/run/reach-edge
 UNITS=$R/etc/systemd/system NGINX_FILE=$R/etc/nginx/conf.d/reach.conf WEBROOT=$R/var/www/reach-acme
-APPARMOR=$R/etc/apparmor.d/reach-chromium
+APPARMOR=$R/etc/apparmor.d/reach-chromium RESTART_RULE=$R/etc/needrestart/conf.d/reach.conf
 # What is under way. It is written before the first change and goes with the last one.
 MARK=$R/var/lib/reach-install.step
 SYSTEMCTL=${SYSTEMCTL:-/usr/bin/systemctl} NGINX=${REACH_NGINX:-/usr/sbin/nginx} CURL=${CURL:-/usr/bin/curl}
@@ -231,6 +231,15 @@ place_units() {
       "$1/system/$unit" | put 0644 "$UNITS/$unit"
   done
   sys daemon-reload
+  # Security updates of the server restart whatever uses a library they replaced, at any hour. Reach is left out of that, because
+  # people and AI clients work in it: needrestart goes on naming it. A file somebody else wrote under this name stays.
+  if [[ -d $(dirname "$RESTART_RULE") && (! -e $RESTART_RULE || $(head -n 1 "$RESTART_RULE") == "$RESTART_RULE_IS") ]]; then
+    printf '%s\n' "$RESTART_RULE_IS" '$nrconf{override_rc}{qr(^reach-(core|edge)\.service$)} = 0;' | put 0644 "$RESTART_RULE"
+  fi
+}
+RESTART_RULE_IS="# Written by reach-install: updates of the server do not restart Reach by themselves."
+drop_restart_rule() {
+  [[ ! -e $RESTART_RULE || $(head -n 1 "$RESTART_RULE") != "$RESTART_RULE_IS" ]] || rm -f -- "$RESTART_RULE"
 }
 # The programs are those of a release; everything else in the configuration stays what it is.
 config_for() { # RELEASE CONFIG
@@ -258,6 +267,7 @@ undo_install() {
   problem "Taking back what was made."
   sys disable --now "$CORE_UNIT" "$EDGE_UNIT" >/dev/null 2>&1 || true
   rm -f -- "$UNITS/$CORE_UNIT" "$UNITS/$EDGE_UNIT" "$NGINX_FILE" "$CURRENT" "$CURRENT.new"
+  drop_restart_rule
   sys daemon-reload || true
   if [[ -e $APPARMOR ]]; then
     [[ -n $R ]] || apparmor_parser -R "$APPARMOR" 2>/dev/null || true
@@ -544,6 +554,7 @@ remove() {
   fi
   sys disable --now "$CORE_UNIT" "$EDGE_UNIT" >/dev/null 2>&1 || true
   rm -f -- "$UNITS/$CORE_UNIT" "$UNITS/$EDGE_UNIT" "$NGINX_FILE"
+  drop_restart_rule
   sys daemon-reload
   "$NGINX" -t >/dev/null 2>&1 && sys reload nginx >/dev/null 2>&1 || true
   if [[ -e $APPARMOR ]]; then
