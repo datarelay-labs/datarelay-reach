@@ -360,8 +360,11 @@ async function checkApplications(p, m, width) {
         const menu = summary.locator("..");
         await menu.locator(".dr-button--danger").first().waitFor();
         seen.push(...await menu.locator('input[name="action"]').evaluateAll(xs => xs.map(x => x.value)));
+        // What cannot be undone is seen only in the menu that was opened.
+        assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), await menu.locator(".dr-button--danger:visible").count());
         await geometry(p);
         await p.keyboard.press("Escape");
+        assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), 0);
         assert.ok(await summary.evaluate(el => !el.parentElement.open && el === document.activeElement));
       }
       assert.deepEqual(seen, danger);
@@ -617,7 +620,9 @@ test("Chromium", async (t) => {
       assert.equal(await rows.count(), 2);
       for (const [i, session] of block.sessions.entries()) {
         const fields = await rows.nth(i).locator("form").evaluate(f => Object.fromEntries(new FormData(f)));
-        assert.deepEqual([fields.work,fields.generation],[session.work_id,session.login_generation]);
+        assert.deepEqual(fields,{...Object.fromEntries(block.forms.at(-1).fields.map(x => [x.name,x.value])),
+          work:session.work_id, generation:session.login_generation});
+        assert.deepEqual([fields.action,fields.surface],["login","desktop"]);
       }
       block.forms.pop();
       await p.reload();
@@ -1028,7 +1033,8 @@ test("Chromium", async (t) => {
     await p.goto(url);
     await p.locator("[data-dr-theme] .reach-detail").waitFor();
     assert.equal(await p.locator("#pending-logins li a").count(),pendingCount);
-    assert.doesNotMatch(JSON.stringify(model),/native-login\/fixture-\d/);
+    // The links that wait come from the page and never from the model, whose own fixture address is the only one in it.
+    assert.deepEqual(JSON.stringify(model).match(/native-login\/fixture[^"]*/gu),["native-login/fixture"]);
   }
   pendingCount = 0;
   await t.test("Applications retains its polling region after React mounts", async () => {

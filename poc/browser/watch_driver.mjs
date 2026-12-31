@@ -4,7 +4,7 @@
 //
 // It answers like the driver of a person who has control (viewer_driver.mjs), so that one viewer shows both.
 import {randomUUID} from "node:crypto";
-import {nearly,sharedViewport} from "./shared_viewport.mjs";
+import {sharedViewport} from "./shared_viewport.mjs";
 
 const everyMs=200,quietMs=1000,openMs=3000,quality=60,widest={maxWidth:2560,maxHeight:1440};
 const within=(promise,ms)=>{
@@ -130,7 +130,6 @@ export function createWatchDriver({pages,shown,subscribe,hold=null,resize=null,o
    const page=current()?.page;
    if(!page)return 409;
    const target=sharedViewport(input);
-   if(nearly(page.viewportSize?.(),target))return 204;
    try{
     if(!await resize(page,target,ended.signal))return 409;
     stream?.soon();

@@ -1213,7 +1213,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const first=!virtual.started&&virtual.top>4;
      const step=await virtual.port.evaluate(stepPort,{start:first}).catch(()=>null);
      virtual.started=true;
-     if(step)virtual.left=step.after;
+     if(step){virtual.left=step.after;virtual.pending=step.pending;}
      if(!step?.connected||!inScope(previous,scope))return changed("table_replaced");
      last=await extractRows(page,{table:previous.table,limit:rowLimits.max,frames,seen:[]});
      if(last.status!=="OK"||JSON.stringify(last.columns)!==virtual.columns||virtual.total!==undefined&&last.paging?.total!==virtual.total)return changed("table_changed");
@@ -1236,7 +1236,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    const denial=await finish();
    if(denial)return denial;
    virtual.collected+=rows.length;
-   const full=virtual.total===undefined?ended&&!virtual.gaps:virtual.collected>=virtual.total;
+   // Also a table with a number is still being filled as long as it says that it is.
+   const full=!virtual.pending&&(virtual.total===undefined?ended&&!virtual.gaps:virtual.collected>=virtual.total);
    const token=more?randomUUID():null;
    rowPage={...context,cursor:token,next:null,table:previous.table,virtual,limit};
    return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,

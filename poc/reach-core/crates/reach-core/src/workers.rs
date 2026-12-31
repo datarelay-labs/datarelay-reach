@@ -4344,23 +4344,23 @@ impl Workers {
         self.settings.native_reads
     }
 
-    /// The sessions of a person that a viewer can show: the Work, the application's name and the address.
-    pub(crate) async fn open_viewers(&self, member: &str) -> Vec<(String, String, String)> {
+    /// The sessions of a person that a viewer can show: the Work, the application and its name, and the address.
+    pub(crate) async fn open_viewers(&self, member: &str) -> Vec<(String, String, String, String)> {
+        let live = self.live.lock().await;
+        // As the rights are now, not as they were when the wait began.
         if !self.browses(member) {
             return Vec::new();
         }
-        self.live
-            .lock()
-            .await
-            .iter()
+        live.iter()
             .filter(|((owner, _, _), entry)| {
                 owner == member
                     && !entry.viewer_url.is_empty()
                     && !entry.control.closed.load(Ordering::Acquire)
             })
-            .map(|((_, work, _), entry)| {
+            .map(|((_, work, app), entry)| {
                 (
                     work.clone(),
+                    app.clone(),
                     entry.site.alias.clone(),
                     entry.viewer_url.clone(),
                 )

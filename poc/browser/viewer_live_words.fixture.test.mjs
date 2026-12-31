@@ -80,7 +80,7 @@ test("the bar says whose Work it is, what that AI does and that the picture is l
 });
 
 test("of several open sessions the shown one is named and another can be chosen",{timeout:60000},async t=>{
- const views=[{href:`/native-login/${ID}/`,client:AI.client,work:AI.work,key:"k1",app:"Harbor console"},{href:`/native-login/${OTHER}/`,client:"Claude",work:"Weekly report",key:"k2",app:"Harbor console"}];
+ const views=[{href:`/native-login/${ID}/`,client:AI.client,work:AI.work,key:"k1",app:"Harbor console",app_key:"harbor"},{href:`/native-login/${OTHER}/`,client:"Claude",work:"Weekly report",key:"k2",app:"Harbor console",app_key:"harbor"}];
  for(const width of [1440,1280]){
   const {view,shot}=await open(t,{state:AI,views,width,height:width===1440?900:720});
   await view.locator("#views").waitFor();
@@ -104,13 +104,15 @@ test("a line that is broken is said after ten seconds, with a way to try again",
 });
 
 test("what is offered after the end is the same Work, or says that it is another one",{timeout:60000},async t=>{
- const at=(key,work=AI.work)=>({href:`/native-login/${OTHER}/`,client:AI.client,work,key,app:AI.app.name});
+ const at=(key,work=AI.work)=>({href:`/native-login/${OTHER}/`,client:AI.client,work,key,app:AI.app.name,app_key:AI.app.key});
  for(const [views,says] of [
   [[at("k1")],"Open viewer"],
   // The same name, and still another Work.
   [[at("k2")],"Open Case review"],
   [[at("k2","Weekly report"),at("k1")],"Open viewer"],
-  [[{...at("k3"),client:"Claude"}],null]]){
+  [[{...at("k3"),client:"Claude"}],null],
+  // Another application of this Work, with the same name.
+  [[{...at("k1"),app_key:"harbor-2"}],null]]){
   const {view,world}=await open(t,{state:AI});
   await until(()=>view.locator("#whose").innerText(),Boolean,"open");
   Object.assign(world,{views,state:{control:"none",ended:"work_ended",saved:true,run:"one",app:AI.app,client:AI.client,work:AI.work,work_key:"k1"}});

@@ -86,18 +86,29 @@ pub(crate) fn when_free<T>(store: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(crate) struct Durable {
     root: PathBuf,
     sealer: Arc<ChunkSealer>,
+    /// What writes the records; the same.
+    records: Arc<dyn Sealer>,
     cap: Option<u64>,
     pub(crate) state: Option<reach_state::StateStore>,
 }
 
 impl Durable {
     pub(crate) fn new(root: PathBuf, state_key: &[u8; 32]) -> Durable {
+        let sealer = Arc::new(ChunkSealer::new(state_key));
         Durable {
             root,
-            sealer: Arc::new(ChunkSealer::new(state_key)),
+            records: sealer.clone(),
+            sealer,
             cap: None,
             state: None,
         }
+    }
+
+    /// Another way to write (for a test of a disk that fails in its own way).
+    #[cfg(test)]
+    pub(crate) fn through(mut self, sealer: Arc<dyn Sealer>) -> Durable {
+        self.records = sealer;
+        self
     }
 
     /// Less room than the default (for a test of what happens when it is full).
@@ -258,7 +269,7 @@ impl EvidenceVault {
         let bytes = serde_json::to_vec(&record).map_err(|_| "DOWNLOAD_FAILED")?;
         let directory = member_dir(member);
         durable
-            .sealer
+            .records
             .seal_bytes(
                 &bytes,
                 &durable.root.join(&directory).join(id).join(RECORD),
@@ -382,7 +393,11 @@ impl EvidenceVault {
         let limits = self.limits.get();
         let admission = self.admission.lock().unwrap();
         // With what other saves have taken and not written yet.
-        let held = self.usage.sealed_bytes();
+        let held = if self.durable.is_some() {
+            self.usage.sealed_bytes()
+        } else {
+            self.usage.pinned_bytes()
+        };
         let cap = limits.vault_bytes;
         let over = (held + size).saturating_sub(cap);
         let usage = vault.capture_usage();
@@ -397,7 +412,7 @@ impl EvidenceVault {
         });
         let Some(spared) = spared else {
             let (status, quota, used, limit) = if over > 0 {
-                ("FILE_QUOTA", "server", personal, limits.kept_bytes)
+                ("FILE_QUOTA", "server", held, cap)
             } else {
                 ("ARTIFACT_LIMIT", "member", personal, limits.kept_bytes)
             };
@@ -422,8 +437,10 @@ impl EvidenceVault {
         if counted {
             self.usage.reserve_sealed(size);
         }
-        drop(admission);
+        // Without a disk the bytes count when they are taken, which is at once.
+        let admission = self.durable.is_none().then_some(admission);
         let mut reply = vault.accept_reserved(evidence, site, work, &spared, counted);
+        drop(admission);
         if reply.status != "OK" {
             if counted {
                 self.usage.release_sealed(size);
@@ -434,11 +451,19 @@ impl EvidenceVault {
         // the Core finds either the new one or all of the old ones, and never both.
         let aside = self.step_aside(member, &spared, id);
         if let Err(status) = aside.and_then(|()| self.commit(&vault, member, id)) {
-            self.step_back(member, &spared, id);
+            // A record can be there although it was reported as failed. The old ones are back only when it is certainly gone;
+            // else a start of the Core decides by what it finds.
+            if !new || self.withdraw(member, id).is_ok() {
+                self.step_back(member, &spared, id);
+            }
             if new {
                 vault.discard(id);
             }
             return Reply::refused(status);
+        }
+        // From here on they do not come back, also when the new one is deleted one day and their files are still there by then.
+        if !spared.is_empty() {
+            let _ = self.settle(member, id);
         }
         let mut removed = Vec::new();
         for oldest in &spared {
@@ -660,12 +685,7 @@ impl EvidenceVault {
             return Ok(false);
         };
         let mut store = when_free(&store);
-        if let Some(directory) = self.directory(member) {
-            let item = directory.join(id);
-            std::fs::remove_file(
-                stepped_aside(&item).map_or_else(|| item.join(RECORD), |(aside, _)| aside),
-            )?;
-        }
+        self.invalidate(member, id)?;
         store.discard(id);
         Ok(true)
     }
@@ -918,6 +938,14 @@ fn aside_record(item: &Path, newer: &str) -> PathBuf {
     item.join(format!("{RECORD}.for.{newer}"))
 }
 
+/// What was to go and is not there is gone.
+fn absent(done: std::io::Result<()>) -> std::io::Result<()> {
+    match done {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 /// Such a record, when the item has no other one.
 fn stepped_aside(item: &Path) -> Option<(PathBuf, String)> {
     if item.join(RECORD).exists() {
@@ -966,7 +994,8 @@ impl EvidenceVault {
         };
         spared.iter().try_for_each(|id| {
             let item = directory.join(id);
-            fs::rename(item.join(RECORD), aside_record(&item, newer))
+            let record = stepped_aside(&item).map_or_else(|| item.join(RECORD), |(aside, _)| aside);
+            fs::rename(record, aside_record(&item, newer))
                 .and_then(|()| fs::File::open(&item)?.sync_all())
                 .map_err(|_| "DOWNLOAD_FAILED")
         })
@@ -979,8 +1008,40 @@ impl EvidenceVault {
         };
         for id in spared {
             let item = directory.join(id);
-            let _ = fs::rename(aside_record(&item, newer), item.join(RECORD));
+            let _ = fs::rename(aside_record(&item, newer), item.join(RECORD))
+                .and_then(|()| fs::File::open(&item)?.sync_all());
         }
+    }
+
+    /// Takes back the record of a save that failed, and is sure of it.
+    fn withdraw(&self, member: &str, id: &str) -> std::io::Result<()> {
+        let Some(directory) = self.directory(member) else {
+            return Ok(());
+        };
+        let item = directory.join(id);
+        absent(fs::remove_file(item.join(RECORD)))?;
+        absent(fs::File::open(&item).and_then(|at| at.sync_all()))
+    }
+
+    /// What stepped aside for `newer`, which is kept now, is given up for good: nothing is left that could bring it back.
+    fn settle(&self, member: &str, newer: &str) -> std::io::Result<()> {
+        let Some(directory) = self.directory(member) else {
+            return Ok(());
+        };
+        for item in fs::read_dir(directory)?.flatten() {
+            absent(fs::remove_file(aside_record(&item.path(), newer)))?;
+        }
+        Ok(())
+    }
+
+    /// A kept item has no record any more, and neither has what it replaced.
+    fn invalidate(&self, member: &str, id: &str) -> std::io::Result<()> {
+        let Some(directory) = self.directory(member) else {
+            return Ok(());
+        };
+        self.settle(member, id)?;
+        let item = directory.join(id);
+        fs::remove_file(stepped_aside(&item).map_or_else(|| item.join(RECORD), |(aside, _)| aside))
     }
 
     /// Invalidate the durable commit record before releasing a listed member item.
@@ -988,12 +1049,7 @@ impl EvidenceVault {
         if !reach_artifact::text::is_file_id(id) {
             return Err("DENIED");
         }
-        if let Some(dir) = self.directory(member) {
-            let item = dir.join(id);
-            let record = stepped_aside(&item).map_or_else(|| item.join(RECORD), |(aside, _)| aside);
-            fs::remove_file(record).map_err(|_| "OUTCOME_UNKNOWN")?;
-        }
-        Ok(())
+        self.invalidate(member, id).map_err(|_| "OUTCOME_UNKNOWN")
     }
 }
 

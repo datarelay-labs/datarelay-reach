@@ -6,6 +6,7 @@ import {markBrowserProfile,workerProfileMarker} from "../browser/browser_runtime
 import {parseProxyArguments} from "../browser/external_proxy.mjs";
 import {createViewerDriverHost} from "../browser/viewer_driver.mjs";
 import {serveViewerDriver} from "../browser/viewer_socket.mjs";
+import {createResizer} from "../browser/shared_viewport.mjs";
 import {serveUnder} from "../browser/call_signal.mjs";
 import {capability,channel,clock,credit,now,object,requireProtocol} from "./channel.mjs";
 import {parkedDecisions} from "./parked_decisions.mjs";
@@ -82,17 +83,8 @@ async function watch(){
 }
 // The page takes the size of the window of whoever looks on, between two requests of the AI: one that runs is waited for, and one that
 // comes meanwhile waits the moment it takes. What the AI saw before is answered by the usual word that the viewport changed.
-let resizing=null;
-async function resizeWatched(page,size,signal){
- const until=performance.now()+20_000,busy=()=>resizing||[...operations.values()].some(item=>item.browserCall);
- while(busy()){
-   if(signal.aborted||retired||performance.now()>until)return false;
-   await new Promise(resolve=>setTimeout(resolve,50));
- }
- if(signal.aborted||retired||page.isClosed())return false;
- const mine=resizing=(async()=>{await page.setViewportSize(size);return true;})();
- try{return await mine;}finally{resizing=null;}
-}
+const resizer=createResizer(()=>[...operations.values()].some(item=>item.browserCall));
+const resizeWatched=(page,size,signal)=>retired?false:resizer.resize(page,size,signal);
 // A page call that took long says where its time went, to the caller and to the journal.
 async function timed(name,pageId,work){
  let outer=null;
@@ -191,7 +183,7 @@ function decisionContext(){
 }
 
 async function operation(name,args,signal,until,takeover){
- await resizing?.catch(()=>{});
+ await resizer.running()?.catch(()=>{});
  if(args?.fileLimits!==undefined){
    const {applyFileLimits}=await import("../browser/file_spool.mjs");
    if(!applyFileLimits(args.fileLimits))return {status:"INVALID_INPUT"};

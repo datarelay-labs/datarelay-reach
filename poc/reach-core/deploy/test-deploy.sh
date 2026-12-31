@@ -373,6 +373,21 @@ FIRST_CONFIG=$T/first.json run_deploy $SHA2
 ok "from then on a deploy is an upgrade, with the key and the configuration it has" is "$RC$(mentions 'mode: upgrade' && echo up)$(sha256sum "$T/etc/session-state.key")" "0up$key"
 ok "a link under the name of the rule about updates is not followed" bash -c "[[ -L $T/units/needrestart/conf.d/reach-core.conf && ! -e $T/elsewhere && \$(ls -A $T/units/needrestart/conf.d | wc -l) == 1 ]]"
 rm -f "$T/units/needrestart/conf.d/reach-core.conf"
+mkfifo "$T/rule-pipe"
+rule_check() (
+  source "$HERE/deploy-lib.sh"
+  RESTART_RULE=$T/units/needrestart/conf.d/reach-core.conf
+  "$@" "$T/rule-pipe" "$RESTART_RULE" || exit 1
+  export RESTART_RULE CORE_UNIT
+  export -f place_restart_rule restart_rule
+  timeout 5 bash -c place_restart_rule | grep -q "stays as it is"
+  kept=$?
+  rm -f "$RESTART_RULE"
+  exit $kept
+)
+ok "one that leads to a pipe is not opened" rule_check ln -s
+ok "nor is a pipe under that name" rule_check ln
+rm -f "$T/rule-pipe"
 run_rollback --previous-release
 ok "and it goes back" is "$RC$(cat "$T/rel/current-sha")" "0$SHA1"
 for left in etc/core.json core-state/state legacy units/reach-core-dev.service; do

@@ -4,6 +4,7 @@ import {after,before,test} from "node:test";
 import assert from "node:assert/strict";
 import {chromium} from "playwright";
 import {createWatchDriver} from "./watch_driver.mjs";
+import {createResizer} from "./shared_viewport.mjs";
 
 let browser,context,eye;
 before(async()=>{browser=await chromium.launch();context=await browser.newContext({viewport:{width:900,height:600}});eye=await (await browser.newContext()).newPage();});
@@ -123,14 +124,16 @@ test("the window of whoever looks on gives the page its shape, between two reque
  const page=await context.newPage();
  await page.setContent("<body style='background:red'>");
  const asked=[];let busy=true;
- const driver=createWatchDriver({pages:()=>[{id:"tab",page,origin:null}],shown:()=>page,resize:async(at,size)=>{asked.push(size);if(busy)return false;await at.setViewportSize(size);return true;}});
+ const resizer=createResizer(()=>busy,{waitMs:200}),set=page.setViewportSize.bind(page);
+ page.setViewportSize=size=>{asked.push(size);return set(size);};
+ const driver=createWatchDriver({pages:()=>[{id:"tab",page,origin:null}],shown:()=>page,resize:resizer.resize});
  assert.equal(await driver.viewport({width:1440,height:848}),409,"a request of the AI runs: the window asks again");
  assert.deepEqual(page.viewportSize(),{width:900,height:600});
  busy=false;
  assert.equal(await driver.viewport({width:1440,height:848}),204);
  assert.deepEqual(page.viewportSize(),{width:1440,height:848});
  assert.equal(await driver.viewport({width:1436,height:850}),204);
- assert.equal(asked.length,2,"the page is not laid out anew for four pixels");
+ assert.equal(asked.length,1,"the page is not laid out anew for four pixels");
  for(const wrong of [{},{width:0,height:5},{width:10,height:10,x:1},null])assert.equal(await driver.viewport(wrong),422);
  await driver.end();
  assert.equal(await driver.viewport({width:1440,height:900}),404);

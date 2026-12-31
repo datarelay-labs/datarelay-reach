@@ -883,6 +883,44 @@ async fn a_revoked_connection_leaves_its_last_name_on_kept_collections() {
     );
 }
 
+/// The connections are busy while a person asks for a name, and by the time it can be written that person has signed out.
+#[tokio::test]
+async fn a_name_asked_for_before_signing_out_is_not_written_afterwards() {
+    let root = tempfile::tempdir().unwrap();
+    let p = fixture(root.path());
+    let a = Actor {
+        member: "alice".into(),
+        fingerprint: p.runtime.auth.scope_access("alice").unwrap(),
+        cancelled: CancellationToken::new(),
+    };
+    let grant = p.summary(&a).await.unwrap().grants[0].id.clone();
+    let before = p.enrollment.portal_grants(|_| true)[0].name.clone();
+    let (held, holds) = std::sync::mpsc::channel::<()>();
+    let (go, waits) = std::sync::mpsc::channel::<()>();
+    let waits = std::sync::Mutex::new(waits);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            p.enrollment.portal_grants(|_| {
+                let _ = held.send(());
+                let _ = waits.lock().unwrap().recv();
+                true
+            })
+        });
+        holds.recv().unwrap();
+        let asked = scope.spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(p.act(&a, Action::Name(grant.clone(), "Late".into())))
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        a.cancelled.cancel();
+        drop(go);
+        assert!(asked.join().unwrap().is_err());
+    });
+    assert_eq!(p.enrollment.portal_grants(|_| true)[0].name, before);
+}
+
 #[tokio::test]
 async fn forgetting_a_login_and_removing_an_application_leave_kept_bytes() {
     let root = tempfile::tempdir().unwrap();

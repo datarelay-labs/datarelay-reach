@@ -186,6 +186,12 @@ pub(crate) fn access<E: Env>(
     }
 }
 
+/// Tells the Works of a person apart in a viewer, and does not say which ones they are.
+fn work_key(id: &str) -> String {
+    use sha2::Digest;
+    format!("{:x}", sha2::Sha256::digest(id.as_bytes()))
+}
+
 fn owned_work(
     registry: &WorkRegistry,
     member: &str,
@@ -291,7 +297,7 @@ impl MemberPortal {
                 let shown = reach_gateway::viewer::Shown {
                     client: names.get(&record.principal).cloned().unwrap_or_default(),
                     work: record.label.clone(),
-                    key: crate::evidence::digest(&record.id),
+                    key: work_key(&record.id),
                 };
                 (record, shown)
             })
@@ -411,7 +417,7 @@ impl reach_gateway::viewer::WorkGuide for MemberPortal {
                 .open_viewers(member)
                 .await
                 .into_iter()
-                .filter_map(|(work, app, href)| {
+                .filter_map(|(work, app_key, app, href)| {
                     let shown = if work == crate::workers::CONSOLE_WORK {
                         Shown {
                             client: String::new(),
@@ -421,7 +427,12 @@ impl reach_gateway::viewer::WorkGuide for MemberPortal {
                     } else {
                         named(&work)?
                     };
-                    Some(OpenView { href, shown, app })
+                    Some(OpenView {
+                        href,
+                        shown,
+                        app,
+                        app_key,
+                    })
                 })
                 .collect();
             if let Some(d) = self
@@ -443,6 +454,7 @@ impl reach_gateway::viewer::WorkGuide for MemberPortal {
                                 ),
                                 shown: shown.clone(),
                                 app: row.alias.clone(),
+                                app_key: format!("desktop-{}", row.id),
                             });
                         }
                     }
@@ -935,8 +947,10 @@ impl Portal for MemberPortal {
                         .await?
                 }
                 Action::Name(id, name) => {
+                    // Asked when the names can be written: the person may have signed out while this waited.
                     self.enrollment.portal_name(&id, &name, |extra| {
-                        self.runtime.member_of(extra).as_ref() == Some(&a.member)
+                        self.current(a).is_ok()
+                            && self.runtime.member_of(extra).as_ref() == Some(&a.member)
                     })?;
                     let names = reach_gateway::oauth::client_names(&self.enrollment.portal_grants(
                         |extra| self.runtime.member_of(extra).as_ref() == Some(&a.member),

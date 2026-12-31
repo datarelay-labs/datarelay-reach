@@ -6,6 +6,7 @@ import {mkdtemp,rm,readdir} from "node:fs/promises";
 import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {createSessionArtifacts} from "./session_artifacts.mjs";
+import {pageFacts} from "./page_secrets.mjs";
 
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2QAAAAASUVORK5CYII=","base64");
 const origin="https://fixture.invalid";
@@ -319,4 +320,9 @@ test("a file the Core lends is imported as a verified upload the browser can att
  assert.deepEqual(await artifacts.dropEntry(imported.data.id),{status:"OK"});
  assert.deepEqual(entries(),[]);
  assert.equal(artifacts.fileUsage().binding,0);
+});
+test("the title of a page keeps its words and loses what is called a PIN or a code in it",()=>{
+ for(const [title,kept] of [["PIN-BlueRiver42","PIN-…"],["PIN_BlueRiver42","PIN_…"],["Your PIN is BlueRiver42","Your PIN is …"],["Your code is 482913","Your code is …"],
+  ["Your Orders 2026",null],["Pinned 2026 alerts",null],["Case #1106 - 120934 events",null]])
+  assert.equal(pageFacts("https://example.test/",title).title,kept??title);
 });

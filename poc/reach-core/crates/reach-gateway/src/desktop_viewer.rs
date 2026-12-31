@@ -742,7 +742,14 @@ async fn views(
     request: Request,
 ) -> Response {
     match view.access(request.headers(), &token, false) {
-        Ok(access) => data(200, view.guide.views(&access.member).await),
+        Ok(access) => {
+            let views = view.guide.views(&access.member).await;
+            // The sign-in can have ended while they were gathered.
+            match view.access(request.headers(), &token, false) {
+                Ok(_) => data(200, views),
+                Err(response) => response,
+            }
+        }
         Err(response) => response,
     }
 }

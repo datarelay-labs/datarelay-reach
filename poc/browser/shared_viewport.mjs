@@ -11,3 +11,24 @@ export function sharedViewport({width,height}){
 }
 /** Two sizes so near to each other that nobody sees the difference: the page is not laid out anew for it. */
 export const nearly=(left,right)=>!!left&&!!right&&["width","height"].every(side=>Math.abs(left[side]-right[side])<=right[side]*0.02);
+
+/** Gives a page the size of the window that asked last. `busy` says whether a request of the AI runs: it is waited for. An older wish that
+ *  still waits is given up, and one that is under way is let to its end first, so that the size that stays is the last one's. */
+export function createResizer(busy,{waitMs=20000,pauseMs=50}={}){
+ let running=null,latest=0;
+ return Object.freeze({
+  running:()=>running,
+  async resize(page,size,signal){
+   const turn=++latest,until=performance.now()+waitMs,given=()=>turn!==latest||signal.aborted||page.isClosed();
+   for(;;){
+    if(given())return false;
+    if(!running&&nearly(page.viewportSize?.(),size))return true;
+    if(!running&&!busy())break;
+    if(performance.now()>until)return false;
+    await new Promise(resolve=>setTimeout(resolve,pauseMs));
+   }
+   const mine=running=(async()=>{await page.setViewportSize(size);return true;})();
+   try{return await mine;}finally{running=null;}
+  }
+ });
+}

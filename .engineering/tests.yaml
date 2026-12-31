@@ -293,7 +293,8 @@ scenarios:
       - "linux"
     command: >-
       timeout --kill-after=15s 420s bash -lc '
-      cd poc/browser &&
+      cd poc/mcp && npm ci --ignore-scripts --no-audit --no-fund &&
+      cd ../browser && npm ci --ignore-scripts --no-audit --no-fund &&
       npx --no-install playwright install chromium &&
       bash ../../tools/ci_chromium_sandbox.sh &&
       npm run test:fixture:repairs'

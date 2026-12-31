@@ -337,7 +337,7 @@ function finish(reason,saved) {
 }
 // The same Work may have the application open again by now. Another Work of the same AI is offered by its name, and never as this one.
 async function offerOther() {
-  const open = (await openViews()).filter(view => view.app === app?.name && !sameAddress(view));
+  const open = (await openViews()).filter(view => view.app_key === app?.key && !sameAddress(view));
   const same = open.find(view => view.key && view.key === workKey), other = same ?? open.find(view => view.client === client);
   if (!other) return;
   again.hidden = false;
@@ -427,7 +427,7 @@ function checkLine() {
 }
 // The person's own open sessions, each by its AI, its Work and its application. To choose one goes there.
 const sameAddress = view => new URL(view.href,location.href).pathname.replace(/\/+$/,"") === location.pathname.replace(/\/+$/,"");
-const here = view => sameAddress(view) || Boolean(view.key) && view.key === workKey && view.app === app?.name;
+const here = view => sameAddress(view) || Boolean(view.key) && view.key === workKey && view.app_key === app?.key;
 async function openViews() {
   try {
     const response = await ask("views",{cache:"no-store"});

@@ -601,7 +601,17 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
         let entry = entry.as_ref().unwrap();
         let member = &entry.options.owner;
         if action == "views" {
-            return json_response(viewer.guide.views(member).await);
+            let views = viewer.guide.views(member).await;
+            // The sign-in can have ended while they were gathered.
+            let still = match id {
+                Some(id) => viewer.owned(id, &parts).await.is_some(),
+                None => false,
+            };
+            return if still {
+                json_response(views)
+            } else {
+                status(404)
+            };
         }
         let mut state = live.state().await;
         state["run"] = json!(*RUN);

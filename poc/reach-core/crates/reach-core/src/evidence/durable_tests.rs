@@ -1201,6 +1201,133 @@ fn what_makes_room_is_there_until_the_new_one_is_and_never_beside_it() {
     assert_eq!(counts.sealed_bytes(), 40_000);
 }
 
+/// Writes as it should and, when told to, still says of a record that it failed: the directory could not be written out.
+struct LateFailure(ChunkSealer, std::sync::atomic::AtomicU8);
+const STUCK: u8 = 2;
+impl Sealer for LateFailure {
+    fn seal_file(&self, from: &Path, to: &Path, aad: &[u8]) -> std::io::Result<(u64, String)> {
+        self.0.seal_file(from, to, aad)
+    }
+    fn seal_bytes(&self, bytes: &[u8], to: &Path, aad: &[u8]) -> std::io::Result<()> {
+        self.0.seal_bytes(bytes, to, aad)?;
+        let how = self.1.load(std::sync::atomic::Ordering::SeqCst);
+        if to.ends_with(RECORD) && how > 0 {
+            if how == STUCK {
+                // And it cannot be taken away either.
+                fs::remove_file(to)?;
+                fs::create_dir(to)?;
+            }
+            return Err(std::io::Error::other("not written out"));
+        }
+        Ok(())
+    }
+    fn read_at(&self, path: &Path, aad: &[u8], buf: &mut [u8], start: u64) -> std::io::Result<()> {
+        self.0.read_at(path, aad, buf, start)
+    }
+}
+
+/// The new record was there and its save was still reported as failed: a start finds the old one, and only it.
+#[test]
+fn a_save_that_failed_after_its_record_was_there_leaves_only_what_was_to_make_room() {
+    for how in [1, STUCK] {
+        save_that_fails_late(how);
+    }
+}
+
+fn save_that_fails_late(how: u8) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("kept");
+    let usage = Arc::new(SharedUsage::default());
+    let disk = Arc::new(LateFailure(ChunkSealer::new(&KEY), 0.into()));
+    let vault = EvidenceVault::new(
+        usage.clone(),
+        Some(durable(&root).through(disk.clone()).with_cap(40_000)),
+    );
+    let mut live = session(dir.path(), &usage, "alice");
+    let (old, _) = page(&mut live, 1);
+    assert_eq!(
+        vault
+            .keep_download(&mut live, "alice", "s", "", &old)
+            .status,
+        "OK"
+    );
+    let (second, _) = page(&mut live, 2);
+    assert_eq!(vault.keep(&mut live, "alice", "s", &second).status, "OK");
+    disk.1.store(how, std::sync::atomic::Ordering::SeqCst);
+    let (new, _) = page(&mut live, 3);
+    assert_eq!(
+        vault.keep(&mut live, "alice", "s", &new).status,
+        "DOWNLOAD_FAILED"
+    );
+    // The old one is back at once only where the new record is certainly gone. Else the next start decides.
+    let item = root.join(member_dir("alice")).join(&old);
+    assert_eq!(item.join(RECORD).exists(), how != STUCK);
+    assert_eq!(aside_record(&item, &new).exists(), how == STUCK);
+    assert!(vault.store("alice").lock().unwrap().has(&old));
+    assert_eq!(usage.sealed_bytes(), 40_000);
+    let (again, _) = vault_over(&root);
+    assert_eq!(again.restore().kept, 2);
+    assert!(again.store("alice").lock().unwrap().has(&old));
+    assert!(!again.store("alice").lock().unwrap().has(&new));
+}
+
+/// The files of what was replaced could not be removed. It is not back when the one that replaced it is deleted.
+#[test]
+fn what_was_replaced_stays_replaced_when_the_new_one_is_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("kept");
+    let usage = Arc::new(SharedUsage::default());
+    let vault = EvidenceVault::new(usage.clone(), Some(durable(&root)));
+    let mut live = session(dir.path(), &usage, "alice");
+    let (new, _) = page(&mut live, 1);
+    assert_eq!(vault.keep(&mut live, "alice", "s", &new).status, "OK");
+    // As a stop between the commit and the removal leaves it, with a removal that goes on failing.
+    let member = root.join(member_dir("alice"));
+    let old = "f".repeat(8) + "-0000-4000-8000-000000000001";
+    fs::create_dir(member.join(&old)).unwrap();
+    fs::copy(
+        member.join(&new).join(RECORD),
+        aside_record(&member.join(&old), &new),
+    )
+    .unwrap();
+    vault.uncommit("alice", &new).unwrap();
+    assert_eq!(fs::read_dir(member.join(&old)).unwrap().count(), 0);
+}
+
+#[test]
+fn members_without_a_place_on_disk_share_one_vault_too() {
+    let usage = Arc::new(SharedUsage::default());
+    let vault = EvidenceVault::new(Default::default(), None);
+    let mut limits = vault.limits.get();
+    limits.vault_bytes = 30_000;
+    vault.limits.apply(limits);
+    let keep = |member: &str, mark: u8| {
+        let mut live = ArtifactStore::new(
+            VaultEnv,
+            StoreConfig {
+                origin: "https://app.example".to_owned(),
+                evict_delivered: true,
+                spool: None,
+                limits: Default::default(),
+                shared: usage.clone(),
+            },
+        )
+        .with_owner(member);
+        let (id, _) = page(&mut live, mark);
+        (vault.keep(&mut live, member, "s", &id), id)
+    };
+    let (first, id) = keep("alice", 1);
+    assert_eq!(first.status, "OK");
+    let (refused, _) = keep("bob", 2);
+    let data = refused.data.unwrap();
+    assert_eq!(
+        (refused.status, &data["quota"], &data["limit_bytes"]),
+        ("FILE_QUOTA", &json!("server"), &json!(30_000))
+    );
+    vault.store("alice").lock().unwrap().discard(&id);
+    assert_eq!(keep("bob", 2).0.status, "OK");
+}
+
 #[test]
 fn what_a_person_is_deleting_is_not_kept_again_meanwhile() {
     let dir = tempfile::tempdir().unwrap();

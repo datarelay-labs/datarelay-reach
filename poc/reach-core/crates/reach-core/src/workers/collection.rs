@@ -61,30 +61,34 @@ fn may_name(title: &str) -> bool {
     ]
     .iter()
     .any(|word| plain.contains(word))
-        && !words(&plain).any(|word| {
-            [
-                "pin", "pwd", "pass", "psk", "totp", "2fa", "mfa", "cvv", "cvc", "jwt", "sid",
-                "bearer", "auth",
-            ]
-            .contains(&word)
-                || word.len() >= 24 && mixed(word)
-        })
-        // "Your code is A7K2QX": said to the person, and with something nobody would call a word.
-        && !(words(&plain).any(|word| ["your", "my", "code", "key"].contains(&word))
-            && words(&plain).any(|word| word.len() >= 5 && mixed(word) || is_code(word)))
+        && !plain
+            .split(|c: char| !(c.is_alphanumeric() || "-_".contains(c)))
+            .any(|word| word.len() >= 24 && mixed(word))
+        // "PIN-BlueRiver42", "Your code is A7K2QX": what is called a secret, with something in it that could be one.
+        && !(called(&plain, &["pin", "pwd", "psk", "cvv", "cvc", "jwt"])
+            || called(&plain, &["pass", "code", "key", "sid", "bearer", "auth", "totp", "mfa", "2fa"])
+                && words(&plain).any(|word| word.len() >= 5 && mixed(word) || is_code(word))
+            || called(&plain, &["your", "my"])
+                && words(&plain).any(|word| word.len() >= 5 && mixed(word)))
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || "-_".contains(c)))
+    text.split(|c: char| !c.is_alphanumeric())
+}
+
+fn called(text: &str, names: &[&str]) -> bool {
+    words(text).any(|word| names.contains(&word))
 }
 
 fn mixed(word: &str) -> bool {
     word.contains(|c: char| c.is_ascii_digit()) && word.contains(|c: char| c.is_ascii_alphabetic())
 }
 
-/// As long as a code that is typed from a message.
+/// As long as a code that is typed from a message, and not a year.
 fn is_code(word: &str) -> bool {
-    (4..=8).contains(&word.len()) && word.chars().all(|c| c.is_ascii_digit())
+    (4..=8).contains(&word.len())
+        && word.chars().all(|c| c.is_ascii_digit())
+        && !(word.len() == 4 && ["19", "20"].contains(&&word[..2]))
 }
 
 fn capture_name(app: &str, zone: &str, data: &Map<String, Value>) -> String {
@@ -183,6 +187,13 @@ fn local_tile_name_keeps_unicode_and_omits_the_address() {
         ("Your PIN is BlueRiver42", "Page"),
         ("Your code is 482913", "Page"),
         ("Recovery key A7K2QX", "Page"),
+        ("PIN-BlueRiver42", "Page"),
+        ("PIN_BlueRiver42", "Page"),
+        ("Your Orders 2026", "Your Orders 2026"),
+        ("My Reports 2025", "My Reports 2025"),
+        ("Pass rate 2026", "Pass rate 2026"),
+        ("MFA settings", "MFA settings"),
+        ("MFA 482913", "Page"),
         ("Case #1106 - 120934 events", "Case #1106 - 120934 events"),
         (
             "CVE-2026-1234 - Pinned alerts",

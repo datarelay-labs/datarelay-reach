@@ -18,6 +18,8 @@ pub struct OpenView {
     pub href: String,
     pub shown: Shown,
     pub app: String,
+    /// Which application it is; two can have the same name.
+    pub app_key: String,
 }
 
 pub trait WorkGuide: Send + Sync {
@@ -63,6 +65,6 @@ impl Guide {
             None => Vec::new(),
         };
         json!({"views": open.into_iter().map(|view| json!({"href": view.href, "client": view.shown.client,
-            "work": view.shown.work, "key": view.shown.key, "app": view.app})).collect::<Vec<_>>()})
+            "work": view.shown.work, "key": view.shown.key, "app": view.app, "app_key": view.app_key})).collect::<Vec<_>>()})
     }
 }

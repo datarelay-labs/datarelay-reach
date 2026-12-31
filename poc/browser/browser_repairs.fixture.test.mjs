@@ -113,11 +113,11 @@ test("a table that draws its rows while it is scrolled is read to its end, once 
  }finally{await page.close();}
 });
 // The bottom of a table is its end only when the page no longer says that it is fetching.
-for(const comes of [true,false])
-test("a table that is still fetching at its bottom is not complete: "+(comes?"the rest comes":"the rest does not come"),async()=>{
+for(const [comes,numbered] of [[true,false],[false,false],[false,true]])
+test("a table that is still fetching at its bottom is not complete: "+(comes?"the rest comes":"the rest does not come")+(numbered?", though its number is reached":""),async()=>{
  const page=await browser.newPage({viewport:{width:500,height:360}});
  try{
-  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(40,{numbered:false})}));
+  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(40,{numbered})}));
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
   await page.evaluate(comes=>{let asked=false;port.addEventListener("scroll",()=>{

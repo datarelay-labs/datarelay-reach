@@ -454,7 +454,11 @@ async fn stream_backpressure_heartbeat_and_owner_recheck() {
     );
 }
 
-struct Names;
+/// Who works on what. `leaves`: the person signs out while it is looked up.
+struct Names {
+    owner: Arc<GatedOwner>,
+    leaves: AtomicBool,
+}
 impl WorkGuide for Names {
     fn work(&self, member: &str, work: &str) -> Option<Shown> {
         assert_eq!((member, work), ("owner-a", "w"));
@@ -466,10 +470,14 @@ impl WorkGuide for Names {
     }
     fn open<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Vec<OpenView>> {
         Box::pin(async move {
+            if self.leaves.load(Ordering::Relaxed) {
+                self.owner.0.store(false, Ordering::Relaxed);
+            }
             vec![OpenView {
                 href: "/native-login/x/".into(),
                 shown: self.work(member, "w").unwrap(),
                 app: format!("of {member}"),
+                app_key: "harbor".into(),
             }]
         })
     }
@@ -615,7 +623,11 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
     };
     // Nobody has said yet whose Work it is: the page names no one, and works.
     assert!(state("owner-a").await.1.get("client").is_none());
-    let names: Arc<dyn WorkGuide> = Arc::new(Names);
+    let named = Arc::new(Names {
+        owner: owner.clone(),
+        leaves: AtomicBool::new(false),
+    });
+    let names: Arc<dyn WorkGuide> = named.clone();
     viewer.guide.set(&names);
     let (code, told) = state("owner-a").await;
     assert_eq!(
@@ -636,8 +648,13 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
     let views = to_bytes(views.into_body(), 1024).await.unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&views).unwrap(),
-        json!({"views":[{"href":"/native-login/x/","client":"Night shift","work":"Case review","key":"a1b2c3d4","app":"of owner-a"}]})
+        json!({"views":[{"href":"/native-login/x/","client":"Night shift","work":"Case review","key":"a1b2c3d4","app":"of owner-a","app_key":"harbor"}]})
     );
+    // Who signs out while they are gathered is told nothing of them.
+    named.leaves.store(true, Ordering::Relaxed);
+    let late = ask("GET", "views", None, "owner-a").await;
+    assert_eq!(late.status(), 404);
+    owner.0.store(true, Ordering::Relaxed);
     assert_eq!(
         (code, &told["control"], &told["working"]),
         (200, &json!("ai"), &json!(true))
