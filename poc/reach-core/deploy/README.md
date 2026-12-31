@@ -23,6 +23,8 @@ The walker uses Node VM module metadata for static imports, re-exports and side 
 
 The probe follows `reach-core/src/lib.rs`, `reach-supervisor/src/{process,env,core}.rs`, `worker-host/{stdio,channel,worker_main}.mjs` and `worker-protocol/codec.mjs`. It starts a separate child as the service user with the bundle as cwd, checks the child's Linux proc entries and exchanges HELLO, HELLO_ACK and GOODBYE over stdin/stdout. It sends no page request. Only successful loaded verification advances `current-sha`.
 
+A previous release whose manifest was written before manifests named `modules_sha256` and `browsers` is held to everything it does name, and stays the way back. A manifest that names only one of them is refused, and a candidate must name both.
+
 A first upgrade from an unpinned installation reconstructs the prior bundle from the previous Git commit if needed. Its saved fallback configuration points into that bundle. For old binaries that reject unknown fields, the manifest pin lives in `previous.set` and is checked by the deployment scripts. Never edit a managed configuration in place. A digest mismatch blocks the next upgrade.
 
 ## Recovery

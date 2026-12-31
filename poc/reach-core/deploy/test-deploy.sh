@@ -773,6 +773,34 @@ mv "$T/rel/reach-worker.$SHA1" "$T/rel/not-installed"
 run_deploy "$SHA2"
 ok "unpinned shared worker upgraded to candidate" pinned "$SHA2"
 ok "legacy release rebuilt for safe fallback" test -f "$T/rel/reach-worker.$SHA1/WORKER.json"
+# A pinned release of before a manifest named the installed trees: it is the way back, and nobody can add to it.
+aged() { # JQ-FILTER: the manifest of SHA1 as that release wrote it, with its pin and the record of its configuration
+  local dir=$T/rel/reach-worker.$SHA1 pin
+  chmod u+w "$dir" "$dir/WORKER.json" "$dir/WORKER.sha256"
+  jq "$1" "$dir/WORKER.json" >"$T/aged" && cat "$T/aged" >"$dir/WORKER.json"
+  pin=$(sha256sum "$dir/WORKER.json" | cut -d' ' -f1)
+  echo "$pin" >"$dir/WORKER.sha256"
+  jq --arg pin "$pin" '.worker_manifest_sha256=$pin' "$T/etc/core.json" >"$T/aged" && cat "$T/aged" >"$T/etc/core.json"
+  sha256sum "$T/etc/core.json" | cut -d' ' -f1 >"$T/rel/config.$SHA1.sha256"
+}
+setup
+run_deploy "$SHA1"
+aged 'del(.modules_sha256)'
+run_deploy "$SHA2"
+ok "a previous manifest that names one installed tree only is refused" is "$RC" 6
+ok "and what serves stays" pinned "$SHA1"
+aged 'del(.browsers)'
+touch "$T/fail_start"
+run_deploy "$SHA2"
+rm "$T/fail_start"
+ok "a failed upgrade from an older manifest is taken back" is "$RC" 4
+ok "and the older release serves again" pinned "$SHA1"
+run_deploy "$SHA2"
+ok "a release with an older manifest is upgraded" is "$RC" 0
+ok "and the candidate serves" pinned "$SHA2"
+run_rollback --previous-release
+ok "and is still the way back" is "$RC" 0
+ok "and serves after it" pinned "$SHA1"
 setup
 run_deploy "$SHA1"
 for fault in fail_start partial probe; do

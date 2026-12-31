@@ -31,10 +31,10 @@ test('a pinned manifest must name both installed trees', t => {
     tree_sha256:createHash('sha256').update(Object.keys(files).sort().map(p=>p+' '+files[p]+'\n').join('')).digest('hex'),
     lock_sha256:write('package-lock.json',JSON.stringify({packages})),playwright:'1',ajv:'1',
     modules_sha256:treeDigest(join(root,'node_modules')),browsers:{'chromium-1':treeDigest(join(root,'chromium-1'))}};
-  const verify = m => {
+  const verify = (m, mode = 'verify') => {
     write('WORKER.sha256',write('WORKER.json',JSON.stringify(m)));
     return spawnSync(process.execPath,['--experimental-vm-modules',fileURLToPath(new URL('./worker-bundle.mjs',import.meta.url)),
-      'verify',root,manifest.source_sha],{env:{...process.env,PLAYWRIGHT_BROWSERS_PATH:root},encoding:'utf8'});
+      mode,root,manifest.source_sha],{env:{...process.env,PLAYWRIGHT_BROWSERS_PATH:root},encoding:'utf8'});
   };
   const valid = verify(manifest);
   assert.equal(valid.status,0,valid.stderr);
@@ -42,5 +42,19 @@ test('a pinned manifest must name both installed trees', t => {
     const bad = verify({...manifest,[key]:undefined});
     assert.notEqual(bad.status,0,key);
     assert.match(bad.stderr,new RegExp('worker runtime mismatch: '+key));
+  }
+  // The release before, made when a manifest named neither: what it does name still has to hold.
+  const before = {...manifest,modules_sha256:undefined,browsers:undefined};
+  assert.notEqual(verify(before).status,0,'a candidate names both');
+  const older = verify(before,'verify-previous');
+  assert.equal(older.status,0,older.stderr);
+  assert.equal(verify(manifest,'verify-previous').status,0);
+  for (const [changed, why] of [[{modules_sha256:undefined},'modules_sha256'],[{browsers:undefined},'browsers'],
+    [{modules_sha256:'0'.repeat(64)},'modules_sha256'],[{browsers:{}},'browsers'],
+    [{modules_sha256:undefined,browsers:undefined,chromium:'2'},'chromium'],
+    [{modules_sha256:undefined,browsers:undefined,ajv:'2'},'ajv']]) {
+    const bad = verify({...manifest,...changed},'verify-previous');
+    assert.notEqual(bad.status,0,why);
+    assert.match(bad.stderr,new RegExp('worker runtime mismatch: '+why));
   }
 });

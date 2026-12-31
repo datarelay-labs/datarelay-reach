@@ -83,8 +83,11 @@ if (mode === 'build') {
   const manifest = {source_sha:sha, ...inventory(), packages, files, tree_sha256:tree(files)};
   fs.writeFileSync(join(root,'WORKER.json'),JSON.stringify(manifest,null,2)+'\n');
   fs.writeFileSync(join(root,'WORKER.sha256'),hash('WORKER.json')+'\n');
-} else check(mode === 'verify','invalid operation');
+} else check(mode === 'verify' || mode === 'verify-previous','invalid operation');
 const m = json('WORKER.json');
+// A release of before manifests named the installed trees names neither. As the way back it is held to what it does name;
+// its manifest is pinned, so nobody takes the names out of a newer one. A candidate always names both.
+const unnamed = mode === 'verify-previous' && !('modules_sha256' in m) && !('browsers' in m) ? ['modules_sha256','browsers'] : [];
 check(hash('WORKER.json') === fs.readFileSync(join(root,'WORKER.sha256'),'utf8').trim() &&
       m.source_sha === sha && m.files[entry] && m.files['worker-probe.mjs'] &&
       m.tree_sha256 === tree(m.files),'worker manifest mismatch');
@@ -99,6 +102,7 @@ if (m.files['worker-host/node_floor.mjs']) {
 }
 const line = version => version.split('.')[0];
 for (const [key,value] of Object.entries(inventory())) {
+  if (unnamed.includes(key)) continue;
   // A security update replaces the Node.js of the server and must not take the way back to the release before. Its line stays.
   if (key === 'node') { check(line(m.node) === line(value),'worker runtime mismatch: Node.js was '+m.node); continue; }
   check(JSON.stringify(m[key]) === JSON.stringify(value),'worker runtime mismatch: '+key);

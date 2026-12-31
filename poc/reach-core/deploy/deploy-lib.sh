@@ -355,7 +355,9 @@ build_bundle() {
 
 # Always check the expected paths, even when the previous Core predates manifest support.
 verify_files() {
-  local rev=$1 cfg=$2 pin=$3 bin=$RELEASE_DIR/reach-core.$1 dir=$RELEASE_DIR/reach-worker.$1 rdp
+  local rev=$1 cfg=$2 pin=$3 bin=$RELEASE_DIR/reach-core.$1 dir=$RELEASE_DIR/reach-worker.$1 rdp how=verify-previous
+  # Only what is being deployed is held to all that a manifest names today.
+  [[ $rev != "${SHA:-}" ]] || how=verify
   [[ $pin =~ ^[a-f0-9]{64}$ && ! -L $bin && ! -L $dir ]] || return 1
   [[ $rev =~ ^[0-9a-f]{40}$ && -x $bin && -x $NODE && -x $OPENSSL &&
      $(digest "$bin") == "$(cut -d' ' -f1 "$bin.sha256")" &&
@@ -372,7 +374,7 @@ verify_files() {
     [[ $rdp == "$RELEASE_DIR/reach-rdp-worker.$rev" && -x $rdp &&
        $(digest "$rdp") == "$(jq -er .rdp.worker_sha256 "$cfg")" ]] || return 1
   fi
-  bundle_tool verify "$dir" "$rev" || return 1
+  bundle_tool "$how" "$dir" "$rev" || return 1
   as_aella "$NODE" --check "$dir/worker-host/worker_main.mjs" || return 1
   as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$bin" check-config "$cfg"
 }
