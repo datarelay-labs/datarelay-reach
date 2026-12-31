@@ -33,7 +33,6 @@ function retryViewport() {
   setTimeout(scheduleViewport, 3050);
 }
 function scheduleViewport() {
-  // Whoever only watches never changes the size of the page the AI works on.
   if (stopped || returning || switching || !mine() || viewportTimer || !stage.clientWidth || !stage.clientHeight) return;
   const want = desiredViewport();
   if (want.width + "x" + want.height === lastViewport || Date.now() < viewportBlockedUntil) return;
@@ -50,6 +49,22 @@ function scheduleViewport() {
       if (!response.ok && response.status !== 422 && response.status !== 404) retryViewport();
     } catch { retryViewport(); }
   },250);
+}
+// Whoever begins to look on gives the page the shape of this window once, as with control, so that both see the same. Reach waits for the
+// AI's running request with it. A window that is changed later changes only the picture.
+let fitting = false, fitted = "";
+async function fitWatched() {
+  const shape = geometry && geometry.width + "x" + geometry.height;
+  if (!LIVE || stopped || control !== "watching" || fitting || !shape || shape === fitted || !stage.clientWidth || !stage.clientHeight) return;
+  fitting = true;
+  try {
+    const response = await fetch("viewport",{method:"POST",headers:{"Content-Type":"application/json","X-Reach-Page":page},body:JSON.stringify(desiredViewport())});
+    if (response.ok) { await pause(1500); fitted = geometry ? geometry.width + "x" + geometry.height : ""; }
+    // Refused for good: the picture is shown as it is.
+    else if (response.status !== 409 && response.status !== 502) fitted = shape;
+    else await pause(3000);
+  } catch { await pause(3000); }
+  finally { fitting = false; }
 }
 window.addEventListener("resize",scheduleViewport);
 if (typeof ResizeObserver !== "undefined") new ResizeObserver(scheduleViewport).observe(stage);
@@ -73,6 +88,7 @@ async function paintFrames(frame) {
   const {stream,sequence,request} = frame;
   await present({...frame,type:"image/jpeg",over:() => request !== frameRequest || request.signal.aborted,shown:() => {
     scheduleViewport();
+    void fitWatched();
     if (stream && !request.watching && !request.paintReported) {
       request.paintReported = true;
       requestAnimationFrame(() => requestAnimationFrame(() => void acknowledge(stream,sequence,request)));
@@ -195,7 +211,7 @@ async function deliver(action) {
       const headers = {"Content-Type":"application/json",...inputId()};
       if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
       const response = await fetch("input",{signal:inputSignal(),method:"POST",headers,body:JSON.stringify(inputAction)});
-      if (response.status === 404 && LIVE) { failedInputs++; void look().catch(() => {}); return false; }
+      if (response.status === 404 && LIVE) { lose(action.kind); void look().catch(() => {}); return false; }
       if (response.status === 404) { stop(""); notice("This sign-in session has ended",GENERIC ? "Start the sign-in again from Applications in Reach, or ask your AI client for a new link." : "Go back to your assistant and connect again to start a new sign-in."); return false; }
       if (response.ok) {
         if (action.kind === "compose") return true;
@@ -212,20 +228,22 @@ async function deliver(action) {
       // and its geometry on every attempt, so asking again cannot land a click on a different picture.)
       if (action.kind === "move" && response.status === 412) return false;
       if (action.kind === "click" && response.status === 412) {
-        return holdUntilClick("The screen changed, so your click was not sent. Click again.");
+        return holdUntilClick("The screen changed, so your click was not sent. Click again.",null);
       }
+      // 410: the page it was meant for has gone on, by the person's own sign-in as a rule. It was not carried out, and nothing is missing.
+      if (response.status === 410) return ["move","compose"].includes(action.kind) ? false : holdUntilClick("The page changed before that arrived, so it was not sent.",null);
       // A preview is tried once: it is replaced by the next one, and waiting to retry it would only hold up the commit behind it.
       if (response.status !== 409 || action.kind === "compose") break;
     } catch (error) {
-      if (error?.name === "TimeoutError" || ["text","key","scroll"].includes(action.kind) && !movesFocus(action)) return holdUntilClick("Reach could not confirm your last input. Check the screen before continuing.");
+      if (error?.name === "TimeoutError" || ["text","key","scroll"].includes(action.kind) && !movesFocus(action)) return holdUntilClick("Reach could not confirm your last input. Check the screen before continuing.",action.kind);
       break;
     }
     await pause(150);
   }
   if (!stopped && movesFocus(action)) {
-    return holdUntilClick("Reach could not confirm your last click or key. Look at the screen, click where you want to go on, then type.");
+    return holdUntilClick("Reach could not confirm your last click or key. Look at the screen, click where you want to go on, then type.",action.kind);
   }
-  if (action.kind !== "move" && action.kind !== "compose") failedInputs++;
+  if (action.kind !== "move" && action.kind !== "compose") lose(action.kind);
   if (!stopped && action.kind !== "move" && action.kind !== "compose") status.textContent = "Input was not accepted. Try again.";
   // The text that should have replaced the preview was lost: take the preview back out, unless a newer one has replaced it.
   if (action.kind === "text" && action.preview && action.preview === previewSeq) dropPreview(true);
@@ -233,9 +251,9 @@ async function deliver(action) {
 }
 // What was entered behind a click or key that did not arrive, or of which nobody knows, is not sent: it would go to
 // whatever had the focus before (a password into the name field). The person looks and clicks first.
-function holdUntilClick(message) {
-  failedInputs++;
-  if (queue.some(queued => queued.kind !== "move" && queued.kind !== "compose")) failedInputs++;
+function holdUntilClick(message,kind) {
+  if (kind) lose(kind);
+  for (const queued of queue) if (queued.kind !== "move" && queued.kind !== "compose" && (kind || queued.kind === "text")) lose(queued.kind);
   queue.length = 0;
   needsClick = true;
   dropPreview();
@@ -272,7 +290,7 @@ function enqueue(action) {
   action.viewerStream ??= acknowledgedStream;
   if (tabOrigin && !tabOrigin.hidden && !action.viewerStream) {
     if (action.kind !== "move" && action.kind !== "compose") {
-      failedInputs++;
+      lose(action.kind);
       status.textContent = "Wait for the sign-in image before entering input.";
     }
     return;
@@ -280,7 +298,7 @@ function enqueue(action) {
   if (action.kind === "click") { needsClick = false; }
   if (needsClick && action.kind === "compose") return;
   if (needsClick && (action.kind === "text" || action.kind === "key")) {
-    failedInputs++;
+    lose(action.kind);
     status.textContent = "This was not typed. Click where you want to type, then type again.";
     dropPreview();
     return;
@@ -296,7 +314,7 @@ function enqueue(action) {
   else if (queue.length < 500) queue.push(action);
   else {
     if (action.kind !== "move" && action.kind !== "compose") {
-      failedInputs++;
+      lose(action.kind);
       status.textContent = "Input is backed up. Wait a moment, then try again.";
     }
     return false;
@@ -332,6 +350,7 @@ function entered(next,before) {
     if (tabs) { tabOptions = ""; document.getElementById("tab-choices").hidden = true; }
   } else if (before !== "offered" && before !== "held" && before !== "returning") lastViewport = "";
   cancel.disabled = !mine();
+  if (signingIn !== null) cancel.hidden = !signingIn;
 }
 // No more pictures for now; the page asks again when it is looked at.
 function rest() {
@@ -528,7 +547,7 @@ async function giveBack() {
   if (returned) {
     status.textContent = "";
     if (GENERIC && !CONTINUE) {
-      notice("Control was returned","You can close this tab and go back to your AI chat.",true);
+      notice("Control returned","You can close this tab and go back to your AI chat.",true);
     } else {
       notice(GENERIC ? "Browser control returned" : "Sign-in complete",CONTINUE ? "Your connection is being finished. This tab continues to your assistant automatically; keep it open until then." : "You are signed in. Go back to your assistant: you can close this tab.",true);
     }
@@ -540,7 +559,11 @@ async function giveBack() {
   }
   return false;
 }
-cancel.addEventListener("click",async()=>{
+const ending = document.getElementById("ending");
+cancel.addEventListener("click",()=>{ if (!stopped && !returning) { openMore(false); ending.showModal(); } });
+document.getElementById("ending-stay").addEventListener("click",()=>{ ending.close(); capture.focus({preventScroll:true}); });
+document.getElementById("ending-cancel").addEventListener("click",async()=>{
+  ending.close();
   if (stopped || returning) return;
   returning = true;
   stop("Cancelling sign-in…");
@@ -550,7 +573,8 @@ cancel.addEventListener("click",async()=>{
     cancelled = response.ok;
   } catch {}
   status.textContent = "";
-  notice(cancelled ? "Sign-in cancelled" : "Sign-in session unavailable","Go back to your assistant to reconnect when you are ready.");
+  notice(cancelled ? "Sign-in cancelled" : "Sign-in session unavailable",cancelled ? "Nothing of this sign-in was saved. Start it again from the application in Reach, or ask your AI client." :
+    "Reach could not confirm that the sign-in was cancelled. The application's page in Reach shows its state.");
   if (CONTINUE) setTimeout(() => location.assign(CONTINUE),2500);
 });
 void connect();

@@ -76,8 +76,21 @@ async function watch(){
  const {createWatchDriver}=await import("../browser/watch_driver.mjs");
  const socket=`watch-${++watchNumber}.sock`;
  watchServed=await serveViewerDriver({path:join(directory,socket),attachDriver:({onEnded})=>createWatchDriver({onEnded,
-   pages:binding.watched.pages,subscribe:binding.watched.subscribe,hold:binding.watched.hold,shown:()=>binding.watched.page(attention)})});
+   pages:binding.watched.pages,subscribe:binding.watched.subscribe,hold:binding.watched.hold,resize:resizeWatched,shown:()=>binding.watched.page(attention)})});
  return {status:"OK",viewer:{socket}};
+}
+// The page takes the size of the window of whoever looks on, between two requests of the AI: one that runs is waited for, and one that
+// comes meanwhile waits the moment it takes. What the AI saw before is answered by the usual word that the viewport changed.
+let resizing=null;
+async function resizeWatched(page,size,signal){
+ const until=performance.now()+20_000,busy=()=>resizing||[...operations.values()].some(item=>item.browserCall);
+ while(busy()){
+   if(signal.aborted||retired||performance.now()>until)return false;
+   await new Promise(resolve=>setTimeout(resolve,50));
+ }
+ if(signal.aborted||retired||page.isClosed())return false;
+ const mine=resizing=(async()=>{await page.setViewportSize(size);return true;})();
+ try{return await mine;}finally{resizing=null;}
 }
 // The AI acts on this page now.
 function turnTo(pageId){
@@ -170,6 +183,7 @@ function decisionContext(){
 }
 
 async function operation(name,args,signal,until,takeover){
+ await resizing?.catch(()=>{});
  if(args?.fileLimits!==undefined){
    const {applyFileLimits}=await import("../browser/file_spool.mjs");
    if(!applyFileLimits(args.fileLimits))return {status:"INVALID_INPUT"};

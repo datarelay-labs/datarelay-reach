@@ -1951,15 +1951,28 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       artifacts.store(output.bytes,surface,output.expectedPixels??expected(output.expected),output.render,output.tile,output.source,browserSettings));
     return kept.status==="OK"&&Object.keys(further).length?{...kept,data:{...kept.data,...further}}:kept;
   }
+  async function smallerPicture(scale,{width,height},limit){
+    const session=await page.context().newCDPSession(page);
+    let timer;
+    try{
+      const at=await page.evaluate(()=>({x:window.scrollX,y:window.scrollY}));
+      const {data}=await Promise.race([session.send("Page.captureScreenshot",{format:"jpeg",quality:65,fromSurface:true,captureBeyondViewport:false,clip:{...at,width,height,scale}}),
+        new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),limit);})]);
+      return Buffer.from(data,"base64");
+    }finally{clearTimeout(timer);await session.detach().catch(()=>{});}
+  }
   async function preview(input){
     if(!exact(input,[]))return invalid();
     const generation=clientGeneration;
     const output=await captureSurface(null,async({timeout:limit})=>{
       const size=page.viewportSize();
-      if(!size||size.width>1280||size.height>720)return {status:"PREVIEW_TOO_LARGE"};
-      const image=await page.screenshot({type:"jpeg",quality:65,scale:"css",animations:"disabled",timeout:limit});
+      if(!size)return {status:"PREVIEW_TOO_LARGE"};
+      // A larger page is shown smaller, and the answer says by how much: a place in the picture is that place on the page times `picture_to_page`.
+      const scale=Math.min(1,1280/size.width,720/size.height);
+      const image=scale===1?await page.screenshot({type:"jpeg",quality:65,scale:"css",animations:"disabled",timeout:limit}):await smallerPicture(scale,size,limit);
       if(image.length>512*1024)return {status:"PREVIEW_TOO_LARGE"};
-      return {status:"OK",image,size};
+      return {status:"OK",image,size:{...size,...(scale===1?{}:{picture_width:Math.round(size.width*scale),picture_height:Math.round(size.height*scale),
+        picture_to_page:Math.round(1e4/scale)/1e4})}};
     });
     if(generation!==clientGeneration)return {status:"AUTH_REQUIRED"};
     return output.status==="OK"?{status:"OK",image:output.image,data:{...output.shown,...output.size,...browserSettings}}:{status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};

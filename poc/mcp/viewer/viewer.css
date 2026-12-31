@@ -31,6 +31,13 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 #bar h1 { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #brand { flex: none; display: inline-flex; align-items: center; gap: .5rem; font-weight: 600; font-size: .9rem; white-space: nowrap; }
 #brand svg { width: 26px; height: auto; flex: none; display: block; }
+/* Whose Work this is. With more than one session open the same words are a choice. */
+#whose, #views-choice { flex: 0 1 auto; min-width: 5rem; max-width: 18rem; font-size: .84rem; }
+#whose { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#whose.chosen { display: none; }
+#views-choice { display: flex; align-items: center; gap: .4rem; font-size: .75rem; color: var(--muted); }
+#views { min-width: 0; width: 100%; height: 34px; padding: 0 .4rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--text); font-weight: 600; text-overflow: ellipsis; }
+#bar[data-control="held"] #views, #bar[data-control="returning"] #views { pointer-events: none; }
 #address { position: relative; box-sizing: border-box; flex: 0 1 auto; display: flex; align-items: center; gap: .5rem; min-width: 7rem; max-width: 24rem; min-height: 32px; padding-left: .75rem; border-left: 1px solid var(--line); }
 #address-label { flex: none; font-size: .75rem; color: var(--muted); }
 /* The middle of a long address gives way, never its end: the end says whose site it is. */
@@ -65,8 +72,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 #actions { flex: none; display: flex; align-items: center; gap: .5rem; }
 #more { border-color: transparent; background: transparent; }
 #more[aria-expanded="true"] { background: var(--hover); }
-#bar[data-control="offered"] #take, #bar:not([data-control="offered"]) #return, #leave-return, #again { border-color: var(--primary); background: var(--primary); color: #fff; }
-#bar[data-control="offered"] #take:hover:enabled, #bar:not([data-control="offered"]) #return:hover:enabled, #leave-return:hover, #again:hover { background: var(--primary-hover); }
+#bar[data-control="offered"] #take, #bar:not([data-control="offered"]) #return, #leave-return, #missing-look, #ending-stay, #again { border-color: var(--primary); background: var(--primary); color: #fff; }
+#bar[data-control="offered"] #take:hover:enabled, #bar:not([data-control="offered"]) #return:hover:enabled, #leave-return:hover, #missing-look:hover, #ending-stay:hover, #again:hover { background: var(--primary-hover); }
 #bar:is([data-control="held"], [data-control="returning"]) #take { display: none; }
 
 #work { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -103,18 +110,20 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 #card h2 { margin: 1rem 0 .5rem; font-size: 1.25rem; line-height: 1.35; }
 #card p { margin: .5rem 0; color: var(--soft); }
 #again { margin: .75rem .75rem 0 0; }
+#back { display: inline-block; margin: .75rem 1rem 0 0; font-weight: 600; color: var(--focus); text-underline-offset: .2em; }
+#ending-cancel { color: var(--lost); }
 #portal { display: inline-block; margin-top: .75rem; color: var(--focus); text-underline-offset: .2em; }
 
-#leave { box-sizing: border-box; width: min(100% - 2rem, 35rem); padding: 1.5rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--text); line-height: 1.55; font-size: .92rem; }
-#leave::backdrop { background: rgb(0 0 0 / .45); }
-#leave h2 { margin: 0 0 .5rem; font-size: 1.15rem; line-height: 1.35; }
-#leave p { margin: 0 0 1.1rem; color: var(--soft); }
-#leave-choices { display: flex; flex-wrap: wrap; gap: .5rem; }
-#leave-choices button { min-height: 40px; }
+dialog { box-sizing: border-box; width: min(100% - 2rem, 35rem); padding: 1.5rem; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--text); line-height: 1.55; font-size: .92rem; }
+dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog h2 { margin: 0 0 .5rem; font-size: 1.15rem; line-height: 1.35; }
+dialog p { margin: 0 0 1.1rem; color: var(--soft); }
+.choices { display: flex; flex-wrap: wrap; gap: .5rem; }
+.choices button { min-height: 40px; }
 
 /* Between a laptop and a phone the words that explain themselves go first. */
 @media (max-width: 1400px) { #address-label { display: none; } #address { max-width: 19rem; } }
-@media (max-width: 1300px) { #brand-name { display: none; } }
+@media (max-width: 1500px) { #brand-name, #views-choice > span { display: none; } }
 @media (max-width: 1000px) { #address { max-width: 14rem; } #control { min-width: 0; } }
 @media (max-width: 760px) {
   #bar { height: auto; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .35rem .6rem; padding: .35rem .6rem; }
@@ -131,8 +140,8 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   #close { width: 44px; padding: 0; }
   #close > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #close::before { content: "\2715"; font-size: 1rem; }
-  #leave-choices { flex-direction: column; }
-  #leave-choices button { min-height: 44px; }
+  .choices { flex-direction: column; }
+  .choices button { min-height: 44px; }
   /* Without a choice of tabs the buttons have the row to themselves. */
   #bar:not(:has(#tab-choices:not([hidden]))) #actions { grid-column: 1 / -1; }
   #more { display: none; }

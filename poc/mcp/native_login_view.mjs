@@ -49,6 +49,8 @@ export const loginHtml=`<!doctype html>
 <header id="bar" data-control="offered" data-link="new">
   <span id="brand">${symbol}<span id="brand-name">DataRelay Reach</span></span>
   <h1>Stellar Cyber sign-in</h1>
+  <span id="whose" hidden></span>
+  <label id="views-choice" hidden><span>Showing</span> <select id="views" aria-label="Choose which of your open sessions to show"></select></label>
   <span id="address">
     <span id="address-label">Remote page</span>
     <span id="target" hidden></span>
@@ -60,6 +62,7 @@ export const loginHtml=`<!doctype html>
     <span id="status" role="status">Connecting to the sign-in viewer\u2026</span>
   </span>
   <span id="actions">
+    <button id="retry" type="button" hidden>Try again</button>
     <button id="more" type="button" aria-controls="input" aria-expanded="false">More</button>
     <button id="return" type="button" aria-describedby="readiness" disabled>Return control</button>
     <button id="take" type="button">Take control</button>
@@ -73,7 +76,7 @@ export const loginHtml=`<!doctype html>
   </div>
   <form id="input">
     <p id="hint">This is the Stellar Cyber sign-in page. Only you can see and control it; your assistant never sees this screen.</p>
-    <label for="text">Text to send to the focused field</label>
+    <label for="text">Type or paste here if it does not work on the page itself, for example from a password manager. It goes into the field you clicked.</label>
     <input id="text" type="password" autocomplete="off" spellcheck="false">
     <button>Send text</button>
     <button id="cancel" type="button">Cancel sign-in</button>
@@ -86,16 +89,34 @@ export const loginHtml=`<!doctype html>
     <p id="notice-text"></p>
     <p id="address-warning" hidden></p>
     <button id="again" type="button" hidden>Open viewer</button>
+    <a id="back" href="/native-login/member/portal" hidden></a>
     <a id="portal" href="/native-login/member/portal" hidden>Open Reach</a>
   </div>
 </section>
 <dialog id="leave" aria-labelledby="leave-title" aria-describedby="leave-text">
   <h2 id="leave-title">You still have control</h2>
   <p id="leave-text"></p>
-  <div id="leave-choices">
+  <div class="choices">
     <button id="leave-return" type="button">Return control and close</button>
     <button id="leave-pause" type="button">Close and keep the AI paused</button>
     <button id="leave-stay" type="button">Stay</button>
+  </div>
+</dialog>
+<dialog id="missing" aria-labelledby="missing-title" aria-describedby="missing-text">
+  <h2 id="missing-title">Your last input may not have arrived</h2>
+  <p id="missing-text"></p>
+  <p>If you return control now, the AI goes on with the page as it is.</p>
+  <div class="choices">
+    <button id="missing-look" type="button">Check and try again</button>
+    <button id="missing-return" type="button">Return control anyway</button>
+  </div>
+</dialog>
+<dialog id="ending" aria-labelledby="ending-title" aria-describedby="ending-text">
+  <h2 id="ending-title">Cancel this sign-in?</h2>
+  <p id="ending-text">The page closes and nothing you entered is saved. You can start the sign-in again later.</p>
+  <div class="choices">
+    <button id="ending-stay" type="button">Go on signing in</button>
+    <button id="ending-cancel" type="button">Cancel sign-in</button>
   </div>
 </dialog>
 <script src="view.js"></script>
@@ -141,7 +162,7 @@ export const desktopHtml=live(loginHtml)
   .replace(/ title="Click a field[^"]*"/,"")
   .replace('alt="Stellar Cyber browser"','alt="Picture of the desktop" draggable="false"')
   .replace(/<p id="hint">[^<]*<\/p>/,'<p id="hint">If your keyboard does not work with the picture, write here and send it.</p>')
-  .replace("Text to send to the focused field","Text to type on the desktop")
+  .replace(/<label for="text">[^<]*<\/label>/,'<label for="text">Text to type on the desktop</label>')
   .replace('<input id="text" type="password" autocomplete="off" spellcheck="false">','<input id="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">')
   .replace("<button>Send text</button>",'<button id="send">Send text</button>')
   .replace('<button id="cancel" type="button">Cancel sign-in</button>','<div id="keys"><button id="key-Enter" type="button">Enter</button><button id="key-Backspace" type="button">Backspace</button><button id="key-Tab" type="button">Tab</button><button id="key-Escape" type="button">Esc</button></div>');

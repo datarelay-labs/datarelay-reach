@@ -21,6 +21,10 @@ const controlLabel = document.getElementById("control");
 const take = document.getElementById("take");
 const more = document.getElementById("more");
 const leave = document.getElementById("leave");
+const missing = document.getElementById("missing");
+const whose = document.getElementById("whose");
+const views = document.getElementById("views");
+const retry = document.getElementById("retry");
 const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
 const page = LIVE ? crypto.randomUUID() : null;
 let attempt = null;
@@ -42,6 +46,17 @@ const mine = () => control === "offered" || control === "held";
 // Longer than an input waits for its answer: whoever returns control is asked about a lost one the first time.
 const flushLimitMs = 40000;
 let failedInputs = 0, acknowledgedFailures = 0;
+// What may not have arrived, by kind and never by content: a person is asked about it before control goes back.
+const unsure = new Map();
+function lose(kind,count = 1) {
+  failedInputs++;
+  unsure.set(kind,(unsure.get(kind) ?? 0) + count);
+}
+const counted = (count,one,many) => count === 1 ? one : count + " " + many;
+const kinds = {click:n => counted(n,"a click","clicks"),key:n => counted(n,"a key press","key presses"),
+  text:n => counted(n,"some text","pieces of text"),scroll:n => counted(n,"a scroll","scrolls"),input:n => counted(n,"an input","inputs")};
+const whatIsUnsure = () => [...unsure].map(([kind,count]) => (kinds[kind] ?? kinds.input)(count)).join(", ");
+const settled = () => { acknowledgedFailures = failedInputs; unsure.clear(); };
 // A long text goes in parts, each cut between two characters as a person sees them. When one does not arrive the rest is not
 // sent, and the page says how much of the text is there.
 let unfinished = "";
@@ -77,14 +92,27 @@ async function drained(pending) {
     if (!flushed) {
       status.textContent = "Input is still being sent. Wait a moment, then choose Return control again.";
     } else {
-      acknowledgedFailures = failedInputs;
-      submit.textContent = "Return control without that input";
-      status.textContent = unfinished || "Some input has not reached the " + (DESKTOP ? "desktop" : "page") + ". Re-enter it if needed before returning control.";
+      askAboutLost();
     }
     return false;
   }
   return true;
 }
+// Once, in words, with a way on in both directions.
+function askAboutLost() {
+  const place = DESKTOP ? "desktop" : "page", lost = whatIsUnsure();
+  document.getElementById("missing-text").textContent = unfinished ||
+    "Reach could not confirm that " + (lost || "your last input") + " reached the " + place + ".";
+  settled();
+  status.textContent = "";
+  missing.showModal();
+}
+document.getElementById("missing-look").addEventListener("click",()=>{
+  missing.close();
+  status.textContent = "You still have control. Look at the picture, and enter again what is missing.";
+  capture.focus({preventScroll:true});
+});
+document.getElementById("missing-return").addEventListener("click",()=>{ missing.close(); unfinished = ""; void giveBack(); });
 function show(next = control, link = bar.dataset.link) {
   const before = control;
   control = next;
@@ -101,8 +129,8 @@ function show(next = control, link = bar.dataset.link) {
   if (before !== next && next !== "returning") {
     if (LIVE && !mine()) {
       failedInputs = acknowledgedFailures = 0;
+      unsure.clear();
       unfinished = "";
-      submit.textContent = "Return control";
     }
     entered(next,before);
   }
@@ -225,6 +253,7 @@ async function present(frame) {
       if (frameUrl) URL.revokeObjectURL(frameUrl);
       frameUrl = url;
       shown();
+      changed = heard = Date.now();
       // What was said while there was no picture has no meaning beside one.
       if (bar.dataset.link === "new" && LIVE || status.textContent === waitingForImage || status.textContent === reconnecting) status.textContent = "";
       show(control,"live");
@@ -246,13 +275,16 @@ function sourcePoint(event) {
 }
 
 const again = document.getElementById("again");
-again.addEventListener("click",()=>location.reload());
+again.addEventListener("click",()=>{ if (again.dataset.href) location.assign(again.dataset.href); else location.reload(); });
+retry.addEventListener("click",()=>location.reload());
 // What stands in place of the picture once it is over. `reopen` names the button that shows the session here again.
+let app = null, run = null, client = "";
+// There is a sign-in to cancel only while one goes on: whoever took control of a page that is signed in returns it.
+let signingIn = null;
 function notice(title,text,returned=false,reopen=null) {
   const warning = document.getElementById("address-warning");
   warning.hidden = !GENERIC || LIVE || returned;
   if (!warning.hidden) warning.textContent = __ADDRESS_WARNING__.replace("REACH_HOST",location.host);
-  if (GENERIC && !LIVE && returned && !CONTINUE) document.getElementById("notice").lang = "ko";
   bar.hidden = true;
   document.getElementById("work").hidden = true;
   document.getElementById("notice-title").textContent = title;
@@ -262,6 +294,12 @@ function notice(title,text,returned=false,reopen=null) {
   if (reopen) again.textContent = reopen;
   // While this tab goes on to finish a connection there is nothing to choose.
   document.getElementById("portal").hidden = Boolean(CONTINUE);
+  const back = document.getElementById("back");
+  back.hidden = Boolean(CONTINUE) || !app;
+  if (!back.hidden) {
+    back.textContent = "Back to " + app.name;
+    back.href = "/native-login/member/portal/?app=" + encodeURIComponent(app.key);
+  }
 }
 function stop(message) {
   stopped = true;
@@ -285,13 +323,25 @@ const endings = {
   lost:["Disconnected","The connection to the " + what + " ended by itself. Ask your AI client to open it again."],
   turned_off:["Remote Desktop is turned off by an administrator.","You can close this tab."],
   restart:["Reach is restarting","Open Reach again in a minute."],
+  restarted:["Reach was restarted","The session ended with it."],
   gone:["This viewer has ended","The session is over, or you are signed out of Reach. Open Reach to see what is open."]
 };
-function finish(reason) {
+// What became of the sign-in is said wherever it is known: that is what a person asks first.
+const keptSignIn = saved => DESKTOP || saved === undefined ? "" : saved ? " Your sign-in is saved, so the next opening uses it." : " No sign-in is saved for it.";
+function finish(reason,saved) {
   if (stopped) return;
   stop("");
   const [title,text] = endings[reason] ?? endings.gone;
-  notice(title,text);
+  notice(title,text + keptSignIn(saved));
+  void offerOther();
+}
+// The same Work may have the application open again by now.
+async function offerOther() {
+  const same = (await openViews()).find(view => view.app === app?.name && view.client === client && view.href !== location.pathname && !here(view));
+  if (!same) return;
+  again.hidden = false;
+  again.textContent = "Open viewer";
+  again.dataset.href = same.href;
 }
 function elsewhere() {
   if (stopped) return;
@@ -307,15 +357,28 @@ function acceptState(order,state) {
 }
 async function look() {
   const order = ++issued;
-  const response = await ask("state",{cache:"no-store"});
+  // An answer that does not come is asked for anew.
+  const response = await ask("state",{cache:"no-store",signal:AbortSignal.timeout(10000)});
   if (stopped || order < applied) return;
-  if (response.status === 404 || response.status === 403 || response.status === 400) { finish("gone"); return; }
+  if (response.status === 404 || response.status === 403 || response.status === 400) {
+    const now = response.headers?.get("x-reach-run");
+    finish(run && now && now !== run ? "restarted" : "gone");
+    return;
+  }
   if (!response.ok) return;
   const state = await response.json();
   if (!acceptState(order,state)) return;
-  if (state.ended) { finish(state.ended); return; }
+  heard = Date.now();
+  if (state.run) run = state.run;
+  if (state.app) app = state.app;
+  nameWork(state);
+  if (state.signing_in !== undefined) { signingIn = state.signing_in; if (cancel) cancel.hidden = !signingIn; }
+  if (state.ended) { finish(state.ended,state.saved); return; }
   keeps = state.keeps_s ?? null;
   activity = state.control !== "ai" ? null : state.working ? "AI working" : state.idle_s >= 10 ? "AI idle" : null;
+  tellActivity(state);
+  if (state.control === "person" && state.mine && keeps !== null && keeps <= 120 && !status.textContent)
+    status.textContent = "Reach waits " + (keeps > 60 ? "2 more minutes" : "1 more minute") + " for you. Return control before then, or this session ends.";
   if (state.origin && control === "watching") showAddress(state.origin);
   // While control goes back the answer to the hand-back says what became of it.
   if (returning || asking) return;
@@ -330,7 +393,80 @@ async function look() {
     else if (!mine()) show("offered");
   }
 }
+// Whose Work this is, in the words the person knows it by.
+function nameWork(state) {
+  client = state.client ?? client;
+  const named = [state.client,state.work].filter(Boolean).join(" · ");
+  if (!named || whose.title === named) return;
+  whose.textContent = whose.title = named;
+  whose.hidden = false;
+  measureAddress();
+}
+const ago = seconds => seconds < 60 ? Math.floor(seconds) + " seconds" : seconds < 120 ? "1 minute" : Math.floor(seconds / 60) + " minutes";
+// A page at rest is told from a line that is broken: what the AI does, and that the picture is live although nothing on it moves.
+let changed = Date.now(), heard = Date.now();
+function tellActivity(state) {
+  const text = document.getElementById("watching-text");
+  if (!text || state.control !== "ai") return;
+  const who = state.client || "The AI", place = DESKTOP ? "desktop" : "page";
+  const still = (Date.now() - changed) / 1000;
+  const words = state.working ? who + " is working." : state.idle_s >= 10 ? who + " has been idle for " + ago(state.idle_s) + ". The " + place + " shows its last state." : who + " has control. You are watching.";
+  const live = bar.dataset.link === "live" ? still >= 30 ? " Live: the picture has not changed for " + ago(still) + "." : " Live." : "";
+  if (text.textContent !== words + live) text.textContent = words + live;
+}
+// No picture and no word for ten seconds is a broken line, whatever the last picture showed.
+function checkLine() {
+  const silent = (Date.now() - heard) / 1000;
+  const broken = !resting && !stopped && silent >= 10;
+  retry.hidden = !broken;
+  if (broken) status.textContent = "No answer from Reach for " + ago(silent) + ". The picture may be old.";
+  else if (status.textContent.startsWith("No answer from Reach")) status.textContent = "";
+}
+// The person's own open sessions, each by its AI, its Work and its application. To choose one goes there.
+const here = view => new URL(view.href,location.href).pathname.replace(/\/+$/,"") === location.pathname.replace(/\/+$/,"") ||
+  view.client === client && view.work === (whose.title.slice(client ? client.length + 3 : 0)) && view.app === app?.name;
+async function openViews() {
+  try {
+    const response = await ask("views",{cache:"no-store"});
+    return response.ok ? (await response.json()).views ?? [] : [];
+  } catch { return []; }
+}
+async function listViews() {
+  const found = await openViews();
+  if (stopped) return;
+  const own = found.findIndex(here);
+  const many = found.length > 1 && own >= 0;
+  document.getElementById("views-choice").hidden = !many;
+  whose.classList.toggle("chosen",many);
+  if (!many) return;
+  const options = JSON.stringify(found);
+  if (views.dataset.options !== options) {
+    views.dataset.options = options;
+    views.replaceChildren(...found.map(view => {
+      const choice = document.createElement("option");
+      choice.value = view.href;
+      choice.textContent = [view.client,view.work,view.app].filter(Boolean).join(" · ");
+      return choice;
+    }));
+  }
+  views.value = found[own].href;
+}
+views.addEventListener("change",()=>{ location.assign(views.value); void listViews(); });
+async function watchViews() {
+  while (!stopped) {
+    if (!resting) await listViews();
+    await pause(15000);
+  }
+}
+async function watchLine() {
+  while (!stopped) {
+    checkLine();
+    await pause(1000);
+  }
+}
 async function follow() {
+  void watchViews();
+  void watchLine();
   while (!stopped) {
     if (!resting) await look().catch(() => {});
     await pause(control === "taking" ? 200 : 1000);

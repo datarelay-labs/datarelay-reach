@@ -54,7 +54,7 @@ const lost = () => {
 };
 const finishInput = (result,own) => {
   if (result.status === "OK" || result.status === "NOT_SENT") return;
-  failedInputs++;
+  lose("input");
   if (own !== undefined && result.status !== "NOT_CONTROLLER") { if (own === line) lost(); return; }
   if (result.status === "UNKNOWN") { lost(); return; }
   if (result.status === "NOT_CONTROLLER") say(("Control moved. The toolbar says who has it. " + unfinished).trim());
@@ -314,7 +314,7 @@ async function giveBack() {
   status.textContent = "Sending your last input, then returning control…";
   // The last input has its answer before control goes.
   let pending = true;
-  chain.then(() => { pending = false; },() => { failedInputs++; pending = false; });
+  chain.then(() => { pending = false; },() => { lose("input"); pending = false; });
   if (!await drained(() => pending)) return false;
   let result;
   try { result = await post("return"); } catch { result = {status:"UNKNOWN"}; }
@@ -364,7 +364,10 @@ async function pull() {
       } else if (response.status !== 204) {
         await look();
         wait = 1000;
-      } else if (bar.dataset.link === "lost") show(control,"live");
+      } else {
+        heard = Date.now();
+        if (bar.dataset.link === "lost") show(control,"live");
+      }
     } catch {
       if (stopped) return;
       show(control,"lost");

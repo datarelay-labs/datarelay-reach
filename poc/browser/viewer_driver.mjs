@@ -4,17 +4,17 @@
 // this file into the Browser Worker so frames and input never pass the Node Core. Every method answers with the HTTP status
 // number the Gateway forwards, so the mapping is identical in process and across the worker boundary.
 import {randomUUID} from "node:crypto";
+import {nearly,sharedViewport} from "./shared_viewport.mjs";
 
 const idPattern=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const refusedInput=Symbol("refused viewer input");
 // The click was aimed at a picture that is no longer the current one. It is refused for good: the viewer must show the
 // person the new picture and let them aim again, never replay it.
 const staleInput=Symbol("stale viewer input");
+// The page the input was aimed at has gone meanwhile (it went on to another site, or its window closed). It was not carried out, and
+// there is nothing left to carry it out on.
+const goneInput=Symbol("viewer input for a page that went on");
 const frameLimit=4*1024*1024, inputLimit=32;
-// The person's window sets the browser viewport while they hold control; never smaller than a desktop layout, never beyond QHD.
-const viewportMin={width:1024,height:576}, viewportMax={width:2560,height:1440};
-// The engine encodes frames in even pixels; an even viewport keeps every frame exactly as large as the viewport.
-const between=(value,low,high)=>{const bounded=Math.min(high,Math.max(low,value));return bounded-bounded%2;};
 const allowedKey=new Set(["Tab","Shift+Tab","Enter","Escape","Backspace","Delete","ArrowLeft","ArrowRight",
   "ArrowUp","ArrowDown","Home","End","Space","Control+a","Shift+ArrowLeft","Shift+ArrowRight","Shift+Home","Shift+End"]);
 const cursorStyle=new Set(["text","pointer","wait","not-allowed","crosshair","grab"]);
@@ -58,7 +58,7 @@ export function createViewerDriverHost({note=()=>{}}={}){
      if(other.enabled&&[...pagesOf(other)].some(candidate=>wanted.has(candidate)))throw Error("Trusted human lease required");
    const entry={page,tabs,selected:tabs?.find(page)??tabs?.list()[0],epoch:0,navigation:0,signal,returnControl,ready,loadIssue,cancelSignIn,
      availability:new AbortController(),enabled:true,returning:false,inputTail:Promise.resolve(),pendingInputs:0,stream:null,cancel:null,
-     resized:new Map(),viewportFailure:false};
+     resized:new Map(),viewportFailure:false,streams:new Map()};
    entry.untrack=tabs?.subscribe((changed,removed)=>{
      if(changed!==entry.selected)return;
      entry.navigation++;
@@ -104,8 +104,10 @@ export function createViewerDriverHost({note=()=>{}}={}){
      })]).finally(()=>clearTimeout(deadline));
      return target.closing;
    }
-   // The AI works at the viewport it had before the person's window resized it; give that back before hand-back is verified.
+   // After a hand-back the AI goes on at the size the person saw, so that the page does not move under either of them. A lease that ends in
+   // any other way leaves the page as it was found.
    async function restoreViewports(target){
+     if(target.keepViewport){target.resized.clear();return;}
      for(const [candidate,original] of target.resized){
        target.resized.delete(candidate);
        try{
@@ -186,6 +188,8 @@ export function createViewerDriverHost({note=()=>{}}={}){
          return true;
        }};
      entry.stream=stream;
+     entry.streams.set(streamId,epoch);
+     if(entry.streams.size>16)entry.streams.delete(entry.streams.keys().next().value);
      // The engine's default frame is 800 px wide whatever the viewport, which the viewer then stretches. Ask for the
      // viewport's own pixels so the human sees the sign-in page sharply.
      const view=typeof page.viewportSize==="function"?page.viewportSize():null;
@@ -224,12 +228,12 @@ export function createViewerDriverHost({note=()=>{}}={}){
    async function viewport(input){
      if(!entry.enabled||entry.signal.aborted)return 404;
      if(!exact(input,["width","height"])||![input.width,input.height].every(Number.isSafeInteger)||input.width<1||input.height<1)return 422;
-     const target={width:between(input.width,viewportMin.width,viewportMax.width),height:between(input.height,viewportMin.height,viewportMax.height)};
+     const target=sharedViewport(input);
      try{
        const task=queueInput(async()=>{
          const page=entry.selected?.page??entry.page,current=page.viewportSize?.();
          if(!current||typeof page.setViewportSize!=="function")return false;
-         if(current.width===target.width&&current.height===target.height)return true;
+         if(nearly(current,target))return true;
          if(!entry.resized.has(page))entry.resized.set(page,{width:current.width,height:current.height});
          await page.setViewportSize(target);
          note("viewport_resized",target);
@@ -288,12 +292,19 @@ export function createViewerDriverHost({note=()=>{}}={}){
      try{
        const current=()=>!entry.tabs||entry.epoch===epoch&&entry.selected===selected&&
          stream===entry.stream&&stream?.accept(acknowledged);
-       if(!current())return {status:409};
-       const task=queueInput(()=>current()?invoke():refusedInput);
+       const over=()=>entry.streams.has(acknowledged)&&entry.streams.get(acknowledged)!==entry.epoch;
+       if(!current())return {status:over()?410:409};
+       const task=queueInput(async()=>{
+         if(!current())return over()?goneInput:refusedInput;
+         try{return await invoke();}
+         // A sign-in window that closes itself on Enter took the Enter: its end is the answer to it.
+         catch(error){if(["click","key"].includes(body.kind)&&page.isClosed?.()&&!entry.signal.aborted)return undefined;throw error;}
+       });
        if(!task)return {status:409};
        const output=await task;
        if(!entry.enabled||entry.signal.aborted)return {status:404};
        if(output===staleInput)return {status:412};
+       if(output===goneInput)return {status:410};
        if(output===refusedInput)return {status:409};
        if(body.kind==="move")return {status:200,cursor:output};
        return {status:204};
@@ -308,6 +319,7 @@ export function createViewerDriverHost({note=()=>{}}={}){
        const ready=await readiness({fresh:true});
        if(!entry.enabled||entry.signal.aborted)return 404;
        if(!ready||entry.epoch!==epoch||entry.navigation!==navigation)return 425;
+       entry.keepViewport=true;
        const complete=await end(entry);
        const verified=await entry.returnControl(selected?.page);
        return complete&&verified===true?204:409;

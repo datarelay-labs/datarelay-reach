@@ -1,19 +1,22 @@
 // The picture of a browser while the AI works in it, for the person whose browser it is. It only looks: there is no way to send
-// anything to the page, the page keeps its size, and a slow viewer gets fewer pictures instead of holding the page up.
+// anything to the page, and a slow viewer gets fewer pictures instead of holding the page up. The one thing the person's window
+// decides is the size of the page, the same for both, and only between two requests of the AI (`resize`).
 //
 // It answers like the driver of a person who has control (viewer_driver.mjs), so that one viewer shows both.
 import {randomUUID} from "node:crypto";
+import {nearly,sharedViewport} from "./shared_viewport.mjs";
 
-const everyMs=200,quietMs=1000,openMs=3000,quality=60,widest={maxWidth:1600,maxHeight:1200};
+const everyMs=200,quietMs=1000,openMs=3000,quality=60,widest={maxWidth:2560,maxHeight:1440};
 const within=(promise,ms)=>{
  let timer;
  return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})]).finally(()=>clearTimeout(timer));
 };
 
 // `pages()` are the tabs there are ({id,page,origin}), `shown()` the page the AI acted on last, `subscribe` tells of tabs that come
-// and go, and `hold()` keeps the browser drawing until what it answers is called. The returned driver is told by `acted()` that
+// and go, `hold()` keeps the browser drawing until what it answers is called, and `resize(page,size)` gives a page another size when no request
+// of the AI runs; it answers false when it did not. The returned driver is told by `acted()` that
 // something is done on the page, and by `moved()` that the AI turned to another one.
-export function createWatchDriver({pages,shown,subscribe,hold=null,onEnded=null}){
+export function createWatchDriver({pages,shown,subscribe,hold=null,resize=null,onEnded=null}){
  const ended=new AbortController();
  let stream=null;
  const current=()=>{
@@ -120,6 +123,20 @@ export function createWatchDriver({pages,shown,subscribe,hold=null,onEnded=null}
   tabs:()=>({selected:current()?.id??null,tabs:pages().map(({id,origin})=>({id,origin:origin??null}))}),
   loadIssue:()=>null,readiness:async()=>true,paint:()=>204,streamFailed:()=>false,
   // Nothing of a person reaches the page from here, whoever asks.
-  input:async()=>({status:409}),switchTab:refused,viewport:refused,giveBack:refused,cancel:refused
+  async viewport(input){
+   if(ended.signal.aborted)return 404;
+   if(!resize)return 409;
+   if(!input||Object.keys(input).length!==2||!["width","height"].every(side=>Number.isSafeInteger(input[side])&&input[side]>0))return 422;
+   const page=current()?.page;
+   if(!page)return 409;
+   const target=sharedViewport(input);
+   if(nearly(page.viewportSize?.(),target))return 204;
+   try{
+    if(!await resize(page,target,ended.signal))return 409;
+    stream?.soon();
+    return 204;
+   }catch{return 502;}
+  },
+  input:async()=>({status:409}),switchTab:refused,giveBack:refused,cancel:refused
  });
 }
