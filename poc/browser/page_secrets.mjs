@@ -133,6 +133,8 @@ export function pageFacts(address,title){
    .replace(/((?<![a-z0-9])(?:pin|pwd|passcode|otp)(?![a-z0-9])[\s:=_-]*(?:is\s+)?)(?=[^\s\d]*\d)\S{4,}/giu,"$1…")
    .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/gu,"…")
    .replace(/[\w-]{24,}/gu,value=>/\d/u.test(value)&&/[a-z]/iu.test(value)?"…":value).trim()||null;
+  // A title that tells a person a code in a wording that nothing above knows is left out: it is never known where the code begins.
+  if(words===title&&/(?<![a-z0-9])(?:your|device|use|enter|access|backup|recovery|security|verification|log[ -]?in|sign[ -]?in|one[ -]time)\s+(?:code|pin|passcode)(?![a-z0-9])/iu.test(words))words=null;
  }
  return {href,redacted,title:words};
 }

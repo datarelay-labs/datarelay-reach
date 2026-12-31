@@ -23,11 +23,12 @@ fn part(text: &str, default: &str, most: usize) -> String {
 }
 
 /// What stands beside one of these is the secret itself more often than not. The page is called "Page" then.
-const SECRETS: [&str; 12] = [
+const SECRETS: [&str; 14] = [
     "pin", "pwd", "psk", "cvv", "cvc", "jwt", "sid", "bearer", "auth", "totp", "mfa", "2fa",
+    "code", "codes",
 ];
 /// These are ordinary words too: a secret only with something beside them that could be one.
-const KEYS: [&str; 3] = ["pass", "code", "key"];
+const KEYS: [&str; 2] = ["pass", "key"];
 
 /// Whether a title may name a file. A file name goes where the page does not: into lists, downloads and other people's folders. A title
 /// that speaks of what signs somebody in, or holds an address, is left out as a whole, because no rule finds the secret in every wording.
@@ -49,10 +50,15 @@ fn may_name(title: &str) -> bool {
         "otp",
         "one-time",
         "one time",
-        "verification code",
-        "security code",
-        "login code",
-        "sign-in code",
+        "verif",
+        "authenticat",
+        "recovery",
+        "login",
+        "log in",
+        "log-in",
+        "sign in",
+        "sign-in",
+        "signin",
         "magic link",
         "://",
         "www.",
@@ -71,7 +77,7 @@ fn may_name(title: &str) -> bool {
         && !plain
             .split(|c: char| !(c.is_alphanumeric() || "-_".contains(c)))
             .any(|word| word.len() >= 24 && mixed(word))
-        // "PIN-BlueRiver42", "Your code is A7K2QX": what is called a secret, with something in it that could be one.
+        // "PIN-BlueRiver42", "ABCD is your code": what is called a secret, with something in it that could be one.
         && !(called(&plain, &SECRETS)
             || called(&plain, &KEYS)
                 && (words(&plain).any(|word| word.len() >= 5 && mixed(word) || is_code(word))
@@ -208,7 +214,12 @@ fn local_tile_name_keeps_unicode_and_omits_the_address() {
         ("Bearer BlueRiver", "Page"),
         ("Auth BlueRiver", "Page"),
         ("Your code is ABCD", "Page"),
-        ("Code of conduct", "Code of conduct"),
+        ("ABCD is your code", "Page"),
+        ("Your code – A7K2", "Page"),
+        ("Device code ABCD-EFGH", "Page"),
+        ("Use code ABCD to sign in", "Page"),
+        ("Your key is ABCD", "Page"),
+        ("Key metrics", "Key metrics"),
         ("Case #1106 - 120934 events", "Case #1106 - 120934 events"),
         (
             "CVE-2026-1234 - Pinned alerts",

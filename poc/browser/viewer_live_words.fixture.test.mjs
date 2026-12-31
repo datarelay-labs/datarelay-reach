@@ -89,6 +89,17 @@ test("a window whose shape was refused while the AI was busy asks again by itsel
  assert.equal(world.sized.length,3,"and no more than that");
 });
 
+test("a window that nobody sees does not ask for its shape",{timeout:60000},async t=>{
+ const {view,world}=await open(t,{state:{...AI,working:true},busy:1});
+ await until(()=>world.sized.length,count=>count===1,"asked once");
+ const show=hidden=>view.evaluate(hidden=>{Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>hidden?"hidden":"visible"});Object.defineProperty(document,"hidden",{configurable:true,get:()=>hidden});document.dispatchEvent(new Event("visibilitychange"));},hidden);
+ await show(true);
+ await view.waitForTimeout(5000);
+ assert.equal(world.sized.length,1);
+ await show(false);
+ await until(()=>world.sized.length,count=>count===2,"asked again when it is seen");
+});
+
 test("of several open sessions the shown one is named and another can be chosen",{timeout:60000},async t=>{
  const views=[{href:`/native-login/${ID}/`,client:AI.client,work:AI.work,key:"k1",app:"Harbor console",app_key:"harbor"},{href:`/native-login/${OTHER}/`,client:"Claude",work:"Weekly report",key:"k2",app:"Harbor console",app_key:"harbor"}];
  for(const width of [1440,1280]){

@@ -55,7 +55,7 @@ function scheduleViewport() {
 let fitting = false, fitted = "";
 async function fitWatched() {
   const shape = geometry && geometry.width + "x" + geometry.height;
-  if (!LIVE || stopped || control !== "watching" || fitting || !shape || shape === fitted || !stage.clientWidth || !stage.clientHeight) return;
+  if (!LIVE || stopped || resting || control !== "watching" || fitting || !shape || shape === fitted || !stage.clientWidth || !stage.clientHeight) return;
   fitting = true;
   let later = false;
   try {

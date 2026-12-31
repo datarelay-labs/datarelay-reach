@@ -1034,10 +1034,9 @@ impl EvidenceVault {
             if item.join(RECORD).exists() {
                 continue;
             }
-            match fs::remove_file(aside_record(&item, newer)) {
-                Ok(()) => fs::File::open(&item)?.sync_all()?,
-                gone => absent(gone)?,
-            }
+            absent(fs::remove_file(aside_record(&item, newer)))?;
+            // Also when it was gone already: it may not have been written out then.
+            absent(fs::File::open(&item).and_then(|at| at.sync_all()))?;
         }
         Ok(())
     }
