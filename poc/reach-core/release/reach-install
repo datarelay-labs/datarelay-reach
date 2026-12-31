@@ -231,15 +231,17 @@ place_units() {
       "$1/system/$unit" | put 0644 "$UNITS/$unit"
   done
   sys daemon-reload
-  # Security updates of the server restart whatever uses a library they replaced, at any hour. Reach is left out of that, because
-  # people and AI clients work in it: needrestart goes on naming it. A file somebody else wrote under this name stays.
+  place_restart_rule || problem "$RESTART_RULE could not be written. Updates of the server may restart Reach until it holds: $(restart_rule | tail -1)"
+}
+# Security updates of the server restart whatever uses a library they replaced, at any hour. Reach is left out of that, because
+# people and AI clients work in it: needrestart goes on naming it. A file somebody else wrote under this name stays. Neither an update
+# nor the way back depends on it.
+place_restart_rule() {
   local rule
   if [[ -d $(dirname "$RESTART_RULE") && ! -e $RESTART_RULE && ! -L $RESTART_RULE ]]; then
     # The folder is not Reach's own: the file is made under a name nobody has, and put in place only where there is none.
-    rule=$(mktemp "$(dirname "$RESTART_RULE")/.reach-rule.XXXXXX")
-    restart_rule >"$rule"
-    chmod 0644 "$rule"
-    mv -nT "$rule" "$RESTART_RULE"
+    rule=$(mktemp "$(dirname "$RESTART_RULE")/.reach-rule.XXXXXX" 2>/dev/null) || return 1
+    restart_rule >"$rule" && chmod 0644 "$rule" && mv -nT "$rule" "$RESTART_RULE" || { rm -f -- "$rule"; return 1; }
     rm -f -- "$rule"
   elif [[ -d $(dirname "$RESTART_RULE") ]] && ! own_restart_rule; then
     echo "Note: $RESTART_RULE is not as this installer writes it, and stays as it is. It should hold:"

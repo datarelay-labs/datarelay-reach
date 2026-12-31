@@ -312,6 +312,12 @@ rm -f "$REACH_ROOT"/etc/needrestart/conf.d/reach.conf{,.new}; echo 'mine' >"$REA
 ends 0 "installing beside a rule of somebody else" 1.1.0 "${INSTALL[@]}"; reach 1.1.0 remove
 check "a rule somebody else wrote stays as it is" grep -qx mine "$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
 rm -f "$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
+# A folder that takes no file, also not from root: neither the installation nor an update depends on the rule.
+RULES=$REACH_ROOT/etc/needrestart/conf.d; rmdir "$RULES"; ln -s /proc/self "$RULES"
+ends 0 "an installation that cannot write the rule" 1.0.0 "${INSTALL[@]}"; says "it" "could not be written"
+ends 0 "nor does an update need it" 1.1.0 upgrade; says "it" "could not be written"
+check "and it serves" serving 1.1.0
+reach 1.1.0 remove; rm -f "$RULES"; mkdir "$RULES"
 ends 0 "installing once more" 1.0.0 "${INSTALL[@]}"; echo '# and mine' >>"$REACH_ROOT/etc/needrestart/conf.d/reach.conf"
 ends 0 "an update over a rule with an addition" 1.1.0 upgrade; says "it" "stays as it is"
 check "keeps the addition" grep -qx '# and mine' "$REACH_ROOT/etc/needrestart/conf.d/reach.conf"

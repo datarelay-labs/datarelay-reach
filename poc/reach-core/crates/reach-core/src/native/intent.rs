@@ -4818,7 +4818,13 @@ pub(crate) fn validate_inspection(
             let d = &body["data"];
             exact_page()
                 && eligible(site)
-                && p.as_object().is_some_and(|o| o.len() == 1)
+                // By name too, when a name was asked for: the worker compared both in one read.
+                && p.as_object().is_some_and(|o| {
+                    o.len() == 1
+                        || o.len() == 2
+                            && operation == Some("internal.work.tenant.verify")
+                            && o.get("tenant_name").is_some_and(Value::is_string)
+                })
                 && p["selected_tenant_id"]
                     .as_str()
                     .is_some_and(super::valid_selected_tenant)

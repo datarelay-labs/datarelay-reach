@@ -1268,6 +1268,8 @@ async fn public_answer(
             return status("UPSTREAM_ERROR");
         };
         input = verify;
+        // And for its name once more in the same read: names can be given to others between two reads.
+        input["parameters"]["tenant_name"] = matched["name"].clone();
         named = Some(matched["name"].clone());
     }
     // Every operation checks the tenant by itself on first use. `work.tenant.verify` is that check and nothing else.
@@ -1377,6 +1379,13 @@ async fn public_answer(
                         body["status"].as_str().unwrap(),
                         "tenant_not_available_to_this_dp_account",
                         "find the ID with work.tenant.lookup and the tenant's name; one Work keeps one tenant",
+                    ));
+                }
+                if named.is_some() && body["status"] == "REVISION_CHANGED" {
+                    return BindingReply::Status(roster::refused(
+                        "REVISION_CHANGED",
+                        "tenant_name_changed_meanwhile",
+                        "look the name up again: another tenant has it now, or this one has another; the Work was bound to none",
                     ));
                 }
                 // No unverified data may accompany a failed projection.

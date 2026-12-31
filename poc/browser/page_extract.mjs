@@ -455,7 +455,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  };
  // What a row is known by while its table is scrolled: its number or key, and what stands in it where the page gives neither.
  const identityOf=({parts,cells})=>parts.map(({index:number,key})=>number??key).find(Boolean)??JSON.stringify(cells);
- const keys=[];
+ const keys=[],tops=[];
  // The place of an element in its document, to ask later whether it still stands there.
  const placeOf=element=>{
   const steps=[];
@@ -500,7 +500,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
    if(known_rows?.includes(key)){total++;continue;}
    if(hold)elements.push(entry.parts[0].row);
    slice.push(shaped(entry,total));
-   if(known_rows)keys.push(key);
+   if(known_rows){keys.push(key);tops.push(entry.parts[0].rect.top);}
    if(slice.length===count)next={logical:place,row:total+1};
   }
   total++;
@@ -533,7 +533,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   caption:table.caption?textOf(table.caption).slice(0,200)||undefined:undefined,
   columns,rows:slice,rendered_rows:total,
   total_rows:pager?.total??(virtualized?Math.max(declaredData,total):total),
-  virtualized,paging,...(known_rows?{keys}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
+  virtualized,paging,...(known_rows?{keys,tops}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
   ...(next?{resume:next}:{}),...(hold?{elements,table,port,next:pager?.next??null,next_place:pager?.next?placeOf(pager.next):null,offered}:{})
  };
 }

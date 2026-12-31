@@ -90,6 +90,56 @@ pub(crate) fn may_name(title: &str) -> bool {
                 && words(&plain).any(|word| word.len() >= 5 && mixed(word)))
 }
 
+/// The address as it may be shown beside a kept file. This version stores none that signs somebody in and marks what it took out. What
+/// an earlier version stored is shown as its origin where it might.
+pub(crate) fn shown_address(url: &str) -> String {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return String::new();
+    };
+    let rest = url.to_lowercase();
+    let rest = rest.split_once("://").map_or("", |(_, rest)| rest);
+    let rest = rest.split_once('/').map_or("", |(_, rest)| rest);
+    let speaks = [
+        "pass",
+        "pwd",
+        "secret",
+        "token",
+        "credential",
+        "otp",
+        "code",
+        "key",
+        "sig",
+        "auth",
+        "session",
+        "sid",
+        "ticket",
+        "state=",
+        "nonce",
+        "assertion",
+        "reset",
+        "verif",
+        "confirm",
+        "activat",
+        "invit",
+        "magic",
+        "login",
+        "signin",
+        "sign-in",
+        "recover",
+    ]
+    .iter()
+    .any(|word| rest.contains(word));
+    let long = words(rest).any(|word| word.len() >= 16 && mixed(word));
+    if parsed.username().is_empty()
+        && parsed.password().is_none()
+        && (url.contains("REDACTED") || !speaks && !long)
+    {
+        url.to_owned()
+    } else {
+        parsed.origin().ascii_serialization()
+    }
+}
+
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_alphanumeric())
 }
@@ -231,5 +281,35 @@ fn local_tile_name_keeps_unicode_and_omits_the_address() {
             capture_name("App", "UTC", data.as_object().unwrap()),
             format!("App - {named} - 2025-01-01 180000.png")
         );
+    }
+}
+
+#[test]
+fn an_address_an_earlier_version_kept_is_shown_only_as_far_as_it_signs_nobody_in() {
+    for (kept, shown) in [
+        (
+            "https://reports.example/one?page=2#top",
+            "https://reports.example/one?page=2#top",
+        ),
+        (
+            "https://reports.example/reset/AbCd123456",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/a?access_token=x1",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/a?access_token=REDACTED",
+            "https://reports.example/a?access_token=REDACTED",
+        ),
+        (
+            "https://reports.example/a/f3a9c1d27b8e4f60aa",
+            "https://reports.example",
+        ),
+        ("https://me:pw@reports.example/a", "https://reports.example"),
+        ("", ""),
+    ] {
+        assert_eq!(shown_address(kept), shown);
     }
 }

@@ -68,6 +68,16 @@ test("the roster is asked of the DP under the signed-in account, each time, and 
   assert.ok(asked>=3);
   // The tenant check reads the same long list.
   assert.equal((await carrier.execute(page,{operation:"internal.work.tenant.verify",parameters:{selected_tenant_id:"tenant-4999"}})).status,"OK");
+  // By name: the tenant that has the name now, and no other, whatever an earlier look said.
+  const check=(selected_tenant_id,tenant_name)=>carrier.execute(page,{operation:"internal.work.tenant.verify",parameters:{selected_tenant_id,tenant_name}});
+  assert.equal((await check("tenant-4999","Renamed")).status,"OK");
+  rows[4999].cust_name="Customer again";rows[4998].cust_name="Renamed";
+  assert.equal((await check("tenant-4999","Renamed")).status,"REVISION_CHANGED");
+  assert.equal((await check("tenant-4998","Renamed")).status,"OK");
+  rows[4999].cust_name="Renamed";
+  assert.equal((await check("tenant-4998","Renamed")).status,"REVISION_CHANGED","two have it now");
+  assert.equal((await check("tenant-gone","Renamed")).status,"NOT_OBSERVED");
+  assert.equal((await check("tenant-4998","")).status,"INVALID_INPUT");
   code=403;assert.equal((await run({view:"list",offset:0,limit:10})).status,"FORBIDDEN");
   code=401;assert.equal((await run({view:"list",offset:0,limit:10})).status,"AUTH_REQUIRED");
   code=200;

@@ -112,6 +112,39 @@ test("a table that draws its rows while it is scrolled is read to its end, once 
   assert.deepEqual([answer.status,answer.data.reason],["STALE_REFERENCE","table_changed"]);
  }finally{await page.close();}
 });
+test("records that read alike are all given, and the table is still complete",async()=>{
+ const page=await browser.newPage({viewport:{width:500,height:360}});
+ try{
+  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(60,{numbered:false})}));
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  await page.goto(origin);
+  await page.evaluate(()=>redraw(order=>order.map((n,at)=>[12,30,31,55].includes(at)?7:n)));
+  const names=[];let answer=await ui.observe({view:"rows",limit:200});
+  for(let calls=0;;calls++){
+   assert.ok(calls<10);
+   assert.equal(answer.status,"OK",JSON.stringify(answer));
+   names.push(...answer.data.rows.map(row=>row.cells[0]));
+   if(!answer.data.row_cursor)break;
+   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor,limit:200});
+  }
+  assert.deepEqual(names,Array.from({length:60},(_,at)=>"Event "+([12,30,31,55].includes(at)?7:at)));
+  assert.deepEqual([answer.data.complete,answer.data.total_rows,answer.data.gaps],[true,60,0]);
+ }finally{await page.close();}
+});
+test("a table that another one has taken the place of is not read on in it",async()=>{
+ const page=await browser.newPage({viewport:{width:500,height:360}});
+ try{
+  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(60)}));
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  await page.goto(origin);
+  let first=await ui.observe({view:"rows",limit:5});
+  first=await ui.observe({view:"rows",row_cursor:first.data.row_cursor,limit:5});
+  assert.equal(first.status,"OK",JSON.stringify(first));
+  await page.evaluate(()=>{const other=document.querySelector("[role=grid]").cloneNode(true);other.querySelector("#port").style.height="100px";document.body.prepend(other);});
+  const next=await ui.observe({view:"rows",row_cursor:first.data.row_cursor,limit:50});
+  assert.deepEqual([next.status,next.data.reason],["STALE_REFERENCE","observation_changed"],JSON.stringify(next));
+ }finally{await page.close();}
+});
 // The bottom of a table is its end only when the page no longer says that it is fetching.
 for(const [comes,numbered] of [[true,false],[false,false],[false,true]])
 test("a table that is still fetching at its bottom is not complete: "+(comes?"the rest comes":"the rest does not come")+(numbered?", though its number is reached":""),async()=>{

@@ -331,18 +331,16 @@ install_unit() {
     "$HERE/reach-core-dev.service.example" >"$UNIT.new"
   chmod 0644 "$UNIT.new"
   mv -f "$UNIT.new" "$UNIT"
-  place_restart_rule
+  place_restart_rule || echo "note: $RESTART_RULE could not be written. Updates of the host may restart the Core until it is there."
 }
 # Security updates of the host do not restart the Core in the middle of somebody's work. needrestart goes on naming it. A file
 # somebody else wrote under this name stays, and a link or a pipe is not opened.
 place_restart_rule() {
   local rule
   if [[ -d $(dirname "$RESTART_RULE") && ! -e $RESTART_RULE && ! -L $RESTART_RULE ]]; then
-    rule=$(mktemp "$(dirname "$RESTART_RULE")/.reach-rule.XXXXXX")
-    restart_rule >"$rule"
-    chmod 0644 "$rule"
+    rule=$(mktemp "$(dirname "$RESTART_RULE")/.reach-rule.XXXXXX" 2>/dev/null) || return 1
     # Not over a file that somebody has put there meanwhile.
-    mv -nT "$rule" "$RESTART_RULE"
+    restart_rule >"$rule" && chmod 0644 "$rule" && mv -nT "$rule" "$RESTART_RULE" || { rm -f -- "$rule"; return 1; }
     rm -f -- "$rule"
   elif [[ -d $(dirname "$RESTART_RULE") ]] && ! { [[ -f $RESTART_RULE && ! -L $RESTART_RULE ]] && restart_rule | cmp -s - "$RESTART_RULE"; }; then
     echo "note: $RESTART_RULE is not as this deployment writes it, and stays as it is. It should hold:"

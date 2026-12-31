@@ -1176,7 +1176,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const internal=input.operation===planOperation||input.operation===recoveryOperation;
   const admission=input.operation==="internal.soc.admission.verify";
   const workTenant=admission||input.operation==="internal.work.tenant.verify";
-  if(workTenant&&(!plain(input.parameters)||Reflect.ownKeys(input.parameters).length!==1||
+  // With a name, the check is for the tenant that has this name at the moment of the check.
+  const called=!admission&&workTenant&&plain(input.parameters)&&Object.hasOwn(input.parameters,"tenant_name");
+  if(called&&!rosterInput({view:"lookup",name:input.parameters.tenant_name}))return fail("INVALID_INPUT");
+  if(workTenant&&(!plain(input.parameters)||Reflect.ownKeys(input.parameters).length!==(called?2:1)||
     !identifier(input.parameters.selected_tenant_id)||["all","all-tenants","all_tenants","root","root_tenant"].includes(input.parameters.selected_tenant_id.toLowerCase())))return fail("INVALID_INPUT");
   const roster=input.operation===rosterOperation?rosterInput(input.parameters):null;
   if(input.operation===rosterOperation&&!roster)return fail("INVALID_INPUT");
@@ -1275,6 +1278,16 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
       organization_id:d.organization_id,identity_binding:active.pin,registry_revision:nativeOperationRegistry.revision};
      if(Buffer.byteLength(JSON.stringify({parameters:p,evidence:data}))>65536)return fail("LIMIT_EXCEEDED");
      result={status:"NATIVE_PLAN",data};
+    }
+   }
+   else if(called){
+    const {selected_tenant_id,tenant_name}=input.parameters,read=await active.bound.readTenantRoster();
+    if(read.status!=="OK")result={status:read.status};
+    else{
+     const {match,tenants,role,source}=rosterAnswer({view:"lookup",name:tenant_name},read.data),[one]=tenants;
+     result=match==="MATCHED"&&one.tenant_id===selected_tenant_id&&one.name===tenant_name?
+      {status:"OK",data:{selected_tenant_id,role,source,authorization:"unverified"}}:
+      {status:read.data.items.some(({cust_id})=>cust_id===selected_tenant_id)?"REVISION_CHANGED":"NOT_OBSERVED"};
     }
    }
    else if(workTenant)result=await active.bound.inspectTenantCandidate(input.parameters);

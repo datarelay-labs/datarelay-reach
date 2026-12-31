@@ -4,6 +4,7 @@ import {chooseTable,extractContent,extractOverview,extractRows,otherPages,rowLim
 import {callEnded} from "./call_signal.mjs";
 import {controlHint,rowWords} from "./control_hint.mjs";
 import {scrollInPage,stepPort,scrollState,putBack} from "./page_scroll.mjs";
+import {givenRows} from "./given_rows.mjs";
 import {isSecretField,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
@@ -1075,7 +1076,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        return {status:status==="NOT_FOUND"?"TARGET_NOT_FOUND":status,data:{reason:reason+(status==="TARGET_AMBIGUOUS"?"_ambiguous":"_not_found"),...known}};
      }
      if(result.status!=="OK")return row_cursor===undefined?result:refuse("rows_unreadable");
-     const {status,cursor:_position,next_cursor:_next,keys=[],offered=[],next_offered,scrolls,next_place,...data}=result;
+     const {status,cursor:_position,next_cursor:_next,keys=[],tops=[],offered=[],next_offered,scrolls,next_place,...data}=result;
      // A row that was asked for by its value can be pointed at: to read it as a region, to scroll to it, and to take its picture.
      if(match)Object.assign(data,await holdRows(data.rows,held,holder??page,scope,data.frame??[],match.value));
      const entry=isolation.entries.find(candidate=>sameScope(candidate.path,data.frame??[]));
@@ -1084,9 +1085,9 @@ export function createSemanticObserver(page,fileTransfer=false,
      let virtual=previous?.virtual&&row_cursor!==undefined?previous.virtual:null;
      if(!virtual&&scrolls&&!match&&held){
        const port=(await held.evaluateHandle(({port})=>port).catch(()=>null))?.asElement(),place=await port?.evaluate(scrollState).catch(()=>null);
-       if(port&&place)virtual={port,top:place.top,seen:new Set(),collected:0,gaps:0,columns:JSON.stringify(data.columns),started:false,total:data.paging?.total};
+       if(port&&place)virtual={port,top:place.top,rows:givenRows(),collected:0,gaps:0,columns:JSON.stringify(data.columns),started:false,total:data.paging?.total};
      }
-     if(virtual){for(const key of keys)virtual.seen.add(key);virtual.collected+=data.rows.length;}
+     if(virtual){virtual.rows.add(keys,tops,virtual.top);virtual.collected+=data.rows.length;}
      const token=resume||virtual?randomUUID():null;
      rowPage={...context,cursor:token,next:resume??null,table:index,mark,virtual,limit};
      if(virtual)Object.assign(data,{collected:virtual.collected,next_step:"pass row_cursor to go on: Reach scrolls this table by itself, gives only rows that were not given yet, and puts it back at the end"});
@@ -1217,15 +1218,14 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(!step?.connected||!inScope(previous,scope))return changed("table_replaced");
      last=await extractRows(page,{table:previous.table,limit:rowLimits.max,frames,seen:[]});
      if(last.status!=="OK"||JSON.stringify(last.columns)!==virtual.columns||virtual.total!==undefined&&last.paging?.total!==virtual.total)return changed("table_changed");
-     const fresh=last.rows.map((row,at)=>({row,key:last.keys[at]})).filter(({key})=>!virtual.seen.has(key));
+     const fresh=virtual.rows.fresh(last.keys,last.tops,step.after).map(at=>last.rows[at]);
      // Nothing of what was given before is still drawn: rows may lie between.
      if(fresh.length&&fresh.length===last.rows.length&&!first)virtual.gaps++;
-     for(const {key} of fresh)virtual.seen.add(key);
-     take(fresh.map(({row})=>({...row,row_index:virtual.numbered=(virtual.numbered??virtual.collected-1)+1})));
+     take(fresh.map(row=>({...row,row_index:virtual.numbered=(virtual.numbered??virtual.collected-1)+1})));
      quiet=fresh.length?0:quiet+1;
      // The bottom of a table that says it is still fetching is not its end yet.
      if(step.at_end&&!step.grew&&!step.pending&&!fresh.length)ended=true;
-     else if(virtual.seen.size>=20000){stopped="row_limit";break;}
+     else if(virtual.rows.size>=20000){stopped="row_limit";break;}
      // Steps that bring nothing new before the end: the page may still be fetching. The caller can go on once, and is told when that brings
      // nothing either. It is never taken for the end.
      else if(quiet>=4){stopped=virtual.held?"not_advancing":"waiting_for_rows";break;}
@@ -1237,12 +1237,12 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(denial)return denial;
    virtual.collected+=rows.length;
    // Also a table with a number is still being filled as long as it says that it is.
-   const full=!virtual.pending&&(virtual.total===undefined?ended&&!virtual.gaps:virtual.collected>=virtual.total);
+   const full=!virtual.pending&&(virtual.total===undefined?ended&&!virtual.gaps&&!virtual.rows.unsure:virtual.collected>=virtual.total);
    const token=more?randomUUID():null;
    rowPage={...context,cursor:token,next:null,table:previous.table,virtual,limit};
    return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,
      paging:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
-     ...(virtual.total===undefined?{[more||!full?"at_least":"total_rows"]:virtual.seen.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
+     ...(virtual.total===undefined?{[more||!full?"at_least":"total_rows"]:virtual.rows.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
      complete:!more&&full,row_cursor:token,truncated:more||!full,...(stopped&&!full?{stopped}:{}),counts:{...counts,rows:virtual.collected},
      ...(more?{next_step:"pass row_cursor to go on"}:full?{}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
  }
