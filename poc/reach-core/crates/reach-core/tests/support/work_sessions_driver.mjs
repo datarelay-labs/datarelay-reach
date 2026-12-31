@@ -1662,7 +1662,10 @@ async function task_cost() {
     const own = spent[style];
     let page, seen;
     const call = async (name, args) => {
-      const answer = await tool(ai, name, { ...site, ...(page ? { page_id: page } : {}), ...args });
+      const once = () => tool(ai, name, { ...site, ...(page ? { page_id: page } : {}), ...args });
+      let answer = await once();
+      // On a slow machine the rounds outlast the access token: the client refreshes, as clients do. The refused call did nothing and is no part of the cost.
+      if (answer.http === 401 && await renew(ai, "driver-task")) answer = await once();
       own.calls.push(answer.ms); own.bytes += answer.bytes; own.images += answer.images;
       if (!succeeded(answer)) throw new Error(`${name} ${textOf(answer).slice(0, 700)}`);
       return answer.data;
