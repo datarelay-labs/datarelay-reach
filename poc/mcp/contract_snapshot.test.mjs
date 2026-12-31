@@ -44,7 +44,7 @@ test("Work SOC contract is closed and discloses comment effects", () => {
   assert.deepEqual(parameters, {type:"object",additionalProperties:true});
   assert.equal(operation_id.type, "string");
   // Evidence accepts either a case ID or continuation receipts, every other ID has one form or its recovery beside it.
-  assert.deepEqual(operation_id.enum, ["work.tenant.verify","ath.inventory","ath.detail","ath.lifecycle",
+  assert.deepEqual(operation_id.enum, ["work.tenant.verify","work.tenant.lookup","work.tenant.list","work.tenant.current","ath.inventory","ath.detail","ath.lifecycle",
     "ath.create.plan","ath.create","query.inventory","query.detail","alert_type.inventory","change.plan","change.apply",
     "soc.original_reference","soc.case.list","soc.case.inventory","soc.alert.list","soc.alert.detail","soc.case.evidence",
     "soc.analysis.admit","soc.case.comment.plan","soc.case.comment.write"]);

@@ -59,13 +59,18 @@ const caseListFields={selected_tenant_id:id,items:{type:"array",maxItems:50,item
 const selectedCaseList=obj({...caseListFields,next_offset:time},Object.keys(caseListFields));
 // One page of a tenant's Alerts, newest first.
 export const alertSpan=31*86400000;
-const alertRow=obj({timestamp:time,tenantid:id,alert:ref,name,event_name:name,status:name,score:number,severity:number,fidelity:number,hidden_by_verdict:{const:true}},["timestamp","tenantid"]);
+const alertRow=obj({timestamp:time,tenantid:id,alert:ref,name,event_name:name,status:name,event_score:number,score:number,severity:number,fidelity:number,hidden_by_verdict:{const:true}},["timestamp","tenantid"]);
 const alertListInput=obj({selected_tenant_id:id,start:time,end:time,limit:page.limit,offset:{type:"integer",minimum:0,maximum:9999},min_score:window.min_score},
  ["selected_tenant_id","start","end","limit","offset"]);
 const alertListFields={selected_tenant_id:id,items:{type:"array",maxItems:50,items:alertRow},window:obj({start:time,end:time}),
  offset:alertListInput.properties.offset,limit:page.limit,total:time,total_is_exact:{type:"boolean"},has_more:{type:"boolean"},order:{const:"timestamp_desc"},
  pagination:{const:"unstable_snapshot"},completeness:unknown,execution_authority:unknown};
 const alertList=obj({...alertListFields,next_offset:time},Object.keys(alertListFields));
+// What a person sees of an Alert at one look. `event_score` is the score the product's screens show; `score` is the one the
+// detection gave the raw event. They can differ, so neither is ever given under the other's name.
+const party=obj({ip:name,host:name,port:number},[]);
+const alertFacts=obj({name,event_name:name,status:name,verdict:name,event_score:number,score:number,severity:number,fidelity:number,
+ source:party,destination:party,host:party},[]);
 const alertDetail=obj({id:serId,index,timestamp:time,score:number,severity:number},["id","index","timestamp"]);
 // Explicit private, bounded relationship snapshot. Count agreement is not
 // proof of atomic or exhaustive upstream pagination.
@@ -74,7 +79,7 @@ const caseAlertsInput=obj({selected_tenant_id:id,id,offset:{...time,maximum:999}
 const eventPage=obj({...windowOutput,items:{type:"array",maxItems:50,items:event},offset:page.offset,limit:page.limit,pagination:{const:"unstable_snapshot"}});
 const selectedEvent=obj({...event.properties,tenantid:id},["timestamp","tenantid"]);
 const selectedEventPage=obj({...eventPage.properties,items:{type:"array",maxItems:50,items:selectedEvent},selected_tenant_id:id,execution_authority:unknown});
-const selectedAlertDetail=obj({...alertDetail.properties,selected_tenant_id:id,tenantid:id,execution_authority:unknown,
+const selectedAlertDetail=obj({...alertDetail.properties,facts:alertFacts,selected_tenant_id:id,tenantid:id,execution_authority:unknown,
  source:{type:"object"},source_fidelity:{const:"native_json"}},
  ["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"]);
 // The event an Alert was made from: its body as the product has it, or by name what kept it from being read.
@@ -262,7 +267,17 @@ const collectedEvents=(a,d)=>{
 const selectedCollectionValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&collectedEvents(a,d)&&
  d.items.every(r=>r.tenantid===a.selected_tenant_id)&&isDeepStrictEqual(d.timeline,retainedTimeline(a,d.items));
 const selectedCaseValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.cust_id===a.selected_tenant_id&&detail(a,d);
+/** The words and numbers of `alertFacts`, each optional and nothing else. */
+export function validAlertFacts(f){
+ const plain=v=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype;
+ const words=v=>typeof v==="string"&&v.length>0&&v.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+ const count=v=>Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;
+ const side=v=>plain(v)&&Object.entries(v).every(([k,x])=>k==="port"?count(x):["ip","host"].includes(k)&&words(x));
+ return plain(f)&&Object.entries(f).every(([k,v])=>["name","event_name","status","verdict"].includes(k)?words(v):
+  ["event_score","score","severity","fidelity"].includes(k)?count(v):["source","destination","host"].includes(k)&&side(v));
+}
 function sourceValid(a,d){
+ if(Object.hasOwn(d,"facts")&&(a.include_source===true||!validAlertFacts(d.facts)))return false;
  if(a.include_source!==true)return !Object.hasOwn(d,"source")&&!Object.hasOwn(d,"source_fidelity");
  const s=d.source;
  if(!s||Object.getPrototypeOf(s)!==Object.prototype||d.source_fidelity!=="native_json"||
@@ -307,7 +322,8 @@ export function selectedCaseAlertsValid(a,d){
     d.association_coverage!==(d.alert_count===d.associated_alerts.length?"count_matched":"partial"))return false;
  let prior="";
  return d.associated_alerts.every(r=>{
-  if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity",...(a.include_source===true?["source","source_fidelity","original_record","original_event"]:[])])||
+  if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity",...(a.include_source===true?["source","source_fidelity","original_record","original_event"]:["facts"])])||
+     Object.hasOwn(r,"facts")&&!validAlertFacts(r.facts)||
      !validSerReference(r.id,r.index)||!Number.isSafeInteger(r.timestamp)||r.timestamp<0||
      r.execution_authority!=="unverified"||["score","severity"].some(k=>Object.hasOwn(r,k)&&
        (!Number.isFinite(r[k])||Math.abs(r[k])>Number.MAX_SAFE_INTEGER)))return false;
@@ -382,7 +398,7 @@ export const socReadHandlers=Object.freeze({
        if(key&&seen.has(key))return false;
        if(key)seen.add(key);
        return ordered&&row.tenantid===a.selected_tenant_id&&(!row.alert||validSerReference(row.alert.id,row.alert.index))&&
-         (a.min_score===undefined||row.score>=a.min_score);
+         (a.min_score===undefined||row.event_score>=a.min_score);
      });
   },a=>validSelection(a)&&a.end>a.start&&a.end-a.start<=alertSpan&&a.end<=Date.now()+60000&&a.offset+a.limit<=10000),
  "internal.soc.selected_alert":rule(selectedAlertValid,a=>validSelection(a)&&validSerReference(a.id,a.index)),

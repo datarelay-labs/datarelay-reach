@@ -1056,6 +1056,9 @@ mod tests {
                 schema["properties"]["operation_id"]["enum"],
                 json!([
                     "work.tenant.verify",
+                    "work.tenant.lookup",
+                    "work.tenant.list",
+                    "work.tenant.current",
                     "ath.inventory",
                     "ath.detail",
                     "ath.lifecycle",

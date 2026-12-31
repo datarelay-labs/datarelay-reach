@@ -87,6 +87,7 @@ export function createReadProof(carrier,target,{allowDhcpUpdate=false,authorizeD
     },
     // Candidate only: resolve an explicit selection against the native user's roster.
     // Selection evidence is not authorization for another operation.
+    // `{whole_roster:true}` asks for all of it, which serves to find a tenant by its name.
     inspectTenants:async(expected,binding,parameters=null)=>{
       if(typeof expected!=="string"||!expected||expected.length>256||/[\s/\x00-\x1f\x7f]/u.test(expected)||
         typeof binding!=="string"||! /^[a-f0-9]{64}$/.test(binding))throw Error("Existing identity required");
@@ -588,6 +589,9 @@ export function createReadProof(carrier,target,{allowDhcpUpdate=false,authorizeD
 
 // Serializable evaluator; synthetic tests pass only synthetic build evidence.
 export async function browserRead({origin,op,field,expected,denial,approvedBuilds,scopedAlertRead=null,requiresAllEffects=false,binding=null,parameters=null,reportDestinations=[],countryCodes={},packetReceivers=[],parserDraftApprovals=[],nativeEffect=null,nativeCreateId=null,nativePlan=false,nativeAthQueryRevision=null,nativeAthReconcile=false,strictAthInventory=false,strictSocInventory=false,nativeDefinitionRead=false,nativeCreationInspection=false,nativeCreation=null,nativeCompiledQuery=null,nativeAthEdit=false,nativeManualInspection=false,nativeManualEffect=null,nativePinnedPreview=false,nativeHistoricalQuery=null,nativeQueryRename=null,nativeCaseCommentPlan=null,nativeWatchlistPlan=null,nativeSensorAssignment=null,nativeLogSourcePlan=null,nativeSensorConfig=null,nativeConnectorConfig=null,nativeReceiverConfig=null,nativeDetectionConfig=null,nativeEnrichmentConfig=null,nativeDetectionCreate=null,nativeTrafficConfig=null,nativeIngestionScope=null,callWindow=null,unmarkedWrites=false,originalEvents=false}) {
+      // Every tenant of the account, for a name to be looked up in. The DP answers in one piece, which is bounded by its bytes.
+      const rosterRows=20000,rosterBytes=4194304,wholeRoster=op?.id==="tenant.list"&&parameters!==null&&typeof parameters==="object"&&
+        Object.getPrototypeOf(parameters)===Object.prototype&&Reflect.ownKeys(parameters).length===1&&parameters.whole_roster===true;
       // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
       const validSerReference=(id,index)=>{
         if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
@@ -1873,7 +1877,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
            !Object.hasOwn(p,"expected")||!Object.hasOwn(p,"value")||!Number.isFinite(p.expected)||!Number.isFinite(p.value))
           return {status:"INVALID_INPUT"};
         leaseUpdate={expected:p.expected,value:p.value};
-      }else if((op.id==="tenant.list"||["query.saved.list","alert.watcher.list"].includes(op.id)&&strictAthInventory||op.id==="case.list"&&strictSocInventory)&&parameters!==null){
+      }else if((op.id==="tenant.list"||["query.saved.list","alert.watcher.list"].includes(op.id)&&strictAthInventory||op.id==="case.list"&&strictSocInventory)&&parameters!==null&&!wholeRoster){
         const allowed=op.id==="case.list"?["selected_tenant_id","from_created_at","to_created_at","offset"]:["selected_tenant_id"];
         if(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||Reflect.ownKeys(parameters).some(k=>!allowed.includes(k))||
            !Object.hasOwn(parameters,"selected_tenant_id")||typeof parameters.selected_tenant_id!=="string"||
@@ -1889,7 +1893,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
              !Number.isSafeInteger(caseOffset)||caseOffset<0||caseOffset>100000)return {status:"INVALID_INPUT"};
           caseWindow={from_created_at:from,to_created_at:to,defaulted};
         }
-      }else if(op.id!=="data.enrichment"&&parameters!==null)return {status:"INVALID_INPUT"};
+      }else if(op.id!=="data.enrichment"&&parameters!==null&&!wholeRoster)return {status:"INVALID_INPUT"};
       if(location.origin!==origin) throw new Error("Wrong browser origin");
       let restrictedBuild=false;
       // Keep the final wire check independent of catalog-supplied paths.
@@ -2182,12 +2186,12 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         };
         // `asked` holds the answers to build, roster and owner when they were asked for together (`askRoster`); whoever asked
         // checks the person after all of them.
-        const askRoster=tenant=>[read("/auth/build_hash",65536),read("/api/tenants?fields=cust_name,cust_id",262144),
+        const askRoster=tenant=>[read("/auth/build_hash",65536),read("/api/tenants?fields=cust_name,cust_id",rosterBytes),
           read("/api/tenants/"+encodeURIComponent(tenant),262144)];
         const selectedRoster=async(tenant=selected,verifyOwner=selectedCase||selectedEvent,asked=null)=>{
           if(restrictedBuild&&allowScopedAlert&&(await(asked?.[0]??read("/auth/build_hash",65536))).body?.data!==value)
             return {status:"UNSUPPORTED_BUILD"};
-          const roster=parseRoster(await(asked?.[1]??read("/api/tenants?fields=cust_name,cust_id",262144)));
+          const roster=parseRoster(await(asked?.[1]??read("/api/tenants?fields=cust_name,cust_id",rosterBytes)));
           if(!asked&&!await sameIdentity())return {status:"AUTH_REQUIRED"};
           if(roster.status!=="OK")return {status:roster.status};
           if(!roster.seen.has(tenant))return {status:"NOT_OBSERVED"};
@@ -2622,7 +2626,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           return {status:"OK",data:{selected_tenant_id:selected,items,coverage:"explicit_assignment_projection",
             completeness:"unverified",execution_authority:"unverified"}};
         }
-        if(op.id==="tenant.list"&&parameters!==null&&
+        if(op.id==="tenant.list"&&parameters!==null&&!wholeRoster&&
            (nativeRole==="tenant"?scopedTenant!==parameters.selected_tenant_id:!explicitOrganization))
           return {status:"FORBIDDEN"};
         if(strictSocInventory&&["case.list","case.detail","alert.detail","event.search","event.count_by_minute"].includes(op.id)&&(!scopedTenant||scopedTenant==="all-tenants")&&!selectedCase&&!selectedEvent)
@@ -3667,7 +3671,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(name===group.name&&sameApps(group.apps,apps))
               return {status:"UNCHANGED",data:{id,name,cust_id,app_count:apps.length,assigned:false}};
           }else{
-            const tenants=await read("/api/tenants?fields=cust_name,cust_id",262144);
+            const tenants=await read("/api/tenants?fields=cust_name,cust_id",rosterBytes);
             if(!await sameIdentity()||tenants.status===401)return {status:"AUTH_REQUIRED"};
             if(tenants.status===403)return {status:"FORBIDDEN"};
             if(tenants.status!==200||!Array.isArray(tenants.body?.data))return {status:"UPSTREAM_ERROR"};
@@ -3749,7 +3753,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(nativeRole!=="root")return {status:"FORBIDDEN"};
           const {cust_id,app_name,proto}=trafficApplication;
           const scope="?cust_id="+encodeURIComponent(cust_id);
-          const inventory=await read("/api/tenants?fields=cust_name,cust_id",262144);
+          const inventory=await read("/api/tenants?fields=cust_name,cust_id",rosterBytes);
           if(!await sameIdentity()||inventory.status===401)return {status:"AUTH_REQUIRED"};
           if(inventory.status===403)return {status:"FORBIDDEN"};
           if(inventory.status!==200||!Array.isArray(inventory.body?.data))return {status:"UPSTREAM_ERROR"};
@@ -3814,7 +3818,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         if(logFilter){
           if(nativeRole!=="root")return {status:"FORBIDDEN"};
           const {cust_id,name,source,rules}=logFilter;
-          const tenantList=await read("/api/tenants?fields=cust_name,cust_id",262144);
+          const tenantList=await read("/api/tenants?fields=cust_name,cust_id",rosterBytes);
           if(!await sameIdentity()||tenantList.status===401)return {status:"AUTH_REQUIRED"};
           if(tenantList.status===403)return {status:"FORBIDDEN"};
           if(tenantList.status!==200||!Array.isArray(tenantList.body?.data))return {status:"UPSTREAM_ERROR"};
@@ -4063,6 +4067,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
         const caseRelationRevision=async(row,tenant,refs)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
           new TextEncoder().encode(JSON.stringify([binding,hash,tenant,row._id,row.org_id??null,row.status,row.severity,row.size,refs])))))
           .map(x=>x.toString(16).padStart(2,"0")).join("");
+        // `event_score` is what the product's screens show, `score` what the detection gave the raw event.
+        const sides={source:"srcip",destination:"dstip",host:"hostip"},factFields=["score","severity","event_score","fidelity","event_status",
+          "event_name","xdr_event.display_name","verdict","srcport","dstport",...Object.values(sides).flatMap(key=>[key,key+"_host"])];
         if(op.id==="case.detail"){
           if(alertRef&&!scopedTenant&&!selectedCase)return {status:"FORBIDDEN"};
           const detail=path+"/"+encodeURIComponent(detailId);
@@ -4156,6 +4163,21 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           return {status:"OK",data:projected};
         }
         if(alertRef)return readScopedAlert(alertRef);
+        function factsOf(row){
+          const words=v=>typeof v==="string"&&v.trim().length>0&&v.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v);
+          const count=v=>Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER,facts={};
+          const put=(into,key,value,test)=>{if(test(value))into[key]=value;};
+          put(facts,"name",row.xdr_event?.display_name,words);
+          for(const [key,from] of [["event_name","event_name"],["status","event_status"],["verdict","verdict"]])put(facts,key,row[from],words);
+          for(const key of ["event_score","score","severity","fidelity"])put(facts,key,row[key],count);
+          for(const [side,key] of Object.entries(sides)){
+            const at={};
+            put(at,"ip",row[key],words);put(at,"host",row[key+"_host"],words);
+            if(side!=="host")put(at,"port",row[side==="source"?"srcport":"dstport"],count);
+            if(at.ip||at.host)facts[side]=at;
+          }
+          return facts;
+        }
         async function readScopedAlert({id,index,include_source=false}){
           const selectedRead=selectedEvent||selectedCase;
           if(include_source&&!selectedEvent&&!(selectedCase&&parameters.include_alerts===true&&parameters.include_source===true))
@@ -4243,7 +4265,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
                 reason:original.status==="FORBIDDEN"?"the_product_refused_the_record":"the_product_no_longer_has_the_record"};
             }
           }else{
-            const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp","score","severity"],
+            const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp",...factFields],
               query:{constant_score:{filter:{bool:{must:[
                 {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:[id]}}]}}}}};
             const result=await read("/api/asset_events",262144,{query}),data=result.body?.data,hits=data?.hits?.hits;
@@ -4276,6 +4298,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(!Number.isFinite(n)||Math.abs(n)>Number.MAX_SAFE_INTEGER)return {status:"UPSTREAM_ERROR"};
             projected[field]=n;
           }
+          // What a person asks first about an Alert comes with the same read, without its whole record.
+          if(selectedRead&&!include_source){const facts=factsOf(row);if(Object.keys(facts).length)projected.facts=facts;}
           if(include_source){
             if(!fits(row))return {status:"LIMIT_EXCEEDED"};
             if(original_record)projected.original_record=original_record;
@@ -6924,7 +6948,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(text(name))out.name=name;
             if(text(row.event_name))out.event_name=row.event_name;
             if(text(row.event_status))out.status=row.event_status;
-            for(const [key,value] of [["score",row.event_score],["severity",row.severity],["fidelity",row.fidelity]])
+            for(const [key,value] of [["event_score",row.event_score],["score",row.score],["severity",row.severity],["fidelity",row.fidelity]])
               if(Number.isFinite(value)&&Math.abs(value)<=Number.MAX_SAFE_INTEGER)out[key]=value;
             if(row.verdict_hide===true){
               if(filtered)return {status:"UPSTREAM_ERROR"};
@@ -6991,7 +7015,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           selectedListing=list.body.data.find(row=>row.id===detailId);
           if(!selectedListing)return {status:"NOT_OBSERVED"};
         }
-        const r=await read(scopedPath,262144,eventBody);
+        const r=await read(scopedPath,op.id==="tenant.list"?rosterBytes:262144,eventBody);
         // Recheck final auth and the same account after the candidate read.
         const after=await read("/auth/is_authenticated",65536);
         if(after.status!==200||after.body?.isAuthenticated!==true||!await sameIdentity())return {status:"AUTH_REQUIRED"};
@@ -7101,6 +7125,12 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           const roster=parseRoster(r);
           if(roster.status!=="OK")return {status:roster.status};
           const {rows,seen}=roster;
+          // Every tenant this account sees now, for a name to be looked up in. An account of one tenant is told of its own only.
+          if(wholeRoster){
+            const items=nativeRole==="tenant"?rows.filter(row=>row.cust_id===scopedTenant):rows;
+            return items.length>rosterRows?{status:"LIMIT_EXCEEDED"}:
+              {status:"OK",data:{items,role:nativeRole,source:"native_roster",observed_at:Date.now(),completeness:"unverified"}};
+          }
           if(parameters===null&&rows.length>100)return {status:"LIMIT_EXCEEDED"};
           // No observed pagination contract: do not assert a complete inventory.
           if(parameters!==null){

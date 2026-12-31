@@ -182,6 +182,9 @@ def surface():
     operations = set(contract["work_operation"]["inputSchema"]["properties"]["operation_id"]["enum"])
     arms = cut(native, "fn operation_input(", "/// The parameters", "operations")
     accepted = {name for arm in re.findall(r'^        \(((?:"[a-z_.]+"(?: \| )?)+), ', arms, re.M) for name in re.findall(r'"([a-z_.]+)"', arm)}
+    # The questions that name no tenant ID are taken before the others, by a list of their own.
+    roster = cut(text(CORE + "native/roster.rs"), "pub(crate) fn ask(", "/// The question for the worker.", "tenant questions")
+    accepted |= set(re.findall(r'^        "(work\.tenant\.[a-z]+)" (?:=>|if )', roster, re.M))
     if accepted != operations:
         raise PlanError(f"operations: offered and accepted differ: {sorted(accepted ^ operations)}")
     changes = re.findall(r'"([a-z_.]+)"', cut(native, "const CHANGE_ACTIONS:", "];", "change actions"))

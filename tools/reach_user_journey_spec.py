@@ -122,6 +122,7 @@ b POS BR 1 AIO/APAC M | PH-T03 API-FR-09 | Native API first in a fresh Work from
 c NEG NA 1 PUB+DOCS M | API-FR-09 FR-15 T14 | Native API on a site that is not a DP is refused by name; browsing it works as before
 d NEG NA 1 AIO/APAC M | API-FR-06 S04 | Root, all-tenants and a tenant the account does not have are refused; a refusal is not told as an expired sign-in
 e POS BR 1 AIO/APAC M | T14 API-FR-09 | With no DP registered or the Native API engine off, every browser mission still works
+f POS NA B APAC M | API-FR-06 S04 U06 | Given only the name of a tenant and a Case, and no browser tool: found by name, proven, then its Cases and Alerts; a name the account does not see is not found
 """,skip="REC")
 step("J01.07","LIVE","auth","J01.05","SERVED AIO","dev-core:S human:X","work","calls=10 human=8","""
 a NEG BR 1 AIO M | U05 PH-T04 S02 | The person cancels, lets the link expire, or closes the viewer: told apart, no session claimed
@@ -654,7 +655,7 @@ FACETS = {
 "logout.all_work_sessions": {"J08.05-b": "True"},
 }
 OPERATION_ROUTE = {
-"work.tenant.verify": "J01.06-a J05.05-c", "ath.inventory": "J04.01-b", "ath.detail": "J04.01-b", "ath.lifecycle": "J04.01-b J04.04-b", "query.inventory": "J04.01-b", "query.detail": "J04.01-b", "alert_type.inventory": "J04.01-b", "ath.create.plan": "J04.03-a", "ath.create": "J04.03-a",
+"work.tenant.verify": "J01.06-a J05.05-c", "work.tenant.lookup": "J01.06-f", "work.tenant.list": "J01.06-f", "work.tenant.current": "J01.06-f", "ath.inventory": "J04.01-b", "ath.detail": "J04.01-b", "ath.lifecycle": "J04.01-b J04.04-b", "query.inventory": "J04.01-b", "query.detail": "J04.01-b", "alert_type.inventory": "J04.01-b", "ath.create.plan": "J04.03-a", "ath.create": "J04.03-a",
 "change.plan": "J04.02-a J04.05-a", "change.apply": "J04.02-a J04.05-a", "soc.case.list": "J05.01-d", "soc.case.inventory": "J05.01-a", "soc.alert.list": "J05.01-a", "soc.alert.detail": "J05.01-a", "soc.case.evidence": "J05.02-a",
 "soc.analysis.admit": "J05.03-a", "soc.case.comment.plan": "J05.04-a J05.04-f", "soc.case.comment.write": "J05.04-a J05.05-a", "soc.original_reference": "J05.02-a",
 }

@@ -1,4 +1,5 @@
 // Optional native carrier in the existing registered browser. Public reads remain read-only.
+import {rosterOperation,rosterInput,rosterAnswer} from "./tenant_roster.mjs";
 import {createHash,randomUUID} from "node:crypto";
 import {isDeepStrictEqual} from "node:util";
 import {browserRead,buildDigest,createReadProof,countryCodes} from "./read_catalog.mjs";
@@ -432,7 +433,7 @@ function manualInput(m){
 }
 // What the tools of the Core lead to. Everything else in this file is configuration automation that is put off: it is kept for
 // its fixtures, and a deployed worker does not run it, whoever asks (`dormant` is never set there).
-const servedOperations=new Set(["internal.work.tenant.verify","internal.ath.selected_inventory","internal.ath.selected_detail",
+const servedOperations=new Set(["internal.work.tenant.verify",rosterOperation,"internal.ath.selected_inventory","internal.ath.selected_detail",
  "internal.ath.selected_lifecycle","internal.ath.create.plan","internal.ath.create.reconcile",lookupOperation,"internal.object.change.plan",
  "internal.object.change.reconcile","internal.soc.selected_cases","internal.soc.selected_case","internal.soc.selected_case_inventory",
  "internal.soc.selected_case_alerts","internal.soc.selected_alerts","internal.soc.selected_alert","internal.soc.selected_alert_sources","internal.soc.admission.verify",
@@ -1177,6 +1178,8 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const workTenant=admission||input.operation==="internal.work.tenant.verify";
   if(workTenant&&(!plain(input.parameters)||Reflect.ownKeys(input.parameters).length!==1||
     !identifier(input.parameters.selected_tenant_id)||["all","all-tenants","all_tenants","root","root_tenant"].includes(input.parameters.selected_tenant_id.toLowerCase())))return fail("INVALID_INPUT");
+  const roster=input.operation===rosterOperation?rosterInput(input.parameters):null;
+  if(input.operation===rosterOperation&&!roster)return fail("INVALID_INPUT");
   const athRead=athReadRegistry.operation(input.operation,athReadRegistry.revision)!==undefined;
   const socRead=socReadRegistry.operation(input.operation,socReadRegistry.revision)!==undefined;
   const rename=input.operation===renamePlan||input.operation===renameReconcile;
@@ -1206,7 +1209,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   const manual=input.operation===manualPlanOperation;
   const m=input.parameters;
   if(manual&&!manualInput(m))return fail("INVALID_INPUT");
-  if(!lookup&&!change&&!changed&&!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!ingestion&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
+  if(!lookup&&!roster&&!change&&!changed&&!workTenant&&!creation&&!reconcile&&!internal&&!athRead&&!socRead&&!manual&&!rename&&!commentPlan&&!commentRecovery&&!watchlist&&!sensor&&!logSource&&!profile&&!connector&&!receiver&&!detection&&!enrichment&&!traffic&&!ingestion&&!allowed.has(input.operation))return fail("UNVERIFIED_OPERATION");
   const inspection=internal?scheduleInput(input.parameters,input.operation===recoveryOperation):null;
   if(internal&&!inspection)return fail("INVALID_INPUT");
   const active=current;
@@ -1222,7 +1225,7 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
   // The analysis and its comment need a build that admits the comment, not one that admits every effect.
   const request=active.request=admission||commentPlan||commentRecovery?commentRequest():{denied:null,scopedAlertRead,requiresAllEffects:
     input.operation==="internal.ath.selected_lifecycle"?"ath.history":
-    !(workTenant||athRead||socRead||selectedAth||change||changed||lookup||input.operation===profileInspect)||
+    !(workTenant||roster||athRead||socRead||selectedAth||change||changed||lookup||input.operation===profileInspect)||
     input.operation==="internal.ath.lifecycle"};
   // What an analysis cites is read again only to see that the Alert is the same, so that read leaves the originals out.
   request.originalEvents=["internal.soc.selected_alert","internal.soc.selected_case_alerts"].includes(input.operation)&&input.parameters?.include_source===true;
@@ -1275,6 +1278,10 @@ export function createRegisteredNativeReads({origin,account,phase,epoch,isPage,
     }
    }
    else if(workTenant)result=await active.bound.inspectTenantCandidate(input.parameters);
+   else if(roster){
+    const read=await active.bound.readTenantRoster();
+    result=read.status==="OK"?{status:"OK",data:rosterAnswer(roster,read.data)}:{status:read.status};
+   }
    else if(athRead)result=await active.athReads.execute(input.operation,input.parameters,athReadRegistry.revision);
    else if(socRead)result=await active.socReads.execute(input.operation,input.parameters,socReadRegistry.revision);
    else if(sensor){

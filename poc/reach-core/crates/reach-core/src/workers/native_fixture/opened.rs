@@ -29,6 +29,19 @@ impl<'a> Desk<'a> {
         work: &str,
         site: &'a str,
     ) -> Desk<'a> {
+        let desk = Self::opened(app, who, work, site).await;
+        let v = desk.call("work.tenant.verify", json!({})).await;
+        assert_eq!(v["status"], "OK", "{v}");
+        desk
+    }
+
+    /// Opens the site in the Work, and no tenant yet.
+    async fn opened(
+        app: &'a crate::Application,
+        who: [&str; 2],
+        work: &str,
+        site: &'a str,
+    ) -> Desk<'a> {
         let [member, connection] = who;
         assert!(matches!(
             app.workers.open_for_connection(member, work, site).await,
@@ -40,7 +53,7 @@ impl<'a> Desk<'a> {
             .await
             .unwrap()
             .remove(0);
-        let desk = Desk {
+        Desk {
             app,
             identity: Identity {
                 member: member.into(),
@@ -49,10 +62,7 @@ impl<'a> Desk<'a> {
             work: work.into(),
             site,
             page,
-        };
-        let v = desk.call("work.tenant.verify", json!({})).await;
-        assert_eq!(v["status"], "OK", "{v}");
-        desk
+        }
     }
 
     async fn new(app: &'a crate::Application, who: [&str; 2], site: &'a str) -> Desk<'a> {
@@ -63,6 +73,11 @@ impl<'a> Desk<'a> {
 
     async fn call(&self, op: &str, mut p: Value) -> Value {
         p["selected_tenant_id"] = json!(TENANT);
+        self.ask(op, p).await
+    }
+
+    /// Exactly these parameters, without the ID of a tenant beside them.
+    async fn ask(&self, op: &str, p: Value) -> Value {
         let reply = self
             .app
             .runtime
@@ -220,6 +235,71 @@ async fn closing<T>(app: &crate::Application, run: impl std::future::Future<Outp
 
 const RICK: [&str; 2] = ["fixture-member", "native-fixture"];
 
+/// UAT 2026-12-31 (Native only): a person says the name of a tenant and a Case, and every ID on the way comes from the answers
+/// of `execute_operation` alone. No browser tool is called and none of the IDs is written here before it was told.
+async fn from_a_name(app: &crate::Application, site: &str) {
+    let works = &app.workers.settings.works;
+    let work = works.open(RICK[0], RICK[1], "by name").unwrap().id;
+    let desk = Desk::opened(app, RICK, &work, site).await;
+    let v = desk.ask("work.tenant.current", json!({})).await;
+    assert_eq!(v["data"]["bound"], false, "{v}");
+    let v = desk
+        .ask("work.tenant.lookup", json!({"name":" lab  TENANT-A "}))
+        .await;
+    assert_eq!(v["data"]["match"], "MATCHED", "{v}");
+    let tenant = v["data"]["tenant"]["tenant_id"].clone();
+    // Looking up chose nothing, and what this account does not see is only not found.
+    let v = desk.ask("work.tenant.current", json!({})).await;
+    assert_eq!(v["data"]["bound"], false, "{v}");
+    let v = desk
+        .ask("work.tenant.verify", json!({"tenant_name":"Somebody else"}))
+        .await;
+    assert_eq!(v["data"]["match"], "NOT_FOUND", "{v}");
+    let v = desk
+        .ask(
+            "work.tenant.verify",
+            json!({"selected_tenant_id":"Lab tenant-a"}),
+        )
+        .await;
+    assert_eq!(v["status"], "INVALID_INPUT", "{v}");
+    assert!(v.to_string().contains("work.tenant.lookup"), "{v}");
+    let v = desk
+        .ask("work.tenant.verify", json!({"tenant_name":"Lab tenant-a"}))
+        .await;
+    assert_eq!(v["status"], "OK", "{v}");
+    let v = desk.ask("work.tenant.current", json!({})).await;
+    assert_eq!(v["data"]["selected_tenant_id"], tenant, "{v}");
+    assert_eq!(v["data"]["name"], "Lab tenant-a", "{v}");
+    // The Work keeps that one tenant, whatever else is looked up.
+    let v = desk
+        .ask("work.tenant.verify", json!({"tenant_name":"Lab tenant-b"}))
+        .await;
+    assert_ne!(v["status"], "OK", "{v}");
+
+    let with = |mut p: Value| {
+        p["selected_tenant_id"] = tenant.clone();
+        p
+    };
+    let v = desk.ask("soc.case.list", with(json!({}))).await;
+    assert_eq!(v["status"], "OK", "{v}");
+    assert!(v["data"]["observed_at"].is_u64(), "{v}");
+    let case = v["data"]["items"][0]["_id"].clone();
+    let v = desk
+        .ask("soc.case.inventory", with(json!({"id":case})))
+        .await;
+    assert_eq!(v["status"], "OK", "{v}");
+    assert!(v["data"]["completeness_reason"].is_string(), "{v}");
+    let alert = &v["data"]["pages"][0]["associated_alerts"][0];
+    let v = desk
+        .ask(
+            "soc.alert.detail",
+            with(json!({"id":alert["id"],"index":alert["index"]})),
+        )
+        .await;
+    assert_eq!(v["status"], "OK", "{v}");
+    assert_eq!(v["data"]["id"], alert["id"], "{v}");
+}
+
 /// Answers the Work that still has an opening when the Core ends, the one whose opening was withdrawn, and how many
 /// requests were sent.
 async fn first_run(
@@ -230,6 +310,7 @@ async fn first_run(
 ) -> (String, String, u64) {
     let store = &app.workers.settings.store;
     assert_eq!(product.ask("public-comment mismatch")["ready"], true);
+    from_a_name(app, site).await;
     let mine = Desk::new(app, RICK, site).await;
     let beside = Desk::new(app, RICK, site).await;
     let elsewhere = Desk::new(app, ["fixture-member", "another-chat"], site).await;
