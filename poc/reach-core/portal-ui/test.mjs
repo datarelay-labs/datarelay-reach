@@ -1355,3 +1355,14 @@ test("Reach symbol: portfolio geometry, one-line product name, symbol-only colla
     await p.close();
   });
 });
+
+test("English interface assets", () => {
+  for (const dir of ["src","dist","../crates/reach-gateway/src","../contract"]) {
+    for (const path of readdirSync(dir,{recursive:true})) {
+      if (!/\.(tsx?|js|html|css|rs)$/.test(path) || path==="admin/zones.ts") continue;
+      const source = read(dir+"/"+path).split("\n#[cfg(test)]\nmod tests")[0];
+      const found = source.match(/[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u);
+      assert.equal(found?.[0],undefined,path);
+    }
+  }
+});

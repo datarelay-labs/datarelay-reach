@@ -910,3 +910,28 @@ mod tests {
         assert_parity(&s);
     }
 }
+
+#[test]
+fn every_restore_failure_has_a_way_back() {
+    let source = include_str!("../../../../reach-core/src/workers.rs");
+    let judge = source.split_once("fn judge_reason(").unwrap().1.split_once("\n}").unwrap().0;
+    for word in judge.split('"').skip(1).step_by(2).chain(["corrupt"]) {
+        if matches!(word,"ended"|"savedAt"|"state"|"upstreamExpiresAt"|"nativeExpiresAt"|"cookies"|"expires"|"origins") {continue;}
+        let phase = super::normalized_auth(Some(word));
+        let s = browser(phase,None);
+        assert_eq!(s.next_action,AGAIN,"{word}");
+        if phase!="expired" {assert_eq!(s.label,"Sign-in required");}
+    }
+}
+#[test]
+fn public_and_restored_are_not_confirmed() {
+    assert_eq!(browser("open",None).label,"Not signed in");
+    assert_eq!(browser("restored",None).label,"Sign-in saved - not checked yet");
+}
+#[test]
+fn known_empty_desktop_is_not_missing_data() {
+    let t=DesktopTarget{id:"pc".into(),alias:"Office".into()};
+    let mut data=Summary::default();
+    data.works.push(Work{id:"w".into(),generation:1,label:"Review".into(),created:0,last_used:0,client:None,browsers:vec![]});
+    assert_eq!(Connection::rdp(&t,Some(&data)).state.label,"Not connected");
+}

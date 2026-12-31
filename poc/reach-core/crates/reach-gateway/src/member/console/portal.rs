@@ -1660,6 +1660,9 @@ async fn portal_public_and_private_route_boundary() {
     let mut pages = HashMap::new();
     for (method, path, status) in [
         ("GET", "/reach", 200),
+        ("GET", "/native-login/member/portal", 303),
+        ("GET", "/native-login/member/portal/?app=desk", 303),
+        ("GET", "/native-login/member/portal/target", 303),
         ("GET", "/reach/docs", 200),
         ("HEAD", "/reach", 200),
         ("HEAD", "/reach/docs", 200),

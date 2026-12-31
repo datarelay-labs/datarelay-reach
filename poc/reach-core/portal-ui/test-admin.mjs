@@ -606,7 +606,7 @@ test("sign-in and Administration", async (t) => {
     start(model("timezone"), { "GET network": () => [200, edge()], "GET timezone": state, "POST timezone": (v) => { zones[v.scope === "personal" ? "userTimezone" : "platformDefaultTimezone"] = v.timezone; return state(); } });
     const p = await open(PORTAL + "administration/timezone", { width: 390, scheme: "light" });
     const results = p.getByRole("option");
-    for (const label of ["Your timezone", "Timezone of this Reach"]) {
+    for (const label of ["Your timezone", "System timezone"]) {
       const field = p.getByRole("combobox", { name: label });
       const chosen = p.locator(".reach-zone").filter({ has: field }).getByTestId("chosen-zone");
       for (const [typed, first] of [["japan", "Asia/Tokyo"], ["JAPAN", "Asia/Tokyo"], ["tokyo", "Asia/Tokyo"], ["일본", "Asia/Tokyo"], ["도쿄", "Asia/Tokyo"], ["Osaka", "Asia/Tokyo"], ["asia/tokyo", "Asia/Tokyo"], ["한국", "Asia/Seoul"], ["서울", "Asia/Seoul"], ["new york", "America/New_York"], ["뉴욕", "America/New_York"], ["san francisco", "America/Los_Angeles"], ["utc", "UTC"]]) {
@@ -628,11 +628,13 @@ test("sign-in and Administration", async (t) => {
     await shot(p, "timezone-search");
     await mine.press("Enter");
     assert.match(await p.getByTestId("chosen-zone").first().innerText(), /Asia\/Tokyo\s+Japan · GMT\+09:00/);
-    await p.getByRole("button", { name: "Save your timezone" }).click();
+    await p.getByRole("button", { name: "Save", exact: true }).click();
     await p.getByText(/Your times are shown in Asia\/Tokyo now/).waitFor();
     assert.match(await p.getByTestId("chosen-zone").last().innerText(), /Asia\/Seoul/);
-    await p.getByRole("button", { name: "Use the one of this Reach" }).click();
-    await p.getByRole("button", { name: "Save your timezone" }).click();
+    await mine.click();
+    assert.match(await results.first().innerText(), /System default \(Asia\/Seoul\)/);
+    await results.first().click();
+    await p.getByRole("button", { name: "Save", exact: true }).click();
     await p.getByText(/Your times are shown in Asia\/Seoul now/).waitFor();
     assert.deepEqual(sent("timezone").map(({ scope, timezone }) => [scope, timezone]), [["personal", "Asia/Tokyo"], ["personal", null]]);
     assert.ok(await fits(p));
