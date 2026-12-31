@@ -1554,6 +1554,9 @@ async function live_viewer() {
   await two.locator("#views").waitFor({ timeout: 20000 });
   check("and offers the other one", (await two.locator("#views option").allTextContents()).length === 2);
   await shot(two, "10-two-works");
+  // A page nobody types in draws nothing by itself: the caret of the field the person wrote in would.
+  await navigate(ai, undefined, "/notes");
+  await pause(2000);
   const seenBy = async window => (await said(window)).picture, [quietOne, movingOne] = [await seenBy(page), await seenBy(two)];
   await navigate(second, second.work, "/moving");
   check("what one AI does moves its own picture", await until(two, view => view.picture !== movingOne), words(await said(two)));
