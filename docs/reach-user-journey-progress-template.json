@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "b590100b4d72719c6d148856db29721bec02bfdf778ed84e7cc434554000079f",
+ "plan_sha256": "7862686b5a5d1cfb4ccc907020eb736e6d6fed532d96390e4fa9864530a91f4c",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -73,6 +73,8 @@
   {"cell": "J01-06-C_ANY_DOCS", "assertion": "J01.06-c", "client": "ANY", "target": "DOCS", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},
   {"cell": "J01-06-D_ANY_AIO-OR-APAC", "assertion": "J01.06-d", "client": "ANY", "target": "AIO/APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},
   {"cell": "J01-06-E_ANY_AIO-OR-APAC", "assertion": "J01.06-e", "client": "ANY", "target": "AIO/APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},
+  {"cell": "J01-06-F_CHATGPT_APAC", "assertion": "J01.06-f", "client": "CHATGPT", "target": "APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC", "CHATGPT"], "status": "NOT_RUN"},
+  {"cell": "J01-06-F_CLAUDE_APAC", "assertion": "J01.06-f", "client": "CLAUDE", "target": "APAC", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},
   {"cell": "J01-06-Z_ANY_DEV", "assertion": "J01.06-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO", "APAC"], "status": "NOT_RUN"},
   {"cell": "J01-07-A_ANY_AIO", "assertion": "J01.07-a", "client": "ANY", "target": "AIO", "level": "L3", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
   {"cell": "J01-07-B_TECH_FIX", "assertion": "J01.07-b", "client": "TECH", "target": "FIX", "level": "L2", "mandatory": true, "needs": ["SERVED", "AIO"], "status": "NOT_RUN"},
