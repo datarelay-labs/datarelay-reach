@@ -1,6 +1,6 @@
 {
  "schema": 2,
- "plan_sha256": "b590100b4d72719c6d148856db29721bec02bfdf778ed84e7cc434554000079f",
+ "plan_sha256": "9e64a5a54ec3d7e2653a7b74d67c4ab595823f70247ea6c8006362a60765a955",
  "note": "First state of a run: every cell NOT_RUN. The run itself lives in the ledger of tools/reach_user_journey_run.py, not in a copy of this file.",
  "cells": [
   {"cell": "J00-01-A_OPERATOR_DEV", "assertion": "J00.01-a", "client": "OPERATOR", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
@@ -48,6 +48,7 @@
   {"cell": "J01-03-D_ANY_DEV", "assertion": "J01.03-d", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
   {"cell": "J01-03-E_ANY_AIO-OR-APAC-OR-DOCS", "assertion": "J01.03-e", "client": "ANY", "target": "AIO/APAC/DOCS", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
   {"cell": "J01-03-F_ANY_DEV", "assertion": "J01.03-f", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
+  {"cell": "J01-03-G_PERSON_DEV", "assertion": "J01.03-g", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
   {"cell": "J01-03-Z_ANY_DEV", "assertion": "J01.03-z", "client": "ANY", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED"], "status": "NOT_RUN"},
   {"cell": "J01-04-A_PERSON_DEV", "assertion": "J01.04-a", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "MEMBER2"], "status": "NOT_RUN"},
   {"cell": "J01-04-B_PERSON_DEV", "assertion": "J01.04-b", "client": "PERSON", "target": "DEV", "level": "L3", "mandatory": true, "needs": ["SERVED", "MEMBER2"], "status": "NOT_RUN"},
