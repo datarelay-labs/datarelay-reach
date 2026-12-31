@@ -1072,9 +1072,10 @@ fn keeps_beside_large_ones(size: u64, files: u64) -> (u32, std::time::Duration) 
         assert_eq!(saved["sha256"], sha);
         let id = saved["id"].as_str().unwrap();
         thread::scope(|scope| {
+            let before = vault.usage().sealed_bytes();
             let saving = scope.spawn(|| vault.keep(&mut alice, "alice", "s", id));
             let start = Instant::now();
-            while *vault.pending.lock().unwrap() == 0 {
+            while vault.usage().sealed_bytes() < before + size {
                 assert!(!saving.is_finished() && start.elapsed() < Duration::from_secs(10));
                 thread::sleep(Duration::from_millis(1));
             }
@@ -1115,6 +1116,119 @@ fn keeping_100_mib_does_not_delay_another_members_list_or_keep() {
 fn a_gibibyte_keep_does_not_stop_another_members_list_or_keep() {
     let (times, longest) = keeps_beside_large_ones(1 << 30, 1);
     assert!(times > 10 && longest < std::time::Duration::from_secs(5));
+}
+
+/// Room for two is room for two, however the saves fall together: neither counts the other's bytes twice.
+#[test]
+fn two_members_that_fill_the_vault_together_both_get_their_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("kept");
+    let usage = Arc::new(SharedUsage::default());
+    let vault = EvidenceVault::new(usage.clone(), Some(durable(&root).with_cap(40_000)));
+    let saves = |member: &'static str, mark: u8, together: &std::sync::Barrier| {
+        let mut live = session(dir.path(), &Arc::new(SharedUsage::default()), member);
+        for round in 0..150 {
+            let (id, bytes) = page(&mut live, mark);
+            assert_eq!(bytes.len(), 20_000);
+            together.wait();
+            let kept = vault.keep(&mut live, member, "s", &id);
+            assert_eq!(kept.status, "OK", "{member} {round}: {:?}", kept.data);
+            together.wait();
+            vault.uncommit(member, &id).unwrap();
+            vault.store(member).lock().unwrap().discard(&id);
+        }
+    };
+    let together = std::sync::Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| saves("alice", 1, &together));
+        scope.spawn(|| saves("bob", 2, &together));
+    });
+    assert_eq!(usage.sealed_bytes(), 0);
+}
+
+/// What makes room and what it makes room for: a start finds one of them, wherever the Core stopped, and a refusal keeps the old one.
+#[test]
+fn what_makes_room_is_there_until_the_new_one_is_and_never_beside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("kept");
+    let usage = Arc::new(SharedUsage::default());
+    let vault = EvidenceVault::new(usage.clone(), Some(durable(&root).with_cap(40_000)));
+    let mut live = session(dir.path(), &usage, "alice");
+    let mut keep = |mark: u8, asked: bool| {
+        let (id, _) = page(&mut live, mark);
+        let reply = if asked {
+            vault.keep(&mut live, "alice", "s", &id)
+        } else {
+            vault.keep_download(&mut live, "alice", "s", "", &id)
+        };
+        (id, reply)
+    };
+    let (old, first) = keep(1, false);
+    let (_, second) = keep(2, true);
+    assert_eq!((first.status, second.status), ("OK", "OK"));
+    let item = root.join(member_dir("alice")).join(&old);
+    // Its record cannot step aside: nothing is taken, and the old one is served on.
+    fs::rename(item.join(RECORD), item.join("away")).unwrap();
+    let (new, refused) = keep(3, true);
+    assert_eq!(refused.status, "DOWNLOAD_FAILED");
+    assert!(vault.store("alice").lock().unwrap().has(&old));
+    assert!(!vault.store("alice").lock().unwrap().has(&new));
+    assert_eq!(usage.sealed_bytes(), 40_000);
+    fs::rename(item.join("away"), item.join(RECORD)).unwrap();
+    // The Core stops after the old one stepped aside and before the new one is committed: the old one is back.
+    vault
+        .step_aside("alice", std::slice::from_ref(&old), &new)
+        .unwrap();
+    assert!(!item.join(RECORD).exists());
+    let (again, _) = vault_over(&root);
+    assert_eq!(again.restore().kept, 2);
+    assert!(again.store("alice").lock().unwrap().has(&old));
+    // It stops when the new one is committed and before the old one is gone: only the new one is there.
+    let (newer, kept) = {
+        let (id, _) = page(&mut live, 4);
+        (id.clone(), vault.keep(&mut live, "alice", "s", &id))
+    };
+    assert_eq!(kept.status, "OK", "{:?}", kept.data);
+    assert_eq!(kept.data.unwrap()["removed"][0]["id"], old);
+    assert!(!item.exists());
+    let left = root.join(member_dir("alice")).join(&newer);
+    fs::create_dir(&item).unwrap();
+    fs::copy(left.join(RECORD), aside_record(&item, &newer)).unwrap();
+    let (last, counts) = vault_over(&root);
+    assert_eq!(last.restore().kept, 2);
+    assert!(!last.store("alice").lock().unwrap().has(&old));
+    assert!(!item.exists());
+    assert_eq!(counts.sealed_bytes(), 40_000);
+}
+
+#[test]
+fn what_a_person_is_deleting_is_not_kept_again_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let usage = Arc::new(SharedUsage::default());
+    let vault = EvidenceVault::new(usage.clone(), Some(durable(&dir.path().join("kept"))));
+    let mut live = session(dir.path(), &usage, "alice");
+    let (id, _) = page(&mut live, 1);
+    assert_eq!(
+        vault
+            .keep_download(&mut live, "alice", "s", "w", &id)
+            .status,
+        "OK"
+    );
+    let deleting = vault.deleting("alice", &id);
+    assert!(vault.delete_owned("alice", "w", "s", &id).unwrap());
+    // The browser still has its copy, and an AI asks to keep it before that is gone too.
+    assert_eq!(
+        vault.keep_for(&mut live, "alice", "s", "w", &id).status,
+        "ARTIFACT_UNAVAILABLE"
+    );
+    assert!(vault.items("alice", "").is_empty());
+    let (other, _) = page(&mut live, 2);
+    assert_eq!(
+        vault.keep_for(&mut live, "alice", "s", "w", &other).status,
+        "OK"
+    );
+    drop(deleting);
+    assert!(vault.deleting.lock().unwrap().is_empty());
 }
 
 #[test]

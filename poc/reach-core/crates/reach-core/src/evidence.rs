@@ -123,8 +123,10 @@ pub(crate) struct EvidenceVault {
     durable: Option<Durable>,
     members: Mutex<HashMap<String, MemberEvidence>>,
     pub limits: Arc<crate::file_limits::Files>,
-    /// Plain bytes against the vault quota, including memory-only evidence.
-    pending: Mutex<u64>,
+    /// One save at a time looks for room and takes it.
+    admission: Mutex<()>,
+    /// What a person is deleting now, by member and ID: until the last copy is gone nothing keeps it again.
+    deleting: Mutex<Vec<(String, String)>>,
     gate: Mutex<()>,
     /// What a start found and could not read: whose directory it is in, and where it is.
     unread: Mutex<Vec<(String, PathBuf)>>,
@@ -143,7 +145,8 @@ impl EvidenceVault {
         usage.set_policy(limits.clone());
         Arc::new(EvidenceVault {
             limits,
-            pending: Default::default(),
+            admission: Default::default(),
+            deleting: Default::default(),
             usage,
             durable,
             members: Default::default(),
@@ -361,6 +364,9 @@ impl EvidenceVault {
         }
         let store = self.store(member);
         let mut vault = when_free(&store);
+        if self.is_deleting(member, id) {
+            return Reply::refused("ARTIFACT_UNAVAILABLE");
+        }
         let size = vault.additional_bytes(&evidence);
         if vault.shares_original(&evidence) && !vault.has(id) {
             if let Some(state) = self.durable.as_ref().and_then(|d| d.state.as_ref()) {
@@ -374,10 +380,11 @@ impl EvidenceVault {
             }
         }
         let limits = self.limits.get();
-        let mut pending = self.pending.lock().unwrap();
+        let admission = self.admission.lock().unwrap();
+        // With what other saves have taken and not written yet.
         let held = self.usage.sealed_bytes();
         let cap = limits.vault_bytes;
-        let over = (held + *pending + size).saturating_sub(cap);
+        let over = (held + size).saturating_sub(cap);
         let usage = vault.capture_usage();
         let personal = usage.bytes + usage.file_bytes;
         let items = usage.items + usage.file_items;
@@ -411,14 +418,23 @@ impl EvidenceVault {
         } else {
             None
         };
-        *pending += size;
-        drop(pending);
-        let mut reply = vault.accept_work_evidence(evidence, site, work, &spared);
-        *self.pending.lock().unwrap() -= size;
+        let counted = new && self.durable.is_some();
+        if counted {
+            self.usage.reserve_sealed(size);
+        }
+        drop(admission);
+        let mut reply = vault.accept_reserved(evidence, site, work, &spared, counted);
         if reply.status != "OK" {
+            if counted {
+                self.usage.release_sealed(size);
+            }
             return reply;
         }
-        if let Err(status) = self.commit(&vault, member, id) {
+        // What makes room steps aside first, then the new one is committed, then the old ones go. Wherever this stops, a start of
+        // the Core finds either the new one or all of the old ones, and never both.
+        let aside = self.step_aside(member, &spared, id);
+        if let Err(status) = aside.and_then(|()| self.commit(&vault, member, id)) {
+            self.step_back(member, &spared, id);
             if new {
                 vault.discard(id);
             }
@@ -426,13 +442,10 @@ impl EvidenceVault {
         }
         let mut removed = Vec::new();
         for oldest in &spared {
-            // One whose record stays would come back at the next start, so it is not given up here either.
-            if self.uncommit(member, oldest).is_ok() {
-                if let Some(record) = vault.evidence_record(oldest) {
-                    removed.push(json!({"id":oldest,"name":record["metadata"]["name"]}));
-                }
-                vault.discard(oldest);
+            if let Some(record) = vault.evidence_record(oldest) {
+                removed.push(json!({"id":oldest,"name":record["metadata"]["name"]}));
             }
+            vault.discard(oldest);
         }
         if let Some(Value::Object(data)) = reply.data.as_mut() {
             if !removed.is_empty() {
@@ -549,6 +562,16 @@ impl EvidenceVault {
         if !item.is_dir() {
             return Err("not an item");
         }
+        // It had stepped aside for another one when the Core stopped. Where that one is there, this one goes; else it is back.
+        if let Some((aside, newer)) = stepped_aside(item) {
+            let instead = item
+                .parent()
+                .is_some_and(|all| all.join(&newer).join(RECORD).exists());
+            if instead {
+                return Err("replaced");
+            }
+            fs::rename(&aside, item.join(RECORD)).map_err(|_| UNREAD)?;
+        }
         // No record: the save did not end (or the record was lost); a record that does not open was not sealed for this.
         let bytes = durable
             .sealer
@@ -638,7 +661,10 @@ impl EvidenceVault {
         };
         let mut store = when_free(&store);
         if let Some(directory) = self.directory(member) {
-            std::fs::remove_file(directory.join(id).join(RECORD))?;
+            let item = directory.join(id);
+            std::fs::remove_file(
+                stepped_aside(&item).map_or_else(|| item.join(RECORD), |(aside, _)| aside),
+            )?;
         }
         store.discard(id);
         Ok(true)
@@ -887,14 +913,85 @@ pub(crate) fn digest(member: &str) -> String {
         .collect()
 }
 
+/// The record of an item that makes room for `newer`: it commits nothing under this name.
+fn aside_record(item: &Path, newer: &str) -> PathBuf {
+    item.join(format!("{RECORD}.for.{newer}"))
+}
+
+/// Such a record, when the item has no other one.
+fn stepped_aside(item: &Path) -> Option<(PathBuf, String)> {
+    if item.join(RECORD).exists() {
+        return None;
+    }
+    let prefix = format!("{RECORD}.for.");
+    fs::read_dir(item).ok()?.flatten().find_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let newer = name.strip_prefix(&prefix)?;
+        reach_artifact::text::is_file_id(newer).then(|| (entry.path(), newer.to_owned()))
+    })
+}
+
+/// A deletion that goes on; dropped when the last copy is gone.
+pub(crate) struct Deleting<'a>(&'a EvidenceVault, (String, String));
+
+impl Drop for Deleting<'_> {
+    fn drop(&mut self) {
+        let mut all = self.0.deleting.lock().unwrap();
+        if let Some(at) = all.iter().position(|one| *one == self.1) {
+            all.swap_remove(at);
+        }
+    }
+}
+
 impl EvidenceVault {
+    /// Said before a kept item is deleted and held until the browser's own copy is gone too: a call of an AI that asks to keep it
+    /// meanwhile is refused, and does not bring back what the person has just deleted.
+    pub(crate) fn deleting(&self, member: &str, id: &str) -> Deleting<'_> {
+        let one = (member.to_owned(), id.to_owned());
+        self.deleting.lock().unwrap().push(one.clone());
+        Deleting(self, one)
+    }
+
+    fn is_deleting(&self, member: &str, id: &str) -> bool {
+        self.deleting
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(whose, which)| whose == member && which == id)
+    }
+
+    fn step_aside(&self, member: &str, spared: &[String], newer: &str) -> Result<(), &'static str> {
+        let Some(directory) = self.directory(member) else {
+            return Ok(());
+        };
+        spared.iter().try_for_each(|id| {
+            let item = directory.join(id);
+            fs::rename(item.join(RECORD), aside_record(&item, newer))
+                .and_then(|()| fs::File::open(&item)?.sync_all())
+                .map_err(|_| "DOWNLOAD_FAILED")
+        })
+    }
+
+    /// Undoes `step_aside`. One that cannot be put back now is put back by the next start, because `newer` is not there.
+    fn step_back(&self, member: &str, spared: &[String], newer: &str) {
+        let Some(directory) = self.directory(member) else {
+            return;
+        };
+        for id in spared {
+            let item = directory.join(id);
+            let _ = fs::rename(aside_record(&item, newer), item.join(RECORD));
+        }
+    }
+
     /// Invalidate the durable commit record before releasing a listed member item.
     pub(crate) fn uncommit(&self, member: &str, id: &str) -> Result<(), &'static str> {
         if !reach_artifact::text::is_file_id(id) {
             return Err("DENIED");
         }
         if let Some(dir) = self.directory(member) {
-            fs::remove_file(dir.join(id).join(RECORD)).map_err(|_| "OUTCOME_UNKNOWN")?;
+            let item = dir.join(id);
+            let record = stepped_aside(&item).map_or_else(|| item.join(RECORD), |(aside, _)| aside);
+            fs::remove_file(record).map_err(|_| "OUTCOME_UNKNOWN")?;
         }
         Ok(())
     }

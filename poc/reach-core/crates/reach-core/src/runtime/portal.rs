@@ -231,6 +231,8 @@ impl MemberPortal {
         let result = match s.work.as_str() {
             "member" if s.generation == 0 && !s.desktop => {
                 let store = vault.peek(&a.member).ok_or("DENIED")?;
+                let _deleting =
+                    matches!(op, Operation::Delete).then(|| vault.deleting(&a.member, &s.id));
                 let (result, origin) = {
                     let mut store = crate::evidence::when_free(&store);
                     let origin = if matches!(op, Operation::Delete) {
@@ -289,6 +291,7 @@ impl MemberPortal {
                 let shown = reach_gateway::viewer::Shown {
                     client: names.get(&record.principal).cloned().unwrap_or_default(),
                     work: record.label.clone(),
+                    key: crate::evidence::digest(&record.id),
                 };
                 (record, shown)
             })
@@ -413,6 +416,7 @@ impl reach_gateway::viewer::WorkGuide for MemberPortal {
                         Shown {
                             client: String::new(),
                             work: "Opened in Reach".into(),
+                            key: String::new(),
                         }
                     } else {
                         named(&work)?

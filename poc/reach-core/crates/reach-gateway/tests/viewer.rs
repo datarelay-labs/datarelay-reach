@@ -461,6 +461,7 @@ impl WorkGuide for Names {
         Some(Shown {
             client: "Night shift".into(),
             work: "Case review".into(),
+            key: "a1b2c3d4".into(),
         })
     }
     fn open<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Vec<OpenView>> {
@@ -618,10 +619,16 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
     viewer.guide.set(&names);
     let (code, told) = state("owner-a").await;
     assert_eq!(
-        (&told["client"], &told["work"], &told["app"]["key"]),
+        (
+            &told["client"],
+            &told["work"],
+            &told["work_key"],
+            &told["app"]["key"]
+        ),
         (
             &json!("Night shift"),
             &json!("Case review"),
+            &json!("a1b2c3d4"),
             &json!("harbor")
         )
     );
@@ -629,7 +636,7 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
     let views = to_bytes(views.into_body(), 1024).await.unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&views).unwrap(),
-        json!({"views":[{"href":"/native-login/x/","client":"Night shift","work":"Case review","app":"of owner-a"}]})
+        json!({"views":[{"href":"/native-login/x/","client":"Night shift","work":"Case review","key":"a1b2c3d4","app":"of owner-a"}]})
     );
     assert_eq!(
         (code, &told["control"], &told["working"]),
@@ -777,6 +784,12 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
     assert_eq!(held.headers()["x-reach-view"], "control");
     assert_eq!(state("owner-a").await.1["mine"], true);
     assert_eq!(ask("POST", "input", None, "owner-a").await.status(), 422);
+    // Also with control in the person's hand: the size comes from the window that shows the session, not from the one before it.
+    // (422 is this driver's answer to a size it does not know: it was asked.)
+    for (page, answer) in [(Some(first), 409), (None, 409), (Some(second), 422)] {
+        let got = ask("POST", "viewport", page, "owner-a").await.status();
+        assert_eq!(got, answer, "{page:?}");
+    }
     // The browser sends an input whose answer was lost once more by itself. The driver is not asked again.
     let input = uuid::Uuid::new_v4().to_string();
     for answer in [422, 504] {
@@ -808,7 +821,7 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
         .is_err());
     assert_eq!(
         state("owner-a").await.1,
-        json!({"control":"none","ended":"work_ended","saved":true,"run":told["run"],"app":{"key":"harbor","name":"Harbor"},"client":"Night shift","work":"Case review"})
+        json!({"control":"none","ended":"work_ended","saved":true,"run":told["run"],"app":{"key":"harbor","name":"Harbor"},"client":"Night shift","work":"Case review","work_key":"a1b2c3d4"})
     );
     let other = ask("GET", "state", None, "owner-b").await;
     assert_eq!(other.status(), 404);

@@ -718,6 +718,10 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
             let Some(person) = admitted.as_ref().filter(|_| !live.watching()) else {
                 return status(409);
             };
+            // A window that no longer shows the session has no say in the size of what another one shows.
+            if action == "viewport" && !live.shows(page_id(&parts.headers)) {
+                return status(409);
+            }
             person
         } else {
             driver

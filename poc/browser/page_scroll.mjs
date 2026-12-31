@@ -57,16 +57,15 @@ export async function stepPort(port,{start=false}={}){
  const drawn=mark(),height=port.scrollHeight;
  if(start)port.scrollTo({top:0,behavior:"instant"});
  else port.scrollBy({top:Math.max(20,Math.floor(port.clientHeight*0.7)),behavior:"instant"});
- const until=performance.now()+900;
+ const until=performance.now()+900,waits=()=>Boolean(port.querySelector('[aria-busy="true"]')||port.getAttribute("aria-busy")==="true");
  for(let still=0,last=null;performance.now()<until;){
   await new Promise(resolve=>{const timer=setTimeout(resolve,60);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(timer);resolve();}));});
   const now=mark()+"|"+Math.round(port.scrollTop)+"|"+port.scrollHeight;
   still=now===last?still+1:0;last=now;
-  const waits=port.querySelector('[aria-busy="true"]')||port.getAttribute("aria-busy")==="true";
   // Rows that were drawn anew and hold still are the next ones. At the end of the way the page may still be fetching more.
-  if(still>=2&&!waits&&(mark()!==drawn||performance.now()>until-300))break;
+  if(still>=2&&!waits()&&(mark()!==drawn||performance.now()>until-300))break;
  }
- return {before:Math.round(before),after:Math.round(port.scrollTop),at_end:port.scrollTop>=port.scrollHeight-port.clientHeight-1,grew:port.scrollHeight>height,connected:port.isConnected};
+ return {before:Math.round(before),after:Math.round(port.scrollTop),at_end:port.scrollTop>=port.scrollHeight-port.clientHeight-1,grew:port.scrollHeight>height,pending:waits(),connected:port.isConnected};
 }
 export const scrollState=port=>({top:port.scrollTop,connected:port.isConnected});
 export const putBack=(port,{top,left})=>{if(port.isConnected&&(left===undefined||Math.abs(port.scrollTop-left)<=2))port.scrollTo({top,behavior:"instant"});};

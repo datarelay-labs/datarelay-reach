@@ -234,16 +234,24 @@ place_units() {
   # Security updates of the server restart whatever uses a library they replaced, at any hour. Reach is left out of that, because
   # people and AI clients work in it: needrestart goes on naming it. A file somebody else wrote under this name stays.
   local rule
-  if [[ -d $(dirname "$RESTART_RULE") ]] && { [[ ! -e $RESTART_RULE && ! -L $RESTART_RULE ]] || own_restart_rule; }; then
-    # The folder is not Reach's own: the file is made under a name nobody has, and a link is not followed.
+  if [[ -d $(dirname "$RESTART_RULE") && ! -e $RESTART_RULE && ! -L $RESTART_RULE ]]; then
+    # The folder is not Reach's own: the file is made under a name nobody has, and put in place only where there is none.
     rule=$(mktemp "$(dirname "$RESTART_RULE")/.reach-rule.XXXXXX")
-    printf '%s\n' "$RESTART_RULE_IS" "# This file is written anew at every update. Rules of your own belong in another file." '$nrconf{override_rc}{qr(^reach-(core|edge)\.service$)} = 0;' >"$rule"
+    restart_rule >"$rule"
     chmod 0644 "$rule"
-    mv -fT "$rule" "$RESTART_RULE"
+    mv -nT "$rule" "$RESTART_RULE"
+    rm -f -- "$rule"
+  elif [[ -d $(dirname "$RESTART_RULE") ]] && ! own_restart_rule; then
+    echo "Note: $RESTART_RULE is not as this installer writes it, and stays as it is. It should hold:"
+    restart_rule
   fi
 }
-RESTART_RULE_IS="# Written by reach-install: updates of the server do not restart Reach by themselves."
-own_restart_rule() { [[ -f $RESTART_RULE && ! -L $RESTART_RULE && $(head -n 1 "$RESTART_RULE") == "$RESTART_RULE_IS" ]]; }
+restart_rule() {
+  printf '%s\n' "# Written by reach-install: updates of the server do not restart Reach by themselves. A file that was changed stays as it is." \
+    '$nrconf{override_rc}{qr(^reach-(core|edge)\.service$)} = 0;'
+}
+# Whole and unchanged: what somebody has added to it is theirs.
+own_restart_rule() { [[ -f $RESTART_RULE && ! -L $RESTART_RULE ]] && restart_rule | cmp -s - "$RESTART_RULE"; }
 drop_restart_rule() { ! own_restart_rule || rm -f -- "$RESTART_RULE"; }
 # The programs are those of a release; everything else in the configuration stays what it is.
 config_for() { # RELEASE CONFIG

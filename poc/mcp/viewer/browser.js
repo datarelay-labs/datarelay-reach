@@ -44,7 +44,7 @@ function scheduleViewport() {
     if (key === lastViewport) return;
     lastViewport = key;
     try {
-      const response = await fetch("viewport",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(now)});
+      const response = await fetch("viewport",{method:"POST",headers:{"Content-Type":"application/json",...(LIVE ? {"X-Reach-Page":page} : {})},body:JSON.stringify(now)});
       // 422: this browser has no adjustable viewport; 404: the sign-in ended. Anything else (busy, rejected) is tried again.
       if (!response.ok && response.status !== 422 && response.status !== 404) retryViewport();
     } catch { retryViewport(); }

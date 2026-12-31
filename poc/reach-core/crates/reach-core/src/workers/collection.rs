@@ -61,13 +61,30 @@ fn may_name(title: &str) -> bool {
     ]
     .iter()
     .any(|word| plain.contains(word))
-        && !plain
-            .split(|c: char| !(c.is_ascii_alphanumeric() || "-_".contains(c)))
-            .any(|word| {
-                word.len() >= 24
-                    && word.contains(|c: char| c.is_ascii_digit())
-                    && word.contains(|c: char| c.is_ascii_alphabetic())
-            })
+        && !words(&plain).any(|word| {
+            [
+                "pin", "pwd", "pass", "psk", "totp", "2fa", "mfa", "cvv", "cvc", "jwt", "sid",
+                "bearer", "auth",
+            ]
+            .contains(&word)
+                || word.len() >= 24 && mixed(word)
+        })
+        // "Your code is A7K2QX": said to the person, and with something nobody would call a word.
+        && !(words(&plain).any(|word| ["your", "my", "code", "key"].contains(&word))
+            && words(&plain).any(|word| word.len() >= 5 && mixed(word) || is_code(word)))
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || "-_".contains(c)))
+}
+
+fn mixed(word: &str) -> bool {
+    word.contains(|c: char| c.is_ascii_digit()) && word.contains(|c: char| c.is_ascii_alphabetic())
+}
+
+/// As long as a code that is typed from a message.
+fn is_code(word: &str) -> bool {
+    (4..=8).contains(&word.len()) && word.chars().all(|c| c.is_ascii_digit())
 }
 
 fn capture_name(app: &str, zone: &str, data: &Map<String, Value>) -> String {
@@ -163,7 +180,14 @@ fn local_tile_name_keeps_unicode_and_omits_the_address() {
         ("Reset for kim@example.test", "Page"),
         ("비밀번호는 BlueRiver42", "Page"),
         ("Session 4f9d2c71aa0b4e55b1c2d3e4f5a6b7c8", "Page"),
+        ("Your PIN is BlueRiver42", "Page"),
+        ("Your code is 482913", "Page"),
+        ("Recovery key A7K2QX", "Page"),
         ("Case #1106 - 120934 events", "Case #1106 - 120934 events"),
+        (
+            "CVE-2026-1234 - Pinned alerts",
+            "CVE-2026-1234 - Pinned alerts",
+        ),
     ] {
         let data = json!({"source_title":title,"captured_at":"2025-01-01T18:00:00Z"});
         assert_eq!(

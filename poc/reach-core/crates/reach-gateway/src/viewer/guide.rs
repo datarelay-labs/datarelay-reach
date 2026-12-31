@@ -8,6 +8,8 @@ use std::sync::{Arc, OnceLock, Weak};
 pub struct Shown {
     pub client: String,
     pub work: String,
+    /// Tells two Works of one name apart. It names the Work to nobody else and opens nothing.
+    pub key: String,
 }
 
 /// A session of the person that a viewer can show.
@@ -48,6 +50,7 @@ impl Guide {
         if let Some(shown) = self.get().and_then(|guide| guide.work(member, work)) {
             state["client"] = json!(shown.client);
             state["work"] = json!(shown.work);
+            state["work_key"] = json!(shown.key);
         }
         if let Some((key, name)) = app {
             state["app"] = json!({"key": key, "name": name});
@@ -60,6 +63,6 @@ impl Guide {
             None => Vec::new(),
         };
         json!({"views": open.into_iter().map(|view| json!({"href": view.href, "client": view.shown.client,
-            "work": view.shown.work, "app": view.app})).collect::<Vec<_>>()})
+            "work": view.shown.work, "key": view.shown.key, "app": view.app})).collect::<Vec<_>>()})
     }
 }

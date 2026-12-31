@@ -278,7 +278,7 @@ const again = document.getElementById("again");
 again.addEventListener("click",()=>{ if (again.dataset.href) location.assign(again.dataset.href); else location.reload(); });
 retry.addEventListener("click",()=>location.reload());
 // What stands in place of the picture once it is over. `reopen` names the button that shows the session here again.
-let app = null, run = null, client = "";
+let app = null, run = null, client = "", workKey = "";
 // There is a sign-in to cancel only while one goes on: whoever took control of a page that is signed in returns it.
 let signingIn = null;
 function notice(title,text,returned=false,reopen=null) {
@@ -335,13 +335,14 @@ function finish(reason,saved) {
   notice(title,text + keptSignIn(saved));
   void offerOther();
 }
-// The same Work may have the application open again by now.
+// The same Work may have the application open again by now. Another Work of the same AI is offered by its name, and never as this one.
 async function offerOther() {
-  const same = (await openViews()).find(view => view.app === app?.name && view.client === client && view.href !== location.pathname && !here(view));
-  if (!same) return;
+  const open = (await openViews()).filter(view => view.app === app?.name && !sameAddress(view));
+  const same = open.find(view => view.key && view.key === workKey), other = same ?? open.find(view => view.client === client);
+  if (!other) return;
   again.hidden = false;
-  again.textContent = "Open viewer";
-  again.dataset.href = same.href;
+  again.textContent = same ? "Open viewer" : "Open " + (other.work || other.app);
+  again.dataset.href = other.href;
 }
 function elsewhere() {
   if (stopped) return;
@@ -396,6 +397,7 @@ async function look() {
 // Whose Work this is, in the words the person knows it by.
 function nameWork(state) {
   client = state.client ?? client;
+  workKey = state.work_key ?? workKey;
   const named = [state.client,state.work].filter(Boolean).join(" · ");
   if (!named || whose.title === named) return;
   whose.textContent = whose.title = named;
@@ -424,8 +426,8 @@ function checkLine() {
   else if (status.textContent.startsWith("No answer from Reach")) status.textContent = "";
 }
 // The person's own open sessions, each by its AI, its Work and its application. To choose one goes there.
-const here = view => new URL(view.href,location.href).pathname.replace(/\/+$/,"") === location.pathname.replace(/\/+$/,"") ||
-  view.client === client && view.work === (whose.title.slice(client ? client.length + 3 : 0)) && view.app === app?.name;
+const sameAddress = view => new URL(view.href,location.href).pathname.replace(/\/+$/,"") === location.pathname.replace(/\/+$/,"");
+const here = view => sameAddress(view) || Boolean(view.key) && view.key === workKey && view.app === app?.name;
 async function openViews() {
   try {
     const response = await ask("views",{cache:"no-store"});

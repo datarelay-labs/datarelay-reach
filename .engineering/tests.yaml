@@ -275,6 +275,34 @@ scenarios:
       - "an action answers with the look after it, is watched for what the page does later, and is told in full when it stops"
     release_gate: false
 
+  - id: POC-BROWSER-FIXTURE-006
+    cost: medium
+    estimated_seconds: 100
+    timeout_seconds: 420
+    agent_default: false
+    scope: integration
+    name: What people found in the browser and the viewer, in Chromium
+    level: integration
+    domains:
+      - "core"
+    triggers:
+      - pr
+      - preflight
+      - release
+    platforms:
+      - "linux"
+    command: >-
+      timeout --kill-after=15s 420s bash -lc '
+      cd poc/browser &&
+      npx --no-install playwright install chromium &&
+      bash ../../tools/ci_chromium_sandbox.sh &&
+      npm run test:fixture:repairs'
+    invariants:
+      - "a table that draws its rows while it is scrolled is read once each, is put back, and is complete only at an end that the page does not still fetch for"
+      - "the live viewer says whose Work it shows, that a broken line is broken, how every ending leads back, and offers another Work only as another one"
+      - "an input whose answer was lost is asked for once more and never done twice, and a slow page says where its time went"
+    release_gate: true
+
   - id: POC-MCP-STDIO-001
     cost: cheap
     estimated_seconds: 15

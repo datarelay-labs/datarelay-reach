@@ -334,15 +334,23 @@ install_unit() {
   # Security updates of the host do not restart the Core in the middle of somebody's work. needrestart goes on naming it. A file
   # somebody else wrote under this name stays.
   local rule
-  if [[ -d $(dirname "$RESTART_RULE") && ! -L $RESTART_RULE && (! -e $RESTART_RULE || (-f $RESTART_RULE && $(head -n 1 "$RESTART_RULE") == "$RESTART_RULE_IS")) ]]; then
+  if [[ -d $(dirname "$RESTART_RULE") && ! -e $RESTART_RULE && ! -L $RESTART_RULE ]]; then
     rule=$(mktemp "$(dirname "$RESTART_RULE")/.reach-rule.XXXXXX")
-    printf '%s\n' "$RESTART_RULE_IS" "# This file is written anew at every update. Rules of your own belong in another file." "\$nrconf{override_rc}{qr(^${CORE_UNIT//./\\.}\$)} = 0;" "\$nrconf{override_rc}{qr(^reach-edge\\.service\$)} = 0;" >"$rule"
+    restart_rule >"$rule"
     chmod 0644 "$rule"
-    mv -fT "$rule" "$RESTART_RULE"
+    # Not over a file that somebody has put there meanwhile.
+    mv -nT "$rule" "$RESTART_RULE"
+    rm -f -- "$rule"
+  elif [[ -d $(dirname "$RESTART_RULE") ]] && ! restart_rule | cmp -s - "$RESTART_RULE"; then
+    echo "note: $RESTART_RULE is not as this deployment writes it, and stays as it is. It should hold:"
+    restart_rule
   fi
 }
+restart_rule() {
+  printf '%s\n' "# Written by the deployment of Reach: updates of the host do not restart it by themselves. A file that was changed stays as it is." \
+    "\$nrconf{override_rc}{qr(^${CORE_UNIT//./\\.}\$)} = 0;" "\$nrconf{override_rc}{qr(^reach-edge\\.service\$)} = 0;"
+}
 RESTART_RULE=${RESTART_RULE:-${UNIT_DIR%/systemd/system}/needrestart/conf.d/reach-core.conf}
-RESTART_RULE_IS="# Written by the deployment of Reach: updates of the host do not restart it by themselves."
 
 bundle_tool() {
   as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$NODE" --experimental-vm-modules "$HERE/worker-bundle.mjs" "$@"

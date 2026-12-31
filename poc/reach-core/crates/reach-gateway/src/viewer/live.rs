@@ -251,6 +251,11 @@ impl LiveView {
         true
     }
 
+    /// Whether this window is the one that shows the session now.
+    pub(super) fn shows(&self, page: Option<Uuid>) -> bool {
+        page.is_some() && self.drivers.lock().unwrap().page == page
+    }
+
     /// The window that shows the session says how large it is. Nobody else's window changes the page.
     pub(super) async fn fit(&self, page: Option<Uuid>, size: Value) -> Value {
         let driver = {

@@ -1223,7 +1223,8 @@ export function createSemanticObserver(page,fileTransfer=false,
      for(const {key} of fresh)virtual.seen.add(key);
      take(fresh.map(({row})=>({...row,row_index:virtual.numbered=(virtual.numbered??virtual.collected-1)+1})));
      quiet=fresh.length?0:quiet+1;
-     if(step.at_end&&!step.grew&&!fresh.length)ended=true;
+     // The bottom of a table that says it is still fetching is not its end yet.
+     if(step.at_end&&!step.grew&&!step.pending&&!fresh.length)ended=true;
      else if(virtual.seen.size>=20000){stopped="row_limit";break;}
      // Steps that bring nothing new before the end: the page may still be fetching. The caller can go on once, and is told when that brings
      // nothing either. It is never taken for the end.

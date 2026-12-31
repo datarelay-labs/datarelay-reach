@@ -51,7 +51,7 @@ async function open(t,{state,views=[],width=1440,height=900}){
  await view.goto(`http://127.0.0.1:${server.address().port}/native-login/${ID}/`);
  return {view,world,shot:name=>shots&&view.screenshot({path:join(shots,name+".png")})};
 }
-const AI={control:"ai",mine:false,working:false,idle_s:2,run:"one",client:"Night shift ChatGPT",work:"Case review",app:{key:"harbor",name:"Harbor console"},origin:"https://console.harbor.example"};
+const AI={control:"ai",mine:false,working:false,idle_s:2,run:"one",client:"Night shift ChatGPT",work:"Case review",work_key:"k1",app:{key:"harbor",name:"Harbor console"},origin:"https://console.harbor.example"};
 const words=view=>view.locator("#watching-text").innerText();
 const until=async(read,match,label)=>{let last;for(let i=0;i<120;i++){last=await read();if(match(last))return last;await new Promise(resolve=>setTimeout(resolve,100));}assert.fail(label+": "+JSON.stringify(last));};
 
@@ -80,7 +80,7 @@ test("the bar says whose Work it is, what that AI does and that the picture is l
 });
 
 test("of several open sessions the shown one is named and another can be chosen",{timeout:60000},async t=>{
- const views=[{href:`/native-login/${ID}/`,client:AI.client,work:AI.work,app:"Harbor console"},{href:`/native-login/${OTHER}/`,client:"Claude",work:"Weekly report",app:"Harbor console"}];
+ const views=[{href:`/native-login/${ID}/`,client:AI.client,work:AI.work,key:"k1",app:"Harbor console"},{href:`/native-login/${OTHER}/`,client:"Claude",work:"Weekly report",key:"k2",app:"Harbor console"}];
  for(const width of [1440,1280]){
   const {view,shot}=await open(t,{state:AI,views,width,height:width===1440?900:720});
   await view.locator("#views").waitFor();
@@ -101,6 +101,23 @@ test("a line that is broken is said after ten seconds, with a way to try again",
  await until(()=>view.locator("#status").innerText(),text=>/^No answer from Reach for 1\d seconds\. The picture may be old\.$/u.test(text),"told");
  assert.equal(await view.locator("#retry").isVisible(),true);
  await shot("live-4-no-answer");
+});
+
+test("what is offered after the end is the same Work, or says that it is another one",{timeout:60000},async t=>{
+ const at=(key,work=AI.work)=>({href:`/native-login/${OTHER}/`,client:AI.client,work,key,app:AI.app.name});
+ for(const [views,says] of [
+  [[at("k1")],"Open viewer"],
+  // The same name, and still another Work.
+  [[at("k2")],"Open Case review"],
+  [[at("k2","Weekly report"),at("k1")],"Open viewer"],
+  [[{...at("k3"),client:"Claude"}],null]]){
+  const {view,world}=await open(t,{state:AI});
+  await until(()=>view.locator("#whose").innerText(),Boolean,"open");
+  Object.assign(world,{views,state:{control:"none",ended:"work_ended",saved:true,run:"one",app:AI.app,client:AI.client,work:AI.work,work_key:"k1"}});
+  await view.locator("#notice").waitFor();
+  if(says)assert.equal(await until(()=>view.locator("#again").innerText(),text=>text===says,says),says);
+  else{await view.waitForTimeout(500);assert.equal(await view.locator("#again").isVisible(),false);}
+ }
 });
 
 test("every ending says what became of the sign-in and leads back to the application",{timeout:90000},async t=>{

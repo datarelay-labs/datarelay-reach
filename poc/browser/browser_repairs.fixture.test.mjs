@@ -112,6 +112,31 @@ test("a table that draws its rows while it is scrolled is read to its end, once 
   assert.deepEqual([answer.status,answer.data.reason],["STALE_REFERENCE","table_changed"]);
  }finally{await page.close();}
 });
+// The bottom of a table is its end only when the page no longer says that it is fetching.
+for(const comes of [true,false])
+test("a table that is still fetching at its bottom is not complete: "+(comes?"the rest comes":"the rest does not come"),async()=>{
+ const page=await browser.newPage({viewport:{width:500,height:360}});
+ try{
+  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(40,{numbered:false})}));
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  await page.goto(origin);
+  await page.evaluate(comes=>{let asked=false;port.addEventListener("scroll",()=>{
+   if(asked||port.scrollTop<port.scrollHeight-port.clientHeight-1)return;
+   asked=true;port.setAttribute("aria-busy","true");
+   if(comes)setTimeout(()=>{space.style.height=60*25+"px";redraw(order=>[...order,...Array.from({length:20},(_,i)=>40+i)]);port.removeAttribute("aria-busy");},2000);
+  });},comes);
+  const names=[];let answer=await ui.observe({view:"rows",limit:200});
+  for(let calls=0;;calls++){
+   assert.ok(calls<10);
+   assert.equal(answer.status,"OK",JSON.stringify(answer));
+   names.push(...answer.data.rows.map(row=>row.cells[0]));
+   if(!answer.data.row_cursor)break;
+   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor,limit:200});
+  }
+  assert.equal(new Set(names).size,comes?60:40);
+  assert.deepEqual([answer.data.complete,answer.data.stopped],comes?[true,undefined]:[false,"not_advancing"]);
+ }finally{await page.close();}
+});
 test("a container is taken whole by its tiles, and the page says that it scrolls inside",async()=>{
  const page=await browser.newPage({viewport:{width:500,height:360}});
  try{

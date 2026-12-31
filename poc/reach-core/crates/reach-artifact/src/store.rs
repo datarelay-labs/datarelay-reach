@@ -269,6 +269,16 @@ impl SharedUsage {
     }
 
     /// File bytes held by every store now.
+    /// Room in the vault for a save that begins, counted at once so that two saves never count on the same room. The store counts the
+    /// bytes from then on when it takes the item (`accept_reserved`), and whoever reserved gives the room back when it does not.
+    pub fn reserve_sealed(&self, bytes: u64) {
+        Self::add(&self.sealed_bytes, bytes);
+    }
+
+    pub fn release_sealed(&self, bytes: u64) {
+        Self::sub(&self.sealed_bytes, bytes);
+    }
+
     pub fn sealed_bytes(&self) -> u64 {
         self.sealed_bytes.load(Ordering::SeqCst)
     }
@@ -1210,7 +1220,7 @@ impl<E: Env> ArtifactStore<E> {
         let at = self.position(id).expect("memory entry");
         let mut entry = self.entries.remove(at);
         self.track(&entry, false);
-        let result = self.seal_in(&mut entry, size, "", true);
+        let result = self.seal_in(&mut entry, size, "", true, true);
         if result.is_ok() {
             self.total -= size;
         } else {
@@ -2741,6 +2751,18 @@ impl<E: Env> ArtifactStore<E> {
         work: &str,
         spared: &[String],
     ) -> Reply {
+        self.accept_reserved(evidence, site, work, spared, false)
+    }
+
+    /// `reserved`: the room for the sealed bytes was counted before (`SharedUsage::reserve_sealed`).
+    pub fn accept_reserved(
+        &mut self,
+        evidence: Evidence,
+        site: &str,
+        work: &str,
+        spared: &[String],
+        reserved: bool,
+    ) -> Reply {
         if !self.authorized() {
             return Reply::status("AUTH_REQUIRED");
         }
@@ -2773,7 +2795,7 @@ impl<E: Env> ArtifactStore<E> {
             }
             self.file_items += 1;
         } else if self.sealer.is_some() {
-            if let Err(status) = self.seal_in(&mut entry, size, site, false) {
+            if let Err(status) = self.seal_in(&mut entry, size, site, false, reserved) {
                 return Reply::status(status);
             }
         } else if entry.data.is_none() {
@@ -2860,7 +2882,8 @@ impl<E: Env> ArtifactStore<E> {
         entry: &mut Entry,
         size: u64,
         site: &str,
-        reserved: bool,
+        charged: bool,
+        counted: bool,
     ) -> Result<(), &'static str> {
         let (Some(spool), Some(sealer)) = (self.spool.as_ref(), self.sealer.clone()) else {
             // What is kept has no place on the disk: that is a failure of the disk, not a limit somebody reached.
@@ -2915,7 +2938,7 @@ impl<E: Env> ArtifactStore<E> {
             let _ = fs::remove_dir_all(&directory);
             return Err(status);
         }
-        if !reserved {
+        if !charged {
             self.charge(size);
         }
         self.file_items += 1;
@@ -2925,7 +2948,7 @@ impl<E: Env> ArtifactStore<E> {
         entry.leaf = leaf;
         entry.reserved = size;
         entry.size = size;
-        if !reserved {
+        if !counted {
             SharedUsage::add(&self.shared.sealed_bytes, size);
         }
         entry.sealed = true;
