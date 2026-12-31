@@ -636,14 +636,20 @@ fn assemble_with(
             ("Native API", config.native_reads),
         ],
     });
+    let portal = Arc::new(runtime::portal::MemberPortal {
+        runtime: runtime.clone(),
+        workers: workers.clone(),
+        enrollment: enrollment.clone(),
+    });
+    let guide: Arc<dyn reach_gateway::viewer::WorkGuide> = portal.clone();
+    viewer.guide.set(&guide);
+    if let Some(service) = &desktop_service {
+        service.view.guide.set(&guide);
+    }
     let console = console
         .with_mcp(mcp.clone())
         .with_platform(platform.clone())
-        .with_portal(Arc::new(runtime::portal::MemberPortal {
-            runtime: runtime.clone(),
-            workers: workers.clone(),
-            enrollment: enrollment.clone(),
-        }));
+        .with_portal(portal);
     let health_workers = workers.clone();
     let health_desktops = desktop_manager.clone();
     let mut authorization = Router::new().route(

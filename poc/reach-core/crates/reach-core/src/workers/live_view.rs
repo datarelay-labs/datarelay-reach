@@ -3,7 +3,7 @@
 use super::*;
 use reach_gateway::{
     member::{team::Engine, MemberAuth},
-    viewer::{Facts, Holder, LiveSource, Moved},
+    viewer::{Facts, Holder, LiveSource, Moved, Of},
 };
 use std::sync::Weak;
 
@@ -77,6 +77,24 @@ impl LiveSource for Source {
         self.workers
             .upgrade()
             .is_some_and(|workers| !self.open(&workers))
+    }
+
+    fn of(&self) -> Option<Of> {
+        Some(Of {
+            work: self.work.clone(),
+            app: self.site.site_id.to_string(),
+            name: self.site.alias.clone(),
+        })
+    }
+
+    fn signing_in(&self) -> bool {
+        !self.control.handoff.load(Ordering::Acquire) || self.control.wanted.load(Ordering::Acquire)
+    }
+
+    fn saved(&self) -> Option<bool> {
+        let workers = self.workers.upgrade()?;
+        let site = self.site.site_id.to_string();
+        Some(workers.saved_standing(&self.member, &site) == Saved::Usable)
     }
 
     fn facts(&self) -> Facts {

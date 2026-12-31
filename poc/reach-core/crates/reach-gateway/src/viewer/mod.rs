@@ -1,7 +1,9 @@
+mod guide;
 mod live;
 mod socket;
 
-pub use live::{Facts, Holder, LiveSource, Moved};
+pub use guide::{Guide, OpenView, Shown, WorkGuide};
+pub use live::{Facts, Holder, LiveSource, Moved, Of};
 pub use socket::{Frame, SocketDriver, ViewerStream};
 
 use axum::{
@@ -54,6 +56,10 @@ pub trait AuthorizeOwner: Send + Sync {
 struct CookieRenewal(Arc<Mutex<bool>>);
 
 pub(crate) type Attempt = (Uuid, Uuid);
+
+fn page_id(headers: &HeaderMap) -> Option<Uuid> {
+    headers.get("x-reach-page")?.to_str().ok()?.parse().ok()
+}
 
 pub(crate) fn attempt(headers: &HeaderMap) -> Option<Attempt> {
     let id = |name: &str| {
@@ -197,7 +203,12 @@ pub struct Viewer {
     assets: Arc<Value>,
     owner_channel: Option<crate::owner::OwnerChannel>,
     diagnostics: Option<Diagnostics>,
+    pub guide: Guide,
 }
+
+/// A name for this run of Reach, by which an open page tells a restart from a session that ended.
+pub(crate) static RUN: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| Uuid::new_v4().to_string());
 
 static ASSETS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../../contract/viewer_assets.json"))
@@ -267,6 +278,7 @@ impl Viewer {
             assets: Arc::new(assets),
             owner_channel: None,
             diagnostics,
+            guide: Guide::default(),
         })
     }
 
@@ -553,28 +565,60 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
         }
         if !matches!(
             action.as_str(),
-            "" | "view.js" | "view.css" | "favicon.svg" | "ready" | "tabs" | "stream" | "state"
+            "" | "view.js"
+                | "view.css"
+                | "favicon.svg"
+                | "ready"
+                | "tabs"
+                | "stream"
+                | "state"
+                | "views"
         ) {
             return status(404);
         }
-        if (matches!(action.as_str(), "ready" | "tabs" | "stream" | "state") && cross_site)
+        if (matches!(
+            action.as_str(),
+            "ready" | "tabs" | "stream" | "state" | "views"
+        ) && cross_site)
             || (action == "stream" && wrong_origin)
         {
             return status(403);
         }
     }
-    if !post && action == "state" {
+    if !post && matches!(action.as_str(), "state" | "views") {
         let entry = match id {
             Some(id) => viewer.owned(id, &parts).await,
             None => None,
         };
-        return match entry.as_ref().and_then(|entry| entry.live.as_ref()) {
-            Some(live) => json_response(live.state().await),
-            None => status(404),
+        let Some(live) = entry.as_ref().and_then(|entry| entry.live.as_ref()) else {
+            // A page that knew another run of Reach learns that this is a new one, and nothing else.
+            let mut response = status(404);
+            response
+                .headers_mut()
+                .insert("x-reach-run", HeaderValue::from_str(&RUN).unwrap());
+            return response;
         };
+        let entry = entry.as_ref().unwrap();
+        let member = &entry.options.owner;
+        if action == "views" {
+            return json_response(viewer.guide.views(member).await);
+        }
+        let mut state = live.state().await;
+        state["run"] = json!(*RUN);
+        if state["ended"].is_string() {
+            if let Some(saved) = live.saved() {
+                state["saved"] = json!(saved);
+            }
+        }
+        if let Some(of) = live.of() {
+            viewer
+                .guide
+                .name(&mut state, member, &of.work, Some((&of.app, &of.name)));
+        }
+        return json_response(state);
     }
     // To look on is not to use Reach: only opening the page and acting in it keep the person's own session alive.
-    let acts = post
+    let acts = post && action != "viewport"
         || action.is_empty()
         || id.is_none_or(|id| {
             let leases = viewer.leases.lock().unwrap();
@@ -662,6 +706,12 @@ async fn dispatch(viewer: Viewer, request: Request<Body>) -> Response {
                     }
                     live.left();
                     return status(204);
+                }
+                // The size of the page follows the window that shows it, also while the AI has control.
+                "viewport" if live.watching() => {
+                    return status(socket::status(
+                        &live.fit(page_id(&parts.headers), body).await,
+                    ));
                 }
                 _ => {}
             }

@@ -60,6 +60,14 @@ pub enum Holder {
     Person,
 }
 
+/// What a session belongs to: the Work, and the application by its key in the portal and its name.
+#[derive(Clone, Debug)]
+pub struct Of {
+    pub work: String,
+    pub app: String,
+    pub name: String,
+}
+
 /// The Core's side of a live session.
 pub trait LiveSource: Send + Sync {
     /// Whether the person may watch the AI in this session now. Asked again before every picture.
@@ -67,6 +75,17 @@ pub trait LiveSource: Send + Sync {
     /// Whether the person may have control of it now.
     fn holdable(&self) -> bool;
     fn facts(&self) -> Facts;
+    fn of(&self) -> Option<Of> {
+        None
+    }
+    /// Whether the person has the session to sign in, and not in the middle of the AI's work.
+    fn signing_in(&self) -> bool {
+        true
+    }
+    /// Whether Reach has a sign-in saved for this application that it can offer again. `None` when there is no telling.
+    fn saved(&self) -> Option<bool> {
+        None
+    }
     fn work_ended(&self) -> bool {
         false
     }
@@ -151,6 +170,14 @@ impl LiveView {
         }
     }
 
+    pub(super) fn of(&self) -> Option<Of> {
+        self.source.of()
+    }
+
+    pub(super) fn saved(&self) -> Option<bool> {
+        self.source.saved()
+    }
+
     pub(super) fn watching(&self) -> bool {
         self.source.facts().holder != Holder::Person
     }
@@ -224,6 +251,21 @@ impl LiveView {
         true
     }
 
+    /// The window that shows the session says how large it is. Nobody else's window changes the page.
+    pub(super) async fn fit(&self, page: Option<Uuid>, size: Value) -> Value {
+        let driver = {
+            let drivers = self.drivers.lock().unwrap();
+            if page.is_none() || drivers.page != page {
+                return json!(409);
+            }
+            drivers.watch.as_ref().map(|watched| watched.driver.clone())
+        };
+        match driver {
+            Some(driver) => driver.call(DriverCall::Viewport(size)).await,
+            None => json!(409),
+        }
+    }
+
     pub(super) fn turnover(&self) -> watch::Receiver<u64> {
         let mut seen = self.turnover.subscribe();
         seen.mark_unchanged();
@@ -246,6 +288,9 @@ impl LiveView {
         let mut state = json!({"control":control,"mine":facts.holder == Holder::Person,"working":facts.working,"idle_s":facts.idle_s});
         if let Some(seconds) = facts.keeps_s {
             state["keeps_s"] = json!(seconds);
+        }
+        if facts.holder == Holder::Person {
+            state["signing_in"] = json!(self.source.signing_in());
         }
         if let Some(reason) = facts.refused {
             state["refused"] = json!(reason);

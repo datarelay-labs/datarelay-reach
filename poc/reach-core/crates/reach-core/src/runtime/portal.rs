@@ -242,6 +242,30 @@ impl MemberPortal {
 }
 
 impl MemberPortal {
+    /// The open Works of a person with the names they know them by.
+    fn shown_works(&self, member: &str) -> Vec<(Record, reach_gateway::viewer::Shown)> {
+        let Some(registry) = self.runtime.works.as_deref() else {
+            return Vec::new();
+        };
+        let names = reach_gateway::oauth::client_names(
+            &self
+                .enrollment
+                .portal_grants(|extra| self.runtime.member_of(extra).as_deref() == Some(member)),
+        );
+        registry
+            .open_of(member)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|record| {
+                let shown = reach_gateway::viewer::Shown {
+                    client: names.get(&record.principal).cloned().unwrap_or_default(),
+                    work: record.label.clone(),
+                };
+                (record, shown)
+            })
+            .collect()
+    }
+
     /// What is open under one access key: the actor's own, or one of a person whose group the actor administers.
     async fn open_of(&self, a: &Actor, owner: &str) -> ResultOf<Summary> {
         let registry = self.current(a)?;
@@ -329,6 +353,70 @@ impl MemberPortal {
         }
         self.current(a)?;
         Ok(data)
+    }
+}
+
+impl reach_gateway::viewer::WorkGuide for MemberPortal {
+    fn work(&self, member: &str, work: &str) -> Option<reach_gateway::viewer::Shown> {
+        self.shown_works(member)
+            .into_iter()
+            .find(|(record, _)| record.id == work)
+            .map(|(_, shown)| shown)
+    }
+
+    fn open<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Vec<reach_gateway::viewer::OpenView>> {
+        Box::pin(async move {
+            use reach_gateway::viewer::{OpenView, Shown};
+            let works = self.shown_works(member);
+            let named = |work: &str| {
+                works
+                    .iter()
+                    .find(|(record, _)| record.id == work)
+                    .map(|(_, shown)| shown.clone())
+            };
+            let mut open: Vec<_> = self
+                .workers
+                .open_viewers(member)
+                .await
+                .into_iter()
+                .filter_map(|(work, app, href)| {
+                    let shown = if work == crate::workers::CONSOLE_WORK {
+                        Shown {
+                            client: String::new(),
+                            work: "Opened in Reach".into(),
+                        }
+                    } else {
+                        named(&work)?
+                    };
+                    Some(OpenView { href, shown, app })
+                })
+                .collect();
+            if let Some(d) = self
+                .runtime
+                .desktop
+                .as_ref()
+                .filter(|_| self.runtime.auth.allows(member, Engine::Rdp))
+            {
+                for (record, shown) in &works {
+                    let scope = WorkScope::from(record);
+                    for row in d.targets.for_member(member) {
+                        let bound = row.bind(Some(&scope));
+                        if d.manager.state(member, &bound).0 == "active" {
+                            open.push(OpenView {
+                                href: format!(
+                                    "{}/watch/{}",
+                                    reach_gateway::desktop_viewer::PREFIX,
+                                    bound.key()
+                                ),
+                                shown: shown.clone(),
+                                app: row.alias.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            open
+        })
     }
 }
 

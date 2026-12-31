@@ -378,7 +378,8 @@ fn over_works(states: &[&State]) -> Option<State> {
 fn desktop(d: &Desktop) -> State {
     let mut s = match d.state.as_str() {
         "active" | "connected" => state(CONNECTED, "Desktop connected", CHECK),
-        "connecting" | "authenticating" => state(REQUIRED, "Windows connection in progress", CHECK).called("Connecting")
+        "connecting" | "authenticating" => state(REQUIRED, "Windows connection in progress", CHECK)
+            .called("Connecting")
             .progress(if d.state == "connecting" {
                 "Connecting"
             } else {

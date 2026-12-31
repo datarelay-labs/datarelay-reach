@@ -4,8 +4,8 @@ use axum::{
 };
 use futures_util::future::BoxFuture;
 use reach_gateway::viewer::{
-    AuthorizeOwner, DriverCall, Facts, Holder, LeaseOptions, LiveSource, Viewer, ViewerDriver,
-    ViewerStream,
+    AuthorizeOwner, DriverCall, Facts, Holder, LeaseOptions, LiveSource, Of, OpenView, Shown,
+    Viewer, ViewerDriver, ViewerStream, WorkGuide,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -323,6 +323,7 @@ struct StreamFake {
     frames: watch::Sender<Option<Frame>>,
     writes: Mutex<Vec<u32>>,
     stopped: AtomicBool,
+    sized: Mutex<Vec<Value>>,
 }
 impl ViewerDriver for StreamFake {
     fn lifetime(&self) -> watch::Receiver<bool> {
@@ -333,8 +334,15 @@ impl ViewerDriver for StreamFake {
     }
     fn call(&self, call: DriverCall) -> BoxFuture<'_, Value> {
         Box::pin(async move {
-            assert!(matches!(call, DriverCall::End));
-            json!(self.live.send_replace(false))
+            match call {
+                DriverCall::Viewport(size) => {
+                    self.sized.lock().unwrap().push(size);
+                    json!(204)
+                }
+                DriverCall::Tabs => json!({"selected": null, "tabs": []}),
+                DriverCall::End => json!(self.live.send_replace(false)),
+                _ => panic!("whoever looks on sends nothing to the page"),
+            }
         })
     }
     fn open_stream(&self) -> BoxFuture<'_, Result<ViewerStream, u16>> {
@@ -377,6 +385,7 @@ async fn stream_backpressure_heartbeat_and_owner_recheck() {
         frames: watch::channel(None).0,
         writes: Mutex::default(),
         stopped: AtomicBool::new(false),
+        sized: Mutex::default(),
     });
     let lease = viewer
         .attach(
@@ -445,6 +454,26 @@ async fn stream_backpressure_heartbeat_and_owner_recheck() {
     );
 }
 
+struct Names;
+impl WorkGuide for Names {
+    fn work(&self, member: &str, work: &str) -> Option<Shown> {
+        assert_eq!((member, work), ("owner-a", "w"));
+        Some(Shown {
+            client: "Night shift".into(),
+            work: "Case review".into(),
+        })
+    }
+    fn open<'a>(&'a self, member: &'a str) -> BoxFuture<'a, Vec<OpenView>> {
+        Box::pin(async move {
+            vec![OpenView {
+                href: "/native-login/x/".into(),
+                shown: self.work(member, "w").unwrap(),
+                app: format!("of {member}"),
+            }]
+        })
+    }
+}
+
 /// A session as the Core has it: who has control, and whether the person may look and act.
 struct Session {
     facts: Mutex<Facts>,
@@ -461,6 +490,16 @@ impl LiveSource for Session {
     }
     fn facts(&self) -> Facts {
         *self.facts.lock().unwrap()
+    }
+    fn of(&self) -> Option<Of> {
+        Some(Of {
+            work: "w".into(),
+            app: "harbor".into(),
+            name: "Harbor".into(),
+        })
+    }
+    fn saved(&self) -> Option<bool> {
+        Some(true)
     }
     fn watch(&self) -> BoxFuture<'_, Option<Arc<dyn ViewerDriver>>> {
         Box::pin(async {
@@ -495,6 +534,7 @@ fn stream_fake() -> Arc<StreamFake> {
         frames: watch::channel(None).0,
         writes: Mutex::default(),
         stopped: AtomicBool::new(false),
+        sized: Mutex::default(),
     })
 }
 
@@ -572,7 +612,25 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
             )
         }
     };
+    // Nobody has said yet whose Work it is: the page names no one, and works.
+    assert!(state("owner-a").await.1.get("client").is_none());
+    let names: Arc<dyn WorkGuide> = Arc::new(Names);
+    viewer.guide.set(&names);
     let (code, told) = state("owner-a").await;
+    assert_eq!(
+        (&told["client"], &told["work"], &told["app"]["key"]),
+        (
+            &json!("Night shift"),
+            &json!("Case review"),
+            &json!("harbor")
+        )
+    );
+    let views = ask("GET", "views", None, "owner-a").await;
+    let views = to_bytes(views.into_body(), 1024).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&views).unwrap(),
+        json!({"views":[{"href":"/native-login/x/","client":"Night shift","work":"Case review","app":"of owner-a"}]})
+    );
     assert_eq!(
         (code, &told["control"], &told["working"]),
         (200, &json!("ai"), &json!(true))
@@ -606,6 +664,17 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
         (200, &"watch".parse().unwrap())
     );
     let watched = session.driver.lock().unwrap().clone().unwrap();
+    // The window that has the picture says how large it is, and that is all it can say. Another window, or another person, cannot.
+    for (page, who, answer) in [
+        (Some(first), "owner-a", 204),
+        (Some(second), "owner-a", 409),
+        (None, "owner-a", 409),
+        (Some(first), "owner-b", 404),
+    ] {
+        let got = ask("POST", "viewport", page, who).await.status();
+        assert_eq!(got, answer);
+    }
+    assert_eq!(*watched.sized.lock().unwrap(), [json!({})]);
     let mut one = one.into_body().into_data_stream();
     let frame = |driver: &StreamFake| {
         driver.frames.send_replace(Some(Frame {
@@ -739,9 +808,15 @@ async fn one_viewer_watches_acts_and_watches_again_and_each_right_is_asked_for_o
         .is_err());
     assert_eq!(
         state("owner-a").await.1,
-        json!({"control":"none","ended":"work_ended"})
+        json!({"control":"none","ended":"work_ended","saved":true,"run":told["run"],"app":{"key":"harbor","name":"Harbor"},"client":"Night shift","work":"Case review"})
     );
-    assert_eq!(state("owner-b").await.0, 404);
+    let other = ask("GET", "state", None, "owner-b").await;
+    assert_eq!(other.status(), 404);
+    assert_eq!(
+        other.headers()["x-reach-run"],
+        told["run"].as_str().unwrap()
+    );
+    assert_eq!(ask("GET", "views", None, "owner-b").await.status(), 404);
     assert_eq!(
         ask("GET", "stream", Some(second), "owner-a").await.status(),
         404

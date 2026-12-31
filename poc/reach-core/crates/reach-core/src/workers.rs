@@ -4308,6 +4308,30 @@ impl Workers {
         self.settings.native_reads
     }
 
+    /// The sessions of a person that a viewer can show: the Work, the application's name and the address.
+    pub(crate) async fn open_viewers(&self, member: &str) -> Vec<(String, String, String)> {
+        if !self.browses(member) {
+            return Vec::new();
+        }
+        self.live
+            .lock()
+            .await
+            .iter()
+            .filter(|((owner, _, _), entry)| {
+                owner == member
+                    && !entry.viewer_url.is_empty()
+                    && !entry.control.closed.load(Ordering::Acquire)
+            })
+            .map(|((_, work, _), entry)| {
+                (
+                    work.clone(),
+                    entry.site.alias.clone(),
+                    entry.viewer_url.clone(),
+                )
+            })
+            .collect()
+    }
+
     pub(crate) async fn portal_browsers(
         &self,
         member: &str,

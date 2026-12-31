@@ -159,6 +159,7 @@ pub struct DesktopViewer {
     backend: Arc<dyn Backend>,
     book: Arc<Mutex<Book>>,
     turns: Arc<Mutex<Turns>>,
+    pub guide: crate::viewer::Guide,
 }
 
 #[derive(Default)]
@@ -196,6 +197,7 @@ impl DesktopViewer {
             backend,
             book: Arc::default(),
             turns: Arc::default(),
+            guide: Default::default(),
         }
     }
 
@@ -218,6 +220,7 @@ impl DesktopViewer {
             .route(&format!("{PREFIX}/watch/{{target}}"), get(watch))
             .route(&format!("{PREFIX}/{{token}}"), get(open))
             .route(&format!("{PREFIX}/{{token}}/state"), get(state))
+            .route(&format!("{PREFIX}/{{token}}/views"), get(views))
             .route(&format!("{PREFIX}/{{token}}/take"), post(take))
             .route(&format!("{PREFIX}/{{token}}/leave"), post(leave))
             .route(&format!("{PREFIX}/{{token}}/frame"), get(picture))
@@ -568,7 +571,12 @@ fn page(code: u16, csp: &'static str, body: &str) -> Response {
 }
 
 fn invalid() -> Response {
-    page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1><p>This link has ended: it was not opened in time, or the desktop was closed.</p><p>Open the desktop in Reach, or ask your AI for a new link.</p>")
+    let mut response = page(400, PLAIN_CSP, "<h1>Desktop view unavailable</h1><p>This link has ended: it was not opened in time, or the desktop was closed.</p><p>Open the desktop in Reach, or ask your AI for a new link.</p>");
+    // A page that knew another run of Reach learns that this is a new one.
+    if let Ok(run) = HeaderValue::from_str(&crate::viewer::RUN) {
+        response.headers_mut().insert("x-reach-run", run);
+    }
+    response
 }
 
 fn data(code: u16, value: Value) -> Response {
@@ -690,7 +698,7 @@ async fn state(
         (_, standing) => standing,
     };
     let value_is_live = matches!(standing, Standing::Live { .. });
-    let value = match standing {
+    let mut value = match standing {
         Standing::Taking => json!({"control":"taking","mine":false,"working":true}),
         Standing::Ended(reason) => json!({"control": "none", "ended": reason}),
         Standing::Live {
@@ -708,12 +716,35 @@ async fn state(
                 "idle_s": idle_s, "keeps_s": keeps_s, "epoch": controller.map_or(0, |now| now.epoch)})
         }
     };
+    value["run"] = json!(*crate::viewer::RUN);
+    // A desktop of a Work is known by `work:generation:desktop`.
+    let mut key = access.target.id.rsplitn(2, ':');
+    let desktop = format!("desktop-{}", key.next().unwrap_or_default());
+    let work = key.next().and_then(|rest| rest.split(':').next());
+    view.guide.name(
+        &mut value,
+        &access.member,
+        work.unwrap_or_default(),
+        Some((&desktop, &access.target.alias)),
+    );
     finish(
         data(200, value),
         (access.held && value_is_live)
             .then(|| view.renew(request.headers()))
             .flatten(),
     )
+}
+
+/// What else of the person a viewer can show now.
+async fn views(
+    State(view): State<DesktopViewer>,
+    Path(token): Path<String>,
+    request: Request,
+) -> Response {
+    match view.access(request.headers(), &token, false) {
+        Ok(access) => data(200, view.guide.views(&access.member).await),
+        Err(response) => response,
+    }
 }
 
 /// The person takes control in this viewer. What the AI sent before has its answer first; what waited is not sent.
