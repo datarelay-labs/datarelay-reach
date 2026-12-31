@@ -174,7 +174,8 @@ test("a failure after the input was sent is an unknown outcome, never an unavail
  const transfer={mark:()=>0,settle:async()=>{throw Error("the evidence could not be read");}};
  await withPage(t,async({page,ui})=>{
    const result=await ui.act_ref(await observe(ui));
-   assert.deepEqual(result,{status:"OUTCOME_UNVERIFIED",data:{reason:"result_unreadable",effect:"unknown"}});
+   assert.deepEqual(result,{status:"OUTCOME_UNVERIFIED",data:{reason:"result_unreadable",effect:"unknown",
+     progress:{command:"unknown",address:"unknown",document:"unknown",screen:"unknown",data:"unknown",next:"look at the page with browser_observe before you do it again: it may have been done"}}});
    assert.equal(browserOutcomeReason("browser_act_ref",result.status,result.data.reason),"result_unreadable");
    assert.equal(await page.evaluate(()=>window.analysis),1);
  },{transfer});

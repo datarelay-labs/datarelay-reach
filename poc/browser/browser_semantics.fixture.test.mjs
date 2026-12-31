@@ -221,7 +221,8 @@ test("render readiness requires exact visible evidence on the same page",{timeou
    const busy=await check([heading]);
    assert.equal(busy.data.state,"PARTIAL","a busy region keeps the page from being ready");
    assert.equal(busy.data.busy_regions.length,1);
-   assert.deepEqual(await ui.ready({target:{surface:"page",path:"/cases/case-detail/case-2"},witnesses:[heading],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch"}});
+   assert.deepEqual(await ui.ready({target:{surface:"page",path:"/cases/case-detail/case-2"},witnesses:[heading],wait_ms:0}),{status:"SURFACE_NOT_OBSERVED",data:{reason:"target_mismatch",
+     progress:{screen:"unknown",data:"unknown",next:"this is not the page that was asked for: observe it and see where it is"}}});
    await page.locator("main").evaluate(node=>{
      setTimeout(()=>{
        node.querySelector("[role=tab]").setAttribute("aria-selected","true");
