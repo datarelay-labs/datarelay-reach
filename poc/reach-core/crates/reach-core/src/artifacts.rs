@@ -83,7 +83,10 @@ fn describe(metadata: &Value) -> Option<Descriptor> {
         && metadata["uri"].as_str().is_none_or(|given| given == uri))
     .then(|| Descriptor {
         uri,
-        name: format!("{id}.png"),
+        name: metadata["name"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{id}.png")),
         mime: "image/png".to_owned(),
         spooled: false,
     })
@@ -212,7 +215,20 @@ async fn read<S: ArtifactSource + ?Sized>(
     let mut summary = Map::new();
     summary.insert("id".into(), json!(id));
     summary.insert("bytes".into(), json!(total));
-    for key in ["width", "height", "sha256"] {
+    for key in [
+        "width",
+        "height",
+        "sha256",
+        "source_url",
+        "source_title",
+        "source_url_redacted",
+        "tile",
+        "application",
+        "ai_client",
+        "work_label",
+        "captured_at",
+        "name",
+    ] {
         if let Some(value) = metadata.get(key) {
             summary.insert(key.into(), value.clone());
         }

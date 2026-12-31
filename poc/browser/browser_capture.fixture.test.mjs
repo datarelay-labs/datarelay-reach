@@ -120,6 +120,7 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    }
    assert.deepEqual(parts.map(({index})=>index),parts.map((_,index)=>index));
    assert.ok(parts.length>8);
+   assert.ok(parts.every(tile=>tile.total_tiles===parts.length));
    // Far beyond what a plan may hold, the measured size is given with the refusal.
    await page.locator("main").evaluate(node=>{node.style.height="900000px";});
    const oversized=await ui.capture({kind:"full_page"});

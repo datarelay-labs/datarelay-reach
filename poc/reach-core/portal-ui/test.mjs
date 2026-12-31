@@ -555,6 +555,25 @@ test("Chromium", async (t) => {
     );
   });
   const url = "http://127.0.0.1:" + server.address().port;
+  await t.test("Evidence groups matching originals and keeps collection actions separate", async () => {
+    model = json("fixtures/files.json");
+    const [first,second] = model.cards.map(c=>c.sections[0]);
+    second.evidence.sha = first.evidence.sha;
+    second.evidence.bytes = first.evidence.bytes;
+    first.evidence.client = "Morning";
+    second.evidence.client = "Evening";
+    first.evidence.page = "Reports · https://reports.example/weekly";
+    await p.goto(url);
+    const summary=p.getByText(/Collected 2 times/);
+    await summary.click();
+    const group=summary.locator("..");
+    assert.equal(await group.getByRole("button",{name:"Download"}).count(),2);
+    assert.ok(await group.getByRole("button",{name:/Keep as member evidence/}).isVisible());
+    assert.ok(await group.getByText(/Morning/).isVisible());
+    assert.ok(await group.getByText(/Evening/).isVisible());
+    assert.ok(await group.getByText(/reports.example/).isVisible());
+    assert.equal(new Set(await group.locator('input[name="id"]').evaluateAll(xs=>xs.map(x=>x.value))).size,2);
+  });
   for (const width of [360, 390, 430, 768, 1024, 1280, 2576]) {
     await p.setViewportSize({ width, height: 840 });
     if ([360,1280].includes(width)) await t.test("Browser and Native API of one DP, each in its own state " + width, async () => {
@@ -756,7 +775,8 @@ test("Chromium", async (t) => {
             if (b.evidence) {
               assert.equal(await row.locator("summary code").innerText(), b.evidence.sha.slice(0,12));
               assert.equal(await row.locator("summary code").getAttribute("title"), b.evidence.sha);
-              assert.deepEqual(await row.locator("button:visible").allTextContents(),["Download"]);
+              assert.deepEqual(await row.locator("button:visible").allTextContents(),
+                b.forms.filter(f=>f.fields.some(x=>x.name==="action"&&["acquire","retain"].includes(x.value))).map(f=>f.submit.label));
             }
           }
           if (name === "sessions.json") await checkIdentities(p,items,m.page);

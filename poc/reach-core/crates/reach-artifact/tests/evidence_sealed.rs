@@ -452,3 +452,58 @@ fn a_kept_picture_is_read_whole_like_every_picture_whatever_range_is_asked_and_a
     }
     assert_eq!(read_all(&mut member, &big, big_bytes.len()), big_bytes);
 }
+
+#[test]
+fn full_session_refuses_another_capture_until_delivery() {
+    let w = world("full");
+    let mut session = w.session().with_sealer(Arc::new(Marking));
+    let count = 8 + Limits::default().items as usize;
+    let ids: Vec<_> = (0..count)
+        .map(|n| capture(&mut session, n as u8).0)
+        .collect();
+    let next = |s: &mut ArtifactStore<TestEnv>| {
+        s.store_captures(
+            &[Capture {
+                bytes: png(20000, 190),
+                expected: None,
+                tile: None,
+            }],
+            "page",
+            None,
+            None,
+            None,
+        )
+    };
+    let refused = next(&mut session);
+    assert_eq!(refused.status, "CAPTURE_STORE_FULL");
+    let data = refused.data.unwrap();
+    assert_eq!(data["room"]["items_left"], 0);
+    assert_eq!(data["will_remove_next"], serde_json::json!([]));
+    assert!(ids.iter().all(|id| session.has(id)));
+    assert!(matches!(
+        session.read(&ids[0], &ReadOptions::default()),
+        ReadOutcome::Data { .. }
+    ));
+    assert_eq!(next(&mut session).status, "OK");
+    assert!(!session.has(&ids[0]));
+    assert!(ids[1..].iter().all(|id| session.has(id)));
+}
+
+#[test]
+fn two_kept_collections_charge_one_original() {
+    let w = world("two-collections");
+    let mut live = w.session();
+    let mut member = w.evidence();
+    let (a, bytes) = capture(&mut live, 9);
+    let (b, _) = capture(&mut live, 9);
+    assert_ne!(a, b);
+    for id in [&a, &b] {
+        assert_eq!(keep(&mut live, &mut member, id), "OK");
+    }
+    assert_eq!(w.shared.owner_bytes("member-1"), bytes.len() as u64);
+    member.discard(&a);
+    assert_eq!(read_all(&mut member, &b, bytes.len()), bytes);
+    assert_eq!(w.shared.owner_bytes("member-1"), bytes.len() as u64);
+    member.discard(&b);
+    assert_eq!(w.shared.owner_bytes("member-1"), 0);
+}

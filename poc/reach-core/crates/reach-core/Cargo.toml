@@ -6,6 +6,7 @@ rust-version = "1.89"
 publish = false
 
 [dependencies]
+jiff = { version = "=1.0.3", default-features = false, features = ["std","tzdb-zoneinfo"] }
 tempfile = "=3.27.0"
 aes-gcm.workspace = true
 argon2 = { version = "=0.5.3", default-features = false, features = ["alloc"] }

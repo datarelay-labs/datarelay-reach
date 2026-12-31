@@ -1,5 +1,6 @@
 // A private, per-binding store. Artifact bytes never leave this store through
 // a public path; a delivery adapter must recheck the same binding first.
+import {withoutSecrets} from "./page_secrets.mjs";
 import {createHash,randomUUID} from "node:crypto";
 import {copyFileSync, createReadStream, closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync} from "node:fs";
 import {join} from "node:path";
@@ -96,7 +97,16 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     if(url!==null&&(!plain(url)||url.length>2048||!/^https?:\/\//i.test(url)))return null;
     if(redacted!==undefined&&redacted!==true)return null;
     if(title!==null&&(!plain(title)||title.length>200))return null;
-    return {source_url:url,...(redacted?{source_url_redacted:true}:{}),source_title:title};
+    let address=url,hidden=redacted;
+    const sensitive=/(?:password|passwd|secret|token|credential|one.time|magic.link|invite|invitation|verify|reset|otp|api.key|bearer|passcode|ticket|signature|[?=#@]|[\w-]{24,}|\b\d{6}\b)/iu;
+    if(url)try{
+      const page=new URL(withoutSecrets(url).href);
+      page.search="";page.hash="";
+      if(sensitive.test(decodeURIComponent(page.pathname)))page.pathname="/";
+      address=page.href;
+      hidden ||= address!==url;
+    }catch{address=null;hidden=true;}
+    return {source_url:address,...(hidden?{source_url_redacted:true}:{}),source_title:title&&sensitive.test(title)?null:title};
   }
   function captureFields({bytes,expected,tile},scope,render,source){
     const size=dimensions(bytes);
@@ -107,7 +117,9 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
       if(![index,x,y,width,height,overlap_x,overlap_y].every(value=>
         Number.isSafeInteger(value)&&value>=0&&value<=2147483647)||
         index>=600||width<1||height<1||overlap_x>=width||overlap_y>=height)return null;
-      fields.tile=Object.freeze({index,x,y,width,height,overlap_x,overlap_y});
+      const total=tile.total_tiles;
+      if(total!==undefined&&(!Number.isSafeInteger(total)||total<=index||total>600))return null;
+      fields.tile=Object.freeze({index,x,y,width,height,overlap_x,overlap_y,...(total?{total_tiles:total}:{})});
     }
     return fields;
   }

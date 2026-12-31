@@ -11,7 +11,8 @@ const NS: &str = "state-guard";
 const KEY: &str = "key";
 
 /// The restrictions this release honours. A name is never taken out again; a new kind of restriction adds one.
-const HONOURED: [&str; 4] = [
+const HONOURED: [&str; 5] = [
+    "evidence-collections",
     "application-access",
     "desktop-networks",
     "operating",

@@ -88,7 +88,7 @@ export function planTiles({document,viewport,overlap=tileOverlap,max=maxPlanTile
 function tileMetadata(tile,plan,rect,columns){
  const left=tile.x?plan[tile.index-1]:null;
  const above=tile.y?plan[tile.index-columns]:null;
- return {...tile,x:rect.x+tile.x,y:rect.y+tile.y,
+ return {...tile,total_tiles:plan.length,x:rect.x+tile.x,y:rect.y+tile.y,
    overlap_x:left?left.x+left.width-tile.x:0,overlap_y:above?above.y+above.height-tile.y:0};
 }
 

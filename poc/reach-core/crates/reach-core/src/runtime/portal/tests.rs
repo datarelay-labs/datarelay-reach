@@ -553,6 +553,13 @@ async fn team_upgrade_removal_and_process_restart() {
     if phase == "upgrade" {
         let backup = root.join("before");
         crate::backup_state(&config(), &backup).unwrap();
+        {
+            let store =
+                reach_state::StateStore::open_existing(root.join("state/metadata")).unwrap();
+            let mut txn = store.begin().unwrap();
+            reach_state::guard::mark(&mut txn, "evidence-collections").unwrap();
+            txn.commit().unwrap();
+        }
         fs::write(
             root.join("state/metadata/oauth/oauth-grants.enc"),
             b"damaged",
@@ -562,6 +569,12 @@ async fn team_upgrade_removal_and_process_restart() {
         crate::restore_state(&config(), &backup).unwrap();
         // Which connections were ended since the backup cannot be told any more, so none came back. Both connect again.
         let store = reach_state::StateStore::open_existing(root.join("state/metadata")).unwrap();
+        assert!(store
+            .begin()
+            .unwrap()
+            .get("state-guard", "evidence-collections")
+            .unwrap()
+            .is_some());
         let grants = GrantStore::new(store.clone(), "oauth".into());
         assert!(grants.load().unwrap().is_none_or(|g| g.grants.is_empty()));
         let again = GrantStore::new(store, "portal-test".into())
@@ -810,4 +823,101 @@ fn save_fixture_login(settings: &crate::workers::Settings, owner: &str, site: &S
         })
     )
     .unwrap());
+}
+
+#[test]
+fn public_files_need_no_registered_application() {
+    let scopes = browser_files("work", 7, std::iter::empty(), Some("context".into()));
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].site, "context");
+    assert_eq!(scopes[0].work, "work");
+    assert_eq!(scopes[0].generation, 7);
+}
+
+#[tokio::test]
+async fn a_revoked_connection_leaves_its_last_name_on_kept_collections() {
+    let root = tempfile::tempdir().unwrap();
+    let p = fixture(root.path());
+    let a = Actor {
+        member: "alice".into(),
+        fingerprint: p.runtime.auth.scope_access("alice").unwrap(),
+        cancelled: CancellationToken::new(),
+    };
+    let grant = p.summary(&a).await.unwrap().grants[0].id.clone();
+    let w = p
+        .workers
+        .settings
+        .works
+        .open("alice", &grant, "Checks")
+        .unwrap();
+    let mut live = crate::evidence::tests::session(&Default::default(), "alice");
+    let id = crate::evidence::tests::take(&mut live, 5);
+    let mut facts = serde_json::Map::from_iter([(
+        "connection_ref".into(),
+        json!(crate::evidence::digest(&grant)),
+    )]);
+    live.describe_collection(&id, &mut facts);
+    assert_eq!(
+        p.workers
+            .evidence()
+            .keep_for(&mut live, "alice", "site", &w.id, &id)
+            .status,
+        "OK"
+    );
+    p.act(&a, Action::Name(grant.clone(), "Research".into()))
+        .await
+        .unwrap();
+    p.act(&a, Action::Revoke(grant.clone())).await.unwrap();
+    assert!(!p
+        .summary(&a)
+        .await
+        .unwrap()
+        .grants
+        .iter()
+        .any(|r| r.id == grant));
+    let listed = p.files(&a).await.unwrap();
+    assert_eq!(listed[0].client, "Research");
+    assert_eq!(
+        p.acquire(&a, &listed[0].scope, 0).await.unwrap().sha,
+        listed[0].sha
+    );
+}
+
+#[tokio::test]
+async fn forgetting_a_login_and_removing_an_application_leave_kept_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let p = fixture(root.path());
+    let settings = &p.workers.settings;
+    let site = Site {
+        site_id: uuid::Uuid::new_v4(),
+        alias: "Reports".into(),
+        origin: "https://reports.example".into(),
+        kind: Kind::Generic,
+        account: None,
+        created: String::new(),
+        updated: String::new(),
+    };
+    settings.registry.add("alice", vec![site.clone()]).unwrap();
+    save_fixture_login(settings, "alice", &site);
+    let app = site.site_id.to_string();
+    let mut live = crate::evidence::tests::session(&Default::default(), "alice");
+    let id = crate::evidence::tests::take(&mut live, 5);
+    assert_eq!(
+        p.workers
+            .evidence()
+            .keep_for(&mut live, "alice", &app, "work", &id)
+            .status,
+        "OK"
+    );
+    let a = Actor {
+        member: "alice".into(),
+        fingerprint: p.runtime.auth.scope_access("alice").unwrap(),
+        cancelled: CancellationToken::new(),
+    };
+    let scope = &p.files(&a).await.unwrap()[0].scope;
+    let bytes = p.acquire(&a, scope, 0).await.unwrap().bytes;
+    assert!(p.workers.forget_saved_sign_in("alice", &app));
+    assert_eq!(p.acquire(&a, scope, 0).await.unwrap().bytes, bytes);
+    settings.registry.change("alice", &site, None).unwrap();
+    assert_eq!(p.acquire(&a, scope, 0).await.unwrap().bytes, bytes);
 }

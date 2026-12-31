@@ -81,9 +81,23 @@ pub(crate) fn access<E: Env>(
             } else {
                 Some(s.work.clone())
             };
+            let fact = |k: &str| item[k].as_str().unwrap_or_default().to_owned();
+            let page = [fact("source_title"), fact("source_url")]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
             files.push(File {
+                client: fact("ai_client"),
+                label: fact("work_label"),
+                page,
+                connection_ref: fact("connection_ref"),
                 origin,
-                address: item["scope"]["origin"].as_str().map(str::to_owned),
+                address: item["application"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| item["scope"]["origin"].as_str().filter(|s| !s.is_empty()))
+                    .map(str::to_owned),
                 name: text("name"),
                 at: text("captured_at"),
                 scope,
@@ -217,8 +231,23 @@ impl MemberPortal {
         let result = match s.work.as_str() {
             "member" if s.generation == 0 && !s.desktop => {
                 let store = vault.peek(&a.member).ok_or("DENIED")?;
-                let mut store = crate::evidence::when_free(&store);
-                access(&mut store, &vault, a, s, op)?
+                let (result, origin) = {
+                    let mut store = crate::evidence::when_free(&store);
+                    let origin = if matches!(op, Operation::Delete) {
+                        store
+                            .evidence_record(&s.id)
+                            .and_then(|r| r["metadata"]["work_session"].as_str().map(str::to_owned))
+                    } else {
+                        None
+                    };
+                    (access(&mut store, &vault, a, s, op)?, origin)
+                };
+                if let Some(origin) = origin {
+                    self.workers
+                        .discard_browser_copy(&a.member, &origin, &s.site, &s.id)
+                        .await;
+                }
+                result
             }
             _ if s.desktop => {
                 let record = self.owned(a, &s.work, s.generation)?;
@@ -726,21 +755,17 @@ impl Portal for MemberPortal {
             let mut scopes = Vec::new();
             let registry = self.current(a)?;
             for r in registry.open_of(&a.member).map_err(|_| "UNAVAILABLE")? {
-                for browser in self
+                let browsers = self
                     .workers
                     .portal_browsers(&a.member, &r.id, r.generation)
-                    .await
-                {
-                    if browser.ready {
-                        scopes.push(Scope {
-                            work: r.id.clone(),
-                            generation: r.generation,
-                            site: browser.site,
-                            id: String::new(),
-                            desktop: false,
-                        })
-                    }
-                }
+                    .await;
+                let public = self.workers.public_context(&a.member, &r.id).await;
+                scopes.extend(browser_files(
+                    &r.id,
+                    r.generation,
+                    browsers.into_iter().filter(|b| b.ready).map(|b| b.site),
+                    public,
+                ));
                 if let Some(d) = &self.runtime.desktop {
                     let scope = WorkScope::from(&r);
                     for row in d.targets.for_member(&a.member) {
@@ -780,11 +805,38 @@ impl Portal for MemberPortal {
             }
             // The person may have lost their access meanwhile: then they see nothing at all.
             self.current(a)?;
-            Ok(listed
+            let mut rows: Vec<_> = listed
                 .into_iter()
                 .filter(|(s, _)| !ended(s))
                 .flat_map(|(_, rows)| rows)
-                .collect())
+                .collect();
+            // A downloaded file can also be available to the browser for upload.
+            let kept: std::collections::HashSet<_> = rows
+                .iter()
+                .filter(|r| r.scope.work == "member")
+                .map(|r| r.scope.id.clone())
+                .collect();
+            rows.retain(|r| r.scope.work == "member" || !kept.contains(&r.scope.id));
+            let shown = self.shown_works(&a.member);
+            let names =
+                reach_gateway::oauth::client_names(&self.enrollment.portal_grants(|extra| {
+                    self.runtime.member_of(extra).as_ref() == Some(&a.member)
+                }));
+            for row in &mut rows {
+                if let Some((_, name)) = shown
+                    .iter()
+                    .find(|(r, _)| Some(&r.id) == row.origin.as_ref())
+                {
+                    row.client = name.client.clone();
+                    row.label = name.work.clone();
+                } else if let Some((_, name)) = names
+                    .iter()
+                    .find(|(id, _)| crate::evidence::digest(id) == row.connection_ref)
+                {
+                    row.client = name.clone();
+                }
+            }
+            Ok(rows)
         })
     }
     fn desktop_login<'a>(&'a self, a: &'a Actor, s: &'a Scope) -> BoxFuture<'a, ResultOf<String>> {
@@ -878,9 +930,19 @@ impl Portal for MemberPortal {
                         })
                         .await?
                 }
-                Action::Name(id, name) => self.enrollment.portal_name(&id, &name, |extra| {
-                    self.runtime.member_of(extra).as_ref() == Some(&a.member)
-                })?,
+                Action::Name(id, name) => {
+                    self.enrollment.portal_name(&id, &name, |extra| {
+                        self.runtime.member_of(extra).as_ref() == Some(&a.member)
+                    })?;
+                    let names = reach_gateway::oauth::client_names(&self.enrollment.portal_grants(
+                        |extra| self.runtime.member_of(extra).as_ref() == Some(&a.member),
+                    ));
+                    if let Some(shown) = names.get(&id) {
+                        self.workers
+                            .evidence()
+                            .remember_name(&a.member, &id, shown)?;
+                    }
+                }
                 Action::End(id, generation) => {
                     let record = self.owned(a, &id, generation)?;
                     registry
@@ -980,3 +1042,21 @@ fn portal_work_owner_generation_and_close() {
 
 #[cfg(test)]
 mod tests;
+
+fn browser_files(
+    work: &str,
+    generation: u64,
+    sites: impl Iterator<Item = String>,
+    public: Option<String>,
+) -> Vec<Scope> {
+    sites
+        .chain(public)
+        .map(|site| Scope {
+            work: work.into(),
+            generation,
+            site,
+            id: String::new(),
+            desktop: false,
+        })
+        .collect()
+}

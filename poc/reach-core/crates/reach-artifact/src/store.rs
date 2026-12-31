@@ -105,9 +105,25 @@ pub trait FilePolicy: Send + Sync {
     fn reserve(&self, path: &Path, bytes: u64) -> Option<DiskReservation>;
 }
 
+struct Picture(Vec<u8>);
+impl Drop for Picture {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+impl std::ops::Deref for Picture {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+type Pictures = HashMap<(String, usize), std::sync::Weak<Picture>>;
+
 /// Byte counters shared by every store in the process (`globalFileBytes`, `attachmentBytes`).
 #[derive(Default)]
 pub struct SharedUsage {
+    pictures: Mutex<HashMap<String, Pictures>>,
+    names: Mutex<HashMap<String, HashMap<String, std::sync::Weak<()>>>>,
     policy: std::sync::OnceLock<Arc<dyn FilePolicy>>,
     global_file_bytes: AtomicU64,
     sealed_bytes: AtomicU64,
@@ -468,7 +484,7 @@ struct Entry {
     retention: Retention,
     /// The operation that made it: the pictures of one capture belong together.
     batch: u64,
-    data: Option<Vec<u8>>,
+    data: Option<Arc<Picture>>,
     path: Option<PathBuf>,
     directory: Option<PathBuf>,
     leaf: String,
@@ -487,11 +503,33 @@ struct Entry {
     hash: Sha256,
     upload: Option<(String, String)>,
     writing: Option<DiskReservation>,
-    /// Its bytes are on disk sealed (kept evidence of a store that has a sealer).
+    name_lease: Option<Arc<()>>,
+    /// Only sealed files use the original collection binding.
     sealed: bool,
+    original: Option<(String, String)>,
 }
 
 impl Entry {
+    fn binding(&self) -> (&str, &str) {
+        self.original
+            .as_ref()
+            .map(|(site, id)| (site.as_str(), id.as_str()))
+            .unwrap_or_else(|| {
+                (
+                    self.metadata
+                        .as_ref()
+                        .and_then(|m| m.get("site_id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                    &self.id,
+                )
+            })
+    }
+    fn aad(&self, owner: Option<&str>) -> Vec<u8> {
+        let (site, id) = self.binding();
+        seal_aad(owner, site, id)
+    }
+
     fn on_disk(&self) -> bool {
         self.path.is_some()
     }
@@ -605,6 +643,10 @@ const STORE_FIELDS: &[&str] = &[
     "scope",
     "expires_at",
     "evicted_artifact_ids",
+    "site_id",
+    "room",
+    "will_remove_next",
+    "evidence",
 ];
 
 /// Copy exactly `size` bytes from `source` to `sink`. A source that is short, long or fails is `DOWNLOAD_FAILED`; a sink
@@ -862,10 +904,18 @@ impl<E: Env> ArtifactStore<E> {
     fn remove(&mut self, id: &str, expired_at: Option<i64>) {
         let Some(at) = self.position(id) else { return };
         let mut entry = self.entries.remove(at);
+        if entry.sealed && entry.reserved > 0 && self.origin == "evidence" {
+            if let Some(next) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.binding() == entry.binding())
+            {
+                next.reserved = std::mem::take(&mut entry.reserved);
+            }
+        }
         self.track(&entry, false);
-        if let Some(data) = entry.data.as_mut() {
+        if let Some(data) = entry.data.take() {
             self.total -= data.len() as u64;
-            data.fill(0);
         }
         if let (Some(at), Some(meta)) = (expired_at, entry.metadata.as_ref()) {
             let _ = meta;
@@ -891,7 +941,7 @@ impl<E: Env> ArtifactStore<E> {
     }
 
     fn remove_file(&mut self, entry: &Entry) {
-        if entry.sealed {
+        if entry.sealed && self.origin == "evidence" {
             SharedUsage::sub(&self.shared.sealed_bytes, entry.reserved);
         }
         if entry.on_disk() {
@@ -1005,7 +1055,11 @@ impl<E: Env> ArtifactStore<E> {
         let mut found: Vec<(u8, i64, String, u64)> = self
             .entries
             .iter()
-            .filter(|entry| entry.on_disk() == files && Self::reclaimable(entry))
+            .filter(|entry| {
+                entry.on_disk() == files
+                    && Self::reclaimable(entry)
+                    && (self.sealer.is_none() || entry.delivered)
+            })
             .map(|entry| {
                 let (rank, order) = if entry.delivered {
                     (0, entry.delivered_at)
@@ -1142,6 +1196,58 @@ impl<E: Env> ArtifactStore<E> {
         Ok(writing)
     }
 
+    fn spill(&mut self, id: &str) -> Result<(), &'static str> {
+        let size = self.entries[self.position(id).ok_or("NOT_OBSERVED")?].bytes();
+        let items = self.limits().items;
+        if self.file_items >= items
+            && !self.reclaim(&|s| s.file_items < items, &|s, _, n| {
+                s.file_items.saturating_sub(n) < items
+            })
+        {
+            return Err("FILE_QUOTA");
+        }
+        let _writing = self.reserve(size, None)?;
+        let at = self.position(id).expect("memory entry");
+        let mut entry = self.entries.remove(at);
+        self.track(&entry, false);
+        let result = self.seal_in(&mut entry, size, "", true);
+        if result.is_ok() {
+            self.total -= size;
+        } else {
+            self.refund(size);
+            self.track(&entry, true);
+        }
+        self.entries.insert(at, entry);
+        result
+    }
+
+    fn room(&self, data: &mut Value) {
+        let used = self.total + self.file_bytes;
+        let limit = MAX_STORED_CAPTURE_BYTES + self.limits().binding;
+        let items = self.limits().items + MAX_CAPTURE_ITEMS as u64;
+        let left = items.saturating_sub(self.file_items + self.capture_usage().items);
+        data["room"] = json!({"used":used,"limit":limit,"items_left":left});
+        if left * 5 <= items || used * 5 >= limit * 4 || data.get("action").is_some() {
+            data["will_remove_next"] = json!(self
+                .ranked(true)
+                .into_iter()
+                .chain(self.ranked(false))
+                .map(|r| r.2)
+                .collect::<Vec<_>>());
+        }
+    }
+    fn full(&self) -> Reply {
+        if self.sealer.is_none() {
+            return Reply::status("ARTIFACT_LIMIT");
+        }
+        let mut data = json!({"action":"Fetch originals, keep important ones or delete files in Evidence, then capture again."});
+        self.room(&mut data);
+        Reply {
+            status: "CAPTURE_STORE_FULL",
+            data: Some(data),
+        }
+    }
+
     fn reserve_memory(&mut self, count: usize, bytes: u64) -> Option<Vec<String>> {
         let now = self.now();
         let stale: Vec<(String, i64)> = self
@@ -1152,6 +1258,22 @@ impl<E: Env> ArtifactStore<E> {
             .collect();
         for (id, expires_at) in stale {
             self.remove(&id, Some(expires_at));
+        }
+        if self.sealer.is_some() {
+            self.tick();
+            while self.capture_usage().items + count as u64 > MAX_CAPTURE_ITEMS as u64
+                || self.total + bytes > MAX_STORED_CAPTURE_BYTES
+            {
+                let candidate = self
+                    .entries
+                    .iter()
+                    .filter(|e| e.data.is_some() && e.uses == 0 && e.attachment.is_none())
+                    .min_by_key(|e| e.bytes())
+                    .map(|e| e.id.clone());
+                if !candidate.is_some_and(|id| self.spill(&id).is_ok()) {
+                    break;
+                }
+            }
         }
         let held = self
             .entries
@@ -1242,7 +1364,9 @@ impl<E: Env> ArtifactStore<E> {
             hash: Sha256::new(),
             upload: None,
             writing: None,
+            name_lease: None,
             sealed: false,
+            original: None,
         };
         self.file_items += 1;
         refresh(&mut entry, &self.limits(), now);
@@ -1321,6 +1445,41 @@ impl<E: Env> ArtifactStore<E> {
         }
     }
 
+    pub fn describe_collection(&mut self, id: &str, facts: &mut Map<String, Value>) {
+        let Some(i) = self.position(id) else { return };
+        let entry = &mut self.entries[i];
+        if let (Some(owner), Some(name)) = (&self.owner, facts.get("name").and_then(Value::as_str))
+        {
+            let mut all = self.shared.names.lock().unwrap();
+            let names = all.entry(owner.clone()).or_default();
+            names.retain(|_, lease| lease.strong_count() > 0);
+            let mut unique = name.to_owned();
+            let mut n = 1;
+            while names.contains_key(&unique.to_lowercase()) {
+                n += 1;
+                unique = format!("{} ({n}).png", name.trim_end_matches(".png"));
+            }
+            let token = Arc::new(());
+            names.insert(unique.to_lowercase(), Arc::downgrade(&token));
+            entry.name_lease = Some(token);
+            facts.insert("name".into(), json!(unique));
+        }
+        if let Some(meta) = entry.metadata.as_mut() {
+            for key in [
+                "name",
+                "application",
+                "ai_client",
+                "work_label",
+                "connection_ref",
+                "kept",
+            ] {
+                if let Some(value) = facts.get(key) {
+                    meta.insert(key.into(), value.clone());
+                }
+            }
+        }
+    }
+
     /// The answer the take-over of a worker's artifact came to, while the store still holds what it was.
     pub fn taken_over(&self, worker_artifact: &str) -> Option<Reply> {
         let (_, id) = self
@@ -1357,7 +1516,21 @@ impl<E: Env> ArtifactStore<E> {
             meta.insert(key, value);
         }
         meta.insert("bytes".into(), json!(bytes.len()));
-        meta.insert("sha256".into(), json!(hex(&Sha256::digest(bytes))));
+        let sha = hex(&Sha256::digest(bytes));
+        meta.insert("sha256".into(), json!(sha));
+        // A reference never grants access. Each Work still has its own item and memory budget.
+        let mut picture = Arc::new(Picture(bytes.to_vec()));
+        if let Some(owner) = &self.owner {
+            let mut index = self.shared.pictures.lock().unwrap();
+            let pictures = index.entry(owner.clone()).or_default();
+            pictures.retain(|_, p| p.strong_count() > 0);
+            let slot = pictures.entry((sha, bytes.len())).or_default();
+            if let Some(existing) = slot.upgrade() {
+                picture = existing
+            } else {
+                *slot = Arc::downgrade(&picture)
+            }
+        }
         meta.insert(
             "captured_at".into(),
             captured.unwrap_or_else(|| json!(iso(now))),
@@ -1370,7 +1543,7 @@ impl<E: Env> ArtifactStore<E> {
             kind,
             retention: Retention::Observation,
             batch,
-            data: Some(bytes.to_vec()),
+            data: Some(picture),
             path: None,
             directory: None,
             leaf: String::new(),
@@ -1389,7 +1562,9 @@ impl<E: Env> ArtifactStore<E> {
             hash: Sha256::new(),
             upload: None,
             writing: None,
+            name_lease: None,
             sealed: false,
+            original: None,
         };
         refresh(&mut entry, &self.limits(), now);
         self.total += bytes.len() as u64;
@@ -1443,7 +1618,7 @@ impl<E: Env> ArtifactStore<E> {
             .map(|capture| capture.bytes.len() as u64)
             .sum();
         let Some(evicted) = self.reserve_memory(captures.len(), bytes) else {
-            return Reply::status("ARTIFACT_LIMIT");
+            return self.full();
         };
         self.next_batch += 1;
         let batch = self.next_batch;
@@ -1463,6 +1638,9 @@ impl<E: Env> ArtifactStore<E> {
             map.insert("tiles".into(), Value::Array(stored));
             Value::Object(map)
         };
+        if self.sealer.is_some() {
+            self.room(&mut data);
+        }
         if !evicted.is_empty() {
             if let Value::Object(map) = &mut data {
                 map.insert("evicted_artifact_ids".into(), json!(evicted));
@@ -2014,7 +2192,7 @@ impl<E: Env> ArtifactStore<E> {
             return Reply::status("INVALID_CAPTURE");
         };
         let Some(evicted) = self.reserve_memory(1, size) else {
-            return Reply::status("ARTIFACT_LIMIT");
+            return self.full();
         };
         fields.insert("mime_type".into(), json!("image/png"));
         fields.insert("width".into(), json!(width));
@@ -2030,6 +2208,9 @@ impl<E: Env> ArtifactStore<E> {
         self.next_batch += 1;
         let batch = self.next_batch;
         let mut data = self.save_memory(&bytes, "capture", fields, batch);
+        if self.sealer.is_some() {
+            self.room(&mut data);
+        }
         if !evicted.is_empty() {
             if let Value::Object(map) = &mut data {
                 map.insert("evicted_artifact_ids".into(), json!(evicted));
@@ -2239,20 +2420,10 @@ impl<E: Env> ArtifactStore<E> {
             let (Some(path), Some(sealer)) = (entry.path.clone(), &sealer) else {
                 return ReadOutcome::Status("ARTIFACT_UNAVAILABLE");
             };
-            let site = entry
-                .metadata
-                .as_ref()
-                .and_then(|meta| meta.get("site_id"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+
             let mut bytes = vec![0u8; entry.bytes() as usize];
             if sealer
-                .read_at(
-                    &path,
-                    &seal_aad(owner.as_deref(), site, &entry.id),
-                    &mut bytes,
-                    0,
-                )
+                .read_at(&path, &entry.aad(owner.as_deref()), &mut bytes, 0)
                 .is_err()
             {
                 return ReadOutcome::Status("ARTIFACT_UNAVAILABLE");
@@ -2270,16 +2441,10 @@ impl<E: Env> ArtifactStore<E> {
             }
             let mut bytes = vec![0u8; limit.min(size - start as u64) as usize];
             let read = if entry.sealed {
-                let site = entry
-                    .metadata
-                    .as_ref()
-                    .and_then(|meta| meta.get("site_id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
                 match &sealer {
                     Some(sealer) => sealer.read_at(
                         &path,
-                        &seal_aad(owner.as_deref(), site, &entry.id),
+                        &entry.aad(owner.as_deref()),
                         &mut bytes,
                         start as u64,
                     ),
@@ -2307,7 +2472,10 @@ impl<E: Env> ArtifactStore<E> {
                 ticket,
             };
         }
-        let length = picture.as_ref().or(entry.data.as_ref()).map_or(0, Vec::len) as i64;
+        let length = picture
+            .as_ref()
+            .map_or_else(|| entry.data.as_ref().map_or(0, |p| p.len()), Vec::len)
+            as i64;
         if options
             .offset
             .is_none_or(|offset| offset >= 0 && offset < length)
@@ -2317,7 +2485,9 @@ impl<E: Env> ArtifactStore<E> {
             refresh(entry, &limits, now);
         }
         let metadata = Value::Object(entry.metadata.clone().unwrap_or_default());
-        let bytes = picture.or_else(|| entry.data.clone()).unwrap_or_default();
+        let bytes = picture
+            .or_else(|| entry.data.as_ref().map(|p| p.to_vec()))
+            .unwrap_or_default();
         let mut ticket_out = None;
         if evict_delivered {
             if options.defer_delivery {
@@ -2409,6 +2579,15 @@ impl<E: Env> ArtifactStore<E> {
             return Err("NOT_OBSERVED");
         }
         let mut copy = self.entries[at].clone();
+        if copy.sealed && self.origin != "evidence" {
+            let mut bytes = vec![0; copy.bytes() as usize];
+            self.unseal(&copy, &mut bytes)?;
+            copy.data = Some(Arc::new(Picture(bytes)));
+            copy.sealed = false;
+            copy.path = None;
+            copy.directory = None;
+            copy.reserved = 0;
+        }
         copy.retention = Retention::Pinned;
         Ok(Evidence { entry: copy })
     }
@@ -2422,6 +2601,71 @@ impl<E: Env> ArtifactStore<E> {
     /// own lifetime from now, whatever happens to that session. `site` says where it was taken.
     pub fn accept_evidence(&mut self, evidence: Evidence, site: &str) -> Reply {
         self.accept_work_evidence(evidence, site, "", &[])
+    }
+
+    fn matching_original(&self, entry: &Entry) -> Option<&Entry> {
+        self.owner.as_ref()?;
+        let sha = entry.metadata.as_ref()?.get("sha256")?.as_str()?;
+        self.entries.iter().find(|e| {
+            e.sealed
+                && e.size == entry.bytes()
+                && e.metadata
+                    .as_ref()
+                    .and_then(|m| m.get("sha256"))
+                    .and_then(Value::as_str)
+                    == Some(sha)
+        })
+    }
+
+    pub fn additional_bytes(&self, evidence: &Evidence) -> u64 {
+        if self.matching_original(&evidence.entry).is_some() {
+            0
+        } else {
+            evidence.size()
+        }
+    }
+
+    fn link_original(&self, entry: &mut Entry, source: &Entry) -> Result<(), &'static str> {
+        // A file can change between adoption and retention. Never let a matching label bypass verification.
+        if let Some(path) = entry.path.as_deref() {
+            let (size, sha) = file_digest(path).map_err(|_| "DOWNLOAD_FAILED")?;
+            if size != entry.bytes()
+                || entry
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("sha256"))
+                    .and_then(Value::as_str)
+                    != Some(&sha)
+            {
+                return Err("FILE_HASH_MISMATCH");
+            }
+        }
+        let directory = self
+            .spool
+            .as_ref()
+            .ok_or("DOWNLOAD_FAILED")?
+            .directory
+            .join(&entry.id);
+        let path = directory.join("original");
+        let from = source.path.as_deref().ok_or("DOWNLOAD_FAILED")?;
+        if !fs::symlink_metadata(from).is_ok_and(|m| m.is_file()) {
+            return Err("DOWNLOAD_FAILED");
+        }
+        private_directory(&directory).map_err(|_| "DOWNLOAD_FAILED")?;
+        if fs::hard_link(from, &path).is_err() {
+            let _ = fs::remove_dir(&directory);
+            return Err("DOWNLOAD_FAILED");
+        }
+        let (site, id) = source.binding();
+        entry.original = Some((site.into(), id.into()));
+        entry.path = Some(path);
+        entry.directory = Some(directory);
+        entry.leaf = "original".into();
+        entry.sealed = true;
+        entry.size = source.size;
+        entry.reserved = 0;
+        entry.data = None;
+        Ok(())
     }
 
     /// What has to go so that `size` more bytes can be kept as `id`: nothing, or the oldest of what `spare` names. `None` when that
@@ -2446,7 +2690,16 @@ impl<E: Env> ArtifactStore<E> {
         let mut oldest = kept.filter(|(_, metadata)| spare(metadata));
         while items >= self.shared.kept().0 || held + size > self.shared.kept().1 || freed < over {
             let (entry, _) = oldest.next()?;
-            let bytes = entry.data.as_ref().map_or(entry.size, |d| d.len() as u64);
+            let bytes = if entry.sealed
+                && self.entries.iter().any(|other| {
+                    other.id != entry.id
+                        && other.binding() == entry.binding()
+                        && !spared.contains(&other.id)
+                }) {
+                0
+            } else {
+                entry.bytes()
+            };
             items -= 1;
             held = held.saturating_sub(bytes);
             freed += bytes;
@@ -2488,11 +2741,19 @@ impl<E: Env> ArtifactStore<E> {
             .map(|held| held.data.as_ref().map_or(held.size, |d| d.len() as u64))
             .sum();
         let held = (self.total + self.file_bytes).saturating_sub(leaving);
-        if items >= self.shared.kept().0 || held + size > self.shared.kept().1 {
+        let source = self.matching_original(&entry);
+        if items >= self.shared.kept().0
+            || held + if source.is_some() { 0 } else { size } > self.shared.kept().1
+        {
             return Reply::status("ARTIFACT_LIMIT");
         }
-        if self.sealer.is_some() {
-            if let Err(status) = self.seal_in(&mut entry, size, site) {
+        if let Some(source) = source {
+            if let Err(status) = self.link_original(&mut entry, source) {
+                return Reply::status(status);
+            }
+            self.file_items += 1;
+        } else if self.sealer.is_some() {
+            if let Err(status) = self.seal_in(&mut entry, size, site, false) {
                 return Reply::status(status);
             }
         } else if entry.data.is_none() {
@@ -2574,7 +2835,13 @@ impl<E: Env> ArtifactStore<E> {
     /// Takes what was kept into this store's spool sealed, whatever it was in the session: a picture held in memory or the
     /// file of a large frame, the latter streamed through the sealer in one pass that also yields its digest. Nothing plain
     /// is written; a refusal leaves nothing behind in this spool and the session's copy where it was.
-    fn seal_in(&mut self, entry: &mut Entry, size: u64, site: &str) -> Result<(), &'static str> {
+    fn seal_in(
+        &mut self,
+        entry: &mut Entry,
+        size: u64,
+        site: &str,
+        reserved: bool,
+    ) -> Result<(), &'static str> {
         let (Some(spool), Some(sealer)) = (self.spool.as_ref(), self.sealer.clone()) else {
             // What is kept has no place on the disk: that is a failure of the disk, not a limit somebody reached.
             return Err("DOWNLOAD_FAILED");
@@ -2609,7 +2876,7 @@ impl<E: Env> ArtifactStore<E> {
         private_directory(&directory).map_err(|error| storage_error(&error, "DOWNLOAD_FAILED"))?;
         let sealed = match (&entry.data, &entry.path) {
             (Some(bytes), _) => {
-                if format!("{:x}", Sha256::digest(bytes)) != expected {
+                if format!("{:x}", Sha256::digest(&bytes[..])) != expected {
                     Err("FILE_HASH_MISMATCH")
                 } else {
                     sealer
@@ -2628,7 +2895,9 @@ impl<E: Env> ArtifactStore<E> {
             let _ = fs::remove_dir_all(&directory);
             return Err(status);
         }
-        self.charge(size);
+        if !reserved {
+            self.charge(size);
+        }
         self.file_items += 1;
         entry.data = None;
         entry.path = Some(to);
@@ -2636,7 +2905,9 @@ impl<E: Env> ArtifactStore<E> {
         entry.leaf = leaf;
         entry.reserved = size;
         entry.size = size;
-        SharedUsage::add(&self.shared.sealed_bytes, size);
+        if !reserved {
+            SharedUsage::add(&self.shared.sealed_bytes, size);
+        }
         entry.sealed = true;
         Ok(())
     }
@@ -2652,7 +2923,8 @@ impl<E: Env> ArtifactStore<E> {
         Some(json!({
             "id": entry.id,
             "member": self.owner,
-            "evidence_version": 2,
+            "evidence_version": if entry.original.is_some(){3}else{2},
+            "original":entry.original,
             "site": metadata.get("site_id").cloned().unwrap_or(Value::Null),
             "leaf": entry.leaf,
             "size": entry.size,
@@ -2668,7 +2940,7 @@ impl<E: Env> ArtifactStore<E> {
     pub fn adopt_sealed(&mut self, record: &Value, directory: &Path) -> Result<(), &'static str> {
         match record.get("evidence_version") {
             None if record["metadata"].get("work_session").is_none() => (),
-            Some(v) if v == 2 && record["site"] == record["metadata"]["site_id"] => (),
+            Some(v) if (v == 2 || v == 3) && record["site"] == record["metadata"]["site_id"] => (),
             _ => return Err("INVALID_INPUT"),
         }
         if !self.authorized() {
@@ -2740,10 +3012,23 @@ impl<E: Env> ArtifactStore<E> {
             hash: Sha256::new(),
             upload: None,
             writing: None,
+            name_lease: None,
             sealed: true,
+            original: if record["evidence_version"] == 3 {
+                Some(
+                    serde_json::from_value(record["original"].clone())
+                        .map_err(|_| "INVALID_INPUT")?,
+                )
+            } else {
+                None
+            },
         };
-        SharedUsage::add(&self.shared.sealed_bytes, size);
-        self.charge(size);
+        let mut entry = entry;
+        if self.entries.iter().any(|e| e.binding() == entry.binding()) {
+            entry.reserved = 0;
+        }
+        SharedUsage::add(&self.shared.sealed_bytes, entry.reserved);
+        self.charge(entry.reserved);
         self.file_items += 1;
         self.entries.push(entry);
         Ok(())
@@ -2817,6 +3102,24 @@ impl<E: Env> ArtifactStore<E> {
 
     // ---- attachments --------------------------------------------------------------------------
 
+    fn unseal(&self, entry: &Entry, buffer: &mut [u8]) -> Result<(), &'static str> {
+        let site = entry
+            .metadata
+            .as_ref()
+            .and_then(|m| m.get("site_id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        self.sealer
+            .as_ref()
+            .ok_or("ARTIFACT_UNAVAILABLE")?
+            .read_at(
+                entry.path.as_deref().ok_or("ARTIFACT_UNAVAILABLE")?,
+                &seal_aad(self.owner.as_deref(), site, &entry.id),
+                buffer,
+                0,
+            )
+            .map_err(|_| "ARTIFACT_UNAVAILABLE")
+    }
     fn capture_path(&mut self, id: &str) -> Result<PathBuf, &'static str> {
         let at = self.position(id).ok_or("NOT_OBSERVED")?;
         if let Some(disk) = &self.entries[at].attachment {
@@ -2844,7 +3147,7 @@ impl<E: Env> ArtifactStore<E> {
                 .create_new(true)
                 .mode(0o600)
                 .open(&path)?;
-            file.write_all(self.entries[at].data.as_deref().unwrap_or_default())
+            file.write_all(self.entries[at].data.as_ref().map_or(&[][..], |p| &p[..]))
         });
         if let Err(error) = written {
             if let Some(disk) = self.entries[at].attachment.take() {
@@ -2879,7 +3182,10 @@ impl<E: Env> ArtifactStore<E> {
         if size > self.limits().binding {
             return AttachOutcome::Status("FILE_QUOTA");
         }
-        let from_paths = size >= ATTACH_FROM_PATH_BYTES;
+        let from_paths = size >= ATTACH_FROM_PATH_BYTES
+            && !selected
+                .iter()
+                .any(|id| self.position(id).is_some_and(|at| self.entries[at].sealed));
         if from_paths && self.spool.is_none() {
             return AttachOutcome::Status("UPLOAD_TARGET_UNSUPPORTED");
         }
@@ -2964,6 +3270,7 @@ impl<E: Env> ArtifactStore<E> {
         }
         let mut buffer = vec![0u8; bytes as usize];
         match (&self.entries[at].path, &self.entries[at].data) {
+            _ if self.entries[at].sealed => self.unseal(&self.entries[at], &mut buffer)?,
             (Some(path), _) => read_range(path, &mut buffer, 0).map_err(|_| "UPLOAD_FAILED")?,
             (None, Some(data)) => buffer.copy_from_slice(data),
             _ => return Err("UPLOAD_FAILED"),

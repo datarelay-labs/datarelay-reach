@@ -11,8 +11,7 @@
 //! one of its own, and is committed by a sealed record that is written last. A start of the Core takes back what is
 //! complete and intact (`restore`), and removes what is not: a file without its record (a save that did not end), a
 //! record without its file, bytes that no longer open or no longer have the SHA-256 they were kept with, what is not under
-//! its own member, and what has outlived its lifetime. What is kept goes when its lifetime ends, or when the member signs
-//! out (`forget`); a restart, a reboot or an upgrade of the Core is none of these.
+//! its own member, and what has outlived its lifetime. Full cleanup removes evidence. Ending a browser sign-in does not.
 use crate::{
     now, observe,
     tools::{ArtifactAnswer, ArtifactOp},
@@ -88,6 +87,7 @@ pub(crate) struct Durable {
     root: PathBuf,
     sealer: Arc<ChunkSealer>,
     cap: Option<u64>,
+    pub(crate) state: Option<reach_state::StateStore>,
 }
 
 impl Durable {
@@ -96,6 +96,7 @@ impl Durable {
             root,
             sealer: Arc::new(ChunkSealer::new(state_key)),
             cap: None,
+            state: None,
         }
     }
 
@@ -214,6 +215,31 @@ impl EvidenceVault {
             .collect()
     }
 
+    pub(crate) fn remember_name(
+        &self,
+        member: &str,
+        connection: &str,
+        name: &str,
+    ) -> Result<(), &'static str> {
+        let Some(store) = self.peek(member) else {
+            return Ok(());
+        };
+        let mut vault = when_free(&store);
+        let listed = vault.list().data.ok_or("UNAVAILABLE")?;
+        let key = digest(connection);
+        for row in listed["artifacts"].as_array().ok_or("UNAVAILABLE")? {
+            if row["connection_ref"] != key || row["ai_client"] == name {
+                continue;
+            }
+            let id = row["id"].as_str().ok_or("UNAVAILABLE")?;
+            let mut update = serde_json::Map::from_iter([("ai_client".into(), json!(name))]);
+            vault.describe_collection(id, &mut update);
+            self.commit(&vault, member, id)
+                .map_err(|_| "OUTCOME_UNKNOWN")?;
+        }
+        Ok(())
+    }
+
     /// Writes the sealed record that commits a kept artifact. Until it is there the artifact is not kept: a start of the Core
     /// does not take it back.
     fn commit(
@@ -261,6 +287,38 @@ impl EvidenceVault {
         work: &str,
         id: &str,
     ) -> Reply {
+        if let Some(kept) = self.peek(member) {
+            let mut stored = when_free(&kept);
+            let listed = stored.list().data.unwrap_or_default();
+            if let Some(item) = listed["artifacts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|v| {
+                    v["id"] == id
+                        && v["site_id"] == site
+                        && v["work_session"].as_str().unwrap_or_default() == work
+                })
+            {
+                let mut data = item.clone();
+                if data["kept"] == DOWNLOAD {
+                    let mut facts =
+                        serde_json::Map::from_iter([("kept".into(), json!("requested"))]);
+                    stored.describe_collection(id, &mut facts);
+                    if let Err(status) = self.commit(&stored, member, id) {
+                        facts.insert("kept".into(), json!(DOWNLOAD));
+                        stored.describe_collection(id, &mut facts);
+                        return Reply::refused(status);
+                    }
+                    data["kept"] = json!("requested");
+                }
+                data["preserved"] = json!("member");
+                return Reply {
+                    status: "OK",
+                    data: Some(data),
+                };
+            }
+        }
         let kept = match live.preserve(id) {
             Err(status) => return Reply::refused(status),
             Ok(picture) => self.take_in(picture, member, site, work, id),
@@ -303,7 +361,18 @@ impl EvidenceVault {
         }
         let store = self.store(member);
         let mut vault = when_free(&store);
-        let size = evidence.size();
+        let size = vault.additional_bytes(&evidence);
+        if size == 0 && !vault.has(id) {
+            if let Some(state) = self.durable.as_ref().and_then(|d| d.state.as_ref()) {
+                let marked = state.begin().and_then(|mut txn| {
+                    reach_state::guard::mark(&mut txn, "evidence-collections")?;
+                    txn.commit()
+                });
+                if marked.is_err() {
+                    return Reply::refused("DOWNLOAD_FAILED");
+                }
+            }
+        }
         let limits = self.limits.get();
         let mut pending = self.pending.lock().unwrap();
         let held = self.usage.sealed_bytes();
@@ -316,12 +385,12 @@ impl EvidenceVault {
             personal > limits.kept_bytes || items > limits.kept_files as u64 || held > cap;
         // The oldest downloads kept without being asked for make room. They go only when the new one is safe: when it cannot be
         // kept, nothing was lost for it.
-        let spared = vault.room_for_evidence(id, evidence.size(), over, |item| {
+        let spared = vault.room_for_evidence(id, size, over, |item| {
             !reduced && item.get("kept").is_some_and(|kept| kept == DOWNLOAD)
         });
         let Some(spared) = spared else {
             let (status, quota, used, limit) = if over > 0 {
-                ("FILE_QUOTA", "server", held, cap)
+                ("FILE_QUOTA", "server", personal, limits.kept_bytes)
             } else {
                 ("ARTIFACT_LIMIT", "member", personal, limits.kept_bytes)
             };
@@ -370,6 +439,7 @@ impl EvidenceVault {
                 data.insert("removed".into(), json!(removed));
             }
             data.insert("preserved".into(), json!("member"));
+            data.insert("evidence".into(),json!({"id":id,"state":"kept","until":data.get("expires_at"),"removed_when":"Expiry, deletion or clearing all evidence","keep_with":"artifact_retain","in_portal":true}));
         }
         reply
     }
@@ -384,7 +454,7 @@ impl EvidenceVault {
         ended: impl Fn(&str) -> bool,
     ) -> Option<(String, String)> {
         self.items(member, site).iter().find_map(|item| {
-            let work = item["work_session"].as_str()?;
+            let work = item["work_session"].as_str().unwrap_or_default();
             (item["id"] == id && ended(work)).then(|| {
                 let site = item["site_id"].as_str().unwrap_or_default();
                 (work.to_owned(), site.to_owned())
@@ -485,7 +555,10 @@ impl EvidenceVault {
             .open_record(&item.join(RECORD), &record_aad(member_hex, id))
             .map_err(|error| broken(&error, "no record"))?;
         let record: Value = serde_json::from_slice(&bytes).map_err(|_| "record unreadable")?;
-        if record.get("evidence_version").is_some_and(|v| v != 2) {
+        if record
+            .get("evidence_version")
+            .is_some_and(|v| v != 2 && v != 3)
+        {
             return Err("unsupported version");
         }
         let member = record["member"].as_str().ok_or("record unreadable")?;
@@ -499,6 +572,14 @@ impl EvidenceVault {
         let store = self.store(member);
         let mut store = store.lock().unwrap();
         let site = record["site"].as_str().unwrap_or_default();
+        let (site, id) = if record["evidence_version"] == 3 {
+            (
+                record["original"][0].as_str().ok_or("record unreadable")?,
+                record["original"][1].as_str().ok_or("record unreadable")?,
+            )
+        } else {
+            (site, id)
+        };
         let leaf = record["leaf"].as_str().ok_or("record unreadable")?;
         // It is looked at before the store takes it: a store that lets go of an item deletes its file.
         let (size, sha) = durable
@@ -1155,6 +1236,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn asking_to_keep_an_automatic_download_protects_the_same_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = EvidenceVault::new(
+            Default::default(),
+            Some(Durable::new(dir.path().join("vault"), &[7; 32])),
+        );
+        let mut live = spooled(&dir.path().join("live"), &Default::default());
+        let id = download(&mut live, 5, 50);
+        assert_eq!(
+            vault
+                .keep_download(&mut live, "alice", "site", "work", &id)
+                .status,
+            "OK"
+        );
+        assert_eq!(
+            vault
+                .keep_for(&mut live, "alice", "site", "work", &id)
+                .status,
+            "OK"
+        );
+        assert_eq!(vault.items("alice", "site")[0]["kept"], "requested");
+        assert!(live.holds(&id));
+    }
+
+    #[test]
     fn what_was_asked_to_be_kept_takes_the_place_of_the_oldest_download() {
         let root = tempfile::tempdir().unwrap();
         let usage = Arc::new(SharedUsage::default());
@@ -1189,5 +1295,26 @@ pub(crate) mod tests {
         assert_eq!(held.len(), reach_artifact::MAX_EVIDENCE_ITEMS);
         assert!(held.iter().any(|item| item["id"] == wanted.as_str()));
         assert!(!held.iter().any(|item| item["id"] == first.as_str()));
+    }
+}
+
+#[cfg(test)]
+mod overflow {
+    use super::*;
+    #[test]
+    fn ninth_capture_survives_until_fetched() {
+        let root = tempfile::tempdir().unwrap();
+        let usage = Arc::new(SharedUsage::default());
+        let mut live =
+            tests::spooled(root.path(), &usage).with_sealer(Arc::new(ChunkSealer::new(&[5; 32])));
+        let ids: Vec<_> = (0..9).map(|n| tests::take(&mut live, n)).collect();
+        assert!(ids.iter().all(|id| live.has(id)));
+        assert_eq!(live.capture_usage().items, 8);
+        assert_eq!(live.capture_usage().file_items, 1);
+        let snapshot = live.preserve(&ids[8]).unwrap();
+        assert!(snapshot.size() > 0);
+        assert_eq!(usage.sealed_bytes(), 0);
+        live.close();
+        assert_eq!(usage.held_bytes(), 0);
     }
 }

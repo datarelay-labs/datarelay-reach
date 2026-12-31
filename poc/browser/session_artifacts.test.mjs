@@ -175,6 +175,9 @@ test("D6 captures record validated source url and title in capture and list resu
  const put=(value,surface="page")=>store.store(png,surface,undefined,undefined,undefined,value);
  try{
    const single=put(source);
+   const privatePage=put({url:"https://user:pw@example.test/invite/abc?key=value#frag",title:"Sign in token=hidden"});
+   assert.equal(privatePage.data.source_url,"https://example.test/");
+   assert.equal(privatePage.data.source_title,null);
    assert.equal(single.status,"OK");
    assert.deepEqual([single.data.source_url,single.data.source_url_redacted,single.data.source_title],
      ["https://example.test/report",true,"Quarterly report"]);
@@ -190,7 +193,7 @@ test("D6 captures record validated source url and title in capture and list resu
    assert.deepEqual(tiles.data.tiles.map(item=>[item.source_url,item.source_title]),
      [["https://example.test/report","Quarterly report"],["https://example.test/report","Quarterly report"]]);
    const listed=(await store.list()).data.artifacts;
-   assert.equal(listed.length,5);
+   assert.equal(listed.length,6);
    assert.ok(listed.every(item=>Object.hasOwn(item,"source_url")&&Object.hasOwn(item,"source_title")));
    assert.equal(Object.hasOwn(store.store(png,"page").data,"source_url"),false,"callers without a source store none");
    for(const bad of [{url:"javascript:alert(1)",title:null},{url:"https://x.test/\nfoo",title:null},

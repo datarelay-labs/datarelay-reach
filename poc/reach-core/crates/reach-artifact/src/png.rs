@@ -149,6 +149,15 @@ pub fn capture_fields(
         }
         fields.insert("tile".into(), json!({"index": index, "x": x, "y": y, "width": w, "height": h, "overlap_x": overlap_x, "overlap_y": overlap_y}));
     }
+    if let Some(tile) = &capture.tile {
+        if let Some(total) = tile.get("total_tiles") {
+            let count = int_in(Some(total), 1, 600)?;
+            if count <= tile["index"].as_i64()? {
+                return None;
+            }
+            fields.get_mut("tile")?["total_tiles"] = json!(count);
+        }
+    }
     Some(fields)
 }
 

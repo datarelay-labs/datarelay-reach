@@ -557,6 +557,35 @@ impl CoreRuntime {
             } else {
                 None
             };
+            // A member read must never create a default Work or borrow an open one.
+            if let Some(works) = &self.works {
+                let member = &call.identity.member;
+                if matches!(
+                    call.name,
+                    "artifact_list" | "artifact_fetch" | "artifact_view"
+                ) && named.as_deref().is_none_or(|id| {
+                    works
+                        .closed_of(member)
+                        .is_ok_and(|ids| ids.iter().any(|w| w == id))
+                }) {
+                    let Some(plane) = self.plane.as_deref() else {
+                        return BindingReply::Status(tools::status("ROUTE_UNAVAILABLE"));
+                    };
+                    self.note_call(&call, None, "member");
+                    let mut answer =
+                        artifacts::artifact_tool(plane, member, call.name, call.arguments)
+                            .await
+                            .unwrap_or_else(|| {
+                                BindingReply::Status(tools::status("ARTIFACT_UNAVAILABLE"))
+                            });
+                    if let BindingReply::Status(body) = &mut answer {
+                        if body["status"] == "ARTIFACT_UNAVAILABLE" {
+                            body["data"] = json!({"message":"Temporary files end with the Work. Use artifact_list for kept files or name the open Work."});
+                        }
+                    }
+                    return answer;
+                }
+            }
             // The call's work session: the one it names, else the connection's own. Its plane has the work session's
             // browsers, pages, references and artifacts and nobody else's.
             let mut bound = None;
@@ -1222,6 +1251,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn kept_bytes_without_a_work_exclude_open_jobs_and_other_members() {
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::tests::central::portal_fixture(root.path());
+        let alice = identity("alice");
+        let bob = identity("bob");
+        let w = app
+            .workers
+            .settings
+            .works
+            .open("alice", &alice.connection, "Report")
+            .unwrap();
+        let mut live = crate::evidence::tests::session(&Default::default(), "alice");
+        let id = crate::evidence::tests::take(&mut live, 3);
+        let vault = app.workers.evidence();
+        let kept = vault
+            .keep_for(&mut live, "alice", "site", &w.id, &id)
+            .data
+            .unwrap();
+        let fetch = |who, arguments| run(&app.runtime, who, "artifact_fetch", arguments);
+        assert_eq!(
+            fetch(&alice, json!({"id":id})).await["status"],
+            "ARTIFACT_UNAVAILABLE"
+        );
+        app.workers
+            .settings
+            .works
+            .close("alice", &alice.connection, &w.id)
+            .unwrap();
+        for scope in [json!({}), json!({"work_session":w.id})] {
+            let list = run(&app.runtime, &alice, "artifact_list", scope.clone()).await;
+            assert_eq!(list["data"]["artifacts"][0]["id"], id, "{list}");
+            let mut input = scope;
+            input["id"] = json!(id);
+            let result = fetch(&alice, input.clone()).await;
+            assert_eq!(
+                result["structuredContent"]["sha256"], kept["sha256"],
+                "{result}"
+            );
+            let view = run(&app.runtime, &alice, "artifact_view", input).await;
+            assert_eq!(
+                view["content"][0]["data"],
+                result["content"][0]["resource"]["blob"]
+            );
+            assert!(view["content"][0]["data"].is_string());
+        }
+        assert_eq!(
+            fetch(&bob, json!({"id":id})).await["status"],
+            "ARTIFACT_UNAVAILABLE"
+        );
+        assert!(app
+            .workers
+            .settings
+            .works
+            .open_of("alice")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
     async fn a_work_session_is_opened_listed_and_closed_by_the_connection_that_owns_it() {
         let (runtime, plane, _directory) = with_works();
         let (alice, other) = (identity("alice"), identity("alice"));
@@ -1287,6 +1375,14 @@ mod tests {
             run(&runtime, &alice, "work_list", json!({"closed": true})).await["status"],
             "INVALID_INPUT"
         );
+        let kept = run(
+            &runtime,
+            &alice,
+            "artifact_list",
+            json!({"work_session":id}),
+        )
+        .await;
+        assert_eq!(kept["status"], "OK", "{kept}");
         let after = run(&runtime, &alice, "site_list", json!({"work_session": id})).await;
         assert_eq!(reason(&after), ("NOT_FOUND", "work_session_closed"));
         // What is not an identifier is refused before anything looks it up.
@@ -1452,13 +1548,14 @@ mod tests {
         );
         assert_eq!(bare["data"]["effect"], "none");
         assert!(bare["data"]["next"].as_str().unwrap().contains("work_open"));
+        let kept = run(&runtime, &alice, "artifact_list", json!({})).await;
+        assert_eq!(kept["status"], "OK", "{kept}");
         for name in [
             "desktop_list",
             "desktop_login",
             "desktop_close",
             "browser_navigate",
             "browser_observe",
-            "artifact_list",
             "site_login",
             "native_preview_query",
             "execute_operation",

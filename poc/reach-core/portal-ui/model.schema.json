@@ -292,6 +292,9 @@
             "at"
           ],
           "properties": {
+            "client": { "type": "string", "maxLength": 256 },
+            "label": { "type": "string", "maxLength": 2048 },
+            "page": { "type": "string", "maxLength": 4096 },
             "filename": {
               "type": "string",
               "minLength": 1,

@@ -616,6 +616,7 @@ fn assemble_with(
         enrollment = enrollment.with_client_metadata(resolver);
     }
     runtime.serve(&enrollment);
+    let _ = workers.grants.set(enrollment.grant_authorizer());
     let restart = CancellationToken::new();
     let platform = Arc::new(platform::Server {
         auth: auth.clone(),

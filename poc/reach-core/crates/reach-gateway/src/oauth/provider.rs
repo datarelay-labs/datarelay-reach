@@ -140,11 +140,56 @@ pub struct Enrollment {
 /// weak reference prevents a reference cycle pinning the state instance
 /// and still uses exactly the provider's token/expiry checks.
 pub struct GrantAuthorizer {
+    store: Option<GrantStore>,
     state: Weak<Mutex<ProviderState>>,
     clock: fn() -> u64,
 }
 
 impl GrantAuthorizer {
+    pub fn portal_grants(&self, owns: impl Fn(&str) -> bool) -> Vec<PortalGrant> {
+        let Some(state) = self.state.upgrade() else {
+            return Vec::new();
+        };
+        let state = state.lock().unwrap();
+        let now = (self.clock)() / 1000;
+        let mut rows: Vec<_> = state
+            .grants
+            .values()
+            .filter_map(|g| {
+                let r = &g.record;
+                if r.expires <= now || !owns(r.extra.as_deref()?) {
+                    return None;
+                }
+                let display = state.transient_display.get(&r.id);
+                Some(PortalGrant {
+                    id: r.id.clone(),
+                    client: digest(&r.client)[..12].to_owned(),
+                    expires: r.expires.saturating_mul(1000),
+                    host: display.map(|d| d.0.clone()).unwrap_or_default(),
+                    created: display.map(|d| d.1),
+                    last_used: state.last_used.get(&r.id).copied(),
+                    name: state
+                        .transient_names
+                        .get(&r.id)
+                        .cloned()
+                        .unwrap_or_default(),
+                })
+            })
+            .collect();
+        drop(state);
+        if let Some(store) = &self.store {
+            if !rows.is_empty() {
+                let _ = store.displays(&mut rows);
+            }
+        }
+        for row in &mut rows {
+            if row.created.is_none() {
+                row.last_used = None;
+            }
+        }
+        rows
+    }
+
     pub fn authorize_grant(&self, token: &str) -> Option<(String, Option<String>)> {
         let state = self.state.upgrade()?;
         authorize_grant(&state, self.clock, token)
@@ -381,50 +426,14 @@ impl Enrollment {
     pub fn grant_authorizer(&self) -> GrantAuthorizer {
         GrantAuthorizer {
             state: Arc::downgrade(&self.state),
+            store: self.store.clone(),
             clock: self.config.clock,
         }
     }
 
     /// Select by member and invitation before decorating the presentation.
     pub fn portal_grants(&self, owns: impl Fn(&str) -> bool) -> Vec<PortalGrant> {
-        let state = self.state.lock().unwrap();
-        let now = self.now();
-        let mut rows: Vec<_> = state
-            .grants
-            .values()
-            .filter_map(|g| {
-                let r = &g.record;
-                if r.expires <= now || !owns(r.extra.as_deref()?) {
-                    return None;
-                }
-                let display = state.transient_display.get(&r.id);
-                Some(PortalGrant {
-                    id: r.id.clone(),
-                    client: digest(&r.client)[..12].to_owned(),
-                    expires: r.expires.saturating_mul(1000),
-                    host: display.map(|d| d.0.clone()).unwrap_or_default(),
-                    created: display.map(|d| d.1),
-                    last_used: state.last_used.get(&r.id).copied(),
-                    name: state
-                        .transient_names
-                        .get(&r.id)
-                        .cloned()
-                        .unwrap_or_default(),
-                })
-            })
-            .collect();
-        drop(state);
-        if let Some(store) = &self.store {
-            if !rows.is_empty() {
-                let _ = store.displays(&mut rows);
-            }
-        }
-        for row in &mut rows {
-            if row.created.is_none() {
-                row.last_used = None;
-            }
-        }
-        rows
+        self.grant_authorizer().portal_grants(owns)
     }
 
     /// Gives a connection of this person another name, or takes the name away when `name` is empty. Its ID, rights, tokens and end

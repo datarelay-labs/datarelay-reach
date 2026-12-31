@@ -147,6 +147,9 @@ fn keep_what_was_ended(
 ) -> io::Result<()> {
     // A restriction of a later release cannot be carried by one that does not know it.
     reach_state::guard::honoured(now)?;
+    if now.get("state-guard", "evidence-collections")?.is_some() {
+        reach_state::guard::mark(restored, "evidence-collections")?;
+    }
     let connections = grants.carry(now, restored)?;
     let works = WorkRegistry::carry(now, restored, crate::now())?;
     // A write that was sent stays on record, and one that was closed stays closed.

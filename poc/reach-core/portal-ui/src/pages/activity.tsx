@@ -62,10 +62,11 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   </>;
   if (evidence) return (
     <>
-      <div>{evidence.source} · {evidence.work}</div>
+      <div>{[evidence.source, evidence.client, evidence.label, evidence.work].filter(Boolean).join(" · ")}</div>
+      {evidence.page && <div>{evidence.page}</div>}
       <div>{evidence.kind} · {size(Number(evidence.bytes))} ({evidence.bytes} bytes) · {time(evidence.at)} · Expires {time(evidence.expires)}</div>
-      <div>{evidence.retention === "Kept" ? "Available after Work ends. Signing out removes it." : "Removed when Work ends or the server restarts."}</div>
-      {evidence.quota && <div>Your kept files · {evidence.quota[0]} of {evidence.quota[1]} files · {size(evidence.quota[2])} of {size(evidence.quota[3])}</div>}
+      <div>{evidence.retention === "Kept" ? "Available after Work ends." : "Removed when Work ends or the server restarts."}</div>
+      {evidence.quota && <div>Each original counts once toward storage. Your kept files · {evidence.quota[0]} of {evidence.quota[1]} files · {size(evidence.quota[2])} of {size(evidence.quota[3])}</div>}
       <details>
         <summary>SHA-256 <code title={evidence.sha}>{evidence.sha.slice(0,12)}</code></summary>
         <code className="reach-digest">{evidence.sha}</code>
@@ -111,7 +112,7 @@ function ActivityRow({page, title, block, identity, desktops}: {
       continue;
     }
     const danger = form.confirm || form.dangerous || form.submit.variant === "danger";
-    const list = danger || op === "retain" ? more : visible;
+    const list = danger ? more : visible;
     list.push(<Form key={form.submit.label} form={form} newTab={op === "login"} variant={danger ? "danger" : "secondary"} />);
   }
   const human = page === "sessions" &&
@@ -157,6 +158,16 @@ export function Activity({model: m}: {model: ActivityModel}) {
       controlled.set(session.work_id, targets);
     }
   }
+  const groups = new Map<string, React.ReactNode[]>();
+  for (const [i,card] of cards.entries()) for (const [j,block] of card.sections.entries()) {
+    const e = block.evidence;
+    const key = e && /^[a-f0-9]{64}$/.test(e.sha) ? e.sha + "/" + e.bytes : i+"-"+j;
+    const rows = groups.get(key) ?? [];
+    rows.push(<ActivityRow page={m.page} key={i+"-"+j} title={card.title} block={block}
+      identity={identities.get(block.work?.id ?? block.sessions?.[0]?.work_id ?? "")}
+      desktops={block.work ? controlled.get(block.work.id) ?? [] : []} />);
+    groups.set(key, rows);
+  }
   const address = m.page === "clients" && m.address;
   if (!cards.length && m.notice?.tone === "critical") return null;
   return (
@@ -166,10 +177,11 @@ export function Activity({model: m}: {model: ActivityModel}) {
         <Card>
           {cards.length ? (
             <ItemList>
-              {cards.flatMap((card,i) => card.sections.map((block,j) =>
-                <ActivityRow page={m.page} key={i+"-"+j} title={card.title} block={block}
-                  identity={identities.get(block.work?.id ?? block.sessions?.[0]?.work_id ?? "")}
-                  desktops={block.work ? controlled.get(block.work.id) ?? [] : []} />
+              {[...groups].map(([key,rows]) => rows.length === 1 ? rows[0] : (
+                <details key={key}>
+                  <summary>Collected {rows.length} times · SHA-256 {key.slice(0,12)}</summary>
+                  <ItemList>{rows}</ItemList>
+                </details>
               ))}
             </ItemList>
           ) : address ? (
@@ -195,7 +207,9 @@ export function Activity({model: m}: {model: ActivityModel}) {
           Connecting an AI client or opening Work uses the sign-in you have and does not add one.
         </div>}
         {m.page === "files" && <div className="reach-meta">
-          Coverage and freshness are unverified. Keeping a capture does not prevent expiry or sign-out cleanup.
+          <div>Temporary files end with the browser or Work. Keep originals you need before closing.</div>
+          <div>Kept files survive Work closing and browser sign-out. Download a copy before expiry or deletion.</div>
+          Coverage and freshness are unverified.
         </div>}
       </PageSection>
     </>

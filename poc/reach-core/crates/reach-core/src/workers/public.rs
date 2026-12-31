@@ -196,6 +196,7 @@ impl Workers {
             return Err("OUTCOME_UNKNOWN");
         };
         let place = Place {
+            owner: self.me.clone(),
             evidence: self.evidence.clone(),
             member: member.to_owned(),
             work: work.to_owned(),

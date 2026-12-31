@@ -8,6 +8,7 @@ use reach_sync::Mutex;
 mod native_fixture;
 mod native_worker;
 use native_worker::PinnedNative;
+mod collection;
 mod public;
 mod public_soc;
 mod soc_analysis;
@@ -289,6 +290,7 @@ fn admit(slots: &[Slot], others_in_work: usize, work_capacity: usize) -> Admissi
 }
 
 pub(crate) struct Workers {
+    pub(crate) grants: std::sync::OnceLock<reach_gateway::oauth::GrantAuthorizer>,
     /// Itself, for what outlives a call: the viewers ask about their session at any time.
     me: std::sync::Weak<Workers>,
     pub settings: Settings,
@@ -452,6 +454,7 @@ struct ArtifactSession(Arc<Control>);
 /// Whose browser it is and in which Work, for the files it downloads.
 #[derive(Clone)]
 struct Place {
+    owner: std::sync::Weak<Workers>,
     evidence: Arc<EvidenceVault>,
     member: String,
     work: String,
@@ -479,6 +482,11 @@ impl Place {
             return reply;
         };
         let id = data["id"].as_str().unwrap_or_default().to_owned();
+        if let Some(owner) = self.owner.upgrade() {
+            let mut facts = owner.collection(self, data);
+            store.describe_collection(&id, &mut facts);
+            data.extend(facts);
+        }
         if data.get("kind").is_some_and(|kind| kind == "download") {
             let kept =
                 self.evidence
@@ -502,6 +510,10 @@ impl Place {
                 }
             }
         }
+        let kept = data.get("preserved").is_some_and(|p| p == "member");
+        data.insert("evidence".into(),json!({"id":id,"state":if kept{"kept"}else{"temporary"},
+            "until":data.get("expires_at"),"removed_when":if kept{"Expiry, deletion, clearing all evidence or download storage pressure"}else{"Expiry, deletion, Work or browser end, restart or storage pressure after delivery"},
+            "keep_with":"artifact_retain","in_portal":true}));
         reply
     }
 
@@ -1018,18 +1030,15 @@ impl Workers {
         let usage = Arc::<SharedUsage>::default();
         // What members keep has a bound of its own (`VAULT_BYTES`, and one per member). It takes nothing from the room that
         // everybody's uploads, downloads and pictures share while they work.
-        let evidence = EvidenceVault::new(
-            Default::default(),
-            Some(Durable::new(
-                settings.evidence_root.clone(),
-                &settings.state_key,
-            )),
-        );
+        let mut durable = Durable::new(settings.evidence_root.clone(), &settings.state_key);
+        durable.state = Some(settings.store.clone());
+        let evidence = EvidenceVault::new(Default::default(), Some(durable));
         // What a previous run kept is taken back before anything is served.
         usage.set_policy(evidence.limits.clone());
         evidence.restore();
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
+            grants: Default::default(),
             settings,
             stopping,
             restart: Default::default(),
@@ -1970,7 +1979,10 @@ impl Workers {
                 shared: usage,
             },
         )
-        .with_owner(member);
+        .with_owner(member)
+        .with_sealer(Arc::new(reach_seal::ChunkSealer::new(
+            &self.settings.state_key,
+        )));
         Ok((Arc::new(reach_sync::Mutex::new(store)), spool))
     }
 
@@ -1990,6 +2002,7 @@ impl Workers {
         let store = self.settings.store.clone();
         let key = self.settings.state_key.clone();
         let place = Place {
+            owner: self.me.clone(),
             evidence: self.evidence.clone(),
             member: lease.member.clone(),
             work: work.clone(),
@@ -2943,12 +2956,31 @@ impl Workers {
         site: &str,
         operation: ArtifactOp,
     ) -> Option<ArtifactAnswer> {
+        if work.is_empty() && matches!(operation, ArtifactOp::List) {
+            let open = self.settings.works.open_of(member).ok()?;
+            let items: Vec<_> = self
+                .evidence
+                .items(member, site)
+                .into_iter()
+                .filter(|item| {
+                    item["work_session"]
+                        .as_str()
+                        .is_none_or(|id| id != CONSOLE_WORK && !open.iter().any(|r| r.id == id))
+                })
+                .collect();
+            return Some(ArtifactAnswer::Reply(reach_artifact::Reply {
+                status: "OK",
+                data: Some(json!({"artifacts":items})),
+            }));
+        }
         // What an ended Work of the member left is read where it was made; nothing of an open one is reached from here.
         if let ArtifactOp::Read { id, .. } | ArtifactOp::Retain { id } = &operation {
             let left = self
                 .evidence
                 .left_by_an_ended_work(member, site, id, |own| {
-                    own != work && !self.work_open(member, own)
+                    (own != work || work.is_empty())
+                        && own != CONSOLE_WORK
+                        && matches!(self.settings.works.is_open(member, own), Ok(false))
                 });
             if let Some((work, site)) = left {
                 return self
@@ -2962,6 +2994,7 @@ impl Workers {
         }
         let listing = matches!(&operation, ArtifactOp::List);
         let place = Place {
+            owner: self.me.clone(),
             evidence: self.evidence.clone(),
             member: member.to_owned(),
             work: work.to_owned(),
@@ -3066,9 +3099,11 @@ impl Workers {
                 .items(member, site)
                 .iter()
                 .filter(|item| {
-                    item["work_session"]
-                        .as_str()
-                        .is_some_and(|own| own != work && !self.work_open(member, own))
+                    item["work_session"].as_str().is_some_and(|own| {
+                        own != work
+                            && own != CONSOLE_WORK
+                            && matches!(self.settings.works.is_open(member, own), Ok(false))
+                    })
                 })
                 .map(crate::artifacts::left_item)
                 .collect();
@@ -4387,6 +4422,28 @@ impl Workers {
             })
             .collect()
     }
+    pub(crate) async fn discard_browser_copy(
+        &self,
+        member: &str,
+        work: &str,
+        site: &str,
+        id: &str,
+    ) {
+        let live = self
+            .live
+            .lock()
+            .await
+            .get(&(member.into(), work.into(), site.into()))
+            .map(|e| e.artifacts.clone());
+        if let Some(store) = live {
+            when_free(&store).discard(id);
+        } else if let Some((_, store, _, _running)) =
+            self.public_artifacts(member, work, site).await
+        {
+            when_free(&store).discard(id);
+        }
+    }
+
     pub(crate) async fn portal_file(
         &self,
         a: &reach_gateway::member::console::portal::Actor,
@@ -4398,7 +4455,14 @@ impl Workers {
             .lock()
             .await
             .get(&(a.member.clone(), s.work.clone(), s.site.clone()))
-            .map(|entry| entry.artifacts.clone())
+            .map(|entry| entry.artifacts.clone());
+        let public = if store.is_none() {
+            self.public_artifacts(&a.member, &s.work, &s.site).await
+        } else {
+            None
+        };
+        let store = store
+            .or_else(|| public.as_ref().map(|(_, store, _, _)| store.clone()))
             .ok_or("DENIED")?;
         let mut store = when_free(&store);
         if !self.settings.works.is_current(&s.work, s.generation) {
@@ -4677,6 +4741,7 @@ mod tests {
         let blocked = root.path().join("blocked");
         std::fs::write(&blocked, b"file").unwrap();
         let place = Place {
+            owner: Default::default(),
             member: "alice".into(),
             work: "ws_one".into(),
             site: "site".into(),
@@ -4692,6 +4757,9 @@ mod tests {
         let data = reply.data.unwrap();
         assert_eq!(data["preserved"], "work_session");
         assert_eq!(data["not_preserved"], "DOWNLOAD_FAILED");
+        assert_eq!(data["evidence"]["state"], "temporary");
+        assert_eq!(data["evidence"]["id"], id);
+        assert_eq!(data["evidence"]["in_portal"], true);
         assert!(
             matches!(live.read(&id,&ReadOptions::default()),ReadOutcome::Data{bytes,..} if bytes==[7;10])
         );

@@ -207,6 +207,10 @@ pub struct Scope {
     pub desktop: bool,
 }
 pub struct File {
+    pub client: String,
+    pub label: String,
+    pub page: String,
+    pub connection_ref: String,
     /// The Work the file was made in, as recorded with it. `None` when the record carries none (never inferred).
     pub origin: Option<String>,
     /// The address the file is from, when the record says it. A page of the open Web has none.
@@ -619,7 +623,7 @@ pub(super) fn controls_on(
 }
 
 fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) -> String {
-    let mut out=String::from("<h1>Evidence and files</h1><p>Coverage and freshness are unverified. Keeping a capture does not prevent expiry or sign-out cleanup.</p>");
+    let mut out=String::from("<h1>Evidence and files</h1><p>Coverage and freshness are unverified. Kept files remain until expiry, deletion or full cleanup.</p>");
     if rows.is_empty() {
         out.push_str("<p>No available evidence.</p>")
     }
@@ -661,6 +665,15 @@ fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) ->
             "source": format!("{surface} {name}"), "work": source, "expires": file.expires,
             "retention": if s.work == "member" { "Kept" } else { "Temporary" }
         });
+        for (key, value) in [
+            ("client", file.client),
+            ("label", file.label),
+            ("page", file.page),
+        ] {
+            if !value.is_empty() {
+                evidence[key] = serde_json::json!(value);
+            }
+        }
         if let Some(quota) = file.quota {
             evidence["quota"] = serde_json::json!(quota);
         }
@@ -2106,6 +2119,10 @@ async fn portal_http_permissions_and_stream_integrity() {
                 Ok(["member", "work-alice"]
                     .into_iter()
                     .map(|work| File {
+                        client: String::new(),
+                        label: String::new(),
+                        page: String::new(),
+                        connection_ref: String::new(),
                         origin: Some("work-alice".into()),
                         address: None,
                         name: "unknown".into(),

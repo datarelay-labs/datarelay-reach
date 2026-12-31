@@ -186,9 +186,10 @@ async fn adopt(
     site: &str,
     operation: &str,
     body: &mut Value,
-) -> Result<(), &'static str> {
+) -> Result<(), Value> {
     let mut adopted: HashMap<String, Result<Map<String, Value>, &'static str>> = HashMap::new();
     let mut failed = 0;
+    let mut capacity = None;
     for place in artifact_places(body) {
         let Some(id) = body.pointer(&place).and_then(worker_artifact) else {
             continue;
@@ -202,11 +203,22 @@ async fn adopt(
                     .data
                     .and_then(|data| data.as_object().cloned())
                     .ok_or("ARTIFACT_UNAVAILABLE"),
+                Some(ArtifactAnswer::Reply(reply))
+                    if reply.status == "CAPTURE_STORE_FULL"
+                        && matches!(operation, "capture" | "preview") =>
+                {
+                    return Err(json!({"status":reply.status,"data":reply.data}))
+                }
                 Some(ArtifactAnswer::Reply(reply)) => Err(reply.status),
                 _ => Err("ARTIFACT_UNAVAILABLE"),
             };
             if let (Err(code), "capture" | "preview") = (&described, operation) {
-                return Err(code);
+                return Err(json!({"status":code}));
+            }
+            if let Ok(item) = &described {
+                if let Some(room) = item.get("room") {
+                    capacity = Some((room.clone(), item.get("will_remove_next").cloned()));
+                }
             }
             adopted.insert(id.clone(), described);
         }
@@ -226,6 +238,16 @@ async fn adopt(
                     failed += 1;
                 }
             }
+        }
+    }
+    if let (Some((room, next)), Some(data)) = (
+        capacity,
+        body.get_mut("data").and_then(Value::as_object_mut),
+    ) {
+        data.insert("room".into(), room);
+        data.remove("will_remove_next");
+        if let Some(next) = next {
+            data.insert("will_remove_next".into(), next);
         }
     }
     if failed > 0 {
@@ -426,7 +448,7 @@ pub(crate) async fn page_tool(
         {
             Some(ArtifactAnswer::Lending(Lending::Lent(given))) => given,
             Some(ArtifactAnswer::Lending(Lending::Status(code))) => {
-                return Some(scoped(json!({"status": code})))
+                return Some(scoped(json!({"status":code})))
             }
             _ => return Some(unavailable()),
         };
@@ -532,7 +554,7 @@ pub(crate) async fn page_tool(
             }
             let mut body = body;
             if let Err(code) = adopt(plane, member, &id, operation, &mut body).await {
-                return Some(scoped(json!({"status": code})));
+                return Some(scoped(code));
             }
             if operation == "preview" {
                 return Some(preview(body, &id, &page));
@@ -686,7 +708,7 @@ async fn public_call(
                 None => {
                     let mut body = body;
                     if let Err(code) = adopt(plane, member, &context, operation, &mut body).await {
-                        return scoped(json!({"status": code}));
+                        return scoped(code);
                     }
                     if operation == "preview" {
                         return preview(body, &context, &page);

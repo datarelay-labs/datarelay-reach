@@ -98,7 +98,9 @@ for (const name of files) {
 // "password" stands alone in the gateway test administration_pages_fit_the_schema.
 // Groups are a page of the Administration since the owner's acceptance round (UAT-02). The page "team" is not made any more.
 assert.deepEqual([...pages].sort(), ["admin","administration","applications","clients","docs","files","login","overview",
-  "public","sessions","sign-ins","target"]);
+  "public","sessions","sign-ins"]);
+// Target login redirects to Applications. No standalone model is emitted.
+assert.ok(!pages.has("target"));
 for (const page of ["clients","files"]) {
   const rows = files.map(name => JSON.parse(readFileSync(dir+"/"+name,"utf8")))
     .filter(m => m.page === page).flatMap(m => m.cards.flatMap(c => c.sections));

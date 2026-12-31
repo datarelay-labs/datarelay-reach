@@ -75,6 +75,9 @@ export type Block = {
     expires: string;
   };
   evidence?: {
+    client?: string;
+    label?: string;
+    page?: string;
     filename: string;
     /** When the file was made. */
     at: string;

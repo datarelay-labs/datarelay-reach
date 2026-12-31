@@ -133,7 +133,7 @@ O-12 (2026-12-09 22:07 KST, Owner direction, Native Login UX): the person never 
 - Point coordinates use the viewport of a current compact or interactive observation. A target observation produces viewport_observation_required. Capture and preview images do not supply an action revision.
 - transfer_complete is true on the final chunk and on redelivery of that chunk. payload_complete still identifies a payload that contains the entire file.
 - A local browser expiry preserves the shared saved sign-in while a peer holder is open. Logout, revocation, removal and upstream sign-out end the shared sign-in. Incomplete registered cleanup is reported as CLEANUP_INCOMPLETE during quarantine and the claim is released by the cleanup deadline.
-- Capture capacity evicts the least recently accessed fully read capture first. Viewing counts as access. A capture that evicts earlier captures includes their IDs in evicted_artifact_ids. Full-page capture limit responses report measured pixel dimensions and the applicable limits.
+- For browser capture storage, expiry, delivery and tile originals see [Evidence and original files](EVIDENCE_COLLECTIONS.md).
 
 ## C23 call timing and batching
 

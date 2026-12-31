@@ -1050,16 +1050,22 @@ fn keeps_beside_large_ones(size: u64, files: u64) -> (u32, std::time::Duration) 
     let refused = full.ingest(&path, "too-big.bin", None);
     assert_eq!(refused.status, "FILE_TOO_LARGE");
     assert_eq!(refused.data.unwrap()["limit_bytes"], size);
-    let mut hash = Sha256::new();
-    for _ in 0..size / MIB as u64 {
-        hash.update(vec![0; MIB]);
+    // Each save must require a new original and exercise the pending byte reservation.
+    let mut prefix = Sha256::new();
+    for _ in 0..size / MIB as u64 - 1 {
+        prefix.update(vec![0; MIB]);
     }
-    let sha = format!("{:x}", hash.finalize());
+    prefix.update(vec![0; MIB - 8]);
     let (mut longest, mut times) = (Duration::ZERO, 0u32);
     for n in 0..files {
         let mut alice = super::tests::spooled(&dir.path().join(format!("alice-{n}")), &usage);
-        // The store takes the file itself.
-        fs::File::create(&path).unwrap().set_len(size).unwrap();
+        let source = fs::File::create(&path).unwrap();
+        source.write_all_at(&n.to_le_bytes(), size - 8).unwrap();
+        drop(source);
+        let sha = format!(
+            "{:x}",
+            prefix.clone().chain_update(n.to_le_bytes()).finalize()
+        );
         let saved = alice.ingest(&path, "big.bin", None);
         assert_eq!(saved.status, "OK", "file {n}: {:?}", saved.data);
         let saved = saved.data.unwrap();
@@ -1109,4 +1115,46 @@ fn keeping_100_mib_does_not_delay_another_members_list_or_keep() {
 fn a_gibibyte_keep_does_not_stop_another_members_list_or_keep() {
     let (times, longest) = keeps_beside_large_ones(1 << 30, 1);
     assert!(times > 10 && longest < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn collections_share_only_the_members_original() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("kept");
+    let usage = Arc::new(SharedUsage::default());
+    let state = reach_state::StateStore::open(dir.path().join("metadata")).unwrap();
+    let mut disk = durable(&root);
+    disk.state = Some(state.clone());
+    let vault = EvidenceVault::new(usage.clone(), Some(disk));
+    let mut live = session(dir.path(), &usage, "alice");
+    let (a, bytes) = page(&mut live, 9);
+    let (b, _) = page(&mut live, 9);
+    for (id, site) in [(&a, "first"), (&b, "second")] {
+        assert_eq!(
+            vault.keep_for(&mut live, "alice", site, site, id).status,
+            "OK"
+        );
+    }
+    assert!(state
+        .begin()
+        .unwrap()
+        .get("state-guard", "evidence-collections")
+        .unwrap()
+        .is_some());
+    let inode = |id: &str| fs::metadata(blob_of(&root, id)).unwrap().ino();
+    assert_eq!(inode(&a), inode(&b));
+    assert_eq!(usage.owner_bytes("alice"), bytes.len() as u64);
+    let mut other = session(dir.path(), &usage, "bob");
+    let (c, _) = page(&mut other, 9);
+    assert_eq!(vault.keep(&mut other, "bob", "first", &c).status, "OK");
+    assert_ne!(inode(&a), inode(&c));
+    vault.store("alice").lock().unwrap().discard(&a);
+    let (again, counts) = vault_over(&root);
+    assert_eq!(again.restore().kept, 2);
+    assert_eq!(read_all(&again, "alice", &b, bytes.len()), bytes);
+    assert_eq!(counts.owner_bytes("alice"), bytes.len() as u64);
+    again.store("alice").lock().unwrap().discard(&b);
+    assert_eq!(counts.owner_bytes("alice"), 0);
+    assert_eq!(read_all(&again, "bob", &c, bytes.len()), bytes);
 }
