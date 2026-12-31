@@ -12,8 +12,8 @@ let browser;
 before(async()=>{browser=await chromium.launch();});
 after(async()=>{await browser?.close();});
 
-async function open(t,{state,views=[],width=1440,height=900}){
- const world={state,views,sized:[],silent:false,status:200,run:null};
+async function open(t,{state,views=[],width=1440,height=900,busy=0}){
+ const world={state,views,busy,sized:[],silent:false,status:200,run:null};
  const painter=await (await browser.newContext({viewport:{width:1280,height:720}})).newPage();
  await painter.setContent("<body style='margin:0;font:20px system-ui;background:#eef2f5'><header style='background:#16303f;color:#fff;padding:18px 28px'>Harbor console</header><p style='padding:28px'>14 arrivals, 9 departures</p>");
  let picture=await painter.screenshot({type:"jpeg"}),size=[1280,720],push=null;
@@ -29,6 +29,7 @@ async function open(t,{state,views=[],width=1440,height=900}){
   if(at==="viewport"){
    let body="";for await(const part of req)body+=part;
    world.sized.push([req.headers["x-reach-page"]?.length,JSON.parse(body)]);
+   if(world.busy){world.busy--;res.writeHead(409);return res.end();}
    const want=JSON.parse(body);
    // The test may be over while the window still asks for its shape: then there is nothing left to paint.
    try{await painter.setViewportSize(want);picture=await painter.screenshot({type:"jpeg"});size=[want.width,want.height];push?.();}
@@ -77,6 +78,15 @@ test("the bar says whose Work it is, what that AI does and that the picture is l
  assert.equal(await view.locator("#readiness").evaluate(e=>e.scrollHeight<=e.clientHeight+3),true,"it is read whole");
  assert.equal(await view.locator("#views-choice").isVisible(),false,"one session: nothing to choose");
  await shot("live-2-idle");
+});
+
+test("a window whose shape was refused while the AI was busy asks again by itself, though the picture stands still",{timeout:60000},async t=>{
+ const {view,world}=await open(t,{state:{...AI,working:true},busy:2});
+ await until(()=>world.sized.length,count=>count===3,"asked again");
+ const stage=await view.locator("#stage").boundingBox();
+ await until(()=>view.locator("#screen").boundingBox(),box=>box&&Math.abs(box.height-stage.height)<3,"the picture fills the window");
+ await view.waitForTimeout(4000);
+ assert.equal(world.sized.length,3,"and no more than that");
 });
 
 test("of several open sessions the shown one is named and another can be chosen",{timeout:60000},async t=>{

@@ -1028,8 +1028,16 @@ impl EvidenceVault {
         let Some(directory) = self.directory(member) else {
             return Ok(());
         };
-        for item in fs::read_dir(directory)?.flatten() {
-            absent(fs::remove_file(aside_record(&item.path(), newer)))?;
+        for item in fs::read_dir(directory)? {
+            let item = item?.path();
+            // An item with a record of its own did not step aside: what has such a name there is somebody's file.
+            if item.join(RECORD).exists() {
+                continue;
+            }
+            match fs::remove_file(aside_record(&item, newer)) {
+                Ok(()) => fs::File::open(&item)?.sync_all()?,
+                gone => absent(gone)?,
+            }
         }
         Ok(())
     }

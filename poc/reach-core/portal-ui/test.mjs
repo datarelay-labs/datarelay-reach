@@ -359,9 +359,11 @@ async function checkApplications(p, m, width) {
         await p.keyboard.press("Enter");
         const menu = summary.locator("..");
         await menu.locator(".dr-button--danger").first().waitFor();
-        seen.push(...await menu.locator('input[name="action"]').evaluateAll(xs => xs.map(x => x.value)));
-        // What cannot be undone is seen only in the menu that was opened.
-        assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), await menu.locator(".dr-button--danger:visible").count());
+        const offered = await menu.locator('input[name="action"]').evaluateAll(xs => xs.map(x => x.value));
+        seen.push(...offered);
+        // The menu groups what cannot be undone: one button for each action of the menu that was opened, and none of another.
+        assert.equal(await menu.locator(".dr-button--danger:visible").count(), offered.length);
+        assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), offered.length);
         await geometry(p);
         await p.keyboard.press("Escape");
         assert.equal(await detail.locator(".reach-menu .dr-button--danger:visible").count(), 0);

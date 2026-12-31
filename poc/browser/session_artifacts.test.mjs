@@ -323,6 +323,6 @@ test("a file the Core lends is imported as a verified upload the browser can att
 });
 test("the title of a page keeps its words and loses what is called a PIN or a code in it",()=>{
  for(const [title,kept] of [["PIN-BlueRiver42","PIN-…"],["PIN_BlueRiver42","PIN_…"],["Your PIN is BlueRiver42","Your PIN is …"],["Your code is 482913","Your code is …"],
-  ["Your Orders 2026",null],["Pinned 2026 alerts",null],["Case #1106 - 120934 events",null]])
+  ["Your code is ABCD","Your code is …"],["Bearer BlueRiver","Bearer …"],["Your Orders 2026",null],["Pinned 2026 alerts",null],["Case #1106 - 120934 events",null]])
   assert.equal(pageFacts("https://example.test/",title).title,kept??title);
 });

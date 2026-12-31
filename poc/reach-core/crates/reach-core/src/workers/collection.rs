@@ -22,6 +22,13 @@ fn part(text: &str, default: &str, most: usize) -> String {
     }
 }
 
+/// What stands beside one of these is the secret itself more often than not. The page is called "Page" then.
+const SECRETS: [&str; 12] = [
+    "pin", "pwd", "psk", "cvv", "cvc", "jwt", "sid", "bearer", "auth", "totp", "mfa", "2fa",
+];
+/// These are ordinary words too: a secret only with something beside them that could be one.
+const KEYS: [&str; 3] = ["pass", "code", "key"];
+
 /// Whether a title may name a file. A file name goes where the page does not: into lists, downloads and other people's folders. A title
 /// that speaks of what signs somebody in, or holds an address, is left out as a whole, because no rule finds the secret in every wording.
 fn may_name(title: &str) -> bool {
@@ -65,9 +72,14 @@ fn may_name(title: &str) -> bool {
             .split(|c: char| !(c.is_alphanumeric() || "-_".contains(c)))
             .any(|word| word.len() >= 24 && mixed(word))
         // "PIN-BlueRiver42", "Your code is A7K2QX": what is called a secret, with something in it that could be one.
-        && !(called(&plain, &["pin", "pwd", "psk", "cvv", "cvc", "jwt"])
-            || called(&plain, &["pass", "code", "key", "sid", "bearer", "auth", "totp", "mfa", "2fa"])
-                && words(&plain).any(|word| word.len() >= 5 && mixed(word) || is_code(word))
+        && !(called(&plain, &SECRETS)
+            || called(&plain, &KEYS)
+                && (words(&plain).any(|word| word.len() >= 5 && mixed(word) || is_code(word))
+                    || KEYS.iter().any(|key| {
+                        [" is ", ":", " :", "=", " ="]
+                            .iter()
+                            .any(|says| plain.contains(&format!("{key}{says}")))
+                    }))
             || called(&plain, &["your", "my"])
                 && words(&plain).any(|word| word.len() >= 5 && mixed(word)))
 }
@@ -192,8 +204,11 @@ fn local_tile_name_keeps_unicode_and_omits_the_address() {
         ("Your Orders 2026", "Your Orders 2026"),
         ("My Reports 2025", "My Reports 2025"),
         ("Pass rate 2026", "Pass rate 2026"),
-        ("MFA settings", "MFA settings"),
-        ("MFA 482913", "Page"),
+        ("MFA 2026", "Page"),
+        ("Bearer BlueRiver", "Page"),
+        ("Auth BlueRiver", "Page"),
+        ("Your code is ABCD", "Page"),
+        ("Code of conduct", "Code of conduct"),
         ("Case #1106 - 120934 events", "Case #1106 - 120934 events"),
         (
             "CVE-2026-1234 - Pinned alerts",

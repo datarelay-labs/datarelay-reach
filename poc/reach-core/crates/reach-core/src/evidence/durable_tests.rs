@@ -1290,8 +1290,14 @@ fn what_was_replaced_stays_replaced_when_the_new_one_is_deleted() {
         aside_record(&member.join(&old), &new),
     )
     .unwrap();
+    // Somebody's kept file can have such a name, and stays.
+    let (other, _) = page(&mut live, 2);
+    assert_eq!(vault.keep(&mut live, "alice", "s", &other).status, "OK");
+    let named = aside_record(&member.join(&other), &new);
+    fs::write(&named, b"a file").unwrap();
     vault.uncommit("alice", &new).unwrap();
     assert_eq!(fs::read_dir(member.join(&old)).unwrap().count(), 0);
+    assert!(named.exists());
 }
 
 #[test]

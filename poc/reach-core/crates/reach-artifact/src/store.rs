@@ -2907,8 +2907,9 @@ impl<E: Env> ArtifactStore<E> {
         } else {
             entry.leaf.clone()
         };
-        // The record that commits the artifact lies beside it; a file that happens to have its name gets another.
-        let leaf = if leaf == EVIDENCE_RECORD {
+        // The record that commits the artifact lies beside it, also under names that begin like its own; a file that happens to have
+        // such a name gets another.
+        let leaf = if leaf.starts_with(EVIDENCE_RECORD) {
             format!("file-{leaf}")
         } else {
             leaf

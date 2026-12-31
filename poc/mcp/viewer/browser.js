@@ -57,14 +57,18 @@ async function fitWatched() {
   const shape = geometry && geometry.width + "x" + geometry.height;
   if (!LIVE || stopped || control !== "watching" || fitting || !shape || shape === fitted || !stage.clientWidth || !stage.clientHeight) return;
   fitting = true;
+  let later = false;
   try {
     const response = await fetch("viewport",{method:"POST",headers:{"Content-Type":"application/json","X-Reach-Page":page},body:JSON.stringify(desiredViewport())});
     if (response.ok) { await pause(1500); fitted = geometry ? geometry.width + "x" + geometry.height : ""; }
     // Refused for good: the picture is shown as it is.
     else if (response.status !== 409 && response.status !== 502) fitted = shape;
-    else await pause(3000);
-  } catch { await pause(3000); }
-  finally { fitting = false; }
+    else later = true;
+  } catch { later = true; }
+  // The AI was busy all the while. The window asks again by itself: a page that stands still brings no picture that would remind it.
+  if (later) await pause(3000);
+  fitting = false;
+  if (later) void fitWatched();
 }
 window.addEventListener("resize",scheduleViewport);
 if (typeof ResizeObserver !== "undefined") new ResizeObserver(scheduleViewport).observe(stage);

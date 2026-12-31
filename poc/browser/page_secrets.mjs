@@ -129,6 +129,7 @@ export function pageFacts(address,title){
   if(/^\s*(?:[a-z][\w+.-]*:)?\/\//iu.test(words))words=null;
   else words=words.replace(/((?:password|passwd|passcode|secret|token|credential|api[ _-]?key|비밀번호|토큰)\s*[:=]\s*)\S+/giu,"$1…")
    .replace(/((?:\b(?:code|otp|pin)\b|인증\s?(?:번호|코드))[^\d]{0,12})\d{4,8}\b/giu,"$1…")
+   .replace(/((?<![a-z0-9])(?:(?:code|otp|pin|passcode)\s+is|bearer)\s+)\S+/giu,"$1…")
    .replace(/((?<![a-z0-9])(?:pin|pwd|passcode|otp)(?![a-z0-9])[\s:=_-]*(?:is\s+)?)(?=[^\s\d]*\d)\S{4,}/giu,"$1…")
    .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/gu,"…")
    .replace(/[\w-]{24,}/gu,value=>/\d/u.test(value)&&/[a-z]/iu.test(value)?"…":value).trim()||null;
