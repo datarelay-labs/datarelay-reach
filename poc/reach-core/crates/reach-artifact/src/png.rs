@@ -144,7 +144,7 @@ pub fn capture_fields(
             get("overlap_x")?,
             get("overlap_y")?,
         );
-        if index >= 12 || w < 1 || h < 1 || overlap_x >= w || overlap_y >= h {
+        if index >= 600 || w < 1 || h < 1 || overlap_x >= w || overlap_y >= h {
             return None;
         }
         fields.insert("tile".into(), json!({"index": index, "x": x, "y": y, "width": w, "height": h, "overlap_x": overlap_x, "overlap_y": overlap_y}));

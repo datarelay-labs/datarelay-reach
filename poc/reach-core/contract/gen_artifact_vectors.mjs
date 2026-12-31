@@ -190,7 +190,7 @@ export const scenarios = [
     {op: "capture", surface: "dash", items: [shot(10, 10)], source: {url: "https://example.invalid/\u0007", title: "T"}},
     {op: "capture", surface: "dash", items: [shot(10, 10)], source: {url: null, title: null, url_redacted: true}},
     {op: "capture", surface: "dash", items: [{w: 10, h: 10, tile: {index: 0, x: 0, y: 0, width: 10, height: 10, overlap_x: 0, overlap_y: 0}}]},
-    {op: "capture", surface: "dash", items: [{w: 10, h: 10, tile: {index: 12, x: 0, y: 0, width: 10, height: 10, overlap_x: 0, overlap_y: 0}}]},
+    {op: "capture", surface: "dash", items: [{w: 10, h: 10, tile: {index: 600, x: 0, y: 0, width: 10, height: 10, overlap_x: 0, overlap_y: 0}}]},
     {op: "capture", surface: "dash", items: [{w: 10, h: 10, tile: {index: 1, x: 0, y: 0, width: 10, height: 10, overlap_x: 10, overlap_y: 0}}]},
     {op: "list"}
   ]},
