@@ -99,6 +99,7 @@ c POS PO P DEV M | PH-FR-02 PH-T02 U15 | The member revokes one connection: its 
 d NEG MC 1 DEV M | ID-09 S06 | At the member's limit of connections the ninth is refused with what to do; none of the eight is ended
 e POS BR 1 AIO/APAC/DOCS M | U18 ID-07 | A saved target sign-in outlives the revoked connection and opens in the other client
 f NEG MC 1 DEV M | AL-03 | A new consent does not reach what the old connection opened: Work, page, reference, artifact
+g POS PO P DEV M | PH-T02 PH-FR-02 | A connection gets a name of its own; the same name stands in Sessions, Applications, the viewer and Evidence, and rights and IDs stay
 """)
 step("J01.04","LIVE","auth","J01.01","SERVED MEMBER2","dev-core:S","signin","calls=0 human=12","""
 a POS PO P DEV M | ID-01 PH-T04 | More than four browsers stay signed in at the same time, a private window and a phone among them
@@ -663,13 +664,13 @@ CHANGE_ROUTE = {
 "alert_type.create": "J04.04-a", "alert_type.delete": "J04.04-f J04.04-e",
 }
 PORTAL_PAGES = {
-"overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b", "target": "J07.01-a",
+"overview": "J01.01-a", "applications": "J01.01-b", "clients": "J01.03-c", "sessions": "J10.02-a", "files": "J10.01-e", "sign-ins": "J01.04-b", "workspace-status": "J01.01-a", "admin": "J08.07-b",
 "team": "J08.02-a", "password": "J08.01-a", "factor": "J08.07-f", "login": "J00.02-a", "public": "J00.02-a", "docs": "J00.02-a",
 "administration/users": "J08.01-a J08.01-b", "administration/groups": "J08.02-a J08.01-b", "administration/password": "J08.07-c", "administration/mfa": "J08.07-f", "administration/sessions": "J08.07-c", "administration/timezone": "J08.07-c J08.07-d", "administration/audit": "J08.07-d", "administration/capacity": "J09.01-c J09.01-d", "administration/operating": "J07.07-g J07.07-h J07.07-i J09.01-h J09.01-i", "administration/health": "J08.07-d",
 "administration/network": "J09.10-a J09.10-c", "administration/desktop-networks": "J07.07-c J07.07-b", "administration/application-access": "J01.09-c J01.09-b", "administration/https": "J09.10-e", "administration/backup": "J09.11-a", "administration/retention": "J09.11-b",
 }
 PORTAL_ACTIONS = {
-"revoke": "J01.03-c", "end": "J08.05-d", "login": "J07.01-a", "desktop": "J07.01-f", "delete": "J10.01-e", "retain": "J10.01-e", "acquire": "J05.07-a J10.01-e",
+"revoke": "J01.03-c", "name": "J01.03-g", "end": "J08.05-d", "login": "J07.01-a", "desktop": "J07.01-f", "delete": "J10.01-e", "retain": "J10.01-e", "acquire": "J05.07-a J10.01-e",
 "signin_end": "J01.04-b", "signin_end_all": "J01.04-b", "workspace_erase": "J01.08-c",
 "groups/disconnect": "J08.01-b", "groups/end-work": "J08.01-b", "groups/capability": "J08.02-e J08.02-a",
 "applications/add": "J01.01-b", "applications/change": "J01.08-a", "applications/test": "J01.08-e",

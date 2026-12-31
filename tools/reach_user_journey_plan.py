@@ -196,7 +196,7 @@ def surface():
     pages |= {n for n, there in {"workspace-status": 'page == "workspace-status"' in portal, "sign-ins": 'const PAGE: &str = "sign-ins"' in signs}.items() if there}
     # A page of its own for each task of Administration, with what an administrator can change there.
     pages |= {f"administration/{n}" for n in listed(portal)}
-    known_routes = {"/native-login/member/password", "/native-login/member/portal/password", "/native-login/member/portal/administration/{task}",
+    known_routes = {"/reach/connect/{client}", "/native-login/member/portal/", "/native-login/member/password", "/native-login/member/portal/password", "/native-login/member/portal/administration/{task}",
                     "/native-login/member/portal/team", "/native-login/member/join", "/native-login/member/session", "/native-login/member/session/code", "/reach", "/reach/docs", "/native-login/member/", "/native-login/member/pending", "/native-login/member/pending.js",
                     "/native-login/member/copy.js", "/native-login/member/logout", "/native-login/member/target", "/native-login/member/sites", "/native-login/member/batch", "/native-login/member/portal/{page}", "/native-login/member/portal",
                     "/native-login/member/reach.css", "/native-login/member/assets/portal.js", "/native-login/member/assets/portal.css", "/native-login/member/assets/reach-favicon.svg"}
