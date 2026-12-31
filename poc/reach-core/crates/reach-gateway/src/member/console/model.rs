@@ -42,13 +42,12 @@ pub(super) fn asset(name: &'static str) -> Response {
     );
     reply
 }
-pub(super) const NAV: [(&str, &str, &str, &str); 7] = [
+pub(super) const NAV: [(&str, &str, &str, &str); 6] = [
     ("overview", "Overview", "WORKSPACE", "home"),
     ("applications", "Applications", "WORKSPACE", "check"),
     ("clients", "AI clients", "WORKSPACE", "key"),
     ("sessions", "Sessions", "WORKSPACE", "activity"),
     ("files", "Evidence", "WORKSPACE", "download"),
-    ("target", "Target login", "WORKSPACE", "info"),
     ("admin", "Administration", "SYSTEM", "settings"),
 ];
 pub(super) fn path(id: &str) -> String {
@@ -152,6 +151,47 @@ fn desktop_scope(d: &portal::Desktop) -> portal::Scope {
     }
 }
 
+/// Where a person may sign in to a desktop that is not a part of any Work yet: in each of their open Works, or in a new one of
+/// one of their AI connections. A Work that has the desktop already has its own way in.
+pub(super) fn desktop_choices(
+    target: &portal::DesktopTarget,
+    data: &portal::Summary,
+) -> Vec<(String, portal::Scope)> {
+    let at = |work: &str, generation: u64, site: &str| portal::Scope {
+        id: target.id.clone(),
+        work: work.into(),
+        generation,
+        site: site.into(),
+        desktop: true,
+    };
+    let taken = |w: &portal::Work| {
+        data.desktops
+            .iter()
+            .any(|d| d.id == target.id && d.work == w.id && d.generation == w.generation)
+    };
+    let names = crate::oauth::client_names(&data.grants);
+    let mut out: Vec<_> = data
+        .works
+        .iter()
+        .filter(|w| !taken(w))
+        .map(|w| {
+            let label = match names.get(w.client_id.as_str()) {
+                Some(client) => format!("{} · {client}", w.label),
+                None => w.label.clone(),
+            };
+            (label, at(&w.id, w.generation, ""))
+        })
+        .collect();
+    let mut grants: Vec<_> = data.grants.iter().collect();
+    grants.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+    out.extend(
+        grants
+            .iter()
+            .map(|g| (format!("New Work · {}", names[&g.id]), at("", 0, &g.id))),
+    );
+    out
+}
+
 #[derive(Serialize)]
 struct DesktopSession {
     // Only Applications login rows need an independent key for matching the POST.
@@ -172,7 +212,7 @@ impl DesktopSession {
         Self {
             login_generation: None,
             created_ms: w.created,
-            client: w.client,
+            client: w.client.clone(),
             work_label: d.work_label.clone(),
             work_id: d.work.clone(),
             state: d.state.clone(),
@@ -230,7 +270,7 @@ impl Block {
             generation: w.generation,
             created_ms: w.created,
             last_used_ms: w.last_used,
-            client: w.client,
+            client: w.client.clone(),
         });
     }
     pub fn add_browser(&mut self, site: &str, b: &portal::Browser) {
@@ -286,6 +326,10 @@ impl Block {
             crate::sites::Kind::Generic => "Web application",
             crate::sites::Kind::Dp => "DP",
         }
+    }
+    pub fn stands(mut self, connection: connection::Connection) -> Self {
+        self.connection = Some(connection);
+        self
     }
     pub fn readiness(site: &crate::sites::Site, state: &str) -> Self {
         let mut row = Self::new(&site.alias, vec![state.into()], vec![]);
@@ -344,12 +388,14 @@ pub(super) struct Model {
     #[serde(skip_serializing_if = "Option::is_none")]
     admin: Option<Value>,
 }
-pub(super) fn client_label(host: &str) -> &'static str {
-    match host {
-        "claude.ai" | "claude.com" => "Claude",
-        "chatgpt.com" | "chat.openai.com" | "openai.com" => "ChatGPT",
-        _ => "Unrecognized client",
-    }
+pub(super) use crate::oauth::client_label;
+
+/// The names of the connections in the order they were made.
+fn client_list(grants: &[crate::oauth::PortalGrant]) -> Vec<String> {
+    let names = crate::oauth::client_names(grants);
+    let mut order: Vec<_> = grants.iter().collect();
+    order.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+    order.iter().map(|g| names[&g.id].clone()).collect()
 }
 
 // Leave room for the guidance in attention.text. Never split a UTF-8 code point.
@@ -604,10 +650,7 @@ impl Model {
         r.headers_mut().insert(
             header::CONTENT_SECURITY_POLICY,
             HeaderValue::from_str(
-                if matches!(
-                    self.page.as_str(),
-                    "target" | "admin" | "password" | "applications"
-                ) {
+                if matches!(self.page.as_str(), "admin" | "password" | "applications") {
                     &TARGET
                 } else {
                     &POLICY
@@ -689,6 +732,12 @@ impl Model {
             vec![],
         );
         registration.kind = Some("Desktop target");
+        registration.forms = data
+            .map(|data| desktop_choices(target, data))
+            .unwrap_or_default()
+            .iter()
+            .map(|(label, scope)| Post::control("login", label, scope))
+            .collect();
         self.card(
             Some(format!("desktop-{}", target.id)),
             format!("IronRDP · {}", target.alias),
@@ -711,21 +760,33 @@ impl Model {
         let ready_names = labels(
             readiness
                 .iter()
-                .filter(|b| matches!(b.auth.as_deref(), Some("ready" | "saved" | "open")))
+                .filter(|b| matches!(b.auth.as_deref(), Some("ready" | "saved")))
                 .map(|b| b.title.as_str()),
         );
         self.stats = Some([
-            stat("Ready applications", ready, ready_names),
+            stat("Applications signed in", ready, ready_names),
             stat(
                 "Connected AI clients",
                 grants,
-                labels(data.grants.iter().map(|g| client_label(&g.host))),
+                labels(client_list(&data.grants).iter().map(String::as_str)),
             ),
             stat("Open Work sessions", works, String::new()),
         ]);
         let required = readiness
             .iter()
-            .filter(|b| matches!(b.auth.as_deref(), Some("login_required" | "expired")))
+            .filter(|b| {
+                matches!(
+                    b.auth.as_deref(),
+                    Some(
+                        "login_required"
+                            | "expired"
+                            | "rejected_by_site"
+                            | "unreadable"
+                            | "empty"
+                            | "corrupt"
+                    )
+                )
+            })
             .map(|b| b.title.as_str());
         let count = required.clone().count();
         self.attention = (count > 0).then(|| {
@@ -781,6 +842,7 @@ impl Model {
         for target in &data.desktop_targets {
             let mut row = Block::new(&target.alias, vec![], vec![]);
             row.kind = Some("Desktop target");
+            row.connection = Some(connection::Connection::rdp(target, Some(data)));
             row.link(
                 &target.alias,
                 format!("{PREFIX}/?app=desktop-{}", target.id),
@@ -810,6 +872,7 @@ fn overview_member_details_and_attention() {
         ..Default::default()
     });
     data.works.push(portal::Work {
+        client_id: String::new(),
         id: "private".into(),
         label: "Report".into(),
         generation: 1,
@@ -1012,7 +1075,7 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
     let policy =
         serde_json::from_str::<Value>(include_str!("../../../../../portal-ui/csp.json")).unwrap();
     let mut expected = policy["portal"].as_str().unwrap().to_owned();
-    if matches!(page, "target" | "admin" | "password" | "applications") {
+    if matches!(page, "admin" | "password" | "applications") {
         expected = expected.replace("connect-src 'none'", "connect-src 'self'")
     }
     assert_eq!(
@@ -1045,7 +1108,7 @@ pub(super) async fn check_page(response: Response, page: &str, who: &str) -> Val
         .unwrap();
     assert_eq!(
         fallback.contains(r#"src="/native-login/member/pending.js""#),
-        page == "target"
+        page == "applications"
     );
     let encoded = encoded.split_once("</script>").unwrap().0;
     assert!(!encoded.contains(['<', '>', '&']));
@@ -1257,6 +1320,7 @@ fn desktop_registration_binds_logins_to_current_member_works() {
         // A desktop outside the member's Work list must never join.
         if i != 4 {
             data.works.push(portal::Work {
+                client_id: String::new(),
                 id: work.clone(),
                 label: "Report".into(),
                 generation,

@@ -180,6 +180,8 @@ struct ProviderState {
     grants: HashMap<String, Grant>,
     last_used: HashMap<String, u64>,
     transient_display: HashMap<String, (String, u64)>,
+    /// Names of connections that are not written to the store.
+    transient_names: HashMap<String, String>,
     access: HashMap<Hash, RefreshDigest>,
     refresh: HashMap<Hash, RefreshDigest>,
     spent: HashMap<Hash, Spent>,
@@ -403,6 +405,11 @@ impl Enrollment {
                     host: display.map(|d| d.0.clone()).unwrap_or_default(),
                     created: display.map(|d| d.1),
                     last_used: state.last_used.get(&r.id).copied(),
+                    name: state
+                        .transient_names
+                        .get(&r.id)
+                        .cloned()
+                        .unwrap_or_default(),
                 })
             })
             .collect();
@@ -418,6 +425,29 @@ impl Enrollment {
             }
         }
         rows
+    }
+
+    /// Gives a connection of this person another name, or takes the name away when `name` is empty. Its ID, rights, tokens and end
+    /// stay what they are.
+    pub fn portal_name(
+        &self,
+        id: &str,
+        name: &str,
+        owns: impl Fn(&str) -> bool,
+    ) -> Result<(), &'static str> {
+        let name = clean_name(name).ok_or("INVALID")?;
+        let mut state = self.state.lock().unwrap();
+        let grant = state.grants.get(id).ok_or("DENIED")?;
+        if grant.record.expires <= self.now() || !grant.record.extra.as_deref().is_some_and(owns) {
+            return Err("DENIED");
+        }
+        match self.store.as_ref().filter(|_| grant.persist) {
+            Some(store) => store.name_display(id, &name).map_err(|_| "UNAVAILABLE"),
+            None => {
+                state.transient_names.insert(id.to_owned(), name);
+                Ok(())
+            }
+        }
     }
 
     pub async fn portal_revoke(
@@ -1220,6 +1250,7 @@ impl ProviderState {
         let grant = self.grants.remove(owner)?;
         self.last_used.remove(owner);
         self.transient_display.remove(owner);
+        self.transient_names.remove(owner);
         if let Some(token) = grant.refreshing {
             token.cancel();
         }
@@ -1743,6 +1774,73 @@ pub struct PortalGrant {
     pub host: String,
     pub created: Option<u64>,
     pub last_used: Option<u64>,
+    /// What the person calls it. Empty when they gave it no name.
+    pub name: String,
+}
+
+/// The longest name a person gives a connection.
+pub const NAME_CHARS: usize = 40;
+
+/// A name as it is kept: one line, no sign that is not seen or turns the reading direction. `None` when it cannot be one.
+fn clean_name(name: &str) -> Option<String> {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    if name.chars().any(hidden) {
+        return None;
+    }
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    (name.chars().count() <= NAME_CHARS).then_some(name)
+}
+
+/// What kind of AI client a registered callback host stands for.
+pub fn client_label(host: &str) -> &'static str {
+    match host {
+        "claude.ai" | "claude.com" => "Claude",
+        "chatgpt.com" | "chat.openai.com" | "openai.com" => "ChatGPT",
+        _ => "Unrecognized client",
+    }
+}
+
+/// The one name of every connection of a person, as every page and viewer shows it: what the person called it, or its kind,
+/// numbered in the order the connections were made. Two that would read alike carry the start of their client digest as well.
+pub fn client_names(grants: &[PortalGrant]) -> HashMap<String, String> {
+    let mut order: Vec<&PortalGrant> = grants.iter().collect();
+    order.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+    let mut kinds = HashMap::<&str, usize>::new();
+    let mut names: Vec<(&PortalGrant, String)> = Vec::new();
+    for grant in order {
+        let kind = client_label(&grant.host);
+        let nth = kinds.entry(kind).or_default();
+        *nth += 1;
+        names.push((
+            grant,
+            if !grant.name.is_empty() {
+                grant.name.clone()
+            } else if *nth == 1 {
+                kind.to_owned()
+            } else {
+                format!("{kind} {nth}")
+            },
+        ));
+    }
+    let mut seen = HashMap::<String, usize>::new();
+    for (_, name) in &names {
+        *seen.entry(name.to_lowercase()).or_default() += 1;
+    }
+    names
+        .into_iter()
+        .map(|(grant, name)| {
+            let alike = seen[&name.to_lowercase()] > 1;
+            let name = if alike {
+                format!("{name} ({})", &grant.id[..grant.id.len().min(8)])
+            } else {
+                name
+            };
+            (grant.id.clone(), name)
+        })
+        .collect()
 }
 
 fn callback_host(policy: &CallbackPolicy, redirect: &str) -> String {

@@ -815,6 +815,7 @@ async fn portal_revokes_only_the_selected_owned_grant() {
         })
         .unwrap();
     let runtime = Arc::new(OAuthRuntime::default());
+    let rebuilt = config.clone();
     let provider = Enrollment::new(config, runtime.clone(), Some(store.clone())).unwrap();
     let mine = |v: &str| v == "synthetic-owner";
     // Registration alone is not proof of which redirect was used.
@@ -835,6 +836,47 @@ async fn portal_revokes_only_the_selected_owned_grant() {
     txn.commit().unwrap();
     assert!(provider.portal_grants(|_| false).is_empty());
     assert_eq!(provider.portal_grants(mine).len(), 2);
+    // A name is the person's own, stands beside the grant, and changes nothing of it.
+    let snapshot = store.load().unwrap().unwrap();
+    assert!(provider.portal_name(&first.id, "Mine", |_| false).is_err());
+    for refused in ["a\u{202e}b", "two\nlines", &"x".repeat(41)] {
+        assert_eq!(
+            provider.portal_name(&first.id, refused, mine),
+            Err("INVALID")
+        );
+    }
+    provider
+        .portal_name(&first.id, "  Reports   desk ", mine)
+        .unwrap();
+    let rows = provider.portal_grants(mine);
+    let names = reach_gateway::oauth::client_names(&rows);
+    assert_eq!(names[&first.id], "Reports desk");
+    assert_eq!(names[&second.id], "Unrecognized client 2");
+    assert_eq!(
+        serde_json::to_value(store.load().unwrap().unwrap().grants).unwrap(),
+        serde_json::to_value(snapshot.grants).unwrap()
+    );
+    // Two that read alike are told apart, and an empty name gives the kind back.
+    provider
+        .portal_name(&second.id, "reports desk", mine)
+        .unwrap();
+    let names = reach_gateway::oauth::client_names(&provider.portal_grants(mine));
+    assert_ne!(
+        names[&first.id].to_lowercase(),
+        names[&second.id].to_lowercase()
+    );
+    provider.portal_name(&second.id, "", mine).unwrap();
+    let again = Enrollment::new(
+        rebuilt,
+        Arc::new(OAuthRuntime::default()),
+        Some(store.clone()),
+    )
+    .unwrap();
+    let names = reach_gateway::oauth::client_names(&again.portal_grants(mine));
+    assert_eq!(
+        (names[&first.id].as_str(), names[&second.id].as_str()),
+        ("Reports desk", "Unrecognized client 2")
+    );
     assert!(provider.portal_revoke(&first.id, |_| false).await.is_err());
     assert!(provider.portal_revoke(&first.id, mine).await.is_ok());
     assert!(provider.portal_revoke(&first.id, mine).await.is_err());

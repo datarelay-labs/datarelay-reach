@@ -404,6 +404,17 @@ impl Console {
                 )
             })
             .collect::<String>();
+        if self.portal.is_some() {
+            // Nothing waits: nothing is said. The page asks again by itself, so a new link appears here.
+            return if links.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<h2>Finish signing in</h2><ul>{}</ul>",
+                    links.replace("Open trusted login", "Open sign-in page")
+                )
+            };
+        }
         if links.is_empty() {
             "<p>None. Approve a connection in your assistant, then this page lists the link.</p>"
                 .into()
@@ -824,18 +835,18 @@ async fn home(
     } else {
         String::new()
     };
-    // The standalone console polls here. Portal polling belongs to Target.
-    let poll_script = if console.portal.is_none() {
-        format!(r#"<script defer src="{PREFIX}/pending.js"></script>"#)
+    let poll_script = format!(r#"<script defer src="{PREFIX}/pending.js"></script>"#);
+    let waiting = if console.portal.is_some() {
+        ""
     } else {
-        String::new()
+        "<h2>Pending trusted logins</h2>"
     };
     let logout_note = if console.portal.is_some() {
         connection::LOGOUT
     } else {
         ""
     };
-    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}<h2>Pending trusted logins</h2><div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\">{logout_note}<button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true,model), cookie)
+    set_cookie(portal::styled(&console,StatusCode::OK, format!("{links}<h1>Signed in as {}</h1>{manager}<form method=\"post\" action=\"{PREFIX}/target\">{hidden}<label>DP address <input name=\"address\" required></label> <label>DP account <input name=\"account\" required></label> <button>{dp_button}</button></form>{generic}{waiting}<div id=\"pending-logins\">{}</div>{poll_script}<form method=\"post\" action=\"{PREFIX}/logout\">{logout_note}<button>Sign out</button></form>", escape(&member), console.pending_html(&member)), true,model), cookie)
 }
 
 async fn pending(State(console): State<Console>, headers: HeaderMap) -> Response {
@@ -1098,7 +1109,7 @@ fn normalized_auth(state: Option<&str>) -> &str {
     match state {
         Some(
             value @ ("ready" | "expired" | "login_required" | "unavailable" | "saved" | "human"
-            | "open"),
+            | "open" | "rejected_by_site" | "unreadable" | "empty" | "corrupt"),
         ) => value,
         None | Some("none") => "none",
         Some("too_old" | "upstream_expired" | "native_expired") => "expired",
@@ -1142,10 +1153,12 @@ fn render_sites(
         let auth = normalized_auth(raw);
         let label = match auth {
             "ready" => "Signed in",
-            "open" => "Ready \u{b7} opens without a sign-in",
+            "open" => "Not signed in \u{b7} public pages open without a sign-in",
             "saved" => "Saved sign-in · account unverified",
             "human" => "Human control · return control in the trusted viewer",
             "unavailable" => "Unavailable · reconnect",
+            "rejected_by_site" => "Sign-in required · the application did not accept the saved one",
+            "unreadable" | "empty" | "corrupt" => "Sign-in required · the saved one cannot be used",
             "expired" => "Session expired. Use Start or redo sign-in.",
             "login_required" => {
                 "Sign-in in progress. Open the trusted login below, or start again."

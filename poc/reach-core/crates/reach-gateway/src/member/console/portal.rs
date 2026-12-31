@@ -5,7 +5,7 @@ use super::access::{
 use super::*;
 use crate::member::accounts::RULES;
 use crate::oauth::PortalGrant;
-use axum::extract::Path;
+use axum::{extract::Path, http::Uri};
 use futures_util::stream;
 
 #[derive(Clone)]
@@ -143,22 +143,24 @@ pub enum NetworkRefusal {
     Unavailable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+/// The name of an AI connection as the person sees it everywhere.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(transparent)]
-pub struct ClientLabel(&'static str);
+pub struct ClientLabel(String);
 
 impl Summary {
     /// Only match the active grants already scoped to this member and fingerprint.
     pub fn work_client(&self, principal: &str) -> Option<ClientLabel> {
-        self.grants
-            .iter()
-            .find(|g| g.id == principal)
-            .map(|g| ClientLabel(model::client_label(&g.host)))
+        crate::oauth::client_names(&self.grants)
+            .remove(principal)
+            .map(ClientLabel)
     }
 }
 
 pub struct Work {
     pub client: Option<ClientLabel>,
+    /// The connection that opened it. Never serialized.
+    pub client_id: String,
     pub id: String,
     pub label: String,
     pub generation: u64,
@@ -229,6 +231,8 @@ pub struct Chunk {
 }
 pub enum Action {
     Revoke(String),
+    /// Another name for one of the person's own AI connections.
+    Name(String, String),
     End(String, u64),
     EndDesktop(Scope),
     LoginDesktop(Scope),
@@ -283,6 +287,15 @@ pub trait Portal: Send + Sync {
         scope: &'a Scope,
         offset: u64,
     ) -> BoxFuture<'a, ResultOf<Chunk>>;
+    /// Opens a Work of one of the person's own AI connections, for signing in to a desktop before the AI client has opened any.
+    fn work_for_desktop<'a>(
+        &'a self,
+        _actor: &'a Actor,
+        _desktop: &'a str,
+        _connection: &'a str,
+    ) -> BoxFuture<'a, ResultOf<Scope>> {
+        Box::pin(async { Err("DENIED") })
+    }
     /// The member's registered desktop targets (operator roster rows for this member). Empty when the deployment has none.
     /// Every desktop this server knows, for whoever chooses who may use them.
     fn desktop_catalog(&self) -> Vec<DesktopTarget> {
@@ -423,7 +436,8 @@ pub(super) fn routes() -> Router<Console> {
             "/native-login/member/portal/administration/{task}",
             get(administration_task),
         )
-        .route("/native-login/member/portal", post(action))
+        .route("/native-login/member/portal", get(home).post(action))
+        .route("/native-login/member/portal/", get(home))
         .route(
             "/native-login/member/reach.css",
             get(|| async {
@@ -520,6 +534,10 @@ fn failure(error: &str) -> Response {
             Standing::Unknown.message().unwrap(),
         ),
         "INVALID" => (StatusCode::BAD_REQUEST, "Invalid request."),
+        "FULL" => (
+            StatusCode::CONFLICT,
+            "You have as many open Works as this Reach allows. End one under Sessions, then try again.",
+        ),
         "OUTCOME_UNKNOWN" => (
             StatusCode::CONFLICT,
             "Outcome unknown. Check current state before taking another action.",
@@ -790,6 +808,20 @@ pub(super) fn desktop_section(targets: &[DesktopTarget], data: Option<&Summary>)
             connection::Connection::rdp(target, data).html(),
             escape(&work_facts(data,&target.id,true).1)
         ));
+        for (label, place) in data
+            .map(|data| model::desktop_choices(target, data))
+            .unwrap_or_default()
+        {
+            out.push_str(&controls_on(
+                "login",
+                &format!("Sign in · {}", escape(&label)),
+                &place.id,
+                place.generation,
+                &place.work,
+                &place.site,
+                true,
+            ));
+        }
     }
     out.push_str("</ul>");
     out
@@ -1118,7 +1150,33 @@ async fn set_password(State(c): State<Console>, request: Request) -> Response {
     }
 }
 
+/// The address every ending of a viewer leads back to: the applications, with the one it was about, or the sign-in first.
+async fn home(State(c): State<Console>, uri: Uri, headers: HeaderMap) -> Response {
+    let app = uri
+        .query()
+        .and_then(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(key, _)| key == "app")
+                .map(|(_, app)| app.into_owned())
+        })
+        .filter(|app| {
+            !app.is_empty()
+                && app.len() <= 128
+                && app.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        .map_or_else(String::new, |app| format!("?app={app}"));
+    let reply = redirect(&format!("{PREFIX}/{app}"), true);
+    match actor(&c, &headers) {
+        Some((_, cookie)) => set_cookie(reply, cookie),
+        None => reply,
+    }
+}
+
 async fn page(State(c): State<Console>, Path(page): Path<String>, headers: HeaderMap) -> Response {
+    // Signing in to a target stands at the application itself now. Links to the former page still lead there.
+    if page == "target" {
+        return redirect(&format!("{PREFIX}/"), true);
+    }
     let Some((a, cookie)) = actor(&c, &headers) else {
         return signed_out(&c, &headers);
     };
@@ -1145,7 +1203,7 @@ async fn page(State(c): State<Console>, Path(page): Path<String>, headers: Heade
             .await
             .map(|rows| files(rows, &app_names(&c, &a, api.as_ref()), &mut model)),
         sign_ins::PAGE => sign_ins::page(&c, &headers, &mut model),
-        "overview" | "clients" | "sessions" | "administration" | "target" => api
+        "overview" | "clients" | "sessions" | "administration" => api
             .summary(&a)
             .await
             .and_then(|data| summary(&c, &a, api.as_ref(), &page, data, &mut model)),
@@ -1176,52 +1234,6 @@ fn summary(
 ) -> ResultOf<String> {
     let mut out = String::new();
     match page {
-        "target" => {
-            model.subtitle=Some("Check the target and account in the trusted viewer. Sign in there. When you own input, explicitly return control in the viewer. Signing in alone does not hand back control.".into());
-            model.pending();
-            out.push_str("<h1>Target login and control</h1><p>Check the target and account in the trusted viewer. Sign in there. When you own input, explicitly return control in the viewer. Signing in alone does not hand back control.</p>");
-            out.push_str(&format!(r#"<div id="pending-logins">{}</div><script defer src="{PREFIX}/pending.js"></script>"#,c.pending_html(&a.member)));
-            for site in c.sites.as_ref().ok_or("UNAVAILABLE")?.list(&a.member)? {
-                let id = site.site_id.to_string();
-                let state = c
-                    .workspace
-                    .site_status(&a.member, &id)
-                    .unwrap_or("unverified");
-                let mut block = Block::new(
-                    "Authentication",
-                    vec![site.origin.to_string()],
-                    vec![Post::site(&id, "login", "Open or reconnect")],
-                );
-                block.auth = Some(super::normalized_auth(Some(state)).into());
-                model.card(None, &site.alias, vec![block]);
-                out.push_str(&format!(r#"<article><h2>{}</h2><p>{} · {}</p><form method="post" action="{PREFIX}/sites"><input type="hidden" name="site_id" value="{id}"><button name="action" value="login">Open or reconnect</button></form></article>"#,escape(&site.alias),escape(&site.origin),escape(state)));
-            }
-            for d in data.desktops {
-                model.desktop(&d, true, &data.works);
-                out.push_str(&format!(
-                    "<article><h2>IronRDP · {}</h2><p>Work {} ({}) · {} · Control {} · {}</p>",
-                    escape(&d.alias),
-                    escape(&d.work_label),
-                    escape(&d.work),
-                    escape(&d.state),
-                    escape(&d.control),
-                    escape(d.login.unwrap_or("No pending login"))
-                ));
-                if matches!(d.state.as_str(), "none" | "disconnected") {
-                    out.push_str("<p>One-use desktop sign-in for this Work replaces any earlier link for this target in this Work.</p>");
-                    out.push_str(&controls_on(
-                        "login",
-                        "Start desktop login",
-                        &d.id,
-                        d.generation,
-                        &d.work,
-                        "",
-                        true,
-                    ));
-                }
-                out.push_str("</article>");
-            }
-        }
         "clients" => {
             model.address = Some(format!("{}/mcp", c.auth.config.origin));
             out.push_str(&format!(
@@ -1236,6 +1248,7 @@ fn summary(
             if data.grants.is_empty() {
                 out.push_str("<p>No active grants. Authorize again from your AI client.</p>")
             }
+            let names = crate::oauth::client_names(&data.grants);
             for PortalGrant {
                 id,
                 client,
@@ -1243,9 +1256,10 @@ fn summary(
                 host,
                 created,
                 last_used,
+                name,
             } in data.grants
             {
-                let label = model::client_label(&host);
+                let label = names[&id].as_str();
                 let callback = if host.is_empty() {
                     "Unavailable"
                 } else {
@@ -1259,18 +1273,26 @@ fn summary(
                         format!("Grant {id} · Scope mcp:tools"),
                         format!("Expires {}", crate::sites::iso_date(expires)),
                     ],
-                    vec![Post::control(
-                        "revoke",
-                        "Revoke grant",
-                        &Scope {
-                            id: id.clone(),
-                            generation: 0,
-                            work: String::new(),
-                            site: String::new(),
-                            desktop: false,
-                        },
-                    )],
+                    vec![],
                 );
+                let own = Scope {
+                    id: id.clone(),
+                    generation: 0,
+                    work: String::new(),
+                    site: String::new(),
+                    desktop: false,
+                };
+                block.forms = vec![
+                    Post::control("name", "Save name", &own).input(
+                        "name",
+                        "Name",
+                        Some(name.as_str())
+                            .filter(|name| !name.is_empty())
+                            .or(Some(label)),
+                        false,
+                    ),
+                    Post::control("revoke", "Revoke grant", &own),
+                ];
                 let standing = format!(
                     "Connected · grant active until {}. {}",
                     crate::sites::iso_date(expires),
@@ -1279,7 +1301,7 @@ fn summary(
                 block.lines.push(standing.clone());
                 out.push_str(&format!("<p>{standing}</p>"));
                 let mut grant = serde_json::json!({
-                    "client": client, "id": id, "callback": callback,
+                    "client": client, "id": id, "callback": callback, "kind": model::client_label(&host),
                     "scope": "mcp:tools", "expires": crate::sites::iso_date(expires)
                 });
                 let mut dates = String::new();
@@ -1301,10 +1323,17 @@ fn summary(
                     escape(&host)
                 };
                 out.push_str(&format!(
-                    "<article><h2>{label}</h2>{dates}<p>Registered callback host · {host}</p><p>Client {}</p><p>Grant {} · Scope mcp:tools</p><p>Expires {}</p>",
+                    "<article><h2>{}</h2>{dates}<p>Registered callback host · {host}</p><p>Client {}</p><p>Grant {} · Scope mcp:tools</p><p>Expires {}</p>",
+                    escape(label),
                     escape(&client),
                     escape(&id),
                     crate::sites::iso_date(expires)
+                ));
+                out.push_str(&format!(
+                    r#"<form method="post" action="{PREFIX}/portal"><input type="hidden" name="id" value="{}"><input type="hidden" name="generation" value="0"><input type="hidden" name="work" value=""><input type="hidden" name="site" value=""><label>Name <input name="name" maxlength="{}" value="{}"></label><button name="action" value="name">Save name</button></form>"#,
+                    escape(&id),
+                    crate::oauth::NAME_CHARS,
+                    escape(label)
                 ));
                 out.push_str(&controls("revoke", "Revoke grant", &id, 0, "", ""));
                 out.push_str("</article>");
@@ -1389,8 +1418,11 @@ fn summary(
                 let state = c
                     .workspace
                     .site_status(&a.member, &site.site_id.to_string());
-                readiness.push(Block::readiness(&site, super::normalized_auth(state)));
-                if matches!(state, Some("ready" | "saved" | "open")) {
+                let (connection, _) = c.connections(&site, state.unwrap_or("none"), Some(&data));
+                readiness.push(
+                    Block::readiness(&site, super::normalized_auth(state)).stands(connection),
+                );
+                if matches!(state, Some("ready" | "saved")) {
                     ready += 1
                 } else {
                     attention.push_str(&format!(
@@ -1413,7 +1445,7 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
     if fields.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "action" | "work" | "generation" | "site" | "id" | "surface" | "confirm"
+            "action" | "work" | "generation" | "site" | "id" | "surface" | "confirm" | "name"
         )
     }) {
         return Err("INVALID");
@@ -1429,11 +1461,15 @@ fn parse(fields: &HashMap<String, String>) -> ResultOf<(Option<Action>, Scope, &
     let confirmed = fields.get("confirm").is_some_and(|v| v == "yes");
     let (action, back) = match get("action")?.as_str() {
         "revoke" if confirmed => (Some(Action::Revoke(scope.id.clone())), "clients"),
+        "name" => (
+            Some(Action::Name(scope.id.clone(), get("name")?)),
+            "clients",
+        ),
         "end" if confirmed => (
             Some(Action::End(scope.id.clone(), scope.generation)),
             "sessions",
         ),
-        "login" if scope.desktop => (Some(Action::LoginDesktop(scope.clone())), "target"),
+        "login" if scope.desktop => (Some(Action::LoginDesktop(scope.clone())), "sessions"),
         "desktop" if confirmed && scope.desktop => {
             (Some(Action::EndDesktop(scope.clone())), "sessions")
         }
@@ -1529,10 +1565,27 @@ async fn action(State(c): State<Console>, request: Request) -> Response {
         return failure("INVALID");
     };
     if let Some(op) = op {
-        if let Action::LoginDesktop(target) = op {
+        if let Action::LoginDesktop(mut target) = op {
+            let new = target.work.is_empty();
+            // Without a Work the sign-in is for a new one of the AI connection the person named. A Work that is there is never
+            // taken for it, and never one of somebody else.
+            if new {
+                target = match api.work_for_desktop(&a, &target.id, &target.site).await {
+                    Ok(scope) => scope,
+                    Err(e) => return failure(e),
+                };
+            }
             let url = match api.desktop_login(&a, &target).await {
                 Ok(url) => url,
-                Err(e) => return failure(e),
+                Err(e) => {
+                    // Nothing was opened in it, so it does not stay behind.
+                    if new {
+                        let _ = api
+                            .act(&a, Action::End(target.work, target.generation))
+                            .await;
+                    }
+                    return failure(e);
+                }
             };
             let Some(url) = c.trusted_login_url(&url, false) else {
                 return failure("DENIED");
@@ -1867,6 +1920,7 @@ fn work_waiting_for_the_person_is_listed_with_names_and_only_then() {
     };
     let mut data = Summary::default();
     data.works.push(Work {
+        client_id: String::new(),
         id: "w1".into(),
         label: "Report".into(),
         generation: 1,
@@ -1984,10 +2038,11 @@ async fn portal_http_permissions_and_stream_integrity() {
                     Some(error) => Err(error),
                     None => Ok(Summary {
                         works: vec![Work {
+                            client_id: String::new(),
                             id: "work-alice".into(),
                             label: "Report <own>".into(),
                             generation: 7,
-                            client: Some(ClientLabel("Claude")),
+                            client: Some(ClientLabel("Claude".into())),
                             created: 0,
                             last_used: 0,
                             browsers: vec![Browser {
@@ -2017,6 +2072,7 @@ async fn portal_http_permissions_and_stream_integrity() {
                             .into_iter()
                             .enumerate()
                             .map(|(i, h)| PortalGrant {
+                                name: String::new(),
                                 id: format!("grant-{i}"),
                                 client: "abcdef123456".into(),
                                 expires: 1_800_000_000_000,
@@ -2175,6 +2231,7 @@ async fn portal_http_permissions_and_stream_integrity() {
         .unwrap();
     let mut data = Summary {
         works: vec![Work {
+            client_id: String::new(),
             id: "w".into(),
             label: "<own>".into(),
             generation: 1,
@@ -2247,6 +2304,7 @@ async fn portal_http_permissions_and_stream_integrity() {
     let mut aliases = rows.clone();
     aliases[0].alias = aliases[1].alias.clone();
     data.works.push(Work {
+        client_id: String::new(),
         id: "waiting-work".into(),
         label: "<own>".into(),
         generation: 2,
@@ -2501,12 +2559,16 @@ async fn portal_http_permissions_and_stream_integrity() {
                             grant["expires"].as_str().unwrap()
                         )));
                         assert_eq!(
-                            m["cards"][i]["sections"][0]["forms"][0]["note"],
+                            m["cards"][i]["sections"][0]["forms"][1]["note"],
                             connection::REVOKE
                         );
                         assert_eq!(
-                            m["cards"][i]["sections"][0]["forms"][0]["confirm"]["name"],
+                            m["cards"][i]["sections"][0]["forms"][1]["confirm"]["name"],
                             "confirm"
+                        );
+                        assert_eq!(
+                            m["cards"][i]["sections"][0]["forms"][0]["inputs"][0]["value"],
+                            *label
                         )
                     }
                 }
@@ -2536,10 +2598,6 @@ async fn portal_http_permissions_and_stream_integrity() {
                     );
                     assert!(!raw.contains("grant-") && !raw.contains("work_principal"));
                     assert_eq!(m["cards"][1]["sections"][0]["sessions"][0]["created_ms"], 0);
-                }
-                "target" => {
-                    assert!(raw.contains("Office <own>") && raw.contains("Start desktop login"));
-                    assert!(raw.contains("link_pending") && raw.contains("No one has control"))
                 }
                 "admin" => {
                     // Who administers nothing gets the pages about themselves, and is told no more.
@@ -2639,22 +2697,30 @@ async fn portal_http_permissions_and_stream_integrity() {
     }
     assert!(!COPY_SCRIPT.contains("fetch("));
     let base = "work=w&generation=1&site=s&id=fixture-token%2Fprivate%2Fstorage&action=";
+    // What every ending of a viewer links to leads somewhere, also for somebody who is not signed in any more.
+    for path in ["", "/", "/target"] {
+        let r = send("GET", path, origin, "", String::new()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(r.headers()[header::LOCATION], "/native-login/member/");
+    }
     for path in [
         "",
         "/overview",
         "/clients",
         "/files",
         "/sessions",
-        "/target",
         "/administration",
     ] {
         for method in ["GET", "POST"] {
+            if (method, path) == ("GET", "") {
+                continue;
+            }
             let r = send(method, path, origin, "", format!("{base}acquire"))
                 .await
                 .unwrap();
             assert_eq!(
                 r.status(),
-                if (method == "GET") == path.is_empty() {
+                if method == "POST" && !path.is_empty() {
                     StatusCode::METHOD_NOT_ALLOWED
                 } else {
                     StatusCode::UNAUTHORIZED

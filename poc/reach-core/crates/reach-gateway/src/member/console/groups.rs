@@ -142,11 +142,12 @@ async fn detail(
             .collect();
         // The connections count in seconds.
         let moment = |seconds: Option<u64>| seconds.map(|s| iso(s.saturating_mul(1000)));
+        let named = crate::oauth::client_names(&open.grants);
         let clients: Vec<_> = open
             .grants
             .iter()
             .map(|grant| {
-                json!({"id": grant.id, "label": model::client_label(&grant.host),
+                json!({"id": grant.id, "label": named[&grant.id],
                     "host": (!grant.host.is_empty()).then_some(&grant.host),
                     "connected": moment(grant.created), "lastUsed": moment(grant.last_used)})
             })

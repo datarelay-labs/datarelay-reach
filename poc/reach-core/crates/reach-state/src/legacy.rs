@@ -241,6 +241,11 @@ fn validate_plaintext(aad: &[u8], value: &Value) -> io::Result<()> {
         exact(value, &["host", "created"], &[])
             && value["created"].is_u64()
             && value["host"].is_string()
+    } else if aad.starts_with(b"reach-grant-name-v1\0") {
+        exact(value, &["name"], &[])
+            && value["name"].as_str().is_some_and(|name| {
+                (1..=40).contains(&name.chars().count()) && !name.chars().any(char::is_control)
+            })
     } else if aad.starts_with(b"isoc-session-state-v1\0") {
         value["savedAt"].is_number() && value["state"].is_object()
     } else {

@@ -274,6 +274,7 @@ impl MemberPortal {
             open.push(r.clone());
             data.works.push(Work {
                 client: data.work_client(&r.principal),
+                client_id: r.principal.clone(),
                 id: r.id,
                 label: r.label,
                 generation: r.generation,
@@ -726,6 +727,45 @@ impl Portal for MemberPortal {
                 .ok_or("UNAVAILABLE")
         })
     }
+    fn work_for_desktop<'a>(
+        &'a self,
+        a: &'a Actor,
+        desktop: &'a str,
+        connection: &'a str,
+    ) -> BoxFuture<'a, ResultOf<Scope>> {
+        Box::pin(async move {
+            let registry = self.current(a)?;
+            let targets = self.desktop_targets(&a.member);
+            let target = targets.iter().find(|t| t.id == desktop).ok_or("DENIED")?;
+            // Only for an AI connection the person has now. The Work is that connection's, so its AI client finds it and goes on
+            // in it, and it ends with the connection like every other.
+            if !self
+                .enrollment
+                .portal_grants(|extra| self.runtime.member_of(extra).as_ref() == Some(&a.member))
+                .iter()
+                .any(|grant| grant.id == connection)
+            {
+                return Err("DENIED");
+            }
+            let label = format!("Remote Desktop {}", target.alias);
+            let record =
+                registry
+                    .open(&a.member, connection, &label)
+                    .map_err(|error| match error {
+                        reach_lease::work::Error::Refused(reach_lease::work::Refusal::Capacity) => {
+                            "FULL"
+                        }
+                        _ => "UNAVAILABLE",
+                    })?;
+            Ok(Scope {
+                work: record.id,
+                generation: record.generation,
+                site: String::new(),
+                id: desktop.to_owned(),
+                desktop: true,
+            })
+        })
+    }
     fn acquire<'a>(
         &'a self,
         a: &'a Actor,
@@ -750,6 +790,9 @@ impl Portal for MemberPortal {
                         })
                         .await?
                 }
+                Action::Name(id, name) => self.enrollment.portal_name(&id, &name, |extra| {
+                    self.runtime.member_of(extra).as_ref() == Some(&a.member)
+                })?,
                 Action::End(id, generation) => {
                     let record = self.owned(a, &id, generation)?;
                     registry

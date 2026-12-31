@@ -389,6 +389,7 @@ pub fn recover(config: &Config, file: &Path, pass: &str) -> io::Result<()> {
         for ns in [
             "oauth",
             "grant-display",
+            "grant-name",
             "reach-lease",
             reach_gateway::member::sign_in::NAMESPACE,
         ] {

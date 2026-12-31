@@ -176,12 +176,12 @@ fn browser(phase: &'static str, viewer: Option<String>) -> State {
         ),
         "restored" => state(
             CONNECTED,
-            "Restored from a saved sign-in; the site has not confirmed it",
+            "Opened with your saved sign-in. The site has not confirmed it yet",
             CHECK,
         ),
         "saved" => state(
             CONNECTED,
-            "Reach restores it when your AI client opens the app",
+            "Used the next time your AI client opens it. Nothing is open now",
             CHECK,
         ),
         "login_required" => state(
@@ -201,23 +201,35 @@ fn browser(phase: &'static str, viewer: Option<String>) -> State {
         "expired" | "too_old" | "native_expired" | "upstream_expired" => {
             state("expired", &format!("Sign-in expired ({phase})"), AGAIN)
         }
+        "rejected_by_site" => state(
+            REQUIRED,
+            "The application did not accept the saved sign-in",
+            AGAIN,
+        ),
         "unreadable" | "empty" | "corrupt" => {
-            state(UNAVAILABLE, "Saved sign-in cannot be used", AGAIN)
+            state(REQUIRED, "The saved sign-in cannot be used any more", AGAIN)
         }
         // Nothing is known to be missing: the site says so itself when it wants a sign-in.
         "open" => state(
             READY,
-            "Opens without a sign-in. You are asked only if the site shows its sign-in page or your AI client needs your account",
+            "Public pages open without a sign-in. Sign in if you need your account",
             START,
         ),
         "none" => state(REQUIRED, "Not signed in yet", START),
-        _ => state(UNAVAILABLE, "Status unavailable right now", "Refresh"),
+        _ => state(
+            UNAVAILABLE,
+            "Reach could not read the state. This says nothing about the application",
+            "Refresh",
+        ),
     };
     s.label = match phase {
-        "ready" | "saved_live" | "saving" | "restored" => "Signed in",
+        "ready" | "saved_live" | "saving" => "Signed in",
+        "restored" => "Sign-in saved - not checked yet",
         "saved" => "Sign-in saved",
         "human" => "You have control",
-        "incomplete" | "login_required" | "none" => "Sign-in required",
+        "open" => "Not signed in",
+        "incomplete" | "login_required" | "none" | "rejected_by_site" | "unreadable" | "empty"
+        | "corrupt" => "Sign-in required",
         _ => s.label,
     };
     s.browser_phase = Some(phase);
@@ -473,10 +485,19 @@ impl Connection {
             .min_by_key(|r| r.state.status == CONNECTED)
             .map_or_else(
                 || {
-                    if data.is_some_and(|d| d.works.is_empty()) {
-                        state(REQUIRED, "No open Work", "Ask your AI client to open Work")
-                    } else {
-                        state(UNAVAILABLE, "Work state unavailable", "Refresh")
+                    match data {
+                        // What is not open is known to be so, whatever other Works there are.
+                        Some(d) if !d.grants.is_empty() => {
+                            state(REQUIRED, "Windows is not signed in", "Sign in")
+                                .called("Not connected")
+                        }
+                        Some(_) => state(
+                            REQUIRED,
+                            "Connect an AI client first. Its Work holds the desktop",
+                            "Connect an AI client",
+                        )
+                        .called("Not connected"),
+                        None => state(UNAVAILABLE, "Work state unavailable", "Refresh"),
                     }
                 },
                 |r| r.state.clone(),
@@ -704,9 +725,9 @@ mod tests {
     upstream:"upstream_expired","expired",AGAIN,"Unknown";
     age:"too_old","expired",AGAIN,"Unknown";
     native_window:"native_expired","expired",AGAIN,"Unknown";
-    unreadable:"unreadable",UNAVAILABLE,AGAIN,"Unknown";
-    corrupt:"corrupt",UNAVAILABLE,AGAIN,"Unknown";
-    empty:"empty",UNAVAILABLE,AGAIN,"Unknown";
+    unreadable:"unreadable",REQUIRED,AGAIN,"Unknown";
+    corrupt:"corrupt",REQUIRED,AGAIN,"Unknown";
+    empty:"empty",REQUIRED,AGAIN,"Unknown";
     absent:"none",REQUIRED,START,"Not applicable";
     unknown:"future",UNAVAILABLE,"Refresh","Unknown";
     busy:"unavailable",UNAVAILABLE,"Refresh","Unknown";
@@ -729,7 +750,7 @@ mod tests {
         }
         assert_eq!(
             browser("restored", None).target_auth.evidence,
-            "Restored from a saved sign-in; the site has not confirmed it"
+            "Opened with your saved sign-in. The site has not confirmed it yet"
         );
         assert_eq!(
             browser("saved", None).target_auth.evidence,
@@ -805,8 +826,14 @@ mod tests {
             alias: "Desk".into(),
         };
         let c = Connection::rdp(&t, Some(&Summary::default()));
-        assert_eq!(c.state.next_action, "Ask your AI client to open Work");
-        assert_eq!(c.state.status, REQUIRED);
+        assert_eq!(c.state.next_action, "Connect an AI client");
+        assert_eq!((c.state.status, c.label), (REQUIRED, "Not connected"));
+        let connected = Summary {
+            grants: vec![crate::oauth::PortalGrant::default()],
+            ..Default::default()
+        };
+        let c = Connection::rdp(&t, Some(&connected));
+        assert_eq!((c.label, c.state.next_action), ("Not connected", "Sign in"));
         assert!(!c.html().contains("Disconnected"));
         assert_eq!(Connection::rdp(&t, None).state.status, UNAVAILABLE);
     }
@@ -843,6 +870,7 @@ mod tests {
             ..Default::default()
         };
         let work = Work {
+            client_id: String::new(),
             id: "work".into(),
             label: "Report".into(),
             generation: 7,
@@ -904,7 +932,7 @@ mod tests {
     #[test]
     fn a_site_that_opens_without_a_sign_in_asks_for_nothing() {
         let s = browser("open", None);
-        assert_eq!((s.status, s.label), (READY, "Ready"));
+        assert_eq!((s.status, s.label), (READY, "Not signed in"));
         assert_eq!(s.target_auth.save_phase, "Not applicable");
         assert!(s.login(), "the person may still sign in");
         assert_parity(&s);
@@ -914,24 +942,62 @@ mod tests {
 #[test]
 fn every_restore_failure_has_a_way_back() {
     let source = include_str!("../../../../reach-core/src/workers.rs");
-    let judge = source.split_once("fn judge_reason(").unwrap().1.split_once("\n}").unwrap().0;
+    let judge = source
+        .split_once("fn judge_reason(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
     for word in judge.split('"').skip(1).step_by(2).chain(["corrupt"]) {
-        if matches!(word,"ended"|"savedAt"|"state"|"upstreamExpiresAt"|"nativeExpiresAt"|"cookies"|"expires"|"origins") {continue;}
+        if matches!(
+            word,
+            "ended"
+                | "savedAt"
+                | "state"
+                | "upstreamExpiresAt"
+                | "nativeExpiresAt"
+                | "cookies"
+                | "expires"
+                | "origins"
+        ) {
+            continue;
+        }
         let phase = super::normalized_auth(Some(word));
-        let s = browser(phase,None);
-        assert_eq!(s.next_action,AGAIN,"{word}");
-        if phase!="expired" {assert_eq!(s.label,"Sign-in required");}
+        let s = browser(phase, None);
+        assert_eq!(s.next_action, AGAIN, "{word}");
+        if phase != "expired" {
+            assert_eq!(s.label, "Sign-in required");
+        }
     }
 }
 #[test]
 fn public_and_restored_are_not_confirmed() {
-    assert_eq!(browser("open",None).label,"Not signed in");
-    assert_eq!(browser("restored",None).label,"Sign-in saved - not checked yet");
+    assert_eq!(browser("open", None).label, "Not signed in");
+    assert_eq!(
+        browser("restored", None).label,
+        "Sign-in saved - not checked yet"
+    );
 }
 #[test]
 fn known_empty_desktop_is_not_missing_data() {
-    let t=DesktopTarget{id:"pc".into(),alias:"Office".into()};
-    let mut data=Summary::default();
-    data.works.push(Work{id:"w".into(),generation:1,label:"Review".into(),created:0,last_used:0,client:None,browsers:vec![]});
-    assert_eq!(Connection::rdp(&t,Some(&data)).state.label,"Not connected");
+    let t = DesktopTarget {
+        id: "pc".into(),
+        alias: "Office".into(),
+    };
+    let mut data = Summary::default();
+    data.works.push(Work {
+        client_id: String::new(),
+        id: "w".into(),
+        generation: 1,
+        label: "Review".into(),
+        created: 0,
+        last_used: 0,
+        client: None,
+        browsers: vec![],
+    });
+    assert_eq!(
+        Connection::rdp(&t, Some(&data)).state.label,
+        "Not connected"
+    );
 }

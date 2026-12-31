@@ -83,7 +83,8 @@
                   "genericOrigin",
                   "origins",
                   "dp",
-                  "team"
+                  "team",
+                  "name"
                 ]
               },
               "label": {
@@ -265,6 +266,14 @@
             "expires": {
               "type": "string",
               "maxLength": 2048
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "Claude",
+                "ChatGPT",
+                "Unrecognized client"
+              ]
             }
           }
         },
@@ -394,11 +403,8 @@
               },
               "client": {
                 "type": "string",
-                "enum": [
-                  "Claude",
-                  "ChatGPT",
-                  "Unrecognized client"
-                ]
+                "minLength": 1,
+                "maxLength": 64
               }
             }
           }
@@ -441,11 +447,8 @@
             },
             "client": {
               "type": "string",
-              "enum": [
-                "Claude",
-                "ChatGPT",
-                "Unrecognized client"
-              ]
+              "minLength": 1,
+              "maxLength": 64
             }
           }
         },
@@ -1491,8 +1494,8 @@
                   "network",
                   "retention",
                   "backup",
-                "capacity",
-                "operating",
+                  "capacity",
+                  "operating",
                   "health",
                   "support",
                   "alerts",

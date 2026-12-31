@@ -416,6 +416,11 @@ impl GrantStore {
         let txn = self.store.begin_read()?;
         let key = self.key(&txn)?;
         for row in rows {
+            if let Ok(Some(bytes)) = txn.get(&self.name_root(), &row.id) {
+                if let Ok(value) = open_envelope(&key, &name_aad(&row.id), bytes) {
+                    row.name = value["name"].as_str().unwrap_or_default().into();
+                }
+            }
             let Ok(Some(bytes)) = txn.get(&self.display_root(), &row.id) else {
                 continue;
             };
@@ -427,11 +432,28 @@ impl GrantStore {
         Ok(())
     }
 
+    fn name_root(&self) -> String {
+        format!("grant-name/{}", self.namespace)
+    }
+
+    /// What the person calls this connection. It stands beside the grant and is no part of it: nothing of the grant changes.
+    fn name_display(&self, id: &str, name: &str) -> io::Result<()> {
+        let mut txn = self.store.begin()?;
+        if name.is_empty() {
+            txn.delete(&self.name_root(), id)?;
+        } else {
+            let sealed = seal_envelope(&self.key(&txn)?, &name_aad(id), &json!({"name":name}))?;
+            txn.put(&self.name_root(), id, sealed)?;
+        }
+        txn.commit()
+    }
+
     fn prune_displays(&self, txn: &mut Txn, grants: &[StoredGrant]) -> io::Result<()> {
-        let root = self.display_root();
-        for id in txn.keys(&root)? {
-            if !grants.iter().any(|g| g.id == id) {
-                txn.delete(&root, &id)?;
+        for root in [self.display_root(), self.name_root()] {
+            for id in txn.keys(&root)? {
+                if !grants.iter().any(|g| g.id == id) {
+                    txn.delete(&root, &id)?;
+                }
             }
         }
         Ok(())
@@ -486,8 +508,8 @@ impl GrantStore {
 
 mod provider;
 pub use provider::{
-    Approval, Enrollment, EnrollmentConfig, EnrollmentRuntime, GrantAuthorizer, GrantEnd,
-    PortalGrant, MAX_GRANTS,
+    client_label, client_names, Approval, Enrollment, EnrollmentConfig, EnrollmentRuntime,
+    GrantAuthorizer, GrantEnd, PortalGrant, MAX_GRANTS, NAME_CHARS,
 };
 
 impl GrantStore {
@@ -508,6 +530,10 @@ impl GrantStore {
         self.prune_displays(&mut txn, &[])?;
         txn.commit()
     }
+}
+
+fn name_aad(id: &str) -> Vec<u8> {
+    format!("reach-grant-name-v1\0{id}").into_bytes()
 }
 
 fn display_aad(id: &str) -> Vec<u8> {
