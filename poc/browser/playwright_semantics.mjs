@@ -1220,6 +1220,12 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(step){virtual.left=step.after;virtual.pending=step.pending;}
      if(!step?.connected||!inScope(previous,scope))return changed("table_replaced");
      last=await extractRows(page,{table:previous.table,limit:rowLimits.max,frames,marks:true,hold:!same});
+     // A page can draw more rows than one look takes: all of them are taken before the table is scrolled on.
+     while(last.status==="OK"&&last.resume&&!callEnded()&&performance.now()<until){
+       const rest=await extractRows(page,{table:previous.table,limit:rowLimits.max,frames,marks:true,resume:last.resume});
+       if(rest.status!=="OK"){last.incomplete="unread";break;}
+       last={...rest,held:last.held,rows:[...last.rows,...rest.rows],marks:[...last.marks,...rest.marks]};
+     }
      // The table that is read now has to be the one that is scrolled: another one can have taken its number since the last call.
      if(!same&&last.status==="OK"){
        same=await last.held.evaluate(({table},own)=>table===own,virtual.own).catch(()=>false);
@@ -1231,9 +1237,10 @@ export function createSemanticObserver(page,fileTransfer=false,
      // Nothing of what was given before is still drawn: rows may lie between.
      if(fresh.length&&fresh.length===last.rows.length&&!first)virtual.gaps++;
      take(fresh.map(row=>({...row,row_index:virtual.numbered=(virtual.numbered??virtual.collected-1)+1})));
-     quiet=fresh.length?0:quiet+1;
+     // Rows that were drawn before they came into view bring nothing new when they do.
+     quiet=fresh.length||step.filled&&step.after!==step.before?0:quiet+1;
      // The bottom of a table that says it is still fetching is not its end yet.
-     if(step.at_end&&!step.grew&&!step.pending&&!fresh.length)ended=true;
+     if(step.at_end&&!step.grew&&!step.pending&&!fresh.length&&!last.resume&&!last.incomplete)ended=true;
      else if(virtual.rows.size>=20000){stopped="row_limit";break;}
      // Steps that bring nothing new before the end: the page may still be fetching. The caller can go on once, and is told when that brings
      // nothing either. It is never taken for the end.

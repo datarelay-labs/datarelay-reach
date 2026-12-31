@@ -55,8 +55,17 @@ export async function scrollInPage(element,{x=0,y=0,to=null,skip}){
 export async function stepPort(port,{start=false}={}){
  const before=port.scrollTop,rows=()=>port.querySelectorAll("tr,[role=row],.ag-row"),mark=()=>{const all=rows();return all.length+"|"+(all[0]?.textContent??"")+"|"+(all[all.length-1]?.textContent??"");};
  const drawn=mark(),height=port.scrollHeight;
+ // How far the rows that are drawn go on without a hole below what is in view, in the units the table scrolls in. A row without words
+ // is the place of rows that are not drawn.
+ const whole=port===document.scrollingElement||port===document.documentElement,shownAt=!whole&&port.offsetHeight?port.getBoundingClientRect().height/port.offsetHeight||1:1;
+ const ahead=()=>{
+  const edge=whole?port.clientHeight:port.getBoundingClientRect().bottom;let reach=edge-4;
+  for(const box of [...rows()].filter(row=>row.textContent.trim()).map(row=>row.getBoundingClientRect()).sort((a,b)=>a.top-b.top))
+   if(box.top<=reach+4&&box.bottom>reach)reach=box.bottom;
+  return reach>edge-4?(reach-edge)/shownAt:-Infinity;
+ };
  if(start)port.scrollTo({top:0,behavior:"instant"});
- else port.scrollBy({top:Math.max(20,Math.floor(port.clientHeight*0.7)),behavior:"instant"});
+ else port.scrollBy({top:Math.max(20,Math.floor(port.clientHeight*0.7),Math.floor(Math.min(ahead(),port.scrollHeight))),behavior:"instant"});
  const until=performance.now()+900,waits=()=>Boolean(port.querySelector('[aria-busy="true"]')||port.getAttribute("aria-busy")==="true");
  for(let still=0,last=null;performance.now()<until;){
   await new Promise(resolve=>{const timer=setTimeout(resolve,60);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(timer);resolve();}));});
@@ -65,7 +74,7 @@ export async function stepPort(port,{start=false}={}){
   // Rows that were drawn anew and hold still are the next ones. At the end of the way the page may still be fetching more.
   if(still>=2&&!waits()&&(mark()!==drawn||performance.now()>until-300))break;
  }
- return {before:Math.round(before),after:Math.round(port.scrollTop),at_end:port.scrollTop>=port.scrollHeight-port.clientHeight-1,grew:port.scrollHeight>height,pending:waits(),connected:port.isConnected};
+ return {before:Math.round(before),after:Math.round(port.scrollTop),at_end:port.scrollTop>=port.scrollHeight-port.clientHeight-1,grew:port.scrollHeight>height,pending:waits(),filled:ahead()>=-4,connected:port.isConnected};
 }
 export const scrollState=port=>({top:port.scrollTop,connected:port.isConnected});
 export const putBack=(port,{top,left})=>{if(port.isConnected&&(left===undefined||Math.abs(port.scrollTop-left)<=2))port.scrollTo({top,behavior:"instant"});};

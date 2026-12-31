@@ -116,6 +116,48 @@ test("a table that draws its rows while it is scrolled is read to its end, once 
   assert.deepEqual([answer.status,answer.data.reason],["STALE_REFERENCE","table_changed"]);
  }finally{await page.close();}
 });
+/** Reads a table to its end and gives the first cell of every row, with the last answer. */
+async function wholeTable(body,prepare=null){
+ const page=await browser.newPage({viewport:{width:500,height:360}});
+ try{
+  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body}));
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  await page.goto(origin);
+  if(prepare)await page.evaluate(prepare);
+  const names=[];let answer=await ui.observe({view:"rows",limit:200});
+  for(let calls=0;;calls++){
+   assert.ok(calls<20);
+   assert.equal(answer.status,"OK",JSON.stringify(answer));
+   names.push(...answer.data.rows.map(row=>row.cells[0]));
+   if(!answer.data.row_cursor)return {names,data:answer.data};
+   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor,limit:200});
+  }
+ }finally{await page.close();}
+}
+// Rows of a real table between two empty ones that keep the place of all others.
+const spaced=count=>`<!doctype html><meta charset=utf-8><style>#port{height:200px;overflow:auto}td,th{height:25px;padding:0;border:0}table{border-spacing:0}</style><div id=port><table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody></tbody></table></div>
+<script>const draw=()=>{const first=Math.max(0,Math.floor(port.scrollTop/25)-2),last=Math.min(${count},first+13),gap=n=>'<tr style="height:'+n*25+'px"></tr>';
+document.querySelector("tbody").innerHTML=gap(first)+Array.from({length:last-first},(_,i)=>'<tr><td>Event '+(first+i)+'</td><td>1</td></tr>').join("")+gap(${count}-last);};
+port.addEventListener("scroll",()=>setTimeout(draw,40));draw();</script>`;
+const events=count=>Array.from({length:count},(_,n)=>"Event "+n);
+for(const [name,body,expected,prepare] of [
+ ["a short one, most of which is drawn",drawnOnScroll(20,{numbered:false}),events(20)],
+ ["one that draws more rows than one look takes",drawnOnScroll(700,{numbered:false,drawn:230}),events(700)],
+ ["one that keeps the place of its other rows with empty ones",spaced(60),events(60)],
+ ["one that is shown smaller than it is laid out, with records that read alike",drawnOnScroll(60,{numbered:false}),Array(60).fill("Event 7"),
+  ()=>{document.body.style.transform="scale(0.875)";document.body.style.transformOrigin="0 0";redraw(order=>order.map(()=>7));}],
+ ["one that the page itself scrolls",drawnOnScroll(60,{numbered:false,drawn:20}).replace("height:200px;width:420px;overflow:auto","width:420px").replace("height:100vh;overflow:hidden","")
+  .replaceAll("port.scrollTop","scrollY").replace('port.addEventListener("scroll"','addEventListener("scroll"'),events(60)]])
+test("an ordinary table is given whole: "+name,async()=>{
+ const {names,data}=await wholeTable(body,prepare);
+ assert.deepEqual(names,expected);
+ assert.deepEqual([data.complete,data.total_rows,data.gaps,data.rows_known_by],[true,expected.length,0,"place"]);
+});
+test("a table that is there as a whole is not taken for one that is drawn while it is scrolled",async()=>{
+ const rows=events(30).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join("");
+ const {names,data}=await wholeTable('<div style="height:200px;overflow:auto"><table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody>'+rows+'</tbody></table><p>That is all.</p></div>');
+ assert.deepEqual([names.length,data.complete,data.virtualized],[30,true,false]);
+});
 test("records that read alike are all given, and the table is still complete",async()=>{
  const page=await browser.newPage({viewport:{width:500,height:360}});
  try{
