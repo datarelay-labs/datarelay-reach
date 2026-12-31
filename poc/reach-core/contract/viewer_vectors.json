@@ -1522,10 +1522,10 @@
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "content-type": "text/javascript; charset=utf-8",
-      "content-length": "58221",
-      "etag": "W/\"e36d-qQShWsZ0GLCc6h+WDZ1IXujsgUU\""
+      "content-length": "58505",
+      "etag": "W/\"e489-Y7LUtxIBblJMNH45ArRNeAi49ko\""
     },
-    "bodySha256": "41dcf8baba94d3305389aff38da1ecafb71e923c1fd981e50394dfc6ad83508a"
+    "bodySha256": "d2f7685d9543c6ce91a14692d9f25174b4614636be56c4baeef2f783f074d736"
   },
   {
     "method": "GET",
