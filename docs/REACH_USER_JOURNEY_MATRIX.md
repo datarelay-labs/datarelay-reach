@@ -1609,6 +1609,9 @@ Read from the source. The two rows marked contract only are frozen shapes of the
 | soc.case.inventory | J05.01-a |
 | soc.case.list | J05.01-d |
 | soc.original_reference | J05.02-a |
+| work.tenant.current | J01.06-a |
+| work.tenant.list | J01.06-a |
+| work.tenant.lookup | J01.06-a |
 | work.tenant.verify | J01.06-a J05.05-c |
 
 ### Object changes

@@ -297,7 +297,7 @@ test("APAC scoped GET binds case membership and verified original records and re
   assert.equal(posts.length,1);
   const [method,path,{query}]=posts.pop();
   assert.deepEqual([method,path],["POST","/api/asset_events"]);
-  assert.deepEqual(query._source,["tenantid","timestamp","score","severity"]);
+  assert.deepEqual(query._source,["tenantid","timestamp","score","severity","event_score","fidelity","event_status","event_name","xdr_event.display_name","verdict","srcport","dstport","srcip","srcip_host","dstip","dstip_host","hostip","hostip_host"]);
   assert.deepEqual(query.query.constant_score.filter.bool.must,[
    {term:{"tenantid.keyword":tenant}},{term:{_index:index}},{ids:{values:["a"]}}]);
  assert.deepEqual(JSON.parse(wireBody),{query});

@@ -179,6 +179,10 @@ impl crate::native::NativeScheduleTransport for PinnedNative<'_> {
                 match (state.as_ref(), selected, verify) {
                     (None, Some(t), true) => crate::native::valid_selected_tenant(t),
                     (None, None, false) => true,
+                    // Which tenants the account has is asked of the account and reads nothing of any tenant.
+                    (Some(_), None, false) => {
+                        call.input["operation"] == crate::native::roster::OPERATION
+                    }
                     (Some(b), Some(t), true) => {
                         b.same_tenant(self.scope.generation, self.generation, t)
                     }

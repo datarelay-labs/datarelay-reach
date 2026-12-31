@@ -4,6 +4,7 @@ mod ath_observation;
 mod config_review;
 mod intent;
 pub(crate) mod lookup;
+pub(crate) mod roster;
 #[allow(unused_imports)]
 pub(crate) use config_review::{ConfigKind, ConfigReview, ConfigTarget};
 mod soc;
@@ -511,7 +512,11 @@ fn operation_forms(operation: &str) -> Option<&'static [Form]> {
         (&["request_id", "recover_only"], Some(&[])),
     ];
     Some(match operation {
-        "work.tenant.verify" | "ath.inventory" => &[(&[], Some(&[]))],
+        "work.tenant.verify"
+        | "work.tenant.list"
+        | "work.tenant.lookup"
+        | "work.tenant.current"
+        | "ath.inventory" => &[(&[], Some(&[]))],
         "query.inventory" | "alert_type.inventory" => &[(&[], Some(&["offset"]))],
         "ath.detail" | "query.detail" | "soc.case.inventory" => &[(&["id"], Some(&[]))],
         "ath.lifecycle" => &[(&["id", "desired_active"], Some(&["expected_revision"]))],
@@ -713,16 +718,22 @@ fn operation_fault(args: &Value) -> Value {
     };
     match parameters.get("selected_tenant_id") {
         None => {
-            return fault(
+            let mut answer = fault(
                 "missing:parameters.selected_tenant_id".into(),
                 Some(accepted),
-            )
+            );
+            answer["data"]["expected"] =
+                json!("the ID of one tenant. Given its name, call work.tenant.lookup first");
+            return answer;
         }
         Some(tenant) if !tenant.as_str().is_some_and(valid_selected_tenant) => {
-            return fault(
+            let mut answer = fault(
                 "invalid:parameters.selected_tenant_id".into(),
                 Some(accepted),
-            )
+            );
+            answer["data"]["expected"] =
+                json!("the ID of one tenant. Given its name, call work.tenant.lookup first");
+            return answer;
         }
         Some(_) => {}
     }
@@ -1133,7 +1144,24 @@ async fn public_answer(
         return status("INVALID_INPUT");
     };
     let site_id = site_id.as_str();
-    let (input, preview) = if name == "execute_operation" {
+    let asked = match (name == "execute_operation")
+        .then(|| roster::ask(&args))
+        .flatten()
+    {
+        Some(Err(fault)) => return BindingReply::Status(fault),
+        Some(Ok(ask))
+            if args.as_object().is_some_and(|o| {
+                o.len() == 4 && args["page_id"].as_str().is_some_and(valid_id)
+            }) =>
+        {
+            Some(ask)
+        }
+        Some(Ok(_)) => return BindingReply::Status(operation_fault(&args)),
+        None => None,
+    };
+    let (input, preview) = if asked.is_some() {
+        (Value::Null, None)
+    } else if name == "execute_operation" {
         let Some(input) = operation_input(&args) else {
             return BindingReply::Status(operation_fault(&args));
         };
@@ -1226,6 +1254,22 @@ async fn public_answer(
         requested_page = Some(page.clone());
         args["page_id"] = json!(page);
     }
+    let mut named = None;
+    if let Some(ask) = asked {
+        let page = requested_page.as_deref();
+        let answer = roster_answer(plane, scope, site, page, &ask, &bounds).await;
+        let matched = answer["data"]["tenant"].clone();
+        if !matches!(ask, roster::Ask::Verify(_)) || matched.is_null() {
+            return BindingReply::Status(answer);
+        }
+        // The name means this one tenant: the check that follows is the one for its ID.
+        args["parameters"] = json!({"selected_tenant_id":matched["tenant_id"]});
+        let Some(verify) = operation_input(&args) else {
+            return status("UPSTREAM_ERROR");
+        };
+        input = verify;
+        named = Some(matched["name"].clone());
+    }
     // Every operation checks the tenant by itself on first use. `work.tenant.verify` is that check and nothing else.
     if operation
         .as_deref()
@@ -1290,6 +1334,9 @@ async fn public_answer(
                 }
                 if input["operation"] == "internal.work.tenant.verify" {
                     body["data"] = verified_tenant(&body["data"]);
+                    if let Some(name) = named {
+                        body["data"]["tenant_name"] = name;
+                    }
                 }
                 if preview.as_ref().is_some_and(|(operation, id, start, end)| {
                     !public_preview_result(
@@ -1323,6 +1370,15 @@ async fn public_answer(
             ) {
                 return status("UPSTREAM_ERROR");
             } else {
+                if input["operation"] == "internal.work.tenant.verify"
+                    && matches!(body["status"].as_str(), Some("NOT_OBSERVED" | "FORBIDDEN"))
+                {
+                    return BindingReply::Status(roster::refused(
+                        body["status"].as_str().unwrap(),
+                        "tenant_not_available_to_this_dp_account",
+                        "find the ID with work.tenant.lookup and the tenant's name; one Work keeps one tenant",
+                    ));
+                }
                 // No unverified data may accompany a failed projection.
                 return status(body["status"].as_str().unwrap());
             }
@@ -1334,6 +1390,92 @@ async fn public_answer(
         PageOutcome::Timeout | PageOutcome::Cancelled => status("DEADLINE_REACHED"),
         PageOutcome::Busy => status("BROWSER_BUSY"),
         _ => status("ROUTE_UNAVAILABLE"),
+    }
+}
+
+/// Asks the DP for the tenants of its signed-in account, in the page of this Work, and answers one question about them.
+async fn roster_answer(
+    plane: &dyn Plane,
+    scope: &reach_lease::work::Scope,
+    site: &Site,
+    page: Option<&str>,
+    ask: &roster::Ask,
+    bounds: &Bounds,
+) -> Value {
+    let site_id = site.site_id.to_string();
+    let bound = plane.native_tenant(scope, &site_id).await;
+    if *ask == roster::Ask::Current && bound.is_none() {
+        return json!({"status":"OK","data":{"bound":false,
+            "next":"this Work has no tenant yet: work.tenant.lookup with a name, or work.tenant.verify"}});
+    }
+    if let Err(BindingReply::Status(answer)) = pages::ready_site(plane, &scope.member, site).await {
+        return answer;
+    }
+    let pages = plane
+        .pages(&scope.member, &site_id)
+        .await
+        .unwrap_or_default();
+    let page = match page {
+        Some(page) if pages.iter().any(|known| known == page) => page.to_owned(),
+        None if pages.len() == 1 => pages[0].clone(),
+        _ => return tools::status("ROUTE_UNAVAILABLE"),
+    };
+    let remaining = bounds
+        .deadline
+        .saturating_duration_since(Instant::now())
+        .as_millis() as u64;
+    if remaining <= 1100 || bounds.cancellation.is_cancelled() {
+        return tools::status("DEADLINE_REACHED");
+    }
+    let Some(input) = roster::input(ask, bound.as_deref()) else {
+        return tools::status("INVALID_INPUT");
+    };
+    let outcome = plane
+        .native_page_call(
+            scope,
+            &site_id,
+            PageCall {
+                operation: "native_read".into(),
+                page: page.clone(),
+                input,
+                deadline_ms: remaining - 1100,
+                cancellation: bounds.cancellation.clone(),
+            },
+        )
+        .await;
+    if bounds.cancellation.is_cancelled() || bounds.deadline <= Instant::now() {
+        return tools::status("DEADLINE_REACHED");
+    }
+    match outcome {
+        PageOutcome::Done { body, pages } if pages.contains(&page) && body["status"] == "OK" => {
+            // The Work may have got its tenant while the DP was asked.
+            let bound = plane.native_tenant(scope, &site_id).await;
+            pages::annotate(
+                roster::answer(ask, bound.as_deref(), &body["data"]),
+                &site_id,
+                Some(&page),
+            )
+        }
+        PageOutcome::Done { body, .. } | PageOutcome::Bare(body) => {
+            tools::status(match body["status"].as_str() {
+                Some(
+                    code @ ("AUTH_REQUIRED"
+                    | "UNSUPPORTED_BUILD"
+                    | "FORBIDDEN"
+                    | "INVALID_INPUT"
+                    | "BROWSER_BUSY"
+                    | "DEADLINE_REACHED"
+                    | "UNVERIFIED_OPERATION"
+                    | "LIMIT_EXCEEDED"
+                    | "HUMAN_CONTROL"
+                    | "ROUTE_UNAVAILABLE"),
+                ) => code,
+                _ => "UPSTREAM_ERROR",
+            })
+        }
+        PageOutcome::Timeout | PageOutcome::Cancelled => tools::status("DEADLINE_REACHED"),
+        PageOutcome::Busy => tools::status("BROWSER_BUSY"),
+        _ => tools::status("ROUTE_UNAVAILABLE"),
     }
 }
 

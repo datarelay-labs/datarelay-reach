@@ -16,7 +16,7 @@ test("the Alerts of a tenant come newest first, with their number and a way to e
   time_range:{type:"absolute",from:start/1000,to:end/1000},conditions:{modifier:"and",conditions:[{field:"tenantid",type:"string",op:"exists"},
    {field:"event_score",type:"number",op:">=",value:[50]},{field:"verdict_hide",type:"boolean",op:"!=",value:[true]}]}});
  assert.deepEqual(found.data.items[0],{timestamp:end-1,tenantid:tenant,alert:{id:"c",index:"aella-ser-2026.12.28-tenant-a"},name:"Login Failure: Anomaly",
-  event_name:"login_failure",status:"New",score:70,severity:60,fidelity:80});
+  event_name:"login_failure",status:"New",event_score:70,score:41,severity:60,fidelity:80});
  assert.deepEqual([found.data.total,found.data.total_is_exact,found.data.has_more,found.data.order],[3,true,false,"timestamp_desc"]);
  // More than one page.
  dp.total=7;

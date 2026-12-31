@@ -4,7 +4,7 @@ import {createRegisteredNativeReads} from "./registered_native_reads.mjs";
 export const tenant="tenant-a",now=Date.now(),start=now-3600000,end=now-1000;
 export const SEARCH="/api/queries/_test";
 export const row=(id,timestamp,extra={})=>({_id:id,_index:"stellar-index-v1-ser-000103",_source:{timestamp,tenantid:tenant,stellar_index_id:"aella-ser-2026.12.28-"+tenant,
- event_name:"login_failure",event_score:70,event_status:"New",severity:60,fidelity:80,xdr_event:{display_name:"Login Failure: Anomaly"},...extra}});
+ event_name:"login_failure",event_score:70,score:41,event_status:"New",severity:60,fidelity:80,xdr_event:{display_name:"Login Failure: Anomaly"},...extra}});
 export async function open(t,build,origin){
  const previous=globalThis.location,state={posts:[],total:3,hits:[row("c",end-1),row("b",end-2),row("a",end-3)],status:200};
  globalThis.location={origin};

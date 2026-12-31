@@ -314,6 +314,7 @@ fn alert_list(p: &Value, d: &Value) -> bool {
                         "name",
                         "event_name",
                         "status",
+                        "event_score",
                         "score",
                         "severity",
                         "fidelity",
@@ -325,12 +326,12 @@ fn alert_list(p: &Value, d: &Value) -> bool {
                 && ["name", "event_name", "status"]
                     .iter()
                     .all(|key| r.get(*key).is_none_or(text))
-                && ["score", "severity", "fidelity"]
+                && ["event_score", "score", "severity", "fidelity"]
                     .iter()
                     .all(|key| r.get(*key).is_none_or(num))
                 && p["min_score"]
                     .as_f64()
-                    .is_none_or(|n| r["score"].as_f64().is_some_and(|v| v >= n))
+                    .is_none_or(|n| r["event_score"].as_f64().is_some_and(|v| v >= n))
                 && r.get("alert").is_none_or(|a| {
                     fields(a, &["id", "index"], &[])
                         && ser_reference(&a["id"], &a["index"])
@@ -778,7 +779,11 @@ fn detail(p: &Value, d: &Value) -> bool {
         }
 }
 fn alert(p: &Value, d: &Value) -> bool {
-    fields(d, &["id", "index", "timestamp"], &["score", "severity"])
+    fields(
+        d,
+        &["id", "index", "timestamp"],
+        &["score", "severity", "facts"],
+    ) && d.get("facts").is_none_or(alert_facts)
         && d["id"] == p["id"]
         && d["index"] == p["index"]
         && ser_reference(&d["id"], &d["index"])
@@ -786,6 +791,40 @@ fn alert(p: &Value, d: &Value) -> bool {
         && ["score", "severity"]
             .iter()
             .all(|k| d.get(*k).is_none_or(num))
+}
+/// What a person sees of an Alert at one look. The score of the product's screens is `event_score`; `score` is the one of the
+/// raw detection. Each keeps its own name.
+fn alert_facts(f: &Value) -> bool {
+    let party = |v: &Value| {
+        fields(v, &[], &["ip", "host", "port"])
+            && ["ip", "host"].iter().all(|k| v.get(*k).is_none_or(text))
+            && v.get("port").is_none_or(num)
+    };
+    fields(
+        f,
+        &[],
+        &[
+            "name",
+            "event_name",
+            "status",
+            "verdict",
+            "event_score",
+            "score",
+            "severity",
+            "fidelity",
+            "source",
+            "destination",
+            "host",
+        ],
+    ) && ["name", "event_name", "status", "verdict"]
+        .iter()
+        .all(|k| f.get(*k).is_none_or(text))
+        && ["event_score", "score", "severity", "fidelity"]
+            .iter()
+            .all(|k| f.get(*k).is_none_or(num))
+        && ["source", "destination", "host"]
+            .iter()
+            .all(|k| f.get(*k).is_none_or(party))
 }
 /// What can keep the event an Alert was made from from being read, in the words the page tells it with.
 pub(super) const ORIGINAL_REASONS: [&str; 12] = [
@@ -940,6 +979,7 @@ fn selected_alert_source(p: &Value, d: &Value) -> bool {
         || s["tenantid"] != d["tenantid"]
         || s["timestamp"] != d["timestamp"]
         || ["score", "severity"].iter().any(|k| s.get(k) != d.get(k))
+        || d.get("facts").is_some()
     {
         return false;
     }
@@ -1892,6 +1932,40 @@ mod tests {
             &minimal,
             &good
         ));
+        // Without the record, what a person asks first comes along, and nothing beside it.
+        let mut plain = good.clone();
+        let data = plain["data"].as_object_mut().unwrap();
+        data.remove("source");
+        data.remove("source_fidelity");
+        assert!(valid_result(
+            "internal.soc.selected_alert",
+            &minimal,
+            &plain
+        ));
+        plain["data"]["facts"] = json!({"name":"Port Scan","status":"New","event_score":54,"score":60,
+            "source":{"ip":"192.0.2.1","host":"lab","port":51000}});
+        assert!(valid_result(
+            "internal.soc.selected_alert",
+            &minimal,
+            &plain
+        ));
+        for (path, v) in [
+            ("/data/facts/event_score", json!("54")),
+            ("/data/facts/name", json!("")),
+            ("/data/facts/source", json!({"other":"x"})),
+            ("/data/facts", json!({"unknown":1})),
+        ] {
+            let mut bad = plain.clone();
+            *bad.pointer_mut(path).unwrap() = v;
+            assert!(
+                !valid_result("internal.soc.selected_alert", &minimal, &bad),
+                "{path}"
+            );
+        }
+        // Beside the whole record there is no second telling of it.
+        let mut twice = good.clone();
+        twice["data"]["facts"] = json!({"score":80});
+        assert!(!valid_result("internal.soc.selected_alert", &p, &twice));
     }
 
     #[test]

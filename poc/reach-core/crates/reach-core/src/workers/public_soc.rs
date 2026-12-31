@@ -268,6 +268,25 @@ impl Workers {
                 }
             }
         }
+        if answer["status"] == "OK"
+            && matches!(
+                op,
+                "soc.case.list"
+                    | "soc.case.inventory"
+                    | "soc.case.evidence"
+                    | "soc.alert.list"
+                    | "soc.alert.detail"
+            )
+        {
+            // The DP adds Alerts to a Case at any time. When this was read is a part of what it says.
+            answer["data"]["observed_at"] = json!(crate::now());
+            if op == "soc.case.inventory" {
+                answer["data"]["completeness_reason"] = json!(match answer["data"]["association_coverage"].as_str() {
+                    Some("count_matched") => "every_alert_the_case_counted_at_observed_at_was_read_twice_alike; a later one can be added at any time: compare relation_revision",
+                    _ => "the_case_counts_other_alerts_than_its_list_gives",
+                });
+            }
+        }
         if answer["status"] == "OK" && op == "soc.alert.list" {
             answer["data"]["window"]["defaulted"] = json!(p.get("start").is_none());
         }

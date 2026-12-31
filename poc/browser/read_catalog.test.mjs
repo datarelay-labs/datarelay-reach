@@ -7829,7 +7829,7 @@ test("selected alert source reads exact tenant document and preserves nested nat
   }
   assert.equal(url,"/api/asset_events");assert.equal(options.method,"POST");requests++;
   const q=JSON.parse(options.body).query;
-  assert.deepEqual(q._source,include?true:["tenantid","timestamp","score","severity"]);
+  assert.deepEqual(q._source,include?true:["tenantid","timestamp","score","severity","event_score","fidelity","event_status","event_name","xdr_event.display_name","verdict","srcport","dstport","srcip","srcip_host","dstip","dstip_host","hostip","hostip_host"]);
   assert.deepEqual(q.query.constant_score.filter.bool.must,[{term:{"tenantid.keyword":"tenant-a"}},{term:{_index:"aella-ser-fixture"}},{ids:{values:["a"]}}]);
   if(mode==="denied")return reply({},403);
   return reply({data:{timed_out:false,_shards:{failed:0},hits:{hits:[{_id:"a",_index:"aella-ser-fixture",_source:row}]}}});
@@ -7843,6 +7843,14 @@ test("selected alert source reads exact tenant document and preserves nested nat
   row={...source,large:"x".repeat(131072)};assert.equal((await run()).status,"LIMIT_EXCEEDED");
   row=source;mode="denied";assert.equal((await run()).status,"FORBIDDEN");
   mode="normal";include=false;const minimal=await run(false);assert.equal(minimal.status,"OK");assert.equal(Object.hasOwn(minimal.data,"source"),false);
+  assert.deepEqual(minimal.data.facts,{score:80});
+  // UAT 2026-12-31: the screen shows 54 where the raw detection has 60. Both are told, each under its own name.
+  row={...source,score:60,event_score:54,fidelity:70,event_status:"New",event_name:"scan",xdr_event:{display_name:"Port Scan"},verdict:"\u0000",
+   srcip:"192.0.2.1",srcip_host:"lab-host",srcport:51000,dstip:["192.0.2.9"],dstport:443,hostip:"x".repeat(257)};
+  const told=await run(false);assert.equal(told.status,"OK",JSON.stringify(told));
+  assert.deepEqual(told.data.facts,{name:"Port Scan",event_name:"scan",status:"New",event_score:54,score:60,fidelity:70,source:{ip:"192.0.2.1",host:"lab-host",port:51000}});
+  assert.equal(told.data.score,60);
+  row=source;requests--;
   assert.equal(requests,5);
   for(const m of ["owner-denied","owner-missing","owner-foreign"]){
    mode=m;owners=0;assert.equal((await run(false)).status,"FORBIDDEN");assert.equal(requests,5);

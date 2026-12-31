@@ -110,6 +110,32 @@ is no role on the server and none in Reach. `access` says what that proves: the 
 the list the DP gave this account. Whether the account may read one kind of object is
 decided by the DP at each read.
 
+**From a name to a tenant, without a browser** (UAT 2026-12-31). A person says "tenant Rick
+Test". Three read operations take no tenant ID:
+
+| Operation | Answer |
+|---|---|
+| `work.tenant.lookup` {`name`} | `MATCHED` with one `tenant`, `AMBIGUOUS` with all `candidates` and none chosen, or `NOT_FOUND` with up to five near names. Case, spaces around and between words and Unicode forms do not count |
+| `work.tenant.list` {`offset`, `limit`} | The tenants this DP account sees, by pages of at most 100, with `total`, `next_offset` and a `revision` |
+| `work.tenant.current` | The tenant this Work has with its present name, or `bound: false` |
+
+`work.tenant.verify` also takes `tenant_name` instead of the ID and binds only when the name
+means exactly one tenant. Each answer is the DP's own roster, asked anew under the rights of
+the signed-in DP account, with the checks of every other Native read before and after it.
+Nothing is kept between calls, people, Works or sign-ins. A tenant the account does not see is
+`NOT_FOUND`: Reach does not say whether it exists. A lookup binds nothing.
+
+**Two scores.** `event_score` is the score the screens of the product show, `score` the one of
+the raw detection. An Alert can have 54 and 60. `soc.alert.list` and the `facts` of
+`soc.alert.detail` and of the Alerts of `soc.case.inventory` give each under its own name;
+`min_score` of the list goes by `event_score`. `facts` also has the name, status, verdict,
+severity, fidelity and hosts, so that a first look needs no `include_source`.
+
+**What was read, and when.** The answers of Cases and Alerts have `observed_at`. An inventory
+also has `relation_revision`, a digest of the Alerts of the Case at that time, and
+`completeness_reason`. A Case can get another Alert between two questions: a different
+`relation_revision` says so. `completeness` stays `unverified`.
+
 **Browser and Native API have boundaries of their own.** What Native API offers is this
 closed list, and its writes are closed until an operator opens them (below). That says
 nothing about the browser: on the pages of the DP an AI client may do what the signed-in DP

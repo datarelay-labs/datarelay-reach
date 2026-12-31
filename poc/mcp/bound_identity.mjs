@@ -66,6 +66,23 @@ export function bindNativeIdentity(proof,expected){
  }
  // Candidate-only native roster or explicit selection evidence. No public
  // operation or downstream effect authority is established by roster membership.
+ // All tenants this account sees at this moment, asked of the DP and kept nowhere.
+ async function readTenantRoster(){
+   if(typeof proof.inspectTenants!=="function")return {status:"UNVERIFIED_OPERATION"};
+   try{
+     if((await status()).authenticated!==true||invalid||!binding)return {status:"AUTH_REQUIRED"};
+     const v=await proof.inspectTenants(expected,binding,Object.freeze({whole_roster:true}));
+     if(v?.status==="AUTH_REQUIRED"){invalid=true;return {status:"AUTH_REQUIRED"};}
+     if(invalid||(await status()).authenticated!==true||invalid)return {status:"AUTH_REQUIRED"};
+     if(["FORBIDDEN","LIMIT_EXCEEDED","UNSUPPORTED_BUILD"].includes(v?.status))return {status:v.status};
+     const d=v?.data;
+     if(v?.status!=="OK"||!["root","partner","tenant"].includes(d?.role)||d.source!=="native_roster"||
+        !Number.isSafeInteger(d.observed_at)||!Array.isArray(d.items)||
+        !d.items.every(row=>typeof row?.cust_id==="string"&&typeof row.cust_name==="string"))return {status:"UPSTREAM_ERROR"};
+     return {status:"OK",data:{items:d.items.map(({cust_id,cust_name})=>({cust_id,cust_name})),role:d.role,
+       source:"native_roster",observed_at:d.observed_at}};
+   }catch{return {status:invalid?"AUTH_REQUIRED":"UPSTREAM_ERROR"};}
+ }
  async function inspectTenantCandidate(parameters=null){
    const selected=parameters!==null;
    if(selected&&(!parameters||Object.getPrototypeOf(parameters)!==Object.prototype||
@@ -579,11 +596,11 @@ export function bindNativeIdentity(proof,expected){
        if(v?.status!=="OK"||d?.id!==search.id||d.index!==search.index||
           !Number.isSafeInteger(d.timestamp)||d.timestamp<0)return {status:"UPSTREAM_ERROR"};
        if(search.selected_tenant_id&&(d.selected_tenant_id!==search.selected_tenant_id||d.tenantid!==search.selected_tenant_id||
-          d.execution_authority!=="unverified"||Reflect.ownKeys(d).some(k=>!["id","index","timestamp","score","severity","selected_tenant_id","tenantid","execution_authority",...(search.include_source===true?["source","source_fidelity","original_event"]:[])].includes(k))||
+          d.execution_authority!=="unverified"||Reflect.ownKeys(d).some(k=>!["id","index","timestamp","score","severity","selected_tenant_id","tenantid","execution_authority",...(search.include_source===true?["source","source_fidelity","original_event"]:["facts"])].includes(k))||
           !socReadHandlers["internal.soc.selected_alert"].checkResult(search,d)))
          return {status:"UPSTREAM_ERROR"};
        const data={id:search.id,index:search.index,timestamp:d.timestamp,...(search.selected_tenant_id?{selected_tenant_id:search.selected_tenant_id,tenantid:d.tenantid,execution_authority:"unverified"}:{}),
-         ...(search.include_source===true?{source:d.source,source_fidelity:d.source_fidelity,...(Object.hasOwn(d,"original_event")?{original_event:d.original_event}:{})}:{})};
+         ...(search.include_source===true?{source:d.source,source_fidelity:d.source_fidelity,...(Object.hasOwn(d,"original_event")?{original_event:d.original_event}:{})}:Object.hasOwn(d,"facts")?{facts:structuredClone(d.facts)}:{})};
        for(const field of ["score","severity"]){
          if(!Object.hasOwn(d,field))continue;
          const n=d[field];
@@ -1793,7 +1810,7 @@ export function bindNativeIdentity(proof,expected){
    }catch{return {status:dispatched?"OUTCOME_UNKNOWN":"UPSTREAM_ERROR"};}
    finally{writeInProgress=false;}
  }
- return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,inspectInventoryCandidate,
+ return Object.freeze({status,compareVisibleIdentifier:()=>verify(),inspectSystemCandidate,inspectTenantCandidate,readTenantRoster,inspectInventoryCandidate,
    ...(typeof proof.createTrafficGroup==="function"?{createTrafficGroupCandidate}:{}),
    ...(typeof proof.updateTrafficGroup==="function"?{updateTrafficGroupCandidate}:{}),
    ...(typeof proof.updateTrafficApplication==="function"?{updateTrafficApplicationCandidate}:{}),
