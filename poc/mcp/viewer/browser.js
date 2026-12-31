@@ -148,7 +148,7 @@ async function connect() {
       }
       if ((response.status === 404 || response.status === 403) && !returning) {
         stop("");
-        notice("This sign-in session has ended",GENERIC ? "AI 채팅에서 새 로그인 링크를 요청하세요" : "Go back to your assistant and connect again to start a new sign-in.");
+        notice("This sign-in session has ended",GENERIC ? "Start the sign-in again from Applications in Reach, or ask your AI client for a new link." : "Go back to your assistant and connect again to start a new sign-in.");
         return;
       }
       if (response.ok && response.body) {
@@ -196,7 +196,7 @@ async function deliver(action) {
       if (viewerStream) headers["X-ISOC-Viewer-Stream"] = viewerStream;
       const response = await fetch("input",{signal:inputSignal(),method:"POST",headers,body:JSON.stringify(inputAction)});
       if (response.status === 404 && LIVE) { failedInputs++; void look().catch(() => {}); return false; }
-      if (response.status === 404) { stop(""); notice("This sign-in session has ended",GENERIC ? "AI 채팅에서 새 로그인 링크를 요청하세요" : "Go back to your assistant and connect again to start a new sign-in."); return false; }
+      if (response.status === 404) { stop(""); notice("This sign-in session has ended",GENERIC ? "Start the sign-in again from Applications in Reach, or ask your AI client for a new link." : "Go back to your assistant and connect again to start a new sign-in."); return false; }
       if (response.ok) {
         if (action.kind === "compose") return true;
         if (action.kind === "move") {
@@ -528,7 +528,7 @@ async function giveBack() {
   if (returned) {
     status.textContent = "";
     if (GENERIC && !CONTINUE) {
-      notice("브라우저 제어권이 반환됐습니다","이 탭을 닫고 AI 채팅으로 돌아가세요",true);
+      notice("Control was returned","You can close this tab and go back to your AI chat.",true);
     } else {
       notice(GENERIC ? "Browser control returned" : "Sign-in complete",CONTINUE ? "Your connection is being finished. This tab continues to your assistant automatically; keep it open until then." : "You are signed in. Go back to your assistant: you can close this tab.",true);
     }

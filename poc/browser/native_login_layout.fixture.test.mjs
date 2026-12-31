@@ -192,6 +192,6 @@ for(const width of [360,1280]){
   assert.ok(await view.locator("#notice svg").isVisible());
   const line=await view.locator("#address-warning").innerText();
   assert.ok(line.includes(new URL(view.url()).host));
-  assert.match(line,/브라우저 주소창.*로고만으로는/);
+  assert.match(line,/address bar.*logo alone/);
  });
 }

@@ -492,7 +492,7 @@ fn unavailable(origin: &str, reason: &str, fallback: &str) -> Response {
     link_page(
         StatusCode::CONFLICT,
         format!(
-            r#"<h1>Site unavailable</h1><p>{} ({reason})</p><p lang="ko">AI 채팅에서 새 로그인 링크를 요청하세요</p>{}"#,
+            r#"<h1>Site unavailable</h1><p>{} ({reason})</p><p>Start the sign-in again from Applications in Reach, or ask your AI client for a new link.</p>{}"#,
             site_reason(reason),
             warning(origin)
         ),
@@ -586,8 +586,8 @@ mod tests {
             )
             .unwrap();
             assert!(body.contains("DataRelay Reach logo") && body.contains(crate::shell::CSS_PATH));
-            assert!(body.contains("DataRelay Reach 주소(reach.example:8443)"));
-            assert!(body.contains("로고만으로는"));
+            assert!(body.contains("DataRelay Reach address (reach.example:8443)"));
+            assert!(body.contains("logo alone"));
             assert!(!body.contains("try again shortly"));
         }
         let site = Site {

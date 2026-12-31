@@ -37,8 +37,8 @@ test("human frames and input are owner-scoped and the server revokes before hand
      const text=await denied.text();
      assert.equal(text,await missing.text());
      if(!route){
-       assert.match(text,/이 로그인 링크는 만료되었거나 사용할 수 없습니다/);
-       assert.match(text,/DataRelay Reach 주소\(fixture\.invalid\)/);
+       assert.match(text,/This sign-in link has expired or cannot be used/);
+       assert.match(text,/DataRelay Reach address \(fixture\.invalid\)/);
        assert.doesNotMatch(text,/<script/);
      }
    }

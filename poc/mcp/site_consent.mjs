@@ -20,7 +20,7 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
  const unreachable=result=>result?.status==="SITE_UNAVAILABLE"&&OPEN_FAILURE_CAUSES.includes(result.cause);
  const retryLink=(siteId,scope)=>path+"?site_id="+siteId+(scope?"&workspace="+scope:"");
  const linkPage=(res,body,status=200)=>page(res,brand+body,status,false,true);
- const warning=()=>'<p lang="ko">'+addressWarning.replace("REACH_HOST",escape(new URL(origin).host))+'</p>';
+ const warning=()=>'<p>'+addressWarning.replace("REACH_HOST",escape(new URL(origin).host))+'</p>';
  const couldNotOpen=(res,cause,again)=>{
   const transient=TRANSIENT_OPEN_FAILURES.includes(cause);
   let detail=escape(openFailureMessage(cause));
@@ -56,7 +56,7 @@ export function createSiteConsent({origin,session,page,escape,validate,sites,pre
   return null;
  }
  const refusalReasons=new Set(["AUTH_REQUIRED","LIMIT_EXCEEDED","OUTCOME_UNKNOWN","SITE_BUSY","SITE_UNAVAILABLE","VIEWER_UNAVAILABLE"]);
- const unavailable=(res,reason)=>linkPage(res,"<h1>Site unavailable</h1><p>"+siteReasons[reason]+" ("+reason+")</p><p lang=\"ko\">AI 채팅에서 새 로그인 링크를 요청하세요</p>"+warning(),409);
+ const unavailable=(res,reason)=>linkPage(res,"<h1>Site unavailable</h1><p>"+siteReasons[reason]+" ("+reason+")</p><p>Start the sign-in again from Applications in Reach, or ask your AI client for a new link.</p>"+warning(),409);
  const ready=(res,site)=>linkPage(res,"<h1>"+escape(site.alias)+" is already signed in</h1><p>"+escape(site.origin)+
   "</p><p>Your assistant can continue now. You can close this tab.</p>");
  async function openTicket(req,res,owner,request,scope,directSite){

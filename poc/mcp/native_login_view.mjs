@@ -21,19 +21,19 @@ export const siteReasons={
   VIEWER_UNAVAILABLE:"The sign-in viewer is unavailable.",
   CONNECT_VIA_ASSISTANT:"This site requires a connection from your assistant."
 };
-export const addressWarning="이 화면의 주소가 DataRelay Reach 주소(REACH_HOST)인지 브라우저 주소창에서 직접 확인하세요. 로고만으로는 이 화면이 진짜인지 알 수 없습니다.";
+export const addressWarning="Check in the address bar of your browser that this page is at your DataRelay Reach address (REACH_HOST). The logo alone does not prove that this page is real.";
 export const expiredCss=`:root{color-scheme:light dark;--page:#fcfcfc;--panel:#fff;--line:#e5e7eb;--text:#1f2937;--soft:#4b5563}
 @media (prefers-color-scheme:dark){:root{--page:#1a1a1a;--panel:#262626;--line:#454545;--text:#f7f7f7;--soft:#d1d5db}.reach-mark{stroke:#2dd4bf}}
 body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--page);color:var(--text);font:15px/1.6 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
 main{box-sizing:border-box;width:min(100% - 32px,30rem);padding:28px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
 svg{width:36px;height:auto;display:block}h1{margin:16px 0 8px;font-size:20px;line-height:1.35}p{margin:8px 0;color:var(--soft);overflow-wrap:anywhere}`;
-export const expiredHtml=`<!doctype html><html lang="ko"><meta charset="utf-8">
+export const expiredHtml=`<!doctype html><html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DataRelay Reach · Browser sign-in</title>
 <link rel="icon" type="image/svg+xml" href="/native-login/member/assets/reach-favicon.svg">
 <style>${expiredCss}</style>
-<main>${symbol}<h1>이 로그인 링크는 만료되었거나 사용할 수 없습니다</h1>
-<p>AI 채팅에서 새 로그인 링크를 요청하세요</p><p>${addressWarning}</p></main></html>`;
+<main>${symbol}<h1>This sign-in link has expired or cannot be used</h1>
+<p>Start the sign-in again from Applications in Reach, or ask your AI client for a new link.</p><p>${addressWarning}</p></main></html>`;
 
 // Fixed viewer assets. The authenticated human sees the native sign-in page.
 // The script retains no frame, login input, or credential history.
@@ -84,7 +84,7 @@ export const loginHtml=`<!doctype html>
     ${symbol}
     <h2 id="notice-title"></h2>
     <p id="notice-text"></p>
-    <p id="address-warning" lang="ko" hidden></p>
+    <p id="address-warning" hidden></p>
     <button id="again" type="button" hidden>Open viewer</button>
     <a id="portal" href="/native-login/member/portal" hidden>Open Reach</a>
   </div>
@@ -105,7 +105,7 @@ export const genericLoginHtml=loginHtml
   .replace(/<title>.*?<\/title>/,"<title>DataRelay Reach · Browser sign-in</title>")
   .replace("<h1>Stellar Cyber sign-in</h1>","<h1>DataRelay Reach · Browser sign-in</h1>")
 
-  .replace('<span id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</span>','<span id="readiness" role="status"><span id="ready-text">Waiting for the approved page to load.</span> <span id="guidance" lang="ko">대상 사이트 화면에서 직접 로그인하세요. 비밀번호나 인증 코드는 AI 채팅에 입력하지 마세요. 로그인 후 Return control을 누르세요.</span></span>')
+  .replace('<span id="readiness" role="status">Waiting for Stellar Cyber to confirm sign-in.</span>','<span id="readiness" role="status"><span id="ready-text">Waiting for the approved page to load.</span> <span id="guidance">Sign in below yourself, then press Return control. Never type a password or code into an AI chat.</span></span>')
   .replaceAll("Stellar Cyber sign-in","Web application sign-in")
   .replace("This is the Web application sign-in page.","Check the sign-in tab\u2019s origin before entering credentials.")
   .replace("Stellar Cyber browser","Web application browser")

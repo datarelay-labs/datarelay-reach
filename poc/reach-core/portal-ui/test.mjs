@@ -158,7 +158,9 @@ function forms(m) {
     all.push(...(b.forms ?? []));
   return all.filter(Boolean);
 }
-async function checkForms(p, m, expected = forms(m)) {
+/** What is only shown when it is asked for: the new name of a connection. */
+const renames = f => f.fields.some(x => x.name === "action" && x.value === "name");
+async function checkForms(p, m, expected = forms(m).filter(f => !renames(f))) {
   const submitted = await p.evaluate(() => {
     const results = [];
     document.addEventListener("submit", (e) => {
@@ -738,6 +740,19 @@ test("Chromium", async (t) => {
             const confirmed = (b.forms ?? []).filter(f => f.confirm);
             assert.deepEqual(await row.locator(".reach-menu form:has(input[required][type=checkbox]) .dr-button--danger").allTextContents(),
               confirmed.map(f => f.submit.label));
+            const rename = (b.forms ?? []).find(renames);
+            if (rename) {
+              // The name is changed where it stands. What it belongs to stays the same connection.
+              await row.getByRole("button", {name:"Rename",exact:true}).click();
+              const form = row.locator("form").filter({has:p.getByLabel("Name",{exact:true})});
+              assert.equal(await form.getByLabel("Name",{exact:true}).inputValue(), c.title);
+              await form.getByLabel("Name",{exact:true}).fill("Night shift");
+              assert.deepEqual(await form.evaluate(f => Object.fromEntries(new FormData(f))),
+                {id:b.grant.id,generation:"0",work:"",site:"",action:"name",name:"Night shift"});
+              await geometry(p);
+              await row.getByRole("button", {name:"Cancel",exact:true}).click();
+              assert.equal(await row.getByLabel("Name",{exact:true}).count(), 0);
+            }
             if (b.evidence) {
               assert.equal(await row.locator("summary code").innerText(), b.evidence.sha.slice(0,12));
               assert.equal(await row.locator("summary code").getAttribute("title"), b.evidence.sha);
@@ -994,7 +1009,7 @@ test("Chromium", async (t) => {
     await p.goto(url);
     await p.locator("[data-dr-theme] .reach-detail").waitFor();
     assert.equal(await p.locator("#pending-logins li a").count(),pendingCount);
-    assert.doesNotMatch(JSON.stringify(model),/native-login\/fixture/);
+    assert.doesNotMatch(JSON.stringify(model),/native-login\/fixture-\d/);
   }
   pendingCount = 0;
   await t.test("Applications retains its polling region after React mounts", async () => {

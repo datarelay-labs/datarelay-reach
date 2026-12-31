@@ -154,8 +154,8 @@ async fn node_route_vectors() {
             if !admitted {
                 if action.is_empty() {
                     let html = std::str::from_utf8(&body).unwrap();
-                    assert!(html.contains("이 로그인 링크는 만료되었거나 사용할 수 없습니다"));
-                    assert!(html.contains("DataRelay Reach 주소(fixture.invalid)"));
+                    assert!(html.contains("This sign-in link has expired or cannot be used"));
+                    assert!(html.contains("DataRelay Reach address (fixture.invalid)"));
                     assert!(!html.contains("<script"));
                 }
                 denied.push(body);

@@ -1154,7 +1154,7 @@ test("sign-in and Administration", async (t) => {
       start(page, { "GET desktops": () => [200, state] });
       const p = await open("/native-login/member/?app=desktop-d1"), detail = p.locator(".reach-detail");
       await detail.getByRole("button", { name: "Test the desktop" }).waitFor();
-      if (state.mayRegister) await detail.getByText("The configuration file of the server").waitFor();
+      if (state.mayRegister) await detail.getByText(/set in the server's configuration file/).waitFor();
       else { await p.waitForTimeout(200); assert.doesNotMatch(await detail.innerText(), /10\.0\.0\.5/); }
       assert.equal(await detail.getByRole("button", { name: /Change registration|Delete desktop/ }).count(), count);
       await close(p);

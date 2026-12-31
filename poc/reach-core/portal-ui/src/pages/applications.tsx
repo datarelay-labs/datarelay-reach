@@ -85,9 +85,8 @@ const confirmed = (state: ConnectionState) => state.target_auth.save_phase === "
 const holds = (owner: string) => (/^(no one|none)$/i.test(owner) ? "Nobody" : /^human/i.test(owner) ? "You" : /^ai/i.test(owner) ? "Your AI client" : owner);
 /** What goes on in one Work, in one line: who has the page or the desktop, and what is waited for. */
 function doing(w: Connection["works"][number], desktop: boolean) {
+  if (["action_required", "expired", "unavailable"].includes(w.status)) return w.progress ? `${w.reason} · ${w.progress}` : w.reason;
   if (w.next_action === "Open trusted viewer" || /^human/i.test(w.target_auth.control_owner)) return "You have control";
-  if (w.status === "action_required" || w.status === "expired") return w.progress ? `${w.reason} · ${w.progress}` : w.reason;
-  if (w.status === "unavailable") return w.reason;
   return idle(w.last_used_ms) ?? (desktop ? "Your AI client uses the desktop" : "Your AI client uses the page");
 }
 
@@ -132,13 +131,14 @@ function Registration({ app }: { app: App }) {
 }
 
 /** Signing in to a desktop needs a Work, because the desktop belongs to the job that uses it. The person says which one. */
-function DesktopSignIn({ app, started }: { app: App; started: () => void }) {
+function DesktopSignIn({ app, started, further }: { app: App; started: () => void; /** It is open in a Work already: this is for another one. */ further?: boolean }) {
   const places = app.registration.forms ?? [];
   if (!places.length) return <div><a href="/native-login/member/portal/clients#connect">Connect an AI client first</a></div>;
-  if (places.length === 1) return <Form form={places[0]} label="Sign in" newTab onSubmit={started} />;
+  const label = further ? "Sign in for another Work" : "Sign in", variant = further ? "secondary" : "primary";
+  if (places.length === 1) return <Form form={places[0]} label={label} variant={variant} newTab onSubmit={started} />;
   return (
     <details className="reach-choices">
-      <summary className="dr-button dr-button--primary">Sign in</summary>
+      <summary className={"dr-button dr-button--" + variant}>{label}</summary>
       <div className="reach-stack">
         <p>Choose the Work the desktop is for. Only that Work can use it.</p>
         {places.map((form) => <Form key={form.submit.label} form={form} variant="secondary" newTab onSubmit={started} />)}
@@ -199,7 +199,7 @@ function Detail({ app, viewers }: { app: App; viewers: Map<string, string> }) {
           meta={<div>{app.clients.get(w.id) && <strong>{app.clients.get(w.id)} · </strong>}{says}</div>}
           action={(app.desktop && !alone && desktopLogin(w, false)) || look(w, asked ? "Open trusted viewer" : "Watch AI", asked && !mine)} />;
       })}</ItemList>
-      {app.desktop && open > 0 && (app.registration.forms?.length ?? 0) > 0 && <DesktopSignIn app={app} started={begin} />}
+      {app.desktop && open > 0 && (app.registration.forms?.length ?? 0) > 0 && <DesktopSignIn app={app} started={begin} further />}
       {app.desktop && c.works.some(w => w.status === "connected") &&
         <a href="/native-login/member/portal/sessions">Manage desktop sessions</a>}
     </section>
