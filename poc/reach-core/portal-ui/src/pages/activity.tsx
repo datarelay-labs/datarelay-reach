@@ -49,7 +49,7 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   const { grant, evidence } = b;
   const time = clock();
   if (grant) return <>
-    <div>{grant.kind && grant.kind !== title && `${grant.kind} · `}Last used {grant.last_used ? time(grant.last_used) : "not yet"}</div>
+    <div>{grant.kind && grant.kind !== title && `${grant.kind} · `}{grant.last_used ? "Last used " + time(grant.last_used) : "Not used yet"}</div>
     <details>
       <summary>Details</summary>
       <KeyValueList rows={[
@@ -62,15 +62,14 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   </>;
   if (evidence) return (
     <>
-      <div>{[evidence.source, evidence.client, evidence.label, evidence.work].filter(Boolean).join(" · ")}</div>
+      <div>{[evidence.source, evidence.client, evidence.label].filter(Boolean).join(" · ")}</div>
       {evidence.page && <div>{evidence.page}</div>}
-      <div>{evidence.kind} · {size(Number(evidence.bytes))} ({evidence.bytes} bytes) · {time(evidence.at)} · Expires {time(evidence.expires)}</div>
+      <div>{evidence.kind} · {size(Number(evidence.bytes))} · {time(evidence.at)} · Expires {time(evidence.expires)}</div>
       <div>{evidence.retention === "Kept" ? "Available after Work ends." : "Removed when Work ends or the server restarts."}</div>
-      {evidence.quota && <div>Each original counts once toward storage. Your kept files · {evidence.quota[0]} of {evidence.quota[1]} files · {size(evidence.quota[2])} of {size(evidence.quota[3])}</div>}
       <details>
         <summary>SHA-256 <code title={evidence.sha}>{evidence.sha.slice(0,12)}</code></summary>
         <code className="reach-digest">{evidence.sha}</code>
-        <div>{title}</div>
+        <div>{title} · {evidence.bytes} bytes · {evidence.work}</div>
       </details>
     </>
   );
@@ -143,7 +142,9 @@ const headings = {
 type ActivityModel = Extract<Model, { cards: unknown }> & {page: keyof typeof headings};
 
 export function Activity({model: m}: {model: ActivityModel}) {
-  const cards = m.cards.filter(c => c.id !== "pending-logins");
+  // The name of the engine that shows a desktop says nothing to the person.
+  const cards = m.cards.filter(c => c.id !== "pending-logins")
+    .map(c => ({...c, title: c.title.replace(/^IronRDP · /, "Remote Desktop · ")}));
   const workCards = m.page === "sessions" ? cards : [];
   const blocks = workCards.flatMap(card => card.sections);
   const identities = workIdentity([
@@ -170,6 +171,7 @@ export function Activity({model: m}: {model: ActivityModel}) {
       desktops={block.work ? controlled.get(block.work.id) ?? [] : []} />);
     groups.set(key, group);
   }
+  const quota = cards.flatMap(card => card.sections).find(block => block.evidence?.quota)?.evidence?.quota;
   const address = m.page === "clients" && m.address;
   if (!cards.length && m.notice?.tone === "critical") return null;
   return (
@@ -209,6 +211,7 @@ export function Activity({model: m}: {model: ActivityModel}) {
           Connecting an AI client or opening Work uses the sign-in you have and does not add one.
         </div>}
         {m.page === "files" && <div className="reach-meta">
+          {quota && <div>Your kept files · {quota[0]} of {quota[1]} files · {size(quota[2])} of {size(quota[3])}. Each original counts once.</div>}
           <div>Temporary files end with the browser or Work. Keep originals you need before closing.</div>
           <div>Kept files survive Work closing and browser sign-out. Download a copy before expiry or deletion.</div>
           <div>This list shows what was collected. It does not show whether a page or a case was collected completely.</div>

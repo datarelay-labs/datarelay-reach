@@ -739,13 +739,13 @@ test("Chromium", async (t) => {
           assert.equal(await rows.count(),items.length);
           for (const [i,c] of items.entries()) {
             const row = rows.nth(i), b = c.sections[0];
-            assert.equal(await row.locator(".reach-label").innerText(),b.evidence?.filename ?? c.title);
+            assert.equal(await row.locator(".reach-label").innerText(),b.evidence?.filename ?? c.title.replace(/^IronRDP/,"Remote Desktop"));
             const text = await row.textContent();
             if (b.grant) {
               assert.doesNotMatch(await row.innerText(), /\b(?:none|null|undefined)\b/i);
               // The name the person gave stands first, and what kind of client it is stays in sight.
               if (b.grant.kind && b.grant.kind !== c.title) assert.ok((await row.innerText()).includes(b.grant.kind));
-              assert.ok((await row.innerText()).includes("Last used " + (b.grant.last_used ? shown(b.grant.last_used) : "not yet")));
+              assert.ok((await row.innerText()).includes(b.grant.last_used ? "Last used " + shown(b.grant.last_used) : "Not used yet"));
               await row.locator("details:not(.reach-menu) > summary").click();
               for (const [key,label] of [["created","Connected"],["expires","Access until"]]) {
                 const term = row.locator("dt").filter({hasText:new RegExp("^"+label+"$")});
@@ -753,7 +753,8 @@ test("Chromium", async (t) => {
               }
             }
             for (const [key, value] of [...b.lines.entries(),...Object.entries(b.grant ?? {}),...Object.entries(b.evidence ?? {})])
-              assert.ok(text.includes(key === "quota" ? `${value[0]} of ${value[1]} files` : ["created","last_used","expires","at"].includes(key) ? shown(value) : value.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, shown)),value);
+              // What the account keeps is said once for the page, not in the row of one file.
+              assert.ok((key === "quota" ? await p.locator("#reach-root").textContent() : text).includes(key === "quota" ? `${value[0]} of ${value[1]} files` : ["created","last_used","expires","at"].includes(key) ? shown(value) : value.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, shown)),value);
             const confirmed = (b.forms ?? []).filter(f => f.confirm);
             assert.deepEqual(await row.locator(".reach-menu form:has(input[required][type=checkbox]) .dr-button--danger").allTextContents(),
               confirmed.map(f => f.submit.label));

@@ -642,6 +642,19 @@ body {
   text-align: end;
   white-space: nowrap;
 }
+/* A state is read as one word group: the long name beside it gives way. */
+.reach-table td,
+.reach-table thead th {
+  overflow-wrap: normal;
+}
+.reach-table td:last-child * {
+  white-space: nowrap;
+}
+@media (min-width: 768px) {
+  .reach-table :is(th, td):first-child {
+    white-space: nowrap;
+  }
+}
 /* A sign-in that waits is said; when none waits, nothing stands here. */
 .reach-pending:not(:has(li)) {
   display: none;
