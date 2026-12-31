@@ -950,8 +950,9 @@ test("sign-in and Administration", async (t) => {
       await before.getByText("Not added: dp: https://dp.example does not answer over HTTPS.").waitFor();
       assert.deepEqual(sent("applications/add"), [{ kind: "web", address: "https://crm.example", account: "", name: "crm" }, { kind: "dp", address: "https://dp.example", account: "ann", name: "dp" }]);
       assert.equal(await before.getByRole("checkbox", { name: /crm/ }).count(), 0, "what was added is not offered again");
-      await before.getByRole("button", { name: "Add 1 here" }).click();
-      await p.waitForURL(/\/native-login\/member\/$/);
+      // The address is the one it was: only the page that opens again says that it went there.
+      await Promise.all([p.waitForEvent("load"), before.getByRole("button", { name: "Add 1 here" }).click()]);
+      assert.equal(p.url(), base + "/native-login/member/");
       await close(p);
     }
   });
