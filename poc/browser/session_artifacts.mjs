@@ -106,7 +106,7 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
       const {index,x,y,width,height,overlap_x,overlap_y}=tile;
       if(![index,x,y,width,height,overlap_x,overlap_y].every(value=>
         Number.isSafeInteger(value)&&value>=0&&value<=2147483647)||
-        index>=12||width<1||height<1||overlap_x>=width||overlap_y>=height)return null;
+        index>=600||width<1||height<1||overlap_x>=width||overlap_y>=height)return null;
       fields.tile=Object.freeze({index,x,y,width,height,overlap_x,overlap_y});
     }
     return fields;

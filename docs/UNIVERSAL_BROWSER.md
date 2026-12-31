@@ -103,7 +103,7 @@ Rule: extend existing tools with optional parameters and additive result fields;
 | `browser_dialog` | new (Owner direction 2026-12-11 22:23 KST), IMPLEMENTED, universal profile | `{action:"status"|"accept"|"dismiss", dialog_id?, text?}`. A JavaScript `alert` is accepted at once and reported once in `data.dialogs`. A `beforeunload` prompt is asked like a confirm while the AI holds the page (phase AI): leaving may throw away the user's unsaved changes, so `accept` leaves and `dismiss` stays; during the human phase it is still accepted and reported, as a person leaving the page would. A `confirm` or `prompt` is never answered automatically: the call that opened it returns `outcome:"DISPATCHED"` with `dialog:{dialog_id,type,message,state:"pending"}` and `outcome_facts.dialog_pending`, and the AI answers with `accept` or `dismiss` (`text` only for `accept` of a `prompt`). Any other call while a dialog is pending returns `DIALOG_PENDING`; no call waits for a dialog indefinitely. An unanswered dialog is dismissed after 30 s (the safe cancel) and its state `timed_out_dismissed` is returned by `status`. `dialog_id` is a UUID bound to the page and the dialog; another page's id gives `DIALOG_UNKNOWN`, an already answered one `DIALOG_NOT_PENDING` (no second answer is delivered). Statuses: `DIALOG_PENDING`, `DIALOG_UNKNOWN`, `DIALOG_NOT_PENDING`, `DIALOG_UNAVAILABLE` (dialog control unavailable). Batches stop at the step that opened a dialog with reason `DIALOG_PENDING`. Existing user approval and target-site permissions are unchanged. A beforeunload that nobody answers is dismissed after 30 s, which keeps the page and its unsaved state (`timed_out_dismissed`). Known limit, the same as for a confirm: a dialog still pending when control passes to the human keeps the page stopped until it times out (at most 30 s) or the page closes; the dialog control has no hand-over hook. |
 | `browser_preview` | extend (A1/A3) | returns the browser rendering unmodified. On a desktop: a working picture (reduced, JPEG where a PNG would be large, never stored) with the `revision` and `ref` for the next step and `picture_to_desktop`; `rect`, `since`, `wait_ms`, `quiet_ms` are a desktop's only |
 | `then_observe` on `browser_act_ref`, `browser_act_point`, `browser_navigate`, `browser_scroll`, `browser_batch` | new (2026-12-29) | the look after the action in the same call. Page views: `interactive` (with `since`), `content`, `rows` (`table_name`, `match`, `limit`); the answer is in `observation:{status,data}`, beside and never mixed with what the action says. It is an ordinary observation: the same control, credential and dialog checks run before it, it is also taken after an action that failed, and when the caller's time runs out first the action's answer comes without it (`DEADLINE_REACHED`). Desktop views: `preview` (whole) and `changes` (only what changed, at its own size); the answer is in `screen`. A look that is not one is refused before anything is sent |
-| `browser_scroll` | extend (A1) | `ref` of a container, `to` (`top`, `bottom`, offset), returns scroll position and height |
+| `browser_scroll` | extended (2026-12-31) | `pixels` (or `y`) down, `x` sideways or `edge` (`start`, `end`); `ref` and `revision` of a container (`scroll_containers` of view `overview`) or of anything in it. Answers `container`, `before`, `after`, `moved`, `at_start`, `at_end`. See below |
 | `browser_capture` | extend (A3) | output `resolution` is pixels; optional explicit `layout_width`; result `render:{css_viewport,dpr,scale,method,upscaled,layout_changed}`; `source_url` (userinfo removed; query and fragment also removed in the public context and outside the registered site, flagged by `source_url_redacted`) and `source_title` (at most 200 characters) of the page shown; tiles carry overlap metadata |
 | `browser_batch` | extend (H03/H04) | On a page or desktop, `OK` means all steps completed. A stopped batch returns `PARTIAL` with `isError: true`. Check `data.results`, `data.stop_reason`, `data.not_executed` and `data.recovery`. With `HUMAN_CONTROL`, wait for control to return and observe again. Never replay an uncertain step. The earlier steps are unchanged and the observe views are batchable. New batch-only step `act_target`: `{target:{role,name,frame?},kind,...}` names a control instead of carrying a reference. `target` also accepts `within:{role,name}`. It binds to the latest observe step of the same batch (first page, complete, not a cursor continuation or a delta) only when exactly one actionable control in the top document, or in the named frame path, has exactly that role and name; when that observation is missing, a continuation or cut off it looks the control up over the whole page instead (the `observe` target view) and acts only on exactly one match. With none or several it stops before dispatch with `TARGET_NOT_FOUND` or `TARGET_AMBIGUOUS` and at most eight candidates with revision and ref. A bound step then takes the ordinary reference path (stale, scope and outcome checks). Kinds exclude drag, upload and slide. Every universal batch result entry reports `phase_ms`, `executed` and, for acting steps, `dispatched` (true, false or `unknown`); a stopped batch adds `not_executed` and `recovery`, and steps are never replayed. `scroll` is a step too. Steps that set different fields one after another are read back at once and are not each watched for later effects; the last of them is, and then all of them are read once more: a value the page took back makes that step `OUTCOME_UNVERIFIED` and ends the batch. On a desktop the steps are `act_point`, `act_ref` (`type`, `press`) and `scroll`. |
 | `artifact_list`, `artifact_fetch`, `artifact_view`, `file_put` | keep | fetch returns the original bytes or a 512 KiB chunk in the first resource block, then matching JSON text and structured metadata with size, hashes and completion |
@@ -172,3 +172,47 @@ The script reports scenario and per-operation p50 and p95 and per-phase p50. It 
 The audit restored observation time for DOM-only actions and explicit navigation. Post-audit latency and accuracy still need an integration run.
 
 Keep the E2E comparison baseline from `91b81b4`: Claude overview server p50 82 ms and p95 115 ms (n=20), journal observe OK p50 113 ms for Claude (n=37) and 224 ms for OpenAI (n=169), ChatGPT wall time p50 1,400 ms (n=19), with ChatGPT losing 1 of 20 sessions (G-02) and Claude losing 0 of 20. C23 engineering targets are 30% lower observation and action time, 50% fewer client round trips, zero unexpected session ends, and zero false successes.
+
+## What the acceptance test of 2026-12-31 changed
+
+Each of these was seen on a real single-page application and holds for any web page.
+
+**Controls without a name.** An icon button says what it is only by a tooltip, a picture or a label on what is wrapped around it.
+Four such buttons beside each other look the same, and one of them deletes. `label_hint` gives what stands for the name and
+`label_source` where it was found: `label`, `title`, `icon`, `alt`, `description`, or `around` (a wrapper that holds this one
+control and nothing else, never beyond the cell or list item). `icon_only: true` marks a control that shows no word. A sign of an
+icon font is not given as a name. View `target` and `act_target` find a control by its hint too, and
+`within: {role: "row", name: <any value in the row>}` finds it in the row a person means.
+
+**Rows and what can be pressed in them.** `controls: true` (always with `match`) lists the controls of each row with their role, name
+or hint, `expanded` and a `ref`. A reference of a row belongs to that row: when the table is sorted, filtered or drawn anew, the same
+button in another row is not taken for it.
+
+**A control that was drawn anew.** Pages replace a row between the look and the action. When nothing was sent yet and exactly one
+control of the same role and name (or hint) stands in the row with the same words, or, for a nameless control outside of rows, in
+the same place, it is used and the answer says `rereferenced: true`. In every other case the answer stays `STALE_REFERENCE`. A
+named control outside of a row is not looked for again.
+
+**Tables that go on.** `paging.kind` is `pager` (the page shows a part and a control leads on: `shown`, `total`, `next.ref`; Reach does not
+press it by itself), `virtual` (rows exist only while they are in view) or `none`. A `virtual` table is read with `row_cursor`: Reach
+scrolls the table's own container step by step with an overlap, gives each row once, counts `collected`, and at the end puts the
+table back where it was. `gaps` counts places where no row of the step before was left in view; `complete` is true only with the end
+reached, no gap and, where the table says its number of rows, that many. Another column heading, another total or a replaced table ends
+the reading with `STALE_REFERENCE` and `table_changed` or `table_replaced`.
+
+**Scrolling says what moved.** Without `ref` the document is scrolled or, where it stands still, the largest part of the screen that scrolls;
+`container` names it. Nothing moved is told by its `reason`: `at_end`, `at_start` and `everything_is_in_view` are results,
+`page_held` (the page does not let itself be scrolled, mostly behind a dialog) and `not_scrollable` are `ELEMENT_NOT_ACTIONABLE`.
+
+**Not yet is not none.** An observation without a reference of the caller never answers `STALE_REFERENCE`: a page that changes while it is read is
+read again, and after four seconds the answer is `STILL_LOADING` with `page_changing`. A `rows` view without a table, or with an empty one, on a
+page that is still loading has `rows_final: false`. `route_changed` is true whenever the address is another one, also while the document
+cannot be read. An observation that took longer than a tenth of a second says so in `phase_ms`.
+
+**A page of many pictures.** `full_page`, `element` and `tile` captures of more than 8 tiles come in several answers. `plan` has the measured size,
+`total_tiles`, `from_tile`, `next` and `complete`; the call with `from_tile` set to `next` goes on. Each tile is a picture of its own in device
+pixels. A page that scrolls inside a part of itself says `scrolls_inside`, and `{kind: "element", ref, revision, whole: true}` takes all that
+is in that part. The limits of one picture are unchanged.
+
+**A refused call shows a right one.** `INVALID_INPUT` names the field, the reason and an `example`. `action_not_for_role` lists the actions the role
+takes in `allowed`. A field that says it is read only, by `readonly` or `aria-readonly`, is never written to.
