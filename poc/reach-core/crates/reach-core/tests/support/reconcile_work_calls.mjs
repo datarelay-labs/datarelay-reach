@@ -9,7 +9,8 @@
 //   { "client": "<which chat>", "request": "<first 8 characters of the answer's _meta.correlation_id>" | null,
 //     "tool": "browser_navigate", "work": "<first 8 characters after ws_>" | null, "refused": true | false, "stamp": "<reply w8>" | null }
 // `work` is the work session the call named (null when it named none); `refused` is true where the reply was a work-session
-// refusal (reason work_session_*), so that the server logged it with no work session.
+// refusal (reason work_session_*), so that the server logged it with no work session. What ended work sessions left is read for
+// the member and by no work session (`how=member`): only the three reading artifact tools may be served so, without a stamp.
 //
 // A call whose answer the client could identify has to be the one line with that request. A chat that is not shown the
 // identifier leaves it null: then the calls of each work session have to come in the same order, which says less, and the
@@ -29,6 +30,7 @@ const problems = [];
 const shortId = value => typeof value === "string" && /^[0-9a-f]{8}$/u.test(value);
 const validTool = value => typeof value === "string" && /^[a-z][a-z0-9_]*$/u.test(value);
 const lines = readFileSync(journalFile, "utf8").split("\n");
+const reads = new Set(["artifact_list", "artifact_fetch", "artifact_view"]);
 const kind = (line, name) => new RegExp(`(?:^|\\s)${name}(?:\\s|$)`, "u").test(line);
 
 const openedBy = new Map();
@@ -39,7 +41,7 @@ for (const [index, line] of lines.filter(line => kind(line, "work_call")).entrie
   const [tool, work, how, connection, request] = ["tool", "work", "how", "connection", "request"].map(name => field(line, name));
   const refused = /^refused(?:_work_session_(?:unknown|closed|forbidden|limit|malformed|label))?$/u.test(how);
   if (!validTool(tool) || connection?.length !== 8 || !shortId(request) || line.includes("ws_") ||
-      !(refused ? work === "none" : shortId(work) && (how === "named" || how === "default"))) {
+      !(refused ? work === "none" : how === "member" ? work === "none" && reads.has(tool) : shortId(work) && (how === "named" || how === "default"))) {
     problems.push(`invalid journal call ${index + 1}`);
   } else {
     server.push({ tool, work, connection, request, how: refused ? "refused" : how });
@@ -47,11 +49,12 @@ for (const [index, line] of lines.filter(line => kind(line, "work_call")).entrie
 }
 for (const [index, entry] of JSON.parse(readFileSync(clientFile, "utf8")).entries()) {
   const { client: chat, request, tool, work, refused, stamp } = entry;
+  const member = refused === false && stamp === null && reads.has(tool);
   if (!validTool(tool) || typeof refused !== "boolean" || !(work === null || shortId(work)) || typeof chat !== "string" || !chat ||
-      !(request === null || shortId(request)) || !(refused ? stamp === null : shortId(stamp) && (work === null || work === stamp))) {
+      !(request === null || shortId(request)) || !(refused || member ? stamp === null : shortId(stamp) && (work === null || work === stamp))) {
     problems.push(`invalid client call or reply stamp ${index + 1}`);
   } else {
-    client.push({ chat, request, tool, work: refused ? "none" : stamp, how: refused ? "refused" : work === null ? "default" : "named" });
+    client.push({ chat, request, tool, work: refused || member ? "none" : stamp, how: refused ? "refused" : member ? "member" : work === null ? "default" : "named" });
   }
 }
 if (!client.length) problems.push("no client calls");

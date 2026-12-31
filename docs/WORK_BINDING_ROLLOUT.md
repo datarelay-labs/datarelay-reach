@@ -20,6 +20,7 @@ From this candidate on `"required"` is the value when the key is absent; a deplo
 session has to name `"default"`. `"default"` serves a call that names no work session from the connection's own default
 work session, which two chats of one client then share. `"required"` refuses such a call before anything is touched:
 `INVALID_INPUT`, `data.reason: work_session_required`, `effect: none`, with `data.next` telling the AI to call `work_open`.
+`artifact_list`, `artifact_view` and `artifact_fetch` without a work session read what ended work sessions left, and open none.
 `work_*` tools, `logout` with `all_work_sessions: true` and resource reads that name no work session are not refused. A plain `logout` ends one work session's browser and has to name it. No default work session is created.
 
 Preconditions for applying it on the dev service (all of them, each checked and recorded before the restart):
@@ -45,7 +46,7 @@ records, without any token, member name or full identifier (a connection is name
 | `work_binding connection=<c8> how=refused` | the same, and `required` refused it |
 | `work_binding connection=<c8> how=refused_<reason>` | a named work session was refused (`work_session_unknown`, `_closed`, `_forbidden`, `_limit`, `_malformed`) |
 | `work_opened connection=<c8> work=<w8>` / `work_closed connection=<c8> work=<w8>` | a work session was opened or closed by the connection |
-| `work_call connection=<c8> work=<w8\|none> tool=<name> how=<named\|default\|refused\|refused_<reason>> request=<r8>` | **every** work-scoped call, only with `work_audit: "calls"` (section 2b); `work=none` where no work session took the call |
+| `work_call connection=<c8> work=<w8\|none> tool=<name> how=<named\|default\|member\|refused\|refused_<reason>> request=<r8>` | **every** work-scoped call, only with `work_audit: "calls"` (section 2b); `work=none` where no work session took the call. `member` is a read of what ended work sessions left (`artifact_list`, `artifact_view`, `artifact_fetch`), which belongs to no open one |
 
 `work_list` (called through the client) shows the connection's work sessions, their state and the sites each holds. Read the
 journal with `journalctl -u reach-core-dev.service --since "<time>" | grep -E "work_(binding|opened|closed)"` and keep only
@@ -68,7 +69,7 @@ Request-level evidence is the pair (client record, server `work_call` lines) com
 3. The two must agree call by call: each answer has the one line with its request, with the same tool, work session and way.
    A chat that does not show its user that identifier is compared by the order of the calls in each work session, and the
    result says how many were matched only like that. Every reply stamp
-   equals the argument sent; no `how=default` (a call that named nothing), no `work=none`/`refused*` except where the step
+   equals the argument sent; no `how=default` (a call that named nothing), no `work=none` except `how=member`, no `refused*` except where the step
    caused it on purpose (V5, V8); and no `<w8>` of one chat appearing among another chat's calls.
 4. A server line with no client record, or the reverse, is a finding (a client that retried, or a call the harness did not
    see), not a pass.

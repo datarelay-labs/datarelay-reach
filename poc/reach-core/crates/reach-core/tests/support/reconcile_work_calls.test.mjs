@@ -77,3 +77,17 @@ test("a work session belongs to one chat and to the connection that opened it", 
   const apart = [call("00000001"), call("00000002", { work: B, stamp: B })];
   check(/came over two connections/u, apart, [opened[0], `work_opened connection=0badcafe work=${B}`, line("00000001"), line("00000002", { work: B, connection: "0badcafe" })]);
 });
+
+test("a read of what ended work sessions left belongs to none, and nothing else may be served so", t => {
+  const check = checker(t);
+  const read = (over = {}) => call("00000001", { tool: "artifact_list", work: null, stamp: null, ...over });
+  const served = (over = {}) => line("00000001", { tool: "artifact_list", work: "none", how: "member", ...over });
+  check(true, [read()], [...opened, served()]);
+  check(true, [read({ tool: "artifact_fetch", work: A })], [...opened, served({ tool: "artifact_fetch" })]);
+  check(/invalid journal call/u, [read()], [...opened, served({ work: A })]);
+  check(/invalid journal call/u, [read()], [...opened, served({ tool: "artifact_retain" })]);
+  check(/invalid client call/u, [read({ tool: "artifact_retain" })], [...opened, served()]);
+  // A read that an open work session served is no read of the member's.
+  check(/the client had/u, [read()], [...opened, line("00000001", { tool: "artifact_list" })]);
+  check(/the client had/u, [call("00000001", { tool: "artifact_list" })], [...opened, served()]);
+});
