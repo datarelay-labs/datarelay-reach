@@ -16,9 +16,13 @@ const position=value=>Number.isSafeInteger(value)&&value>=0&&value<=2147483647;
 export function validCapture(input){
  const kind=input?.kind,hasResolution=!!input&&Object.hasOwn(input,"resolution");
  const rectangle=kind==="region"||kind==="tile";
+ // A picture larger than one answer goes on at `from_tile`. An element that scrolls is taken `whole`: all that is in it.
+ const tiledKind=kind==="full_page"||kind==="element"||kind==="tile";
  const elementFields=Object.hasOwn(input??{},"control")?["control"]:["revision","ref"];
  if(!kinds.has(kind)||!exact(input,["kind",...(kind==="element"?elementFields:[]),
-    ...(rectangle?["rect"]:[]),...(hasResolution?["resolution"]:[])]))return false;
+    ...(rectangle?["rect"]:[]),...(hasResolution?["resolution"]:[]),
+    ...(tiledKind&&Object.hasOwn(input,"from_tile")?["from_tile"]:[]),...(kind==="element"&&Object.hasOwn(input,"whole")?["whole"]:[])]))return false;
+ if(Object.hasOwn(input,"from_tile")&&(!position(input.from_tile)||input.from_tile>=maxPlanTiles)||Object.hasOwn(input,"whole")&&input.whole!==true)return false;
  if(hasResolution&&(kind!=="viewport"||typeof input.resolution!=="string"||!Object.hasOwn(resolutions,input.resolution)))return false;
  if(!rectangle)return true;
  const rect=input.rect;
@@ -46,7 +50,7 @@ function paintAfterScroll(){
 
 const inside=(rect,bounds)=>rect.x+rect.width<=bounds.width&&rect.y+rect.height<=bounds.height;
 // One tile's limits, reported to the client with the refusal so the two cannot drift.
-const maxPlanTiles=12,maxTileEdgePixels=3840,maxTilePixels=3840*2160;
+const maxPlanTiles=600,maxTileEdgePixels=3840,maxTilePixels=3840*2160;
 const fits=(size,dpr)=>size&&size.width>=1&&size.height>=1&&Math.ceil(size.width*dpr)<=maxTileEdgePixels&&
  Math.ceil(size.height*dpr)<=maxTileEdgePixels&&Math.ceil(size.width*dpr)*Math.ceil(size.height*dpr)<=maxTilePixels;
 
@@ -190,22 +194,47 @@ function elementScrollState(node,viewport){
  }};
 }
 
-async function captureTiles(page,rect,viewport,{target,options,dpr,stillCurrent}){
- const scroll=await target?.evaluateHandle(elementScrollState,viewport);
+/** What a container that scrolls holds, a part of it at a time where the container stands on the screen. */
+function containerScrollState(node,viewport){
+ const start={x:node.scrollLeft,y:node.scrollTop};
+ const box=node.getBoundingClientRect(),left=box.left+node.clientLeft,top=box.top+node.clientTop;
+ const x=Math.max(0,Math.ceil(left)),y=Math.max(0,Math.ceil(top));
+ const size={width:Math.min(viewport.width,Math.floor(left+node.clientWidth))-x,height:Math.min(viewport.height,Math.floor(top+node.clientHeight))-y};
+ return {size,whole:{width:node.scrollWidth,height:node.scrollHeight},
+  scroll(tile){node.scrollTo({left:tile.x,top:tile.y,behavior:"instant"});},
+  // The last part of the way cannot be scrolled to the top of the container: it is taken from where it stands then.
+  clip(tile){
+   if(!node.isConnected)return null;
+   const at={x:x+tile.x-node.scrollLeft,y:y+tile.y-node.scrollTop};
+   return at.x<x||at.y<y||at.x+tile.width>x+size.width||at.y+tile.height>y+size.height?null:{x:at.x,y:at.y,width:tile.width,height:tile.height};
+  },
+  restore(){node.scrollTo({left:start.x,top:start.y,behavior:"instant"});}};
+}
+
+async function captureTiles(page,rect,viewport,{target,options,dpr,stillCurrent,from=null,whole=false}){
+ const scroll=await target?.evaluateHandle(whole?containerScrollState:elementScrollState,viewport);
  try{
-   const size=scroll?await scroll.evaluate(state=>state.size):viewport;
+   const {size,within}=scroll?await scroll.evaluate(state=>({size:state.size,within:state.whole})):{size:viewport};
+   if(whole){
+     if(size.width<50||size.height<50)return {status:"CAPTURE_LIMIT",data:{reason:"the_container_is_not_on_the_screen",next_step:"scroll it into view first (browser_act_ref kind scroll)"}};
+     rect={x:0,y:0,...within};
+   }
    const plan=planTiles({document:rect,viewport:size});
    const width_pixels=Math.ceil(rect.width*dpr),height_pixels=Math.ceil(rect.height*dpr);
    const dimensions={width_pixels,height_pixels,pixels:width_pixels*height_pixels};
    if(!Array.isArray(plan))return {...plan,data:{...dimensions,max_tiles:maxPlanTiles}};
-   if(plan.length>captureArtifactLimits.maxItems)return {status:"ARTIFACT_LIMIT",data:{...dimensions,tiles:plan.length,max_tiles:captureArtifactLimits.maxItems}};
+   const first=from??0;
+   if(first>=plan.length)return {status:"INVALID_INPUT",data:{effect:"none",field:"from_tile",reason:"beyond_the_last_tile",total_tiles:plan.length}};
    if(plan.some(tile=>!fits(tile,dpr)))return {status:"CAPTURE_LIMIT",data:{...dimensions,max_tile_dimension_pixels:maxTileEdgePixels,max_tile_pixels:maxTilePixels}};
    const render=renderMetadata(viewport,dpr,"scroll_clip");
    const deadline=performance.now()+options.timeout;
    const columns=plan.filter(tile=>tile.y===0).length;
    const captures=[];
-   let totalBytes=0;
-   for(const tile of plan){
+   let totalBytes=0,slowest=0;
+   for(const tile of plan.slice(first,first+captureArtifactLimits.maxItems)){
+     // What there is no time for begins the next answer.
+     const began=performance.now();
+     if(captures.length&&began+slowest*1.5>deadline)break;
      if(!await stillCurrent())return {status:"FORBIDDEN"};
      const x=rect.x+tile.x,y=rect.y+tile.y;
      if(scroll)await scroll.evaluate((state,tile)=>state.scroll(tile),tile);
@@ -220,15 +249,21 @@ async function captureTiles(page,rect,viewport,{target,options,dpr,stillCurrent}
      if(timeout<=0)return {status:"BROWSER_UNAVAILABLE"};
      const bytes=await page.screenshot({...options,clip,timeout});
      if(!await stillCurrent())return {status:"FORBIDDEN"};
+     // What does not fit in one answer any more begins the next one.
+     if(captures.length&&totalBytes+bytes.length>captureArtifactLimits.maxStoredBytes)break;
      totalBytes+=bytes.length;
      if(bytes.length>captureArtifactLimits.maxBytes||totalBytes>captureArtifactLimits.maxStoredBytes)
        return {status:"ARTIFACT_LIMIT",data:{...dimensions,tile_bytes:bytes.length,total_bytes:totalBytes,
          max_tile_bytes:captureArtifactLimits.maxBytes,max_total_bytes:captureArtifactLimits.maxStoredBytes}};
+     slowest=Math.max(slowest,performance.now()-began);
      captures.push({bytes,expected:{width:tile.width,height:tile.height},
        tile:tileMetadata(tile,plan,rect,columns)});
    }
-   return captures.length===1?{status:"OK",...captures[0],render,dpr}:
-     {status:"OK",captures,render,dpr};
+   // Which part of the whole this is, and where the rest begins. Nothing is put together from the tiles: each is a picture of its own.
+   const next=first+captures.length,told=first>0||next<plan.length||whole?{plan:{css_width:rect.width,css_height:rect.height,tile_width:size.width,tile_height:size.height,
+     total_tiles:plan.length,from_tile:first,returned:captures.length,next:next<plan.length?next:null,complete:first===0&&next===plan.length}}:{};
+   return captures.length===1&&plan.length===1?{status:"OK",...captures[0],render,dpr,...told}:
+     {status:"OK",captures,render,dpr,...told};
  }finally{
    if(scroll){
      try{if(await stillCurrent())await scroll.evaluate(state=>state.restore());}
@@ -264,9 +299,10 @@ export async function renderOriginalPng(page,input,{locator,element,dpr,stillCur
      if(locator&&await locator.count()!==1)return {status:"CONTROL_NOT_OBSERVED"};
      const bounds=await target.boundingBox({timeout});
      if(!bounds||bounds.width<1||bounds.height<1)return {status:"CAPTURE_LIMIT"};
+     if(input.whole)return await captureTiles(page,null,viewport,{target,options,dpr,stillCurrent,from:input.from_tile,whole:true});
      if(bounds.width>viewport.width||bounds.height>viewport.height){
        const rect={x:0,y:0,width:Math.ceil(bounds.width),height:Math.ceil(bounds.height)};
-       return await captureTiles(page,rect,viewport,{target,options,dpr,stillCurrent});
+       return await captureTiles(page,rect,viewport,{target,options,dpr,stillCurrent,from:input.from_tile});
      }
      if(!fits(bounds,dpr))return {status:"CAPTURE_LIMIT"};
      return {status:"OK",bytes:await target.screenshot(options),render};
@@ -274,7 +310,7 @@ export async function renderOriginalPng(page,input,{locator,element,dpr,stillCur
    if(tiled){
      const rect=input.rect??{x:0,y:0,width:state.width,height:state.height};
      if(!inside(rect,state))return {status:"CAPTURE_LIMIT"};
-     return await captureTiles(page,rect,viewport,{options,dpr,stillCurrent});
+     return await captureTiles(page,rect,viewport,{options,dpr,stillCurrent,from:input.from_tile});
    }
    const bounds=resized??viewport,clip=input.rect;
    if(!fits(clip??bounds,dpr)||(clip&&!inside(clip,bounds)))return {status:"CAPTURE_LIMIT"};

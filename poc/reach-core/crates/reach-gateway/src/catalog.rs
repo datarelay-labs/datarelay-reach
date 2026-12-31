@@ -747,6 +747,53 @@ pub fn attach_invalid_field(result: &mut Value, tool: &Value, arguments: &Value)
     result["data"]["reason"] = json!(reason);
 }
 
+/// A call that would have been taken, beside a refused one: what was wrong with it is said by `field` and `reason`, and how it looks
+/// when it is right by this. The words are fixed here and never those of the caller.
+pub fn attach_example(result: &mut Value, tool: &str, arguments: &Value) {
+    if result["status"] != "INVALID_INPUT" || result["data"].get("example").is_some() {
+        return;
+    }
+    let (revision, reference) = ("<revision of the observation>", "<ref from it>");
+    let example = match tool {
+        // An address inside a registered application is given as its path: the whole address may be of another one.
+        "browser_navigate" if arguments.get("site_id").is_some() => {
+            json!({"site_id":"<site_id>","path":"/cases"})
+        }
+        "browser_navigate" => json!({"url":"https://www.example.com/page"}),
+        "browser_observe" => match arguments["view"].as_str() {
+            Some("rows") => {
+                json!({"view":"rows","table_name":"Alerts","match":{"column":"Name","value":"Port Scan"}})
+            }
+            Some("target") => json!({"view":"target","target":{"role":"button","name":"Search"}}),
+            Some("region") => json!({"view":"region","revision":revision,"ref":reference}),
+            _ => json!({"view":"interactive"}),
+        },
+        "browser_act_ref" => match arguments["kind"].as_str() {
+            Some(kind @ ("fill" | "type" | "choose")) => {
+                json!({"revision":revision,"ref":reference,"kind":kind,"text":"value"})
+            }
+            Some("press") => {
+                json!({"revision":revision,"ref":reference,"kind":"press","key":"Enter"})
+            }
+            _ => json!({"revision":revision,"ref":reference,"kind":"click"}),
+        },
+        "browser_act_point" => json!({"revision":revision,"x":100,"y":200,"kind":"click"}),
+        "browser_scroll" => json!({"pixels":600}),
+        "browser_ready" => {
+            json!({"target":{"surface":"page"},"witnesses":[{"role":"heading","name":"Cases"}],"wait_ms":10000})
+        }
+        "browser_capture" => json!({"kind":"viewport"}),
+        "browser_batch" => {
+            json!({"steps":[{"op":"observe","args":{"view":"interactive"}},{"op":"act_target","args":{"target":{"role":"button","name":"Search"},"kind":"click"}}]})
+        }
+        _ => return,
+    };
+    if !result["data"].is_object() {
+        result["data"] = json!({});
+    }
+    result["data"]["example"] = example;
+}
+
 /// The field, and its values, on which one hangs that a call may not have as it is: `text` is only for kind type, fill or choose.
 /// Read from the listed schema; in a batch from the form of the step.
 fn taken_only_for(schema: &Value, arguments: &Value, field: &str) -> Option<(String, Value)> {
@@ -1445,6 +1492,56 @@ mod tests {
         })
         .expect("browser_batch is listed");
         diagnose_arguments(&tool["inputSchema"], &arguments)
+    }
+
+    // UAT 2026-12-31 (I2): site_id with a whole address was refused without a word on which of the two is meant. Every tool of the
+    // browser gives a call that would be taken, and each of these is one: read against the schema of its tool nothing is wrong with it.
+    #[test]
+    fn a_refused_call_comes_with_one_that_would_be_taken() {
+        let tools = CATALOG
+            .profiles
+            .values()
+            .flatten()
+            .filter(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("browser_"))
+            })
+            .collect::<Vec<_>>();
+        let mut seen = std::collections::BTreeSet::new();
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            for sent in [
+                json!({"site_id":"a","url":"https://other.example/x"}),
+                json!({"view":"rows"}),
+                json!({"view":"region"}),
+                json!({"view":"target"}),
+                json!({"kind":"fill"}),
+                json!({"kind":"press"}),
+                json!({}),
+            ] {
+                let mut answer = json!({"status":"INVALID_INPUT","data":{"field":"url","reason":"not_on_this_site"}});
+                attach_example(&mut answer, name, &sent);
+                assert_eq!(answer["data"]["field"], "url", "what was said stays");
+                let Some(example) = answer["data"].get("example") else {
+                    continue;
+                };
+                seen.insert(name.to_owned());
+                let mut example = example.clone();
+                // An ID is shown by what it is.
+                example.as_object_mut().unwrap().remove("site_id");
+                if let Some(found) = diagnose_arguments(&tool["inputSchema"], &example) {
+                    assert!(
+                        matches!(found.1, "too_long") || found.0 == "work_session",
+                        "{name} {found:?}"
+                    );
+                }
+            }
+        }
+        assert!(seen.len() >= 8, "{seen:?}");
+        let mut fine = json!({"status":"OK"});
+        attach_example(&mut fine, "browser_scroll", &json!({}));
+        assert_eq!(fine, json!({"status":"OK"}));
     }
 
     // Real use (2026-12-19): an INVALID_INPUT from a browser_batch step still carried no field name, because a step is one of

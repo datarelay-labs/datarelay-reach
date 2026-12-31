@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {chromium} from "playwright";
 import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
-import {scrollingInventory} from "./generic_fixture_app.mjs";
+import {drawnOnScroll,scrollingInventory} from "./generic_fixture_app.mjs";
 import {renderOriginalPng} from "./playwright_capture.mjs";
 let browser;
 before(async()=>{browser=await chromium.launch({chromiumSandbox:true});});
@@ -38,7 +38,7 @@ fixture("redraw retains one row action",async(ui,page)=>{
 fixture("scroll reports actual movement",async ui=>{
  const port=(await ui.observe({view:"overview"})).data.scroll_containers[0];
  assert.ok(port.ref);
- const result=await ui.scroll({ref:port.ref,revision:port.revision,to:"end"});
+ const result=await ui.scroll({ref:port.ref,revision:port.revision,edge:"end"});
  assert.ok(result.data.moved&&result.data.at_end);
 });
 fixture("pager is not virtual",async ui=>{
@@ -53,26 +53,74 @@ fixture("loading rows are provisional",async(ui,page)=>{
  assert.equal(result.status,"STILL_LOADING");
  assert.equal(result.data.rows_final,false);
 });
-fixture("invalid fields have a path and example",async ui=>{
- for(const [op,args] of [["scroll",{pixels:1,y:1}],["observe",{view:"rows",limit:201}],["capture",{kind:"tile"}]]){
-  const result=await ui[op](args);
-  assert.equal(result.status,"INVALID_INPUT");
-  assert.ok(result.data?.path&&result.data.example);
- }
-});
 fixture("read only picker",async(ui,page)=>{
  const {data}=await ui.observe({view:"target",target:{role:"combobox",name:"Start"}});
  const result=await ui.act_ref({revision:data.revision,ref:data.ref??data.items?.[0].ref,kind:"fill",text:"today"});
- assert.equal(result.data?.reason,"read_only");
+ assert.equal(result.data?.read_only,true,JSON.stringify(result));
  assert.equal(await page.locator("input").inputValue(),"");
 });
 fixture("tile continuation",async(ui,page)=>{
  await page.evaluate(()=>document.body.style.height="5000px");
- const render=from_tile=>renderOriginalPng(page,{kind:"tile",from_tile},{dpr:1,timeout:10000,stillCurrent:async()=>true});
+ const render=from_tile=>renderOriginalPng(page,{kind:"full_page",...(from_tile?{from_tile}:{})},{dpr:1,timeout:10000,stillCurrent:async()=>true});
  const first=await render(0);
  assert.equal(first.captures?.length,8);
- assert.equal((await render(first.plan.next)).captures[0].tile.index,8);
+ assert.deepEqual([first.plan.next,first.plan.complete],[8,false]);
+ const seen=[...first.captures];
+ for(let at=first.plan.next;at!==null;){const part=await render(at);assert.equal(part.captures[0].tile.index,at);seen.push(...part.captures);at=part.plan.next;}
+ assert.equal(seen.length,first.plan.total_tiles);
+ // Without a gap from the first pixel to the last.
+ assert.equal(seen[0].tile.y,0);
+ assert.equal(seen.at(-1).tile.y+seen.at(-1).tile.height,first.plan.css_height);
+ seen.slice(1).forEach(({tile},i)=>assert.ok(tile.y<=seen[i].tile.y+seen[i].tile.height));
+ assert.equal((await render(first.plan.total_tiles)).status,"INVALID_INPUT");
 });
-fixture("read phases",async ui=>{
- assert.ok((await ui.observe({view:"overview"})).data.phase_ms.read>=0);
+fixture("a busy page says where the time went",async(ui,page)=>{
+ await page.evaluate(()=>setTimeout(()=>{const end=performance.now()+700;while(performance.now()<end);},0));
+ assert.ok((await ui.observe({view:"overview"})).data.phase_ms.read>=100);
+});
+
+for(const numbered of [true,false])
+test("a table that draws its rows while it is scrolled is read to its end, once each, and put back: "+(numbered?"numbered":"without numbers"),async()=>{
+ const page=await browser.newPage({viewport:{width:500,height:360}});
+ try{
+  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(127,{numbered})}));
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  await page.goto(origin);
+  await page.evaluate(()=>port.scrollTo(0,300));
+  await page.waitForTimeout(150);
+  const names=[];
+  let answer=await ui.observe({view:"rows",limit:50}),calls=1;
+  assert.equal(answer.status,"OK",JSON.stringify(answer));
+  assert.deepEqual([answer.data.paging.kind,answer.data.virtualized,answer.data.complete],["virtual",true,false]);
+  for(;;){
+   names.push(...answer.data.rows.map(row=>row.cells[0]));
+   if(!answer.data.row_cursor)break;
+   assert.ok(++calls<20);
+   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor,limit:50});
+   assert.equal(answer.status,"OK",JSON.stringify(answer));
+  }
+  assert.deepEqual([answer.data.collected,answer.data.gaps,answer.data.complete],[127,0,true]);
+  assert.equal(new Set(names).size,127);
+  assert.equal(names.length,127);
+  await page.waitForFunction(()=>port.scrollTop===300);
+  // Another order is another table: the reading that was begun does not go on as if nothing had happened.
+  await page.evaluate(()=>port.scrollTo(0,0));
+  await page.waitForTimeout(150);
+  answer=await ui.observe({view:"rows"});
+  await page.evaluate(()=>document.querySelector("[role=columnheader]").textContent="Other");
+  answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor});
+  assert.deepEqual([answer.status,answer.data.reason],["STALE_REFERENCE","table_changed"]);
+ }finally{await page.close();}
+});
+test("a container is taken whole by its tiles, and the page says that it scrolls inside",async()=>{
+ const page=await browser.newPage({viewport:{width:500,height:360}});
+ try{
+  await page.setContent('<style>body{margin:0;height:100vh;overflow:hidden}#in{height:340px;width:480px;overflow:auto}</style><div id="in"><div style="height:1500px;background:linear-gradient(red,blue)"></div></div>');
+  const render=input=>renderOriginalPng(page,input,{dpr:1,timeout:10000,stillCurrent:async()=>true,element:input.kind==="element"?page.locator("#in"):undefined});
+  const whole=await render({kind:"element",revision:"r",ref:"e",whole:true});
+  assert.equal(whole.status,"OK",JSON.stringify(whole.data));
+  assert.deepEqual([whole.plan.css_height,whole.plan.complete,whole.plan.next],[1500,true,null]);
+  assert.equal(whole.captures.at(-1).tile.y+whole.captures.at(-1).tile.height,1500);
+  assert.equal(await page.locator("#in").evaluate(node=>node.scrollTop),0);
+ }finally{await page.close();}
 });

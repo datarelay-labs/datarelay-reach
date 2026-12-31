@@ -329,3 +329,13 @@ export const scrollingInventory=`<!doctype html><meta charset=utf-8>
 ${Array.from({length:20},(_,i)=>`<tr data-key="${i}"><td>Item ${i}<td><span title="Inspect"><button aria-expanded="false" onclick="window.hit=this.closest('tr').dataset.key"></button></span><button>Remove</button></tr>`).join("")}
 </tbody></table></section><nav>1 - 20 of 127 <button>Next</button></nav>
 <input role="combobox" aria-label="Start" aria-readonly="true"><button>Calendar</button>`;
+
+/** A table that only draws the rows in view of its own scrolling part, with a header beside it, as large grids do. */
+export const drawnOnScroll=(count,{numbered=true}={})=>`<!doctype html><meta charset=utf-8><style>body{margin:0;height:100vh;overflow:hidden}#port{height:200px;width:420px;overflow:auto;position:relative}#space{position:relative}
+[role=row]{position:absolute;display:flex;height:25px;width:400px}[role=gridcell],[role=columnheader]{width:130px}#head{position:relative}</style>
+<div role="grid" aria-label="Events"${numbered?` aria-rowcount="${count+1}"`:""}><div id="head"><div role="row" style="position:static"><span role="columnheader">Name</span><span role="columnheader">Size</span></div></div>
+<div id="port"><div id="space" style="height:${count*25}px"></div></div></div>
+<script>const port=document.getElementById("port"),space=document.getElementById("space");let order=[...Array(${count}).keys()];
+const draw=()=>{const first=Math.max(0,Math.floor(port.scrollTop/25)-2),last=Math.min(order.length,first+13);space.replaceChildren(...order.slice(first,last).map((n,i)=>{const row=document.createElement("div");
+row.setAttribute("role","row");${numbered?'row.setAttribute("aria-rowindex",String(first+i+2));':''}row.style.top=(first+i)*25+"px";row.innerHTML='<span role="gridcell">Event '+n+'</span><span role="gridcell">'+n*3+'</span>';return row;}));};
+port.addEventListener("scroll",()=>setTimeout(draw,40));draw();window.port=port;window.redraw=next=>{order=next(order);draw();};</script>`;

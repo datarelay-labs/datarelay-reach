@@ -1,7 +1,9 @@
 import {createHash,randomUUID} from "node:crypto";
 import {readTextDocument} from "./text_document.mjs";
-import {chooseTable,extractContent,extractOverview,extractRows} from "./page_extract.mjs";
+import {chooseTable,extractContent,extractOverview,extractRows,otherPages,rowLimits} from "./page_extract.mjs";
 import {callEnded} from "./call_signal.mjs";
+import {controlHint,rowWords} from "./control_hint.mjs";
+import {scrollInPage,stepPort,scrollState,putBack} from "./page_scroll.mjs";
 import {isSecretField,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
@@ -199,7 +201,7 @@ const geometry=box=>plain(box)&&boxKeys.every(key=>Number.isFinite(box[key]))&&b
 const sameBox=(left,right)=>left&&right&&boxKeys.every(key=>left[key]===right[key]);
 const frameField=path=>path.length?{frame:path}:{};
 
-function readProjection(element,{selector,hint,generic,mixed,limit,depth}){
+function readProjectionInPage(element,{selector,hint,generic,mixed,limit,depth}){
  if(element.closest(selector))return {credential:true};
  // A control can inherit its accessible name from a credential input through
  // aria-labelledby or by including that input in its name-from-content subtree.
@@ -214,9 +216,10 @@ function readProjection(element,{selector,hint,generic,mixed,limit,depth}){
    .filter(Boolean).join(" ").trim().split(/\s+/u):[];
  const safeName=!mixed||(!containsCredential(element)&&
    !ids.some(id=>id&&containsCredential(root?.getElementById(id))));
- const label=hint?(element.getAttribute("title")?.trim()||element.getAttribute("aria-label")?.trim()||
-   element.querySelector("svg title")?.textContent?.trim()||"").slice(0,120):"";
- if(!generic)return {label,safeName};
+ const said=hint&&!generic?controlHint(element,selector+",[data-secret]"):null,label=said?.text??"";
+ if(!generic)return {label,...(said?{label_source:said.source}:{}),...(hint?{words:rowWords(element)}:{}),safeName};
+ // A clickable picture without a word in it has what stands for one.
+ const picture=text=>{const found=hint&&!text.replace(/\p{Co}/gu,"").trim()?controlHint(element,selector+",[data-secret]"):null;return found?{label:found.text,label_source:found.source}:{};};
  // Playwright may fold an input's snapshot text into a generic ancestor.
  // Read DOM text nodes, skipping form controls and credential subtrees.
  const skip=selector+", input, textarea, select, [contenteditable], [role=textbox], [hidden], [aria-hidden=true], script, style";
@@ -232,8 +235,13 @@ function readProjection(element,{selector,hint,generic,mixed,limit,depth}){
    }
    if(node.nodeType===Node.TEXT_NODE&&text.length<limit)text+=" "+node.nodeValue.slice(0,limit-text.length);
  }
- return {text:text.replace(/\s+/gu," ").trim(),truncated,safeName};
+ return {text:text.replace(/\s+/gu," ").trim(),truncated,safeName,...picture(text)};
 }
+const readProjection=Object.defineProperty(withHelpers(readProjectionInPage,controlHint,rowWords),"name",{value:"readProjection"});
+const hintsOf=withHelpers((elements,skip)=>elements.slice(0,2000).map(element=>controlHint(element,skip)?.text??null),controlHint);
+const hintOf=withHelpers((element,skip)=>controlHint(element,skip),controlHint);
+const rowsWords=withHelpers(rows=>rows.slice(0,5000).map(row=>rowWords(row)),rowWords);
+const wordsOf=withHelpers(element=>rowWords(element),rowWords);
 
 function credentialGeometry(elements,limit){
  // Remembered for as long as the document lives, so that a password its page shows as text later is still one (isSecretField).
@@ -740,16 +748,18 @@ function mutationDelta(from,to){
  return {kinds:diff(from.kinds,to.kinds),attributes:diff(from.attributes,to.attributes)};
 }
 
-const detailArgs=(unnamed,generic,mixed)=>({selector:credentialFields,hint:unnamed&&!generic,generic,mixed,limit:caps.visited,depth:caps.depth});
+const detailArgs=(unnamed,generic,mixed)=>({selector:credentialFields,hint:unnamed,generic,mixed,limit:caps.visited,depth:caps.depth});
 const fieldArgs=candidate=>({...controlValueOptions,candidate});
 const identityArgs=(generic,link=false)=>({selector:credentialFields,generic,link});
 // A button or a field needs no reading for this: its reference finds the very element the snapshot saw or nothing, so its tag cannot
 // have changed, and whether it may be used is asked when it is. A table of a few hundred buttons cost a request each otherwise, and
 // those were most of what an observation took once several browsers were busy.
 const laterIdentity=Object.freeze({tag:null});
+/** A name made of the private signs of an icon font is a drawing and no name. */
+const glyphs=name=>!name.replace(/\p{Co}/gu,"").trim();
 const readGeneric=withHelpers(function readGenericInPage(element,{detail,identity}){
- return {detail:readProjection(element,detail),identity:fastElementIdentity(element,identity)};
-},readProjection,fastElementIdentity);
+ return {detail:readProjectionInPage(element,detail),identity:fastElementIdentity(element,identity)};
+},controlHint,rowWords,readProjectionInPage,fastElementIdentity);
 
 // The projection reads every candidate node through its own selector resolution, one at a time; on a page with a few
 // hundred controls those independent reads, not the accessibility snapshot, are most of the observe time. The reads
@@ -958,7 +968,7 @@ export function createSemanticObserver(page,fileTransfer=false,
 
  async function observe(input,scope,mutationProbe){
    if(input.view==="text")return observeText(input,scope);
-   const {view,cursor,revision,ref,offset,table,row_cursor,limit,links,table_name:named=null,match=null}=input;
+   const {view,cursor,revision,ref,offset,table,row_cursor,limit,links,table_name:named=null,match=null,controls=false}=input;
    if(view==="target")return locate(input.target,scope);
    if((view==="compact"||view==="interactive")&&cursor===undefined)
      return snapshot(input,scope,mutationProbe);
@@ -999,10 +1009,25 @@ export function createSemanticObserver(page,fileTransfer=false,
        ...interactivePage(state,state.next,metadata),...metadata}};
    }
    if(view==="overview"){
-     const data=await extractOverview(page);
+     const {held:found=null,overview:data}=await extractOverview(page,{hold:true}).then(read=>read.overview?read:{overview:read});
      const denial=await finish();
-     if(denial)return denial;
+     if(denial){void found?.dispose().catch(()=>{});return denial;}
      const {origin}=new URL(page.url());
+     // Each part of the page that scrolls by itself can be named to browser_scroll.
+     if(found){
+       const top=isolation.entries.find(entry=>!entry.path.length);
+       if(top&&data.scroll_containers.length){
+         const state=attach(scope,top);
+         data.scroll_containers=await Promise.all(data.scroll_containers.map(async(item,at)=>{
+           const handle=(await found.evaluateHandle(({ports},index)=>ports[index],at).catch(()=>null))?.asElement();
+           if(!handle)return item;
+           const ref=randomUUID();
+           keepRef(state,ref,{ref:"p"+at,frame:top.frame,path:top.path,version:top.version,role:"",nameDigest:"",link:null,clickable:false,name:"",identity:{tag:null},pinned:handle,port:true});
+           return {...item,ref,revision:state.revision};
+         }));
+       }
+       void found.dispose().catch(()=>{});
+     }
      const result={...shown,...data,origin,document_epoch:documentToken??=randomUUID(),
        counts:{...data.counts,...counts},next_cursor:null};
      // Keep the overview small even on pages with many long labels.
@@ -1026,14 +1051,16 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(row_cursor!==undefined){
        if(!previous||!inScope(previous,scope)||previous.cursor!==row_cursor||previous.table!==index)return refuse("cursor_replaced");
        if(!live(previous,scope))return refuse("cursor_expired");
+       if(!previous.next)return await scrollOn(previous,{limit,shown,counts,frames:readableFrames(),context,finish,refuse,scope});
      }
+     if(row_cursor===undefined)letGoOfTable(previous);
      const mark=await mutationProbe?.();
      if(row_cursor!==undefined&&mark&&!sameMutation(mark,previous.mark))return refuse("observation_changed",mark);
      // Nobody asked for a table: the one that holds the data is meant. table_index says which it was, other_tables what else there is.
      const chosen=table===undefined&&row_cursor===undefined&&named===null?await chooseTable(page,{frames:readableFrames()}):null;
      if(chosen)index=chosen.table;
      const frames=readableFrames();
-     const result=await extractRows(page,{table:index,resume:row_cursor===undefined?null:previous.next,limit,frames,named,match,unread:isolation.omitted??0});
+     const result=await extractRows(page,{table:index,resume:row_cursor===undefined?null:previous.next,limit,frames,named,match,unread:isolation.omitted??0,hold:true,controls:controls||!!match,seen:[]});
      const {holder,held,resume}=result;
      delete result.holder;delete result.held;delete result.resume;
      try{
@@ -1048,11 +1075,22 @@ export function createSemanticObserver(page,fileTransfer=false,
        return {status:status==="NOT_FOUND"?"TARGET_NOT_FOUND":status,data:{reason:reason+(status==="TARGET_AMBIGUOUS"?"_ambiguous":"_not_found"),...known}};
      }
      if(result.status!=="OK")return row_cursor===undefined?result:refuse("rows_unreadable");
-     const {status,cursor:_position,next_cursor:_next,...data}=result;
+     const {status,cursor:_position,next_cursor:_next,keys=[],offered=[],next_offered,scrolls,next_place,...data}=result;
      // A row that was asked for by its value can be pointed at: to read it as a region, to scroll to it, and to take its picture.
      if(match)Object.assign(data,await holdRows(data.rows,held,holder??page,scope,data.frame??[],match.value));
-     const token=resume?randomUUID():null;
-     rowPage={...context,cursor:token,next:resume??null,table:index,mark};
+     const entry=isolation.entries.find(candidate=>sameScope(candidate.path,data.frame??[]));
+     Object.assign(data,await offerFromTable({data,offered,next_offered,next_place,held,entry,scope,revision:data.revision}));
+     // A table that draws its rows while it is scrolled goes on by scrolling it: its place, and which rows were given, are kept here.
+     let virtual=previous?.virtual&&row_cursor!==undefined?previous.virtual:null;
+     if(!virtual&&scrolls&&!match&&held){
+       const port=(await held.evaluateHandle(({port})=>port).catch(()=>null))?.asElement(),place=await port?.evaluate(scrollState).catch(()=>null);
+       if(port&&place)virtual={port,top:place.top,seen:new Set(),collected:0,gaps:0,columns:JSON.stringify(data.columns),started:false,total:data.paging?.total};
+     }
+     if(virtual){for(const key of keys)virtual.seen.add(key);virtual.collected+=data.rows.length;}
+     const token=resume||virtual?randomUUID():null;
+     rowPage={...context,cursor:token,next:resume??null,table:index,mark,virtual,limit};
+     if(virtual)Object.assign(data,{collected:virtual.collected,next_step:"pass row_cursor to go on: Reach scrolls this table by itself, gives only rows that were not given yet, and puts it back at the end"});
+     else if(otherPages(data.paging))data.next_step="this is one page of a pager: press the control in paging.next, wait, and read rows again";
      return {status,data:{...shown,...data,...(chosen?.others.length?{other_tables:chosen.others}:{}),row_cursor:token,truncated:!data.complete,
        counts:{...counts,tables:data.tables,rows:data.total_rows}}};
      }finally{await held?.dispose().catch(()=>{});}
@@ -1099,11 +1137,112 @@ export function createSemanticObserver(page,fileTransfer=false,
  }
 
 
+ // References are given out by more than one kind of answer. While what was observed last still holds, further ones join it, so that the
+ // references a caller already has go on working.
+ function attach(scope,entry){
+   if(active&&live(active,scope)&&active.dependencies){active.dependencies.add(entry);return active;}
+   const previous=active;
+   active={revision:randomUUID(),observed:scope(),documentEpoch:epoch,refs:new Map(),view:"rows",items:[],frameRefs:new Map(),snapshotMs:0,depthLimit:0,visitLimit:0,
+     dependencies:new Set([entry]),pointFrames:null,binding:null,expires:Date.now()+caps.ttlMs};
+   release(previous);
+   return active;
+ }
+ const keepRef=(state,ref,selected)=>{state.refs.set(ref,selected);state.pendingRefs?.set(ref,selected);};
+ // One control that was found in the page itself, as a reference that is proven again before it is used.
+ async function offerControl(state,entry,handle,place,at){
+   const locator=place?entry.frame.locator("css="+place):null;
+   if(!locator||await locator.count()!==1||!await locator.evaluate((node,pin)=>node===pin,handle).catch(()=>false))return null;
+   const node=(await locator.ariaSnapshotJSON({mode:"default",depth:1,timeout:caps.timeout}).catch(()=>[]))[0];
+   if(!node||!interactive.has(node.role))return null;
+   const link=node.role==="link",[identity,sources,hint,words]=await Promise.all([handle.evaluate(fastElementIdentity,identityArgs(false,link)),
+     handle.evaluate(nameSources,identityArgs(false,link)),handle.evaluate(hintOf,credentialFields+",[data-secret]"),handle.evaluate(wordsOf)]);
+   if(!identity||sources===null)return null;
+   const rawName=node.name??"",ref=randomUUID();
+   keepRef(state,ref,{ref:at,frame:entry.frame,path:entry.path,version:entry.version,role:node.role,nameDigest:digest(rawName),link:link?linkDigest(identity.href):null,
+     clickable:false,name:glyphs(rawName)?"":clean(rawName),identity:{tag:identity.tag},pinned:handle,locator,expectedName:rawName,documentId:identity.documentId,sources,words,
+     seenAt:{...(words.length?{among:words}:{}),...(glyphs(rawName)&&hint?{said:hint.text}:{}),box:geometry(await handle.boundingBox({timeout:caps.timeout}).catch(()=>null))},
+     ...(glyphs(rawName)&&hint?{hint:hint.text}:{})});
+   return ref;
+ }
+ // References for the controls of the rows that were read and for the pager's way on. Bounded in number and time: what has none is still
+ // listed, and found by naming its row (match) or with view target.
+ async function offerFromTable({data,offered,next_offered,next_place,held,entry,scope,revision}){
+   if(!held||!entry||!offered.length&&!next_offered)return {};
+   const until=performance.now()+1500,state=attach(scope,entry);
+   const pick=async read=>(await held.evaluateHandle(read[0],read[1]).catch(()=>null))?.asElement()??null;
+   const offer=async(handle,place,at)=>{
+     if(!handle)return null;
+     const ref=await offerControl(state,entry,handle,place,at).catch(()=>null);
+     if(!ref)void handle.dispose().catch(()=>{});
+     return ref;
+   };
+   if(next_offered){
+     const ref=await offer(await pick([({next})=>next]),next_place,"next");
+     data.paging.next=ref?{ref}:{};
+   }
+   for(const [position,{row,control,place}] of offered.slice(0,40).entries()){
+     if(performance.now()>until)break;
+     const ref=await offer(await pick([({offered},at)=>offered[at].node,position]),place,"c"+position);
+     if(ref&&data.rows[row]?.controls?.[control])data.rows[row].controls[control].ref=ref;
+   }
+   return state.refs.size&&(!revision||state.revision===revision)?{revision:state.revision}:{};
+ }
+ // What was scrolled to read a table is put back where the person had it.
+ function letGoOfTable(state){
+   const virtual=state?.virtual;
+   if(!virtual?.port)return;
+   const {port,top}=virtual;
+   virtual.port=null;
+   void port.evaluate(putBack,top).catch(()=>{}).finally(()=>port.dispose().catch(()=>{}));
+ }
+ // The next rows of a table that only draws those in view. It is scrolled a step at a time with an overlap, so that a row that was passed
+ // over is noticed, and a row is given once, however often it is drawn.
+ async function scrollOn(previous,{limit=previous.limit??50,shown,counts,frames,context,finish,refuse,scope}){
+   const {virtual}=previous,until=performance.now()+6000,rows=[];
+   let ended=false,last=null,quiet=0;
+   if(!virtual?.port)return refuse("cursor_replaced");
+   const changed=reason=>{letGoOfTable(previous);rowPage=null;return {status:"STALE_REFERENCE",data:{reason,collected:virtual.collected,complete:false}};};
+   const waiting=virtual.waiting??[];
+   virtual.waiting=[];
+   const take=found=>{for(const row of found)if(rows.length<limit)rows.push(row);else virtual.waiting.push(row);};
+   take(waiting);
+   while(rows.length<limit&&!ended){
+     if(callEnded()||performance.now()>until)break;
+     const first=!virtual.started&&virtual.top>4;
+     const step=await virtual.port.evaluate(stepPort,{start:first}).catch(()=>null);
+     virtual.started=true;
+     if(!step?.connected||!inScope(previous,scope))return changed("table_replaced");
+     last=await extractRows(page,{table:previous.table,limit:rowLimits.max,frames,seen:[]});
+     if(last.status!=="OK"||JSON.stringify(last.columns)!==virtual.columns||virtual.total!==undefined&&last.paging?.total!==virtual.total)return changed("table_changed");
+     const fresh=last.rows.map((row,at)=>({row,key:last.keys[at]})).filter(({key})=>!virtual.seen.has(key));
+     // Nothing of what was given before is still drawn: rows may lie between.
+     if(fresh.length&&fresh.length===last.rows.length&&!first)virtual.gaps++;
+     for(const {key} of fresh)virtual.seen.add(key);
+     take(fresh.map(({row})=>({...row,row_index:virtual.numbered=(virtual.numbered??virtual.collected-1)+1})));
+     quiet=fresh.length?0:quiet+1;
+     if(step.at_end&&!step.grew&&!fresh.length||quiet>=4||virtual.seen.size>=20000)ended=true;
+   }
+   const denial=await finish();
+   if(denial)return denial;
+   virtual.collected+=rows.length;
+   const more=!ended||virtual.waiting.length>0,full=virtual.total===undefined?!virtual.gaps:virtual.collected>=virtual.total;
+   if(!more)letGoOfTable(previous);
+   const token=more?randomUUID():null;
+   rowPage={...context,cursor:token,next:null,table:previous.table,virtual,limit};
+   return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,
+     paging:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
+     ...(virtual.total===undefined?{[more?"at_least":"total_rows"]:virtual.seen.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
+     complete:!more&&full,row_cursor:token,truncated:more||!full,counts:{...counts,rows:virtual.collected},
+     ...(more?{next_step:"pass row_cursor to go on"}:full?{}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
+ }
+
  // A table that only draws what is in view gives the same element to another row when it is scrolled or sorted. So a row is its
  // element and the value it was found by: without the value it is another row by now.
  const holdsValue=(node,value)=>node.isConnected&&node.textContent.replace(/\s+/gu," ").toLowerCase().includes(value);
- const stillHolds=async selected=>selected.holds===undefined||
-   await selected.pinned.evaluate(holdsValue,selected.holds).catch(()=>false)===true;
+ const stillHolds=async selected=>(selected.holds===undefined||
+   await selected.pinned.evaluate(holdsValue,selected.holds).catch(()=>false)===true)&&
+   // A control of a row belongs to that row: a table that is sorted or scrolled may give the same button to another one.
+   (!selected.words?.length||JSON.stringify(await selected.pinned.evaluate(wordsOf).catch(()=>null))===JSON.stringify(selected.words));
  // References to rows a lookup by value found. Each pins the element its cells were read from (`held`), and is proven again when
  // it is used. A row that is not there as it was read is listed without a reference.
  async function holdRows(rows,held,holder,scope,path,value){
@@ -1176,10 +1315,16 @@ export function createSemanticObserver(page,fileTransfer=false,
      ...(candidates?.length?{candidates}:{})}});
    const entry=entries.find(candidate=>sameScope(candidate.path,framePath));
    if(!entry||!proofCurrent(entry))return refuse("TARGET_NOT_FOUND","frame_unavailable");
-   let base=entry.frame;
+   let base=entry.frame,pictured=0;
    if(within){
-     const container=namedRole(entry.frame,within.role,within.name);
-     const found=await search(container);
+     let container=namedRole(entry.frame,within.role,within.name);
+     let found=await search(container);
+     // A row is known to a person by a value in it, and rarely by all of its text.
+     if(found===0&&within.role==="row"){
+       const cell=["cell","gridcell","rowheader"].map(kind=>namedRole(entry.frame,kind,within.name)).reduce((left,right)=>left.or(right));
+       container=entry.frame.getByRole("row").filter({has:cell});
+       found=await search(container);
+     }
      if(found===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
      if(found!==1)return refuse(found?"TARGET_AMBIGUOUS":"TARGET_NOT_FOUND",found?"scope_ambiguous":"scope_not_found",found);
      base=container;
@@ -1202,6 +1347,12 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(iconsPossible)locator=locator.or(iconCandidates);
    if(["combobox","listbox","textbox","slider"].includes(role))locator=locator.or(base.getByRole(role,{name:"",exact:true}));
    if(role==="combobox")locator=locator.or(base.getByRole(role).and(base.locator("[title]")));
+   // An icon without a name is meant by what stands for one. Which of them is looked up in the page at once: there may be hundreds.
+   if(named===0&&["button","link","menuitem","tab"].includes(role)){
+     const bare=base.getByRole(role,{name:/^[\s\p{Co}]*$/u});
+     const wanted=normalizeTargetName(name),said=await bounded(bare.evaluateAll(hintsOf,credentialFields+",[data-secret]"),Math.max(1,lookupDeadline-performance.now())).catch(()=>[]);
+     for(const [at,hint] of said.entries())if(hint&&normalizeTargetName(hint)===wanted&&++pictured<=candidateLimit+1)locator=locator.or(bare.nth(at));
+   }
    // Where nothing was added to the question, its answer is known: on a page of thousands of cells it takes a second.
    const countCandidates=locator===exact?named:await search(locator);
    if(countCandidates===null)return refuse("TARGET_AMBIGUOUS","lookup_deadline");
@@ -1257,18 +1408,20 @@ export function createSemanticObserver(page,fileTransfer=false,
        const field=formFields.has(role)||role==="listbox"&&identity.tag==="select"?
          await bounded(handle.evaluate(readControl,fieldArgs(rawName))).catch(()=>null):null;
        const icons=pattern.test(rawName)?[]:await bounded(handle.evaluate(iconLigatures));
-       const fallback=(!rawName||field?.named_by_value)&&(field?.fallback||field?.hint);
+       const hint=!formFields.has(role)&&glyphs(rawName)?await bounded(handle.evaluate(hintOf,credentialFields+",[data-secret]")).catch(()=>null):null;
+       const fallback=hint?.text??((!rawName||field?.named_by_value)&&(field?.fallback||field?.hint));
        if(!sameName(normalizeTargetName(fallback||rawName,icons),name)&&!(field?.named_by_value&&sameName(normalizeTargetName(rawName,icons),name)))continue;
        total++;
        if(items.length>=candidateLimit)continue;
-       const shownName=!formFields.has(role)||field?.name?clean(rawName):"";
+       const shownName=(!formFields.has(role)||field?.name)&&!hint?clean(rawName):"";
        const [enabled,after]=await Promise.all([bounded(handle.isEnabled()).catch(()=>true),readSources()]);
-       const ref=randomUUID();
+       const ref=randomUUID(),rowed=await bounded(handle.evaluate(wordsOf)).catch(()=>[]);
        items.push({role,depth:0,...frameField(entry.path),...(shownName?{name:shownName}:{}),box,
-         ...fieldValue(field),...cutName(rawName),...(fallback?{label_hint:fallback}:{}),...(enabled?{}:{disabled:true}),ref});
+         ...fieldValue(field),...cutName(rawName),...(fallback?{label_hint:fallback}:{}),...(hint?{label_source:hint.source,icon_only:true}:{}),...(enabled?{}:{disabled:true}),ref});
        refs.set(ref,{ref:"t"+index,frame:entry.frame,path:entry.path,version:entry.version,role,nameDigest:digest(name),
          link:role==="link"?linkDigest(identity.href):null,clickable:false,name:shownName,identity:{tag:identity.tag},
-         pinned:handle,locator:one,expectedName:rawName,fallback,documentId:identity.documentId,
+         seenAt:{...(rowed.length?{among:rowed}:{}),...(hint?{said:hint.text}:{}),box},
+         pinned:handle,locator:one,expectedName:rawName,...(hint?{hint:hint.text}:{fallback}),words:rowed,documentId:identity.documentId,
          // The role and the name were just read of this very element: a call that acts on it at once need not ask the page for
          // them again, only whether what they are computed from is still the same.
          ...(before!==null&&before===after?{sources:before}:{})});
@@ -1468,6 +1621,9 @@ export function createSemanticObserver(page,fileTransfer=false,
    };
    const frameWithin=(target,path)=>target.path.length===path.length+1&&path.every((index,i)=>target.path[i]===index);
    // What the projection will do with a node, decided once for the loop and for the read-ahead collector.
+   // The row a control is in, by the name the snapshot gives it. Known again after the page drew the row anew.
+   const rows=new WeakMap();
+   (function mark(nodes,row){for(const node of Array.isArray(nodes)?nodes:[])if(plain(node)){const own=node.role==="row"?{name:typeof node.name==="string"?node.name:""}:row;if(own)rows.set(node,own);mark(node.children,own);}})(tree,null);
    const nodePlan=(node,validRef)=>{
      const {role}=node;
      const generic=role==="generic"&&node.cursor==="pointer"&&validRef;
@@ -1507,7 +1663,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        if(boxes.some(box=>sameBox(node.box,box)))continue;
        const {generic,actionable,form,rawName,eligible}=nodePlan(node,validRef);
        if(validRef&&(generic||roles.has(role))&&(view!=="interactive"||actionable)){
-         const locator=refLocator(ref,frame),unnamed=actionable&&!rawName;
+         const locator=refLocator(ref,frame),unnamed=actionable&&glyphs(rawName);
          if(generic){
            let both;
            const read=()=>both??=directRead(locator,readGeneric,{detail:detailArgs(unnamed,true,boxes.length>0),identity:identityArgs(true)});
@@ -1606,7 +1762,7 @@ export function createSemanticObserver(page,fileTransfer=false,
            };
            const cut=()=>{reason="snapshot_budget";truncated=exhausted=true;};
            try{
-           const unnamed=actionable&&!rawName;
+           const unnamed=actionable&&glyphs(rawName);
            const detail=locator&&(generic||unnamed||boxes.length)?
              await read(readProjection,detailArgs(unnamed,generic,boxes.length>0),"detail"):null;
            if(budgetCut){cut();return;}
@@ -1617,13 +1773,15 @@ export function createSemanticObserver(page,fileTransfer=false,
            const field=locator&&form?await read(readControl,fieldArgs(rawName),"field"):null;
            if(budgetCut){cut();return;}
            const safeRaw=!boxes.length||detail?.safeName;
-           const name=!generic&&safeRaw&&(!form||field?.name)?clean(form?rawName:withoutSecrets(rawName,node,entry)):"";
-           const text=form?"":clean(withoutSecrets(generic?detail?.text:safeRaw||!node.box?node.text:"",node,entry));
+           const name=!generic&&!unnamed&&safeRaw&&(!form||field?.name)?clean(form?rawName:withoutSecrets(rawName,node,entry)):"";
+           const text=form?"":clean(withoutSecrets(generic?detail?.text:safeRaw||!node.box?node.text:"",node,entry)).replace(/^\p{Co}+$/u,"");
            const shownBox=onScreen(box,entry);
            const item={role,depth,...frameField(path),...(name?{name}:{}),...(text?{text}:{}),
              ...(actionable&&shownBox?{box:shownBox}:{}),...(generic?{clickable:true}:{}),
              ...(actionable&&shownBox&&outsideViewport(shownBox)?{offscreen:true}:{}),
-             ...((unnamed||field?.named_by_value)&&(field?.fallback||field?.hint||detail?.label)?{label_hint:clean(field?.fallback||field?.hint||detail.label).slice(0,120)}:{}),
+             ...((unnamed||field?.named_by_value)&&(field?.fallback||field?.hint||detail?.label)?{label_hint:clean(field?.fallback||field?.hint||detail.label).slice(0,120),
+               ...(!(field?.fallback||field?.hint)&&detail.label_source?{label_source:detail.label_source}:{})}:{}),
+             ...(unnamed&&!form&&!text?{icon_only:true}:{}),
              ...(name?cutName(rawName):{}),
              ...(role==="link"&&!name&&!text&&pathHint(node.url)?{path_hint:pathHint(node.url)}:{}),
              ...fieldValue(field)};
@@ -1649,7 +1807,8 @@ export function createSemanticObserver(page,fileTransfer=false,
                retained=true;
                if(batch)batch.retained=true;
              }
-             selected={ref,frame,path,version:entry.version,role,nameDigest,link,snapshotLink,downloadPin,
+             const seenAt={...(rows.has(node)?{row:rows.get(node).name}:{}),...(detail?.words?.length?{among:detail.words}:{}),...(unnamed&&detail?.label?{said:detail.label}:{}),box};
+             selected={ref,frame,path,version:entry.version,role,nameDigest,link,snapshotLink,downloadPin,seenAt,
                documentId:identity?.documentId,clickable:generic,name,identity,
                ...(pinned?{pinned,locator:viewportLocator}:{}),
                ...(identity&&safeRaw?{expectedName:rawName}:{}),
@@ -1846,12 +2005,54 @@ export function createSemanticObserver(page,fileTransfer=false,
    return {status:"OK",data:since===undefined?data:{...data,format:"full"}};
  }
 
- async function resolve(input,scope,useElement=null,mutationProbe=null){
+ // Looks for the control a reference meant after its element is gone, and puts it in the reference's place when it is the only one.
+ async function findAgain({revision,ref},scope){
+   const state=active,selected=state?.refs.get(ref),at=selected?.seenAt;
+   if(!at||!live(state,scope)||state.revision!==revision||!selectionCurrent(selected)||selected.clickable||selected.role==="link"&&selected.link===null)return false;
+   const {frame,role}=selected;
+   try{
+     let base=frame;
+     if(at.among?.length){
+       const all=frame.locator("tr,[role=row],.ag-row"),told=await all.evaluateAll(rowsWords),wanted=JSON.stringify(at.among);
+       const same=told.flatMap((words,index)=>JSON.stringify(words)===wanted?[index]:[]);
+       if(same.length!==1)return false;
+       base=all.nth(same[0]);
+     }else if(at.row!==undefined){
+       if(!at.row)return false;
+       base=frame.getByRole("row",{name:at.row,exact:true});
+     }
+     const within=base!==frame;
+     // A named control that stands by itself keeps the strict rule: its element is the reference, and a new one is looked at anew.
+     if(!within&&!at.said)return false;
+     if(within&&await base.count()!==1)return false;
+     let found=base.getByRole(role,at.said?{name:/^[\s\p{Co}]*$/u}:{name:selected.expectedName,exact:true});
+     if(at.said){
+       const said=await found.evaluateAll(hintsOf,credentialFields+",[data-secret]"),same=said.flatMap((hint,index)=>hint===at.said?[index]:[]);
+       if(same.length!==1)return false;
+       found=found.nth(same[0]);
+     }else if(!selected.expectedName||await found.count()!==1)return false;
+     const handle=await found.elementHandle({timeout:caps.timeout});
+     const [identity,sources,words,box]=await Promise.all([handle.evaluate(fastElementIdentity,identityArgs(false,role==="link")),
+       handle.evaluate(nameSources,identityArgs(false,role==="link")),handle.evaluate(wordsOf),handle.boundingBox({timeout:caps.timeout}).then(geometry)]);
+     // Outside of a row only the place tells it from another control of the same name.
+     const placed=at.box&&box&&(within||["x","y","width","height"].every(key=>Math.abs(box[key]-at.box[key])<=2));
+     if(!identity||sources===null||!placed||role==="link"&&linkDigest(identity.href)!==selected.link||
+        at.among?.length&&JSON.stringify(words)!==JSON.stringify(at.among)||active!==state||state.refs.get(ref)!==selected){
+       void handle.dispose().catch(()=>{});
+       return false;
+     }
+     keepRef(state,ref,{...selected,identity:{tag:identity.tag},pinned:handle,locator:found,sources,words,documentId:identity.documentId,...(at.said?{hint:at.said}:{})});
+     return true;
+   }catch{return false;}
+ }
+
+ async function resolve(input,scope,useElement=null,mutationProbe=null,again=false){
    const started=performance.now();
    let mode=configuredMode==="auto"?"snapshot":configuredMode;
-   let reuseProof=null;
+   let reuseProof=null,entered=false;
+   const use=useElement&&(found=>{entered=true;return useElement(again?{...found,data:{...found.data,rereferenced:true}}:found);});
    try{
-     return await resolveCurrent(input,scope,useElement,async (current,selected,snapshotLate=false)=>{
+     const answer=await resolveCurrent(input,scope,use,async (current,selected,snapshotLate=false)=>{
        if(selected.pinned)mode="fast";
        // The estimate below was wrong and the snapshot ran out of time: use the proof it would have chosen instead.
        else if(snapshotLate){if(configuredMode==="auto"&&selected.identity&&selected.expectedName!==undefined)mode="fast";}
@@ -1873,6 +2074,13 @@ export function createSemanticObserver(page,fileTransfer=false,
        }
        return mode;
      },()=>reuseProof?.());
+     // The page drew the control anew between the look and the action. While nothing was done with it, the one that stands in its place in
+     // the same row and under the same name is it. More than one, or none, leaves the refusal as it is.
+     if(!again&&!entered&&answer.status==="STALE_REFERENCE"&&["element_gone","element_changed"].includes(answer.data?.reason)&&await findAgain(input,scope)){
+       const second=await resolve(input,scope,useElement,mutationProbe,true);
+       return second.status==="OK"&&second.data&&!second.data.rereferenced?{...second,data:{...second.data,rereferenced:true}}:second;
+     }
+     return answer;
    }finally{
      recordBrowserDiagnostic(page,{resolve_ms:Math.ceil(performance.now()-started),resolve_mode:mode});
    }
@@ -1925,9 +2133,12 @@ export function createSemanticObserver(page,fileTransfer=false,
      const parent=locator.locator("xpath=..");
      const root=await parent.count()===1?parent:(selected.path.length?frame:page);
      const named=locator.and(root.getByRole(selected.role,{name:selected.expectedName,exact:true}));
-     if(await named.count()!==1)return false;
+     // Several controls without a name stand side by side: which one is meant is known by the element itself and by what it is called around it.
+     if(selected.hint!==undefined){
+       if(!pinned||(await element.evaluate(hintOf,credentialFields+",[data-secret]"))?.text!==selected.hint)return false;
+     }else if(await named.count()!==1)return false;
      // The one control of this name has to be the one that was observed. Another may have taken the name over meanwhile.
-     if(pinned&&!await named.evaluate((node,pin)=>node===pin,pinned))return false;
+     if(pinned&&selected.hint===undefined&&!await named.evaluate((node,pin)=>node===pin,pinned))return false;
      if(!selected.fallback)return true;
      const now=await element.evaluate(readControl,controlValueOptions);
      return (now?.fallback??now?.hint)===selected.fallback;
@@ -2004,6 +2215,12 @@ export function createSemanticObserver(page,fileTransfer=false,
        element,frame,checkLink,matchesLink});
    }
    if(!valid()||!selected)return staleNow();
+   if(selected.port){
+     if(kind!=="element"||!useElement)return {status:"INVALID_INPUT",data:{effect:"none",reason:"this_ref_is_a_scroll_container",use_tool:"browser_scroll"}};
+     const element=selected.pinned,box=geometry(await element.boundingBox({timeout:caps.timeout}).catch(()=>null));
+     const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&await element.evaluate(node=>node.isConnected).catch(()=>false)&&valid();
+     return box&&await stillCurrent()?useElement({data:{...before,ref,role:"region",box,enabled:true},element,frame:selected.frame,stillCurrent}):gone();
+   }
    if(selected.handle){
      const element=selected.handle;
      const stillCurrent=async()=>!callEnded()&&valid()&&!(await protectedView()).denial&&
@@ -2024,7 +2241,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        if(!box||!current||await checkReuse()===false)return staleNow();
        const {role,name,clickable,path}=selected;
        const data={...before,ref,role,...frameField(path),...(clickable?{clickable:true}:{}),
-         ...(!formFields.has(role)&&name?{name}:{}),box,enabled:await element.isEnabled(),
+         ...(!formFields.has(role)&&name?{name}:{}),...(selected.hint?{label_hint:selected.hint}:{}),box,enabled:await element.isEnabled(),
          ...(!clickable&&!interactive.has(role)?{capture_only:true}:{})};
        const matchesLink=href=>selected.link!==null&&linkDigest(href)===selected.link;
        if(useElement)return await useElement({...target,data,matchesLink});
@@ -2113,6 +2330,23 @@ export function createSemanticObserver(page,fileTransfer=false,
      throw error;
    }finally{await element?.dispose();}
  }
+ // Scrolls the part of the page a reference names (or the one it lies in), else the document or the largest part that scrolls.
+ async function scroll({ref,revision,...how},scope){
+   let handle=null,own=false;
+   if(ref!==undefined){
+     const state=active,selected=state?.refs.get(ref);
+     if(!live(state,scope)||state.revision!==revision||!selected||!selectionCurrent(selected))return staleReference(!state?(lastCause??"not_observed"):state.revision!==revision?"superseded":"unknown_reference");
+     handle=selected.pinned??selected.downloadPin??null;
+     if(!handle){handle=await refLocator(selected.ref,selected.frame).elementHandle({timeout:caps.timeout}).catch(()=>null);own=true;}
+     if(!handle||!await handle.evaluate(node=>node.isConnected).catch(()=>false))return staleReference("element_gone");
+   }
+   const isolation=await protectedView();
+   if(isolation.denial)return isolation.denial;
+   try{
+     const args={...how,skip:credentialFields};
+     return {status:"OK",data:await(handle?handle.evaluate(scrollInPage,args):page.evaluate(withHelpers(args=>scrollInPage(null,args),scrollInPage),args))};
+   }finally{if(own)void handle?.dispose().catch(()=>{});}
+ }
  async function resolvePoint({revision,x,y,to},scope,usePoint){
    const state=active;
    const valid=()=>active===state&&live(state,scope)&&state.revision===revision;
@@ -2194,5 +2428,5 @@ export function createSemanticObserver(page,fileTransfer=false,
      return await usePoint({hits,inspect,stalePoint});
    }finally{await Promise.allSettled(handles.map(handle=>handle.dispose()));}
  }
- return Object.freeze({observe,textDocumentGuard,snapshot,locate,resolve,resolvePoint,invalidate});
+ return Object.freeze({observe,textDocumentGuard,snapshot,locate,resolve,resolvePoint,scroll,invalidate});
 }

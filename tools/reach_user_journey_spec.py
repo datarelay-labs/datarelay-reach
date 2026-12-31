@@ -155,7 +155,7 @@ e NEG BR 1 PUB M | T04 S07 | A name that does not resolve, a bad certificate and
 """,skip="REC")
 step("J02.02","LIVE","web","J01.05","SERVED WEBLAB","dev-core:S weblab:X","work webrecord","calls=45 human=3","""
 a POS BR B WEBLAB M | U05 FR-06 FR-09 FR-16 T05 T11 | One record from search to saved: filter, sort, page, open, fill text, date, select, check and radio, slider, submit, once with the look after each step in the same answer and once as one batch; the saved record is read back in a fresh page
-b POS BR 1 WEBLAB M | FR-16 T05 S11 | The way there uses nested menu, tab, popup, modal, iframe, hover, scroll, keyboard and a drag
+b POS BR 1 WEBLAB M | FR-16 T05 S11 | The way there uses nested menu, tab, popup, modal, iframe, hover, scroll of the page and of a part of it with what moved told, keyboard and a drag
 c NEG BR 1 WEBLAB M | U05 S05 T11 | An invalid value and a cancelled dialog leave the stored record as it was
 d NEG BR 1 WEBLAB M | S07 T06 | A reference from before a change is refused as stale and never acts on what took its place, also where a step of a batch only takes over the revision of the one before
 e REC BR 1 WEBLAB M | T11 U03 | The original values are restored and read back
@@ -166,7 +166,7 @@ a POS BR B DOCS/PUB/AIO M | FR-16 FR-19 T05 ARCH-12 | A long virtual table, a ca
 b NEG BR 1 DOCS/PUB/AIO M | ARCH-08 T06 | Two controls of one name answer ambiguous with candidates; no click goes to the wrong one
 c POS BR 1 PUB M | S11 T05 | Where a control has no reference, a point from a capture of the same revision hits it; after a change that point is refused
 d NEG BR T FIX M | ARCH-12 T05 | The eight shapes of the observation matrix equal the recorded observation
-e POS BR 1 DOCS/PUB/AIO M | FR-26 T08 | Rows read over several pages are complete against the page's own total, or say complete:false
+e POS BR 1 DOCS/PUB/AIO M | FR-26 T08 | Rows read over several pages are complete against the page's own total, or say complete:false; a pager and a table drawn while it is scrolled are told apart, and an icon button is found by its tooltip in the row that was named
 f MEA BR T FIX M | ARCH-01 | The 6,000-node page: observe p50 at most 500 ms
 """,skip="REC")
 step("J02.04","LIVE","web","J02.01","SERVED","dev-core:S","work artifact","calls=20","""
@@ -643,6 +643,7 @@ FACETS = {
 "browser_act_ref.key": {"J02.02-b": "Enter Escape Tab ArrowDown ArrowUp ArrowLeft ArrowRight Space Backspace Delete Home End PageDown PageUp"},
 "browser_act_ref.modifiers": {"J02.02-b": "Control Shift Alt Meta"},
 "browser_act_point.kind": {"J02.03-c": "click hover dblclick contextclick", "J06.04-a": "drag"},
+"browser_scroll.edge": {"J02.02-b": "start end"},
 "browser_dialog.action": {"J02.06-b": "accept dismiss status"},
 "browser_capture.kind": {"J03.04-b": "viewport element region full_page tile"},
 "browser_capture.resolution": {"J03.04-b": "fhd qhd uhd"},

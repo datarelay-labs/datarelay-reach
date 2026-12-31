@@ -2,6 +2,7 @@
 // They read text, structure and geometry only: form control values, credential fields and hidden content are
 // never read, and no caller-supplied script runs. Costs are proportional to the part of the page requested
 // (about 25 ms per 50 table rows measured), unlike a full accessibility snapshot of a dense page.
+import {controlHint,rowWords,scrollPort,tablePager} from "./control_hint.mjs";
 import {insideSecret,isSecretField,secretTextSelector,shownText,withHelpers,withoutSecrets} from "./page_secrets.mjs";
 
 export const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
@@ -38,7 +39,7 @@ function pageOverview([skip,credentials,holdMs,secrets]){
   }
   return shown;
  };
- const scroll=[];
+ const scroll=[],ports=[];
  let scrollCapped=false,looked=0;
  for(const element of all){
   if(++looked%256===0&&late())break;
@@ -49,13 +50,15 @@ function pageOverview([skip,credentials,holdMs,secrets]){
   if(scroll.length>=20){scrollCapped=true;break;}
   scroll.push({tag:element.tagName.toLowerCase(),role:element.getAttribute("role")||undefined,
    label:(element.getAttribute("aria-label")||element.id||"").slice(0,80)||undefined,
-   scroll_top:Math.round(element.scrollTop),scroll_height:element.scrollHeight,client_height:element.clientHeight});
+   scroll_top:Math.round(element.scrollTop),scroll_height:element.scrollHeight,client_height:element.clientHeight,
+   ...(element.scrollWidth>element.clientWidth+4&&/(auto|scroll)/u.test(style.overflowX)?{scrolls_sideways:true}:{})});
+  ports.push(element);
  }
  const root=document.scrollingElement??document.documentElement;
  const headings=select("h1,h2,h3,[role=heading]").filter(element=>!skipped(element)&&visible(element));
  const landmarks=select("header,nav,main,aside,footer,[role=banner],[role=navigation],[role=main],[role=complementary],[role=contentinfo],[role=search]")
   .filter(element=>!skipped(element)&&visible(element));
- return {
+ const overview={
   title:document.title.slice(0,200),
   path:location.pathname.slice(0,300),
   headings:headings.slice(0,40)
@@ -79,6 +82,7 @@ function pageOverview([skip,credentials,holdMs,secrets]){
   truncated:stopped||scrollCapped||headings.length>40||landmarks.length>20,
   ...(stopped?{reason:"time_limit"}:{})
  };
+ return {overview,ports};
 }
 
 function pageContent(root,[skip,holdMs,secrets]){
@@ -147,7 +151,7 @@ function pageContent(root,[skip,holdMs,secrets]){
  return {text:out.join("\n"),links,links_truncated:anchors.length>200,...(stopped?{stopped}:{})};
 }
 
-function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hold=false},holdMs,secrets]){
+function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hold=false,controls:withControls=false,seen:known_rows=null},holdMs,secrets]){
  const began=performance.now(),known=new WeakMap();
  // One read holds the page's own thread for so long and no longer. What is left is said, and the next page of the answer goes on
  // where this one stopped.
@@ -428,10 +432,30 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  // written in every row used to be read for that, which took a plain table of 3,000 rows as long as there is time for counting.
  const plainRows=!(declared>0)&&!covered.size&&!columnIds.size&&!columnIndexes.size&&!headerBoxes.length;
  const holdsData=parts=>plainRows&&parts.length===1?parts[0].cells.some(cell=>cellText(cell)):readLogical(parts)!==null;
+ // What can be pressed in a row, each with its name or with what stands for one. An icon that deletes and one that explains look alike
+ // without it.
+ const offered=[],pressable="a[href],button,summary,input[type=checkbox],input[type=radio],[role=button],[role=link],[role=menuitem],[role=checkbox],[role=switch],[aria-expanded]";
+ const roleOf=node=>node.getAttribute("role")?.trim().split(/\s+/u)[0]||({a:"link",button:"button",summary:"button",input:node.type})[node.localName]||"generic";
+ const controlsOf=(parts,at)=>{
+  const out=[];
+  for(const {row} of parts)for(const node of row.querySelectorAll(pressable)){
+   if(out.length>=12||offered.length>=80)break;
+   if(node.closest(tableSelector)!==table&&!rows.some(entry=>entry.row===node.closest(rowSelector))||node.closest(skip)||!visible(node)||insideSecret(node,secrets,known))continue;
+   const text=normalized(node.getAttribute("aria-label")||(node.innerText??node.textContent).replace(/\p{Co}/gu,"")).slice(0,120);
+   const hint=text?null:controlHint(node,skip),expanded=node.getAttribute("aria-expanded");
+   out.push({role:roleOf(node),...(text?{name:text}:hint?{label_hint:hint.text,label_source:hint.source}:{unnamed:true}),
+    ...(expanded===null?{}:{expandable:true,expanded:expanded==="true"}),...(node.matches(":disabled,[aria-disabled=true]")?{disabled:true}:{})});
+   offered.push({node,row:at,control:out.length-1,place:placeOf(node)});
+  }
+  return out.length?{controls:out}:{};
+ };
  const shaped=({parts,cells},row_index)=>{
   const merged=mergedOf(parts);
-  return {row_index,cells,...(merged.length?{merged}:{})};
+  return {row_index,cells,...(merged.length?{merged}:{}),...(withControls?controlsOf(parts,slice.length):{})};
  };
+ // What a row is known by while its table is scrolled: its number or key, and what stands in it where the page gives neither.
+ const identityOf=({parts,cells})=>parts.map(({index:number,key})=>number??key).find(Boolean)??JSON.stringify(cells);
+ const keys=[];
  // The place of an element in its document, to ask later whether it still stands there.
  const placeOf=element=>{
   const steps=[];
@@ -472,7 +496,11 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   if(entry===undefined)break;
   if(!entry)continue;
   if(total>=start&&slice.length<count){
+   const key=known_rows?identityOf(entry):null;
+   if(known_rows?.includes(key)){total++;continue;}
+   if(hold)elements.push(entry.parts[0].row);
    slice.push(shaped(entry,total));
+   if(known_rows)keys.push(key);
    if(slice.length===count)next={logical:place,row:total+1};
   }
   total++;
@@ -483,7 +511,8 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  // A list that only draws the rows in view is much taller than the rows it holds, also when it does not say how many it has.
  const drawnOnly=(()=>{
   if(declared>0||!logical.length)return false;
-  for(let node=table;node&&node!==document.body&&node!==document.documentElement;node=node.parentElement){
+  // The part that scrolls may lie around the table or in it, beside a header that stands still.
+  for(let node=logical[0][0].row.parentElement;node&&node!==document.body&&node!==document.documentElement;node=node.parentElement){
    if(!(node.scrollHeight>node.clientHeight+4)||!/(auto|scroll)/u.test(getComputedStyle(node).overflowY))continue;
    const boxes=rows.map(row=>row.row.getBoundingClientRect()).filter(box=>box.height>0);
    if(!boxes.length)return false;
@@ -492,15 +521,20 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   }
   return false;
  })();
- const virtualized=declared>logical.length+(lead?1:0)||drawnOnly;
+ const pager=tablePager(table,skip),onPage=pager?.shown?pager.shown[1]-pager.shown[0]+1:null;
+ // A pager says how many rows there are, and the rows of its page are all here: nothing is left to scroll for.
+ const virtualized=drawnOnly||(onPage===null?!pager&&declared>logical.length+(lead?1:0):logical.length>0&&onPage>logical.length&&declared>onPage);
+ const port=hold&&virtualized&&logical.length?scrollPort(logical[0][0].row):null;
+ const paging=pager?{kind:"pager",...(pager.shown?{shown:pager.shown,total:pager.total}:{}),...(pager.ended?{last_page:true}:{})}:
+  virtualized?{kind:"virtual",...(declaredData>0?{total:declaredData}:{})}:{kind:"none"};
  return {
   status:"OK",
   table_index:at,tables:tables.length,...(matched===undefined?{}:{matched}),
   caption:table.caption?textOf(table.caption).slice(0,200)||undefined:undefined,
   columns,rows:slice,rendered_rows:total,
-  total_rows:virtualized?Math.max(declaredData,total):total,
-  virtualized,...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
-  ...(next?{resume:next}:{}),...(hold?{elements}:{})
+  total_rows:pager?.total??(virtualized?Math.max(declaredData,total):total),
+  virtualized,paging,...(known_rows?{keys}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
+  ...(next?{resume:next}:{}),...(hold?{elements,table,port,next:pager?.next??null,next_place:pager?.next?placeOf(pager.next):null,offered}:{})
  };
 }
 
@@ -511,11 +545,15 @@ const revisionOf=async text=>{
 
 const contentInPage=withHelpers(pageContent,withoutSecrets,isSecretField,insideSecret,shownText);
 const overviewInPage=withHelpers(pageOverview,isSecretField,insideSecret,shownText);
-const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret);
+const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,controlHint,scrollPort,tablePager);
 const askedRows=request=>[skipSelector,request,HOLD_MS,secretTextSelector];
 
-export async function extractOverview(target){
- return target.evaluate(overviewInPage,[skipSelector,credentialSelector,HOLD_MS,secretTextSelector]);
+/** The overview, and with `hold` the things that scroll as they were found (a handle whose `ports` are in the order of the list). */
+export async function extractOverview(target,{hold=false}={}){
+ const args=[skipSelector,credentialSelector,HOLD_MS,secretTextSelector];
+ if(!hold||!target.evaluateHandle)return (await target.evaluate(overviewInPage,args)).overview;
+ const held=await target.evaluateHandle(overviewInPage,args);
+ return {held,overview:await held.evaluate(({overview})=>overview)};
 }
 
 // Revision-checked text pagination (same contract as the existing Web MCP: revision, offset, next_offset, complete). `frames` are
@@ -546,6 +584,11 @@ export async function extractContent(target,{offset=0,limit=contentPageSize,revi
   ...(includeLinks&&offset===0?{links,links_truncated}:{})};
 }
 
+// What of a read of rows is plain data. The elements stay in the page.
+const plainRows=({elements,table,port,next,offered,...plain})=>({...plain,...(offered?.length?{offered:offered.map(({node,...at})=>at)}:{}),...(next?{next_offered:true}:{}),...(port?{scrolls:true}:{})});
+/** Whether a pager has rows on other pages than the one that is shown. */
+export const otherPages=paging=>paging?.kind==="pager"&&(paging.shown?paging.shown[0]>1||paging.shown[1]<paging.total:!paging.last_page);
+
 // Which table is meant when none is named: the one that holds the most, the first of several alike. A chart's legend, a key or a table
 // that only arranges the page often stands before the data, and its rows read as data would be a wrong answer. The others are
 // given with it, so that the caller can see what was left and ask for it. Null when there is nothing to choose between.
@@ -569,37 +612,42 @@ export async function chooseTable(target,{frames=[]}={}){
 
 // Tables are numbered through the page and then through its readable child frames. `resume` is where the page of the answer before
 // this one ended, as it was given with it; `unread` counts the frames nobody could look into.
-export async function extractRows(target,{table=0,cursor=0,resume=null,limit=rowLimits.default,frames=[],named=null,match=null,unread=0}={}){
+// With `hold` the answer carries `held`: the table, its rows, the controls offered in them and what it scrolls in, as they were read.
+export async function extractRows(target,{table=0,cursor=0,resume=null,limit=rowLimits.default,frames=[],named=null,match=null,unread=0,hold=false,controls=false,seen=null}={}){
  cursor=resume?.row??cursor;
  if(![table,cursor,limit].every(Number.isSafeInteger)||table<0||cursor<0||limit<1||limit>rowLimits.max)return {status:"INVALID_INPUT"};
- if(named!==null||match)return extractMatched(target,{table:named===null?table:null,named,match,limit,frames,unread});
- let result=null,before=0,total=0,at=null;
+ if(named!==null||match)return extractMatched(target,{table:named===null?table:null,named,match,limit,frames,unread,hold,controls,seen});
+ let result=null,before=0,total=0,at=null,held=null,holder=null;
  for(const place of [{frame:target,path:null},...frames]){
   if(place.current?.()===false)continue;
-  let found=null;
-  try{found=await place.frame.evaluate(rowsInPage,askedRows({index:result?Number.MAX_SAFE_INTEGER:table-before,start:cursor,count:limit,resume}));}
-  catch(error){if(!place.path)throw error;}
-  if(!found||place.current?.()===false)continue;
+  let found=null,kept=null;
+  const request=askedRows({index:result?Number.MAX_SAFE_INTEGER:table-before,start:cursor,count:limit,resume,hold,controls,seen});
+  try{
+   if(hold&&place.frame.evaluateHandle){kept=await place.frame.evaluateHandle(rowsInPage,request);found=await kept.evaluate(plainRows);}
+   else found=await place.frame.evaluate(rowsInPage,request);
+  }catch(error){if(!place.path)throw error;}
+  if(!found||place.current?.()===false){await kept?.dispose().catch(()=>{});continue;}
   total+=found.tables;
-  if(!result&&found.status==="OK"){result=found;at=place.path;}
+  if(!result&&found.status==="OK"){result=found;at=place.path;held=kept;holder=place.frame;}
+  else await kept?.dispose().catch(()=>{});
   before+=found.tables;
  }
  if(!result)return {status:"NOT_FOUND",tables:total};
- return {...result,table_index:table,tables:total,...(at?{frame:at}:{}),cursor,next_cursor:result.resume?.row??null,
-  complete:!result.resume&&!result.virtualized&&!result.incomplete};
+ return {...result,table_index:table,tables:total,...(at?{frame:at}:{}),...(hold?{held,holder}:{}),cursor,next_cursor:result.resume?.row??null,
+  complete:!result.resume&&!result.virtualized&&!result.incomplete&&!otherPages(result.paging)};
 }
 
 // A table by its name, and the rows of it that hold one value in one column. Names and values are compared whole. Exactly one table
 // is meant, wherever it is in the page; what else there is comes with a refusal, for the caller to name it better. A frame that
 // could not be read may hold another one: that is said with the answer, which is then not complete.
-async function extractMatched(target,{table,named,match,limit,frames,unread}){
+async function extractMatched(target,{table,named,match,limit,frames,unread,hold,controls,seen}){
  let before=0,names=[],found=null;
  for(const place of [{frame:target,path:null},...frames]){
   if(place.current?.()===false){unread++;continue;}
   let part=null,held=null;
   try{
-   held=await place.frame.evaluateHandle(rowsInPage,askedRows({index:named===null?table-before:null,start:0,count:limit,named,match,hold:!!match}));
-   part=await held.evaluate(({elements,...plain})=>plain);
+   held=await place.frame.evaluateHandle(rowsInPage,askedRows({index:named===null?table-before:null,start:0,count:limit,named,match,hold:!!match||hold,controls,seen}));
+   part=await held.evaluate(plainRows);
   }catch(error){if(!place.path)throw error;}
   if(!part||place.current?.()===false){unread++;await held?.dispose().catch(()=>{});continue;}
   names.push(...(part.names??[]).map(entry=>({...entry,table:before+entry.table})));
@@ -613,12 +661,12 @@ async function extractMatched(target,{table,named,match,limit,frames,unread}){
   before+=part.tables;
  }
  const unseen=unread?{frames_unread:unread}:{};
- if(found&&(found.part.status!=="OK"||!match))await found.held.dispose().catch(()=>{});
+ if(found&&(found.part.status!=="OK"||!match&&!hold))await found.held.dispose().catch(()=>{});
  if(!found||found.part.status!=="OK")return {...unseen,status:found?.part.status??"NOT_FOUND",reason:found?.part.reason??"table",tables:before,
   ...(found?.part.reason==="column"?{columns:found.part.columns}:{names:names.slice(0,16)})};
  const {part}=found,table_index=found.before+part.table_index;
  const {resume,...rest}=part;
- return {...rest,...unseen,...(match?{held:found.held}:resume?{resume}:{}),table_index,tables:before,...(found.path?{frame:found.path}:{}),holder:found.frame,cursor:0,
+ return {...rest,...unseen,...(match||hold?{held:found.held}:{}),...(!match&&resume?{resume}:{}),table_index,tables:before,...(found.path?{frame:found.path}:{}),holder:found.frame,cursor:0,
   next_cursor:match?null:resume?.row??null,
-  complete:!unread&&!part.incomplete&&!part.virtualized&&(match?part.matched<=part.rows.length:!resume)};
+  complete:!unread&&!part.incomplete&&!part.virtualized&&!otherPages(part.paging)&&(match?part.matched<=part.rows.length:!resume)};
 }

@@ -453,7 +453,8 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
    ...expectationFacts(expected&&!page.isClosed?.(),unmet),
    document_changed:documentChanged,
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
-   route_changed:sameDocument&&url!==mark.url,
+   // Also while the document cannot be read (a page that is busy): the address is known all the same.
+   route_changed:!documentChanged&&url!==mark.url,
    dom_changed:!documentChanged&&value!==null&&domChanged(mark,value),
    loading:page.isClosed?.()?null:stillBusy,
    ...(page.isClosed?.()?{page_closed:true}:{}),
@@ -567,7 +568,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
    ...expectationFacts(expected&&!page.isClosed?.(),unmet),
    document_changed:documentChanged,
    http_status:documentChanged&&response?.sequence>mark.responseSequence?response.status??null:null,
-   route_changed:activity!=null&&lastUrl!==mark.url,
+   route_changed:lastUrl!==mark.url,
    ...(!matches(lastUrl)&&rewritten(lastUrl)?{address_rewritten:true}:{}),
    dom_changed:!documentChanged&&activity!=null&&domChanged(mark,activity),
    loading:page.isClosed?.()?null:expected?!!(pending||activity?.loading||readinessState.surface.images||readinessState.surface.fonts):!ready,

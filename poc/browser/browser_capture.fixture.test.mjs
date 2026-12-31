@@ -104,7 +104,24 @@ test("Chromium captures original device pixels, rerenders responsive layouts and
    assert.deepEqual(await ui.capture({kind:"region",rect:{x:790,y:0,width:11,height:10}}),{status:"CAPTURE_LIMIT"});
    assert.deepEqual(await ui.capture({kind:"viewport",resolution:"arbitrary"}),{status:"INVALID_INPUT"});
    await page.locator("main").evaluate(node=>{node.style.height="6100px";});
-   // C-09: the refusal states the measured size and the tile limit as fixed fields.
+   // UAT 2026-12-31: a page of more tiles than one answer holds is taken in several answers, and each says where it is and what is left.
+   artifacts.clear();
+   const parts=[];
+   for(let at=0;at!==null;){
+     const part=await ui.capture({kind:"full_page",...(at?{from_tile:at}:{})});
+     assert.equal(part.status,"OK",JSON.stringify(part));
+     const tiles=part.data.tiles??[part.data];
+     assert.ok(tiles.length<=8);
+     assert.deepEqual([part.data.plan.from_tile,part.data.plan.returned,part.data.plan.complete],[at,tiles.length,false]);
+     parts.push(...tiles.map(({tile})=>tile));
+     at=part.data.plan.next;
+     assert.equal(!!part.data.next_step,at!==null);
+     artifacts.clear();
+   }
+   assert.deepEqual(parts.map(({index})=>index),parts.map((_,index)=>index));
+   assert.ok(parts.length>8);
+   // Far beyond what a plan may hold, the measured size is given with the refusal.
+   await page.locator("main").evaluate(node=>{node.style.height="900000px";});
    const oversized=await ui.capture({kind:"full_page"});
    assert.equal(oversized.status,"CAPTURE_LIMIT");
    assert.deepEqual(Object.keys(oversized.data).sort(),["height_pixels","max_tiles","pixels","width_pixels"]);

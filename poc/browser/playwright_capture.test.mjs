@@ -21,19 +21,20 @@ test("planner handles small scrollports and rejects over-limit plans before mate
    {index:0,x:0,y:0,width:32,height:50},{index:1,x:0,y:50,width:32,height:50}
  ]);
  assert.deepEqual(planTiles({document,viewport,max:1}),{status:"CAPTURE_LIMIT"});
- assert.equal(planTiles({document:{width:32,height:600},viewport}).length,12);
- assert.deepEqual(planTiles({document:{width:32,height:601},viewport}),{status:"CAPTURE_LIMIT"});
+ // A long page is taken in several answers; what bounds the plan is only that it stays a plan.
+ assert.equal(planTiles({document:{width:32,height:30000},viewport}).length,600);
+ assert.deepEqual(planTiles({document:{width:32,height:30001},viewport}),{status:"CAPTURE_LIMIT"});
  assert.deepEqual(planTiles({document,viewport:{width:0,height:50}}),{status:"CAPTURE_LIMIT"});
 });
 
 test("capture validation retains the exact kind, rectangle and preset contracts",()=>{
  const rect={x:0,y:1,width:2,height:3};
  for(const input of [{kind:"viewport"},{kind:"viewport",resolution:"uhd"},{kind:"region",rect},
-   {kind:"tile",rect},{kind:"full_page"},{kind:"element",control:"search"},{kind:"element",revision:"r",ref:"e1"}])
+   {kind:"tile",rect},{kind:"tile",rect,from_tile:8},{kind:"full_page"},{kind:"full_page",from_tile:16},{kind:"element",control:"search"},{kind:"element",revision:"r",ref:"e1",whole:true},{kind:"element",revision:"r",ref:"e1"}])
    assert.equal(validCapture(input),true);
  for(const input of [{kind:"viewport",resolution:"hd720"},{kind:"tile",rect,resolution:"fhd"},
    {kind:"tile",rect:{...rect,x:-1}},{kind:"region",rect:{...rect,width:0}},
-   {kind:"full_page",rect},{kind:"element"},{kind:"viewport",render:{}}])
+   {kind:"full_page",rect},{kind:"full_page",whole:true},{kind:"full_page",from_tile:-1},{kind:"viewport",from_tile:1},{kind:"region",rect,from_tile:1},{kind:"element",revision:"r",ref:"e1",whole:false},{kind:"element"},{kind:"viewport",render:{}}])
    assert.equal(validCapture(input),false);
 });
 
@@ -147,8 +148,8 @@ test("a context running at a DPR other than 1 keeps the C0 preset path",async()=
 test("an oversized full page reports the measured extent and tile limit before allocating a bitmap",async()=>{
  const viewport={width:100,height:100};
  const page={viewportSize:()=>viewport,evaluate:async fn=>fn.name==="layout"?
-   {width:100,height:2000,x:0,y:0}:undefined};
+   {width:100,height:200000,x:0,y:0}:undefined};
  assert.deepEqual(await renderOriginalPng(page,{kind:"full_page"},{dpr:1,stillCurrent:async()=>true}),{
-   status:"CAPTURE_LIMIT",data:{width_pixels:100,height_pixels:2000,pixels:200000,max_tiles:12}
+   status:"CAPTURE_LIMIT",data:{width_pixels:100,height_pixels:200000,pixels:20000000,max_tiles:600}
  });
 });

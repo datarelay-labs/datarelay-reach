@@ -37,7 +37,7 @@ const batchMaxSteps=12,batchDeadlineMs=30000;
 // Kept back from the time of a call for its answer.
 const lookMarginMs=1000;
 // The look that comes back with an action. It is an observation like any other; what it takes is what the next step needs.
-const thenFields={interactive:["since"],compact:["since"],content:[],rows:["limit","table_name","match"]};
+const thenFields={interactive:["since"],compact:["since"],content:[],rows:["limit","table_name","match","controls"]};
 // After these there is nothing to look at, or no right to.
 const unseenAfter=new Set(["AUTH_REQUIRED","BROWSER_BUSY","INVALID_INPUT","FORBIDDEN","BROWSER_UNAVAILABLE","DIALOG_PENDING","CANCELLED","ROUTE_UNAVAILABLE"]);
 // A select has options, and "select" with the text of one is what many a client says for picking it: choose, and nothing else. Without a
@@ -94,6 +94,25 @@ function bindTarget({target,results,complete}){
 // for a named target: the scope is searched directly instead.
 const observationUndecided=new Set(["no_observation","partial_observation","observation_truncated"]);
 const dispatchingOps=new Set(["navigate","act_ref","act_point","act_target","scroll"]);
+const clickable=new Set(["button","link","tab","menuitem","menuitemcheckbox","menuitemradio","treeitem","checkbox","radio","switch","option","combobox","listbox","slider"]);
+const fillable=new Set(["textbox","searchbox","spinbutton","combobox"]);
+const togglable=new Set(["checkbox","switch","radio","menuitemcheckbox","menuitemradio"]);
+/** Whether the page itself stands still and a large part of it holds more than it shows. */
+function innerScroll(skip){
+  const root=document.scrollingElement??document.documentElement;
+  if(root.scrollHeight>root.clientHeight+4)return null;
+  for(const node of document.querySelectorAll("*")){
+    if(node.scrollHeight<=node.clientHeight+40||!/(auto|scroll)/u.test(getComputedStyle(node).overflowY)||node.closest(skip))continue;
+    const box=node.getBoundingClientRect();
+    if(box.width*box.height>innerWidth*innerHeight*0.3)return true;
+  }
+  return null;
+}
+/** Which kinds of action a control of this role takes. */
+const fitsRole=(kind,role)=>["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||fillable.has(role):
+  kind==="slide"?role==="slider":kind==="fill"?fillable.has(role):
+  kind==="type"?["textbox","searchbox","combobox"].includes(role):kind==="check"?togglable.has(role):
+  kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false;
 const refusedBeforeDispatch=new Set(["BROWSER_BUSY","INVALID_INPUT","TARGET_NOT_FOUND","TARGET_AMBIGUOUS","DIALOG_PENDING"]);
 // true only when the step is known to have dispatched, false only when it is known not to have, otherwise unknown, so
 // that nobody repeats a write that may have happened.
@@ -169,7 +188,7 @@ const observeFields={
   text:{offset:index,revision:opaque,page_size:value=>index(value)&&value>=1&&value<=textDocumentLimits.max},
   content:{offset:index,revision:opaque,links:value=>typeof value==="boolean"},
   rows:{table:index,row_cursor:opaque,limit:value=>index(value)&&value>=1&&value<=rowLimits.max,
-    table_name:value=>text(value)&&!!value.trim(),match:value=>exact(value,["column","value"])&&text(value.column)&&text(value.value)&&!!value.value.trim()},
+    controls:value=>typeof value==="boolean",table_name:value=>text(value)&&!!value.trim(),match:value=>exact(value,["column","value"])&&text(value.column)&&text(value.value)&&!!value.value.trim()},
   region:{revision:opaque,ref:opaque},
   target:{target:validBoundTarget}
 };
@@ -224,7 +243,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   // `dialogs` is the page's dialog control (dialog_control.mjs), supplied by the session that owns the page: confirm and prompt
   // wait for the caller, as does beforeunload while the AI holds the page; alert is accepted and reported. Without one the browser's own default applies.
   const unsupportedAction=()=>({status:"INVALID_INPUT"});
-  const notForRole=()=>({status:"INVALID_INPUT",data:{reason:"action_not_for_role"}});
+  const notForRole=(role,generic=false)=>({status:"INVALID_INPUT",data:{reason:"action_not_for_role",...(typeof role==="string"?{role,
+    allowed:generic?["click","dblclick","contextclick","hover","scroll"]:universalRefActions.filter(kind=>["hover","scroll"].includes(kind)||fitsRole(kind,role))}:{})}});
   if(!effectGate)throw Error("Generic browser effect gate required");
   const genericPath=input=>pageTarget(input)&&typeof input.path==="string"?input.path:null;
   function absoluteTarget(input){
@@ -258,10 +278,22 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const url=!publicContext&&typeof input?.url==="string"&&!Object.hasOwn(input,"path")&&URL.canParse(input.url)?new URL(input.url):null;
     if(url&&/^https?:$/u.test(url.protocol)&&!url.username&&!url.password&&!siteMatcher.contains(url))
       return Promise.resolve({status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
+    const told=(field,reason)=>Promise.resolve({status:"INVALID_INPUT",data:{effect:"none",field,reason}});
+    if(input&&Object.getPrototypeOf(input)===Object.prototype){
+      if(Object.hasOwn(input,"path")&&Object.hasOwn(input,"url"))return told("url","either_path_or_url");
+      for(const field of ["path","url"])if(typeof input[field]==="string"&&input[field].includes("#"))return told(field,"the_part_after_the_hash_is_not_taken");
+      if(!publicContext&&url&&url.protocol==="http:")return told("url","only_https");
+    }
     return invalid();
   };
   const validPoint=withExpectation(validPointAction);
-  const validScroll=input=>exact(input,["pixels"])&&Number.isSafeInteger(input.pixels)&&input.pixels!==0&&Math.abs(input.pixels)<=2000;
+  // Down by `pixels` (or `y`), sideways by `x`, or to the `edge` start or end; of the part `ref` names, or of what scrolls on the screen.
+  const validScroll=input=>{
+    const ways=["pixels","x","y","edge"].filter(key=>Object.hasOwn(input??{},key));
+    return ways.length===1&&exact(input,[...ways,...(Object.hasOwn(input,"ref")||Object.hasOwn(input,"revision")?["ref","revision"]:[])])&&
+      (!Object.hasOwn(input,"ref")||opaque(input.ref)&&opaque(input.revision))&&
+      (ways[0]==="edge"?["start","end"].includes(input.edge):Number.isSafeInteger(input[ways[0]])&&input[ways[0]]!==0&&Math.abs(input[ways[0]])<=20000);
+  };
   const validThen=input=>typeof input?.view==="string"&&Object.hasOwn(thenFields,input.view)&&
     Object.keys(input).every(key=>key==="view"||thenFields[input.view].includes(key))&&validateObserve(input);
   const validBrowserCapture=input=>validCapture(input)&&(input.kind!=="element"||
@@ -686,9 +718,6 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     const url_before=reportedUrl(facts.url_before,redaction),url_after=reportedUrl(facts.url_after,redaction);
     return {...facts,url_before,url_after,...redaction};
   }
-  const clickable=new Set(["button","link","tab","menuitem","menuitemcheckbox","menuitemradio","treeitem","checkbox","radio","switch","option","combobox","listbox","slider"]);
-  const fillable=new Set(["textbox","searchbox","spinbutton","combobox"]);
-  const togglable=new Set(["checkbox","switch","radio","menuitemcheckbox","menuitemradio"]);
   // Run one interaction inside an effect lease and report what the request boundary refused during it.
   // The status string stays EFFECT_BLOCKED for any gateway-refused request. This says what was refused: only reads
   // (the action may have been delivered and a document may have loaded) or an effect. Counts only; no request detail.
@@ -1291,12 +1320,8 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     selectAllTarget=null;
     const placed=caretPlaced;
     if(!["hover","scroll","type"].includes(kind))caretPlaced=false;
-    const applicable=["hover","scroll"].includes(kind)||(
-      ["click","dblclick","contextclick"].includes(kind)?clickable.has(role)||fillable.has(role)||data.clickable===true:
-      kind==="slide"?role==="slider":kind==="fill"?fillable.has(role):
-      kind==="type"?["textbox","searchbox","combobox"].includes(role):kind==="check"?togglable.has(role):
-      kind==="choose"?role==="combobox":kind==="press"?clickable.has(role)||fillable.has(role):kind==="select"?["tab","option","menuitem","menuitemradio","menuitemcheckbox"].includes(role):false);
-    if(!applicable)return notForRole();
+    const applicable=["hover","scroll"].includes(kind)||fitsRole(kind,role)||["click","dblclick","contextclick"].includes(kind)&&data.clickable===true;
+    if(!applicable)return notForRole(role,data.clickable===true);
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
     // Only a select has options that can be chosen by their label; what a page draws as one is opened and its option is clicked.
     if(kind==="choose"&&await element.evaluate(node=>node.localName!=="select"))
@@ -1328,9 +1353,10 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         if(selection&&await readSelection())
           return await stillCurrent()?{status:"OK",data:{...shown,outcome:"ALREADY_SELECTED",
             outcome_facts:{selected_confirmed:true,...unobservedExpectation(input.expect)}}}:staleReference();
-        if((kind==="fill"||kind==="type")&&!await element.isEditable())return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_editable",
+        // A field that says it is read only is left as it is, also where its element would take the keys.
+        if((kind==="fill"||kind==="type")&&(!await element.isEditable()||await element.evaluate(node=>node.getAttribute("aria-readonly")==="true").catch(()=>false)))return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_editable",
           // A date or time that can only be picked is shown in a field that takes no typing.
-          ...(await element.evaluate(node=>node.readOnly===true&&node.disabled!==true).catch(()=>false)?
+          ...(await element.evaluate(node=>(node.readOnly===true||node.getAttribute("aria-readonly")==="true")&&node.disabled!==true).catch(()=>false)?
             {read_only:true,hint:"This field takes no typing. Click it: it usually opens a picker (a calendar, sliders, a list). Set the value there, confirm it, and read the field again."}:{})}};
         const slider=kind==="slide"?await readSlider(element):null;
         if(kind==="slide"){
@@ -1543,7 +1569,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
         return semantics.resolve({revision:input.revision,ref:input.target_ref},scope,target=>
           navigationResult(()=>dragRef(source,target,actionTimeout,reservation,input.expect),reservation));
       }
-      if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return notForRole();
+      if(data.clickable&&!["click","hover","dblclick","contextclick"].includes(input.kind))return notForRole(data.role,true);
       if(input.kind==="upload"){
         if(!transfer||(input.drop?!locator:data.capture_only))return {status:"UPLOAD_TARGET_UNSUPPORTED"};
         if(!data.enabled)return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
@@ -1915,10 +1941,15 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(output.status!=="OK")return {status:output.status,...(output.data?{data:output.data}:{}),...(publicContext&&output.reason?{reason:output.reason}:{})};
     const {surface}=output.shown;
     const expected=size=>size&&{width:size.width*output.dpr,height:size.height*output.dpr};
-    return measurePhase("artifact_store",()=>output.captures?
+    // A page that only shows a window of its content says how the rest is reached.
+    const inner=input.kind==="full_page"&&!output.captures?await page.evaluate(innerScroll,credentialFields).catch(()=>null):null;
+    const further={...(output.plan?{plan:output.plan,...(output.plan.next===null?{}:{next_step:`the same call with from_tile ${output.plan.next} gives the next tiles`})}:{}),
+      ...(inner?{scrolls_inside:true,next_step:"this page scrolls inside a part of itself: take that part with kind element, its ref from scroll_containers (browser_observe overview) and whole: true"}:{})};
+    const kept=await measurePhase("artifact_store",()=>output.captures?
       artifacts.storeCaptures(output.captures.map(capture=>({...capture,expected:expected(capture.expected)})),
         surface,output.render,output.source,browserSettings):
       artifacts.store(output.bytes,surface,output.expectedPixels??expected(output.expected),output.render,output.tile,output.source,browserSettings));
+    return kept.status==="OK"&&Object.keys(further).length?{...kept,data:{...kept.data,...further}}:kept;
   }
   async function preview(input){
     if(!exact(input,[]))return invalid();
@@ -1989,8 +2020,31 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       if(!location())return {status:"SURFACE_NOT_OBSERVED"};
       const began=performance.now();
       try{
-        const result=await measurePhase("dom_read",()=>semantics.observe(input,scope,tracker?.begin));
+        const phase_ms={};
+        const read=async()=>{const from=performance.now(),answer=await measurePhase("dom_read",()=>semantics.observe(input,scope,tracker?.begin));phase_ms.read=(phase_ms.read??0)+Math.round(performance.now()-from);return answer;};
+        let result=await read();
+        // A page that changed while it was read is read again: nobody's reference is stale when nobody gave one. A page that goes on
+        // changing is told as that.
+        if(!["since","cursor","row_cursor","revision","ref"].some(key=>Object.hasOwn(input,key))){
+          const until=began+Math.min(4000,callTimeLeft()-1500,reservation?reservation.expires-began-500:Infinity);
+          for(let pause=120;result.status==="STALE_REFERENCE"&&!callEnded()&&performance.now()+pause<until;pause=Math.min(600,pause*2)){
+            await new Promise(resolve=>setTimeout(resolve,pause));
+            if(!location())return {status:"SURFACE_NOT_OBSERVED"};
+            result=await read();
+          }
+          if(result.status==="STALE_REFERENCE")result={status:"STILL_LOADING",data:{reason:"page_changing",waited_ms:Math.round(performance.now()-began),next_step:"wait with browser_ready, then observe again"}};
+        }
         if(callEnded())return {status:"DEADLINE_REACHED"};
+        // No table yet, or an empty one, says nothing while the page is still being filled.
+        if(input.view==="rows"&&(result.status==="NOT_FOUND"||result.data?.reason==="table_not_found"||result.status==="OK"&&result.data?.rows?.length===0)){
+          const render=await measurePhase("dom_read",renderState);
+          if(render.state==="LOADING"){
+            if(result.status!=="OK")return {status:"STILL_LOADING",data:{reason:"page_loading",tables:result.tables??result.data?.tables??0,rows_final:false,render,
+              next_step:"wait with browser_ready for a word of the table, then read the rows again"}};
+            result={...result,data:{...result.data,rows_final:false}};
+          }
+        }
+        if(result.status==="OK"&&result.data&&["rows","overview","content","region","target"].includes(input.view))result={...result,data:{...result.data,...(phase_ms.read>=100?{phase_ms}:{})}};
         if(result.status!=="OK"||!result.data||typeof result.data!=="object")return result;
         // Paged projections measure the actual render metadata before selecting
         // items; do not append another field after the byte budget is applied.
@@ -2095,12 +2149,23 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
   }
   function scroll(input,reservation=null){
     if(!validScroll(input))return invalid();
-    const {pixels}=input;
+    const {pixels,x=0,y=pixels??0,edge:to=null,ref,revision}=input;
     return run(async()=>{
       const surface=location();
       if(!surface)return {status:"SURFACE_NOT_OBSERVED"};
-      ensureCallLives();effectStarted=true;await page.mouse.wheel(0,pixels);
-      return location()===surface?{status:"OK",data:{surface}}:{status:"SURFACE_NOT_OBSERVED"};
+      ensureCallLives();effectStarted=true;
+      const result=await semantics.scroll({x,y,to,...(ref===undefined?{}:{ref,revision})},scope);
+      if(result.status!=="OK")return result;
+      const {canvas,...data}=result.data;
+      // A map or a drawing scrolls by itself and has no place that can be read: the wheel is turned over it, and the answer says that much.
+      if(["not_scrollable","everything_is_in_view"].includes(data.reason)&&canvas&&ref===undefined&&!to){
+        await page.mouse.wheel(x,y);
+        return {status:"OUTCOME_UNVERIFIED",data:{surface,moved:"unknown",reason:"wheel_over_a_drawing",effect:"unknown",next_step:"look with browser_preview"}};
+      }
+      if(location()!==surface)return {status:"SURFACE_NOT_OBSERVED"};
+      if(!data.moved&&!["at_end","at_start","everything_is_in_view"].includes(data.reason))return {status:"ELEMENT_NOT_ACTIONABLE",data:{surface,effect:"none",...data,
+        ...(ref===undefined?{next_step:"browser_observe view overview lists scroll_containers with a ref each"}:{})}};
+      return {status:"OK",data:{surface,...data}};
     },reservation,false,false,false,true);
   }
   const batchOperations=Object.freeze({navigate,ready,act_ref:actRef,act_point:actPoint,act_target:actTarget,observe,capture,scroll});

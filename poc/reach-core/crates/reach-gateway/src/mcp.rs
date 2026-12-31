@@ -636,6 +636,7 @@ impl Mcp {
                 let mut value = match answer {
                     BindingReply::Status(mut status) => {
                         catalog::attach_invalid_field(&mut status, tool, &described);
+                        catalog::attach_example(&mut status, name, &described);
                         catalog::attach_error(&mut status);
                         json!({"isError":status["status"] != "OK", "content":[{"type":"text","text":status.to_string()}]})
                     }

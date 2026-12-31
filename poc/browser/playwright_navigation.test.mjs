@@ -393,8 +393,10 @@ test("universal navigation accepts pinned absolute URLs and rejects foreign or a
  assert.deepEqual(await browser.navigate(target),{status:"OK",data:{surface:"page"}});
  assert.deepEqual(await browser.navigate({...target,url:"https://another.invalid/preferences"}),
   {status:"INVALID_INPUT",data:{field:"url",reason:"not_on_this_site"}});
+ // One address, given once: which of the two is too much is said.
+ assert.deepEqual(await browser.navigate({...target,path:"/preferences"}),{status:"INVALID_INPUT",data:{effect:"none",field:"url",reason:"either_path_or_url"}});
+ assert.deepEqual(await browser.navigate({surface:"page",url:origin+"/#/cases"}),{status:"INVALID_INPUT",data:{effect:"none",field:"url",reason:"the_part_after_the_hash_is_not_taken"}});
  for(const invalid of [
-  {...target,path:"/preferences"},
   {...target,url:"https://user@fixture.invalid/preferences"},
   {...target,url:"//fixture.invalid/preferences"}
  ])assert.deepEqual(await browser.navigate(invalid),{status:"INVALID_INPUT"});
