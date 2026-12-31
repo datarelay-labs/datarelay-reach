@@ -116,8 +116,11 @@ recover_switch() {
     die "$SWITCH cannot be read; nothing was changed" 6
   log "the switch of $STAMP was cut off (mode: $MODE, to $rev)"
   if [[ $MODE == edge ]]; then exec 9>&-; exec bash "$HERE/edge.sh" recover; fi
+  # What a rollback goes to, and what is only started again, served before. A candidate has to pass whole.
+  local way_back=""
+  [[ $MODE != rollback && $MODE != restart ]] || way_back=1
   if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT" && wait_ready "$CORE_UNIT" core_ready &&
-    verify_loaded "$rev" "$config" "$pin" >/dev/null && stable_for "$CORE_UNIT" core_ready; then
+    WAY_BACK=$way_back verify_loaded "$rev" "$config" "$pin" >/dev/null && stable_for "$CORE_UNIT" core_ready; then
     # Everything a finished switch is asked for holds: only the last lines of the script were missing.
     record_current "$rev"
     if [[ $MODE == first ]]; then "$SYSTEMCTL" enable "$CORE_UNIT"; fi
@@ -131,7 +134,7 @@ recover_switch() {
       # Asked before anything is stopped: files that contradict each other are for a person to look at.
       previous_ready || die "the release before cannot be proven ($SET); nothing was changed" 6
       if "$SYSTEMCTL" is-active --quiet "$CORE_UNIT" && core_ready && [[ $(digest "$LIVE") == "$OLD_HASH" ]] &&
-        verify_loaded "$OLD" "$OLD_HASH" "$OLD_PIN" >/dev/null; then
+        WAY_BACK=1 verify_loaded "$OLD" "$OLD_HASH" "$OLD_PIN" >/dev/null; then
         # It never stopped serving. It may have been asked to make room.
         if [[ -n $OLD_UNIT ]]; then install -m 0644 "$OLD_UNIT" "$UNIT" && "$SYSTEMCTL" daemon-reload; fi
         if can_drain; then DRAINED=1; resume_core; fi
@@ -143,7 +146,7 @@ recover_switch() {
     restart)
       # The same release: only the Core has to run again.
       "$SYSTEMCTL" start "$CORE_UNIT" && wait_ready "$CORE_UNIT" core_ready && stable_for "$CORE_UNIT" core_ready &&
-        verify_loaded "$rev" "$config" "$pin" >/dev/null || die "reach-core $rev does not come up ($READY_WHY); look at journalctl -u $CORE_UNIT" 5
+        WAY_BACK=1 verify_loaded "$rev" "$config" "$pin" >/dev/null || die "reach-core $rev does not come up ($READY_WHY); look at journalctl -u $CORE_UNIT" 5
       end_switch
       log "reach-core $rev serves again"
       exit 0 ;;

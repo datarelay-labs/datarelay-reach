@@ -1745,23 +1745,18 @@ impl Server {
         }
         let space = free(&self.state_dir);
         let evidence = self.workers.evidence();
-        let held = || crate::file_limits::Held {
+        // Read once: the number that is named is the one the grade goes by.
+        let limits = evidence.limits.get();
+        let held = crate::file_limits::Held {
             working: self.workers.artifact_usage().held_bytes(),
             kept: evidence.usage().sealed_bytes(),
         };
-        let quotas = space.map(|(free, total)| {
-            evidence
-                .limits
-                .get()
-                .check(crate::file_limits::Disk { free, total }, held())
-        });
         let room = space.map_or_else(String::new, |(free, total)| {
-            let (stays, files) = evidence
-                .limits
-                .get()
-                .room(&crate::file_limits::Disk { free, total }, &held());
+            let (stays, files) = limits.room(&crate::file_limits::Disk { free, total }, &held);
             room_needed(stays, files)
         });
+        let quotas =
+            space.map(|(free, total)| limits.check(crate::file_limits::Disk { free, total }, held));
         metrics.push(metric(
             "disk",
             "Free space for the state",

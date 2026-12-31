@@ -355,9 +355,7 @@ build_bundle() {
 
 # Always check the expected paths, even when the previous Core predates manifest support.
 verify_files() {
-  local rev=$1 cfg=$2 pin=$3 bin=$RELEASE_DIR/reach-core.$1 dir=$RELEASE_DIR/reach-worker.$1 rdp how=verify-previous
-  # Only what is being deployed is held to all that a manifest names today.
-  [[ $rev != "${SHA:-}" ]] || how=verify
+  local rev=$1 cfg=$2 pin=$3 bin=$RELEASE_DIR/reach-core.$1 dir=$RELEASE_DIR/reach-worker.$1 rdp
   [[ $pin =~ ^[a-f0-9]{64}$ && ! -L $bin && ! -L $dir ]] || return 1
   [[ $rev =~ ^[0-9a-f]{40}$ && -x $bin && -x $NODE && -x $OPENSSL &&
      $(digest "$bin") == "$(cut -d' ' -f1 "$bin.sha256")" &&
@@ -374,7 +372,8 @@ verify_files() {
     [[ $rdp == "$RELEASE_DIR/reach-rdp-worker.$rev" && -x $rdp &&
        $(digest "$rdp") == "$(jq -er .rdp.worker_sha256 "$cfg")" ]] || return 1
   fi
-  bundle_tool "$how" "$dir" "$rev" || return 1
+  # All that a manifest names today is asked for, unless the caller says that this is the release before (WAY_BACK=1).
+  bundle_tool "$([[ ${WAY_BACK:-} == 1 ]] && echo verify-previous || echo verify)" "$dir" "$rev" || return 1
   as_aella "$NODE" --check "$dir/worker-host/worker_main.mjs" || return 1
   as_aella env PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" "$bin" check-config "$cfg"
 }
@@ -434,7 +433,9 @@ history_check() {
 
 save_previous() {
   local rev=$1 cfg=$2 pin=$3 bin=$RELEASE_DIR/reach-core.$1 saved=$LIVE.pre-$SHA
-  verify_files "$rev" "$cfg" "$pin" || die "previous release incomplete" 6
+  # The pin of one that has none in its configuration comes from its own folder, and vouches for nothing.
+  WAY_BACK=$([[ $(jq -r '.worker_manifest_sha256 // empty' "$LIVE") == "$pin" ]] && echo 1) \
+    verify_files "$rev" "$cfg" "$pin" || die "previous release incomplete" 6
   history_check "$bin" "$cfg" || die "previous release incompatible with current history" 6
   if [[ -e $saved ]]; then saved=$(mktemp "$saved.XXXXXXXX"); fi
   install_owned -m 0600 "$cfg" "$saved.new"
@@ -494,7 +495,7 @@ previous_ready() {
   OLD_CFG=$CONFIG_DIR/previous.json
   install_owned -m 0600 "$saved" "$OLD_CFG" || return 1
   [[ $(digest "$OLD_CFG") == "$OLD_HASH" ]] || return 1
-  verify_files "$OLD" "$OLD_CFG" "$OLD_PIN" || return 1
+  WAY_BACK=1 verify_files "$OLD" "$OLD_CFG" "$OLD_PIN" || return 1
   history_check "$bin" "$OLD_CFG"
 }
 
@@ -506,7 +507,7 @@ restore_previous() {
     install -m 0644 "$OLD_UNIT" "$UNIT" && "$SYSTEMCTL" daemon-reload || die "unit restore failed" 6
   fi
   "$SYSTEMCTL" start "$CORE_UNIT" && wait_ready "$CORE_UNIT" core_ready &&
-    stable_for "$CORE_UNIT" core_ready && verify_loaded "$OLD" "$OLD_HASH" "$OLD_PIN" ||
+    stable_for "$CORE_UNIT" core_ready && WAY_BACK=1 verify_loaded "$OLD" "$OLD_HASH" "$OLD_PIN" ||
     die "previous release failed loaded verification" 5
   record_current "$OLD" || die "cannot record restored release" 5
 }

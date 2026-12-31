@@ -50,7 +50,9 @@ export FIXTURE
   cd "$FIXTURE/deps"
   npm ci --omit=dev --ignore-scripts --offline --no-audit --no-fund >/dev/null
   rev=$(jq -er '.browsers[]|select(.name=="chromium")|.revision' node_modules/playwright-core/browsers.json)
-  mkdir -p "$FIXTURE/cache/chromium-$rev"
+  mkdir -p "$FIXTURE/cache/chromium-$rev/chrome-linux64"
+  printf '#!/bin/true\n' >"$FIXTURE/cache/chromium-$rev/chrome-linux64/chrome"
+  chmod +x "$FIXTURE/cache/chromium-$rev/chrome-linux64/chrome"
   sed -i "s|^Environment=PLAYWRIGHT_BROWSERS_PATH=.*|Environment=PLAYWRIGHT_BROWSERS_PATH=$FIXTURE/cache|" "$FIXTURE/poc/reach-core/deploy/reach-core-dev.service.example"
 )
 [[ $? == 0 ]] || exit 1
@@ -790,6 +792,20 @@ run_deploy "$SHA2"
 ok "a previous manifest that names one installed tree only is refused" is "$RC" 6
 ok "and what serves stays" pinned "$SHA1"
 aged 'del(.browsers)'
+browser=$(echo "$FIXTURE"/cache/chromium-*/chrome-linux64/chrome)
+mv "$browser" "$T/taken"
+run_deploy "$SHA2"
+ok "an older release without its browser is no way back" is "$RC" 6
+ok "and nothing was switched for it" pinned "$SHA1"
+mv "$T/taken" "$browser"
+# Without a pin in the configuration nothing vouches for what its folder says of itself.
+cp "$T/etc/core.json" "$T/with-pin"
+jq 'del(.worker_manifest_sha256)' "$T/with-pin" >"$T/aged" && cat "$T/aged" >"$T/etc/core.json"
+sha256sum "$T/etc/core.json" | cut -d' ' -f1 >"$T/rel/config.$SHA1.sha256"
+run_deploy "$SHA2"
+ok "an older manifest without a pin is refused" is "$RC" 6
+cat "$T/with-pin" >"$T/etc/core.json"
+sha256sum "$T/etc/core.json" | cut -d' ' -f1 >"$T/rel/config.$SHA1.sha256"
 touch "$T/fail_start"
 run_deploy "$SHA2"
 rm "$T/fail_start"

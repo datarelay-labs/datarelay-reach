@@ -66,7 +66,7 @@ stand_in uname <<<'echo "Linux ${ARCH:-x86_64}"'
 stand_in getent <<<'exit 0'
 stand_in df <<'EOF'
 [[ -n ${DISK:-} ]] || exec /usr/bin/df "$@"
-printf 'Filesystem 1048576-blocks Used Available Capacity Mounted on\n/dev/sda %s 0 %s 0%% /\n' $DISK
+printf '1M-blocks Avail\n%9s %5s\n' $DISK
 EOF
 stand_in curl <<'EOF'
 url=${*: -1}
@@ -167,10 +167,18 @@ TAKEN=18548 ends 3 "the port of the Core" 1.0.0 "${INSTALL[@]}"; says "the port 
 MISSING=libnss3.so ends 3 "a missing library" 1.0.0 "${INSTALL[@]}"; says "a library" "libnss3.so"
 MIN_DISK=999999999 ends 3 "too little room" 1.0.0 "${INSTALL[@]}"; says "too little room" "are free"
 # The number that is asked for is the one with which a new Reach finds its disk good: 5 % of this one, and what the files may take.
-MIN_DISK='' DISK="299271 21595" ends 3 "one MB too little" 1.0.0 "${INSTALL[@]}"; says "one MB too little" "Reach needs 21596 MB there: 14964 MB"
+MIN_DISK='' DISK="299271 21595" ends 3 "one MB too little" 1.0.0 "${INSTALL[@]}"; says "one MB too little" "Reach needs 21596 MiB there: 14964 MiB"
 MIN_DISK='' DISK="299271 21596" ends 0 "just enough" 1.0.0 preflight --host reach.example.com
-MIN_DISK='' DISK="20000 8539" ends 3 "too little on a small disk" 1.0.0 "${INSTALL[@]}"; says "too little on a small disk" "Reach needs 8540 MB there: 1908 MB"
+MIN_DISK='' DISK="20000 8539" ends 3 "too little on a small disk" 1.0.0 "${INSTALL[@]}"; says "too little on a small disk" "Reach needs 8540 MiB there: 1908 MiB"
 MIN_DISK='' DISK="20000 8540" ends 0 "just enough on a small disk" 1.0.0 preflight --host reach.example.com
+# What was kept counts for its room; the rest of a state does not.
+mkdir -p "$REACH_ROOT/var/lib/reach/state/metadata"
+head -c 3M /dev/zero >"$REACH_ROOT/var/lib/reach/state/metadata/other"
+MIN_DISK='' DISK="20000 8539" ends 3 "a state without files" 1.0.0 preflight --host reach.example.com
+mkdir "$REACH_ROOT/var/lib/reach/state/evidence"
+head -c 3M /dev/zero >"$REACH_ROOT/var/lib/reach/state/evidence/file"
+MIN_DISK='' DISK="20000 8537" ends 0 "a state with files" 1.0.0 preflight --host reach.example.com
+rm -r "$REACH_ROOT/var/lib/reach"
 ends 2 "no name" 1.0.0 install
 ends 2 "a name that is none" 1.0.0 install --host localhost
 ends 2 "a certificate without its key" 1.0.0 "${INSTALL[@]}" --cert /dev/null

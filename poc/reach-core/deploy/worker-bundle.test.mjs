@@ -24,7 +24,9 @@ test('a pinned manifest must name both installed trees', t => {
     write(key+'/package.json',JSON.stringify(packages[key]));
   }
   write('node_modules/playwright-core/browsers.json',JSON.stringify({browsers:[{name:'chromium',revision:'1'}]}));
-  write('chromium-1/browser','test');
+  write('chromium-1/chrome-linux64/chrome','test');
+  const browser = join(root,'chromium-1/chrome-linux64/chrome');
+  fs.chmodSync(browser,0o755);
   const files = {};
   for (const path of ['worker-host/worker_main.mjs','worker-probe.mjs']) files[path] = write(path,'');
   const manifest = {source_sha:'a'.repeat(40),files,packages:[],node:process.version,chromium:'1',
@@ -48,6 +50,11 @@ test('a pinned manifest must name both installed trees', t => {
   assert.notEqual(verify(before).status,0,'a candidate names both');
   const older = verify(before,'verify-previous');
   assert.equal(older.status,0,older.stderr);
+  fs.renameSync(browser,browser+'.gone');
+  const emptied = verify(before,'verify-previous');
+  assert.notEqual(emptied.status,0);
+  assert.match(emptied.stderr,/no browser in chromium-1/);
+  fs.renameSync(browser+'.gone',browser);
   assert.equal(verify(manifest,'verify-previous').status,0);
   for (const [changed, why] of [[{modules_sha256:undefined},'modules_sha256'],[{browsers:undefined},'browsers'],
     [{modules_sha256:'0'.repeat(64)},'modules_sha256'],[{browsers:{}},'browsers'],

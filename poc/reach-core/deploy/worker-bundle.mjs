@@ -76,6 +76,14 @@ function inventory() {
     ajv:lock['node_modules/ajv'].version, lock_sha256:hash('package-lock.json')};
 }
 
+const startable = name => {
+  const root = join(process.env.PLAYWRIGHT_BROWSERS_PATH,name);
+  return fs.readdirSync(root,{withFileTypes:true}).filter(d=>d.isDirectory()).some(d=>['chrome','chrome-headless-shell','headless_shell'].some(file => {
+    const info = fs.statSync(join(root,d.name,file),{throwIfNoEntry:false});
+    return info?.isFile() && info.size > 0 && (info.mode & 0o111);
+  }));
+};
+
 if (mode === 'build') {
   const {files, packages} = closure();
   if (process.env.NPM_CI) execFileSync('/bin/sh',['-ec',process.env.NPM_CI],{cwd:root,stdio:'ignore'});
@@ -102,7 +110,11 @@ if (m.files['worker-host/node_floor.mjs']) {
 }
 const line = version => version.split('.')[0];
 for (const [key,value] of Object.entries(inventory())) {
-  if (unnamed.includes(key)) continue;
+  if (unnamed.includes(key)) {
+    // Not which browser it was, but that there is one: a folder that was emptied is no way back.
+    if (key === 'browsers') for (const name of Object.keys(value)) check(startable(name),'no browser in '+name);
+    continue;
+  }
   // A security update replaces the Node.js of the server and must not take the way back to the release before. Its line stays.
   if (key === 'node') { check(line(m.node) === line(value),'worker runtime mismatch: Node.js was '+m.node); continue; }
   check(JSON.stringify(m[key]) === JSON.stringify(value),'worker runtime mismatch: '+key);
