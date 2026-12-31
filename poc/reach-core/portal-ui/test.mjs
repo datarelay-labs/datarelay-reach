@@ -1361,7 +1361,8 @@ test("English interface assets", () => {
   for (const dir of ["src","dist","../crates/reach-gateway/src","../contract"]) {
     for (const path of readdirSync(dir,{recursive:true})) {
       if (!/\.(tsx?|js|html|css|rs)$/.test(path) || path==="admin/zones.ts") continue;
-      const source = read(dir+"/"+path).split("\n#[cfg(test)]\nmod tests")[0];
+      // What only the tests are made of is no interface: each item marked so, up to its closing brace.
+      const source = read(dir+"/"+path).split("\n#[cfg(test)]\nmod tests")[0].replace(/\n#\[(?:cfg\(test\)|(?:tokio::)?test)\]\n[^]*?\n\}(?=\n|$)/g,"");
       const found = source.match(/[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u);
       assert.equal(found?.[0],undefined,path);
     }
