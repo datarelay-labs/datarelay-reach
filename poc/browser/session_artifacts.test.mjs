@@ -175,9 +175,6 @@ test("D6 captures record validated source url and title in capture and list resu
  const put=(value,surface="page")=>store.store(png,surface,undefined,undefined,undefined,value);
  try{
    const single=put(source);
-   const privatePage=put({url:"https://user:pw@example.test/invite/abc?key=value#frag",title:"Sign in token=hidden"});
-   assert.equal(privatePage.data.source_url,"https://example.test/");
-   assert.equal(privatePage.data.source_title,null);
    assert.equal(single.status,"OK");
    assert.deepEqual([single.data.source_url,single.data.source_url_redacted,single.data.source_title],
      ["https://example.test/report",true,"Quarterly report"]);
@@ -193,7 +190,7 @@ test("D6 captures record validated source url and title in capture and list resu
    assert.deepEqual(tiles.data.tiles.map(item=>[item.source_url,item.source_title]),
      [["https://example.test/report","Quarterly report"],["https://example.test/report","Quarterly report"]]);
    const listed=(await store.list()).data.artifacts;
-   assert.equal(listed.length,6);
+   assert.equal(listed.length,5);
    assert.ok(listed.every(item=>Object.hasOwn(item,"source_url")&&Object.hasOwn(item,"source_title")));
    assert.equal(Object.hasOwn(store.store(png,"page").data,"source_url"),false,"callers without a source store none");
    for(const bad of [{url:"javascript:alert(1)",title:null},{url:"https://x.test/\nfoo",title:null},
@@ -201,6 +198,20 @@ test("D6 captures record validated source url and title in capture and list resu
      {url:"https://x.test/",title:7},{url:"https://x.test/",url_redacted:false,title:null},
      {url:"https://x.test/"+"a".repeat(2100),title:null},"text"])
      assert.deepEqual(put(bad),{status:"INVALID_CAPTURE"},JSON.stringify(bad));
+ }finally{store.close();}
+});
+
+test("a capture keeps which page it shows, and nothing that signs somebody in",()=>{
+ const store=createSessionArtifacts({origin,verify:async()=>({authenticated:true})});
+ try{
+   for(const [given,kept] of [
+     [["https://user:pw@example.test/invite/a8Kq2z?key=value#frag","Sign in token=hidden"],["https://example.test/invite/REDACTED?key=value#frag",true,"Sign in token=…"]],
+     [["https://example.test/cases/case-detail/66f1a2b3c4d5e6f7a8b9c0d1?tab=2","Case #1106 - 120934 events"],["https://example.test/cases/case-detail/66f1a2b3c4d5e6f7a8b9c0d1?tab=2",undefined,"Case #1106 - 120934 events"]],
+     [["https://example.test/a?access_token=abc","Your code is 123456"],["https://example.test/a?access_token=REDACTED",true,"Your code is …"]],
+     [["https://example.test/reset/password-help","https://example.test/a?x=1"],["https://example.test/reset/password-help",undefined,null]]]){
+     const {data}=store.store(png,"page",undefined,undefined,undefined,{url:given[0],title:given[1]});
+     assert.deepEqual([data.source_url,data.source_url_redacted,data.source_title],kept);
+   }
  }finally{store.close();}
 });
 

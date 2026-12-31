@@ -564,8 +564,7 @@ test("Chromium", async (t) => {
     second.evidence.client = "Evening";
     first.evidence.page = "Reports · https://reports.example/weekly";
     await p.goto(url);
-    const summary=p.getByText(/Collected 2 times/);
-    await summary.click();
+    const summary=p.getByText(/Collected 2 times by Morning, Evening · One original is stored/);
     const group=summary.locator("..");
     assert.equal(await group.getByRole("button",{name:"Download"}).count(),2);
     assert.ok(await group.getByRole("button",{name:/Keep as member evidence/}).isVisible());

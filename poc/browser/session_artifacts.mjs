@@ -1,6 +1,6 @@
 // A private, per-binding store. Artifact bytes never leave this store through
 // a public path; a delivery adapter must recheck the same binding first.
-import {withoutSecrets} from "./page_secrets.mjs";
+import {pageFacts} from "./page_secrets.mjs";
 import {createHash,randomUUID} from "node:crypto";
 import {copyFileSync, createReadStream, closeSync, mkdirSync, openSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync} from "node:fs";
 import {join} from "node:path";
@@ -97,16 +97,10 @@ export function createSessionArtifacts({origin,verify,evictDelivered=false,valid
     if(url!==null&&(!plain(url)||url.length>2048||!/^https?:\/\//i.test(url)))return null;
     if(redacted!==undefined&&redacted!==true)return null;
     if(title!==null&&(!plain(title)||title.length>200))return null;
-    let address=url,hidden=redacted;
-    const sensitive=/(?:password|passwd|secret|token|credential|one.time|magic.link|invite|invitation|verify|reset|otp|api.key|bearer|passcode|ticket|signature|[?=#@]|[\w-]{24,}|\b\d{6}\b)/iu;
-    if(url)try{
-      const page=new URL(withoutSecrets(url).href);
-      page.search="";page.hash="";
-      if(sensitive.test(decodeURIComponent(page.pathname)))page.pathname="/";
-      address=page.href;
-      hidden ||= address!==url;
-    }catch{address=null;hidden=true;}
-    return {source_url:address,...(hidden?{source_url_redacted:true}:{}),source_title:title&&sensitive.test(title)?null:title};
+    try{
+      const page=pageFacts(url,title);
+      return {source_url:page.href,...(redacted||page.redacted?{source_url_redacted:true}:{}),source_title:page.title};
+    }catch{return null;}
   }
   function captureFields({bytes,expected,tile},scope,render,source){
     const size=dimensions(bytes);

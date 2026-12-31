@@ -1,14 +1,15 @@
 use super::*;
 use serde_json::Map;
 
-fn part(text: &str, default: &str) -> String {
+/// A part of a file name: what file systems and shells take, no more than `most` bytes of it, cut between characters.
+fn part(text: &str, default: &str, most: usize) -> String {
     let mut clean = String::new();
     for c in text.chars().filter(|c| {
         !c.is_control()
             && !"/\\\"<>:|?*%;".contains(*c)
             && !matches!(c,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
     }) {
-        if clean.len() + c.len_utf8() > 38 {
+        if clean.len() + c.len_utf8() > most {
             break;
         }
         clean.push(c);
@@ -47,8 +48,8 @@ fn capture_name(app: &str, zone: &str, data: &Map<String, Value>) -> String {
         .unwrap_or_default();
     format!(
         "{} - {} - {stamp}{tile}.png",
-        part(app, "Application"),
-        part(title, "Page")
+        part(app, "Application", 48),
+        part(title, "Page", 120)
     )
 }
 

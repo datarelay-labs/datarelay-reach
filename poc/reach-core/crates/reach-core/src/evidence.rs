@@ -362,7 +362,7 @@ impl EvidenceVault {
         let store = self.store(member);
         let mut vault = when_free(&store);
         let size = vault.additional_bytes(&evidence);
-        if size == 0 && !vault.has(id) {
+        if vault.shares_original(&evidence) && !vault.has(id) {
             if let Some(state) = self.durable.as_ref().and_then(|d| d.state.as_ref()) {
                 let marked = state.begin().and_then(|mut txn| {
                     reach_state::guard::mark(&mut txn, "evidence-collections")?;

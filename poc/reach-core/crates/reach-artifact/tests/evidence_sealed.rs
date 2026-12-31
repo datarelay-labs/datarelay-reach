@@ -507,3 +507,37 @@ fn two_kept_collections_charge_one_original() {
     member.discard(&b);
     assert_eq!(w.shared.owner_bytes("member-1"), 0);
 }
+
+/// The limit of a member counts what is on the disk: an item that goes gives back nothing while another one names its original.
+#[test]
+fn making_room_counts_an_original_that_somebody_still_names() {
+    struct Room;
+    impl reach_artifact::store::FilePolicy for Room {
+        fn limits(&self) -> Limits {
+            Limits::default()
+        }
+        fn kept(&self) -> (usize, u64) {
+            (10, 39_999)
+        }
+        fn reserve(&self, _: &Path, _: u64) -> Option<reach_artifact::store::DiskReservation> {
+            Some(Arc::new(()))
+        }
+    }
+    let w = world("room");
+    w.shared.set_policy(Arc::new(Room));
+    let mut live = w.session();
+    let mut member = w.evidence();
+    let (a, bytes) = capture(&mut live, 1);
+    let (b, _) = capture(&mut live, 1);
+    let (c, other) = capture(&mut live, 2);
+    assert_eq!((bytes.len(), other.len()), (20_000, 20_000));
+    assert_eq!(keep(&mut live, &mut member, &a), "OK");
+    assert_eq!(keep(&mut live, &mut member, &b), "OK");
+    let mut take = |gone: &[String]| {
+        let item = live.preserve(&c).unwrap();
+        member.accept_work_evidence(item, "site-a", "", gone).status
+    };
+    assert_eq!(take(&[]), "ARTIFACT_LIMIT");
+    assert_eq!(take(std::slice::from_ref(&b)), "ARTIFACT_LIMIT");
+    assert_eq!(take(&[a, b]), "OK");
+}

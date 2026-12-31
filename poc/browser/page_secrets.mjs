@@ -106,6 +106,35 @@ export function withoutSecrets(address){
  return {href:url.href,redacted:changed};
 }
 
+// Which page a picture shows, as it is kept with the picture: the address and the title, without what signs somebody in. The path, the
+// query and the numbers of the page stay, because they say which page it was.
+export function pageFacts(address,title){
+ let href=address,redacted=false;
+ if(address!==null){
+  const safe=withoutSecrets(address),url=new URL(safe.href);
+  redacted=safe.redacted||/^[a-z]+:\/\/[^/?#]*@/iu.test(address);
+  // A link that lets its holder in carries the secret in its path.
+  let after=false;
+  url.pathname=url.pathname.split("/").map(part=>{
+   const hide=/^eyJ[\w-]{8,}\.[\w-]{8,}\./u.test(part)||after&&part.length>=6&&!/^[a-z]+(?:[-_][a-z]+)*$/u.test(part);
+   if(part)after=/^(?:invites?|invitations?|join|verify|verification|confirm|activate|activation|reset|reset[-_]password|password[-_]reset|magic(?:[-_]?link)?|one[-_]time|otp|tokens?|t)$/iu.test(part);
+   if(hide)redacted=true;
+   return hide?"REDACTED":part;
+  }).join("/");
+  href=url.href;
+ }
+ let words=title;
+ if(words!==null){
+  // A page without a title is shown under its address.
+  if(/^\s*(?:[a-z][\w+.-]*:)?\/\//iu.test(words))words=null;
+  else words=words.replace(/((?:password|passwd|passcode|secret|token|credential|api[ _-]?key|비밀번호|토큰)\s*[:=]\s*)\S+/giu,"$1…")
+   .replace(/((?:\b(?:code|otp|pin)\b|인증\s?(?:번호|코드))[^\d]{0,12})\d{4,8}\b/giu,"$1…")
+   .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/gu,"…")
+   .replace(/[\w-]{24,}/gu,value=>/\d/u.test(value)&&/[a-z]/iu.test(value)?"…":value).trim()||null;
+ }
+ return {href,redacted,title:words};
+}
+
 /** A page function that carries the helpers it calls: Playwright sends a function to the page as its text alone. */
 export function withHelpers(fn,...helpers){
  // The text is this module's own source, never a caller's.

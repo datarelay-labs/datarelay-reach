@@ -158,15 +158,17 @@ export function Activity({model: m}: {model: ActivityModel}) {
       controlled.set(session.work_id, targets);
     }
   }
-  const groups = new Map<string, React.ReactNode[]>();
+  // One original may have been collected more than once, by several AI clients or Works: it is stored once, and each collection is told.
+  const groups = new Map<string, {rows: React.ReactNode[]; name: string; by: Set<string>}>();
   for (const [i,card] of cards.entries()) for (const [j,block] of card.sections.entries()) {
     const e = block.evidence;
     const key = e && /^[a-f0-9]{64}$/.test(e.sha) ? e.sha + "/" + e.bytes : i+"-"+j;
-    const rows = groups.get(key) ?? [];
-    rows.push(<ActivityRow page={m.page} key={i+"-"+j} title={card.title} block={block}
+    const group = groups.get(key) ?? {rows: [], name: e?.filename ?? "", by: new Set<string>()};
+    if (e?.client) group.by.add(e.client);
+    group.rows.push(<ActivityRow page={m.page} key={i+"-"+j} title={card.title} block={block}
       identity={identities.get(block.work?.id ?? block.sessions?.[0]?.work_id ?? "")}
       desktops={block.work ? controlled.get(block.work.id) ?? [] : []} />);
-    groups.set(key, rows);
+    groups.set(key, group);
   }
   const address = m.page === "clients" && m.address;
   if (!cards.length && m.notice?.tone === "critical") return null;
@@ -177,9 +179,9 @@ export function Activity({model: m}: {model: ActivityModel}) {
         <Card>
           {cards.length ? (
             <ItemList>
-              {[...groups].map(([key,rows]) => rows.length === 1 ? rows[0] : (
-                <details key={key}>
-                  <summary>Collected {rows.length} times · SHA-256 {key.slice(0,12)}</summary>
+              {[...groups].map(([key,{rows,name,by}]) => rows.length === 1 ? rows[0] : (
+                <details key={key} open>
+                  <summary>{name} · Collected {rows.length} times{by.size > 0 && " by " + [...by].join(", ")} · One original is stored</summary>
                   <ItemList>{rows}</ItemList>
                 </details>
               ))}
@@ -209,7 +211,7 @@ export function Activity({model: m}: {model: ActivityModel}) {
         {m.page === "files" && <div className="reach-meta">
           <div>Temporary files end with the browser or Work. Keep originals you need before closing.</div>
           <div>Kept files survive Work closing and browser sign-out. Download a copy before expiry or deletion.</div>
-          Coverage and freshness are unverified.
+          <div>This list shows what was collected. It does not show whether a page or a case was collected completely.</div>
         </div>}
       </PageSection>
     </>

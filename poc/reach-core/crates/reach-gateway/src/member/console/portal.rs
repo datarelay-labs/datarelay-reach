@@ -623,7 +623,7 @@ pub(super) fn controls_on(
 }
 
 fn files(rows: Vec<File>, names: &HashMap<String, String>, model: &mut Model) -> String {
-    let mut out=String::from("<h1>Evidence and files</h1><p>Coverage and freshness are unverified. Kept files remain until expiry, deletion or full cleanup.</p>");
+    let mut out=String::from("<h1>Evidence and files</h1><p>This list shows what was collected. It does not show whether a page or a case was collected completely. Kept files remain until expiry, deletion or full cleanup.</p>");
     if rows.is_empty() {
         out.push_str("<p>No available evidence.</p>")
     }

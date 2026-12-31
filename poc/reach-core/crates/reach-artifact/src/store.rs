@@ -2617,8 +2617,33 @@ impl<E: Env> ArtifactStore<E> {
         })
     }
 
+    /// Whether this member keeps the same original already: then only a record is added, no bytes.
+    pub fn shares_original(&self, evidence: &Evidence) -> bool {
+        self.matching_original(&evidence.entry).is_some()
+    }
+
+    /// What the disk gives back when all of `gone` go: an original that somebody else of them still names stays.
+    fn freed_by(&self, gone: &[String], keeps: Option<(&str, &str)>) -> u64 {
+        let mut counted = HashSet::new();
+        self.entries
+            .iter()
+            .filter(|held| gone.contains(&held.id))
+            .filter(|held| {
+                if !held.sealed {
+                    return true;
+                }
+                let shared = keeps == Some(held.binding())
+                    || self.entries.iter().any(|other| {
+                        !gone.contains(&other.id) && other.binding() == held.binding()
+                    });
+                !shared && counted.insert(held.binding())
+            })
+            .map(Entry::bytes)
+            .sum()
+    }
+
     pub fn additional_bytes(&self, evidence: &Evidence) -> u64 {
-        if self.matching_original(&evidence.entry).is_some() {
+        if self.shares_original(evidence) {
             0
         } else {
             evidence.size()
@@ -2734,14 +2759,9 @@ impl<E: Env> ArtifactStore<E> {
             .iter()
             .filter(|held| held.metadata.is_some() && !spared.contains(&held.id))
             .count();
-        let leaving: u64 = self
-            .entries
-            .iter()
-            .filter(|held| spared.contains(&held.id))
-            .map(|held| held.data.as_ref().map_or(held.size, |d| d.len() as u64))
-            .sum();
-        let held = (self.total + self.file_bytes).saturating_sub(leaving);
         let source = self.matching_original(&entry);
+        let leaving = self.freed_by(spared, source.map(Entry::binding));
+        let held = (self.total + self.file_bytes).saturating_sub(leaving);
         if items >= self.shared.kept().0
             || held + if source.is_some() { 0 } else { size } > self.shared.kept().1
         {
