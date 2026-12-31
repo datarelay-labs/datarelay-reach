@@ -393,6 +393,7 @@ async function runService(t,{authenticate=false,genericTarget=false,openGeneric=
      return;
     }
     await a.console.getByRole("button",{name:"Cancel sign-in"}).click();
+    await a.console.locator("#ending-cancel").click();
     await a.console.locator("#notice").waitFor({state:"visible",timeout:30000});
     assert.equal(await a.console.locator("#notice-title").innerText(),"Sign-in cancelled");
     for(let attempt=0;attempt<50&&(await owned(pid)).length;attempt++)await pause(200);
@@ -591,7 +592,7 @@ async function runService(t,{authenticate=false,genericTarget=false,openGeneric=
       assert.equal(genericApp.state.completedSignIns??0,0);
      }finally{release.resolve();}
      await refused;
-     const confirm=a.console.getByRole("button",{name:"Return control without that input",exact:true});
+     const confirm=a.console.getByRole("button",{name:"Return control anyway",exact:true});
      await confirm.waitFor({timeout:10000});
      await waitForFrame([255,255,255]);
      assert.equal(genericApp.state.completedSignIns,1,"queued verification code and Enter arrived before hand-back");

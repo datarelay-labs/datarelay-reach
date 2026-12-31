@@ -7,10 +7,10 @@ import {liveScript,loginHtml,genericLoginHtml,loginScript,loginScriptFor} from "
 function viewer(inputStatus=503,script=loginScript,signals=AbortSignal){
  const nodes=new Map(),requests=[];
  const element=id=>{
-   if(!nodes.has(id))nodes.set(id,{dataset:{},getAttribute(){},events:{},value:"",removeAttribute(){},addEventListener(name,fn){this.events[name]=fn;}});
+   if(!nodes.has(id))nodes.set(id,{dataset:{},getAttribute(){},setAttribute(){},events:{},value:"",removeAttribute(){},classList:{toggle(){}},focus(){},showModal(){this.open=true;},close(){this.open=false;},addEventListener(name,fn){this.events[name]=fn;}});
    return nodes.get(id);
  };
- const context={crypto:{randomUUID:()=>"fixture"},location:{host:"reach.example:8443"},document:{getElementById:element,addEventListener(){}},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,AbortSignal:signals,
+ const context={crypto:{randomUUID:()=>"fixture"},location:{host:"reach.example:8443",pathname:"/native-login/x/"},document:{getElementById:element,addEventListener(){}},window:{addEventListener(){}},setTimeout,clearTimeout,AbortController,AbortSignal:signals,
    fetch:async(path,options)=>{requests.push([path,options?.body]);if(path==="input" && typeof inputStatus==="function")return inputStatus(options);return {ok:path!=="input",status:path==="input"?inputStatus:204};}};
  runInNewContext(script.replace(/void connect\(\);\nvoid checkReadiness\(\);/u,""),context);
  return {element,requests,returnControl:element("return").events.click};
@@ -23,8 +23,11 @@ test("previously refused input requires an explicit decision before hand-back",a
  await new Promise(setImmediate);
  await returnControl();
  assert.deepEqual(requests.map(([path])=>path),["input"]);
- assert.equal(element("return").textContent,"Return control without that input");
- await returnControl();
+ assert.equal(element("missing").open,true,"the person is asked, once and in words");
+ assert.match(element("missing-text").textContent,/some text/);
+ assert.doesNotMatch(element("missing-text").textContent,/fixture/,"never what was typed");
+ element("missing-return").events.click();
+ await new Promise(resolve=>setTimeout(resolve,50));
  assert.deepEqual(requests.map(([path])=>path),["input","return"]);
 });
 
@@ -44,7 +47,12 @@ test("new input cannot turn an outstanding loss confirmation into an ordinary re
  await returnControl();
  element("capture").value="replacement";
  element("capture").events.input({});
- assert.equal(element("return").textContent,"Return control without that input");
+ assert.equal(element("missing").open,true);
+ assert.deepEqual(requests.map(([path])=>path),["input","input"]);
+ element("missing").open=false;
+ await new Promise(resolve=>setTimeout(resolve,20));
+ await returnControl();
+ assert.equal(element("missing").open,true,"what was lost after the question is asked about anew");
  assert.deepEqual(requests.map(([path])=>path),["input","input"]);
 });
 
@@ -58,7 +66,7 @@ test("a refused composition preview is not a lost keystroke, so it never blocks 
  assert.deepEqual(requests.map(([,body])=>JSON.parse(body)),[{kind:"compose",text:"\ud558"},{kind:"compose",text:""}]);
  await returnControl();
  assert.deepEqual(requests.map(([path])=>path),["input","input","return"]);
- assert.notEqual(element("return").textContent,"Return control without that input");
+ assert.notEqual(element("missing").open,true);
 });
 
 test("the commit is sent the moment a composition ends, ahead of the next syllable's preview, and only once",async()=>{
@@ -200,12 +208,16 @@ test("generic hand-back only confirms return and cancellation identifies the Rea
  const script=loginScriptFor(null,true);
  const {element,returnControl}=viewer(204,script);
  await returnControl();
- assert.equal(element("notice-title").textContent,"Control was returned");
+ assert.equal(element("notice-title").textContent,"Control returned");
  assert.equal(element("notice-text").textContent,"You can close this tab and go back to your AI chat.");
  assert.doesNotMatch(element("notice-title").textContent+element("notice-text").textContent,/signed in|success/i);
  assert.equal(element("address-warning").hidden,true);
  const cancelled=viewer(204,script).element;
- await cancelled("cancel").events.click();
+ cancelled("cancel").events.click();
+ assert.equal(cancelled("ending").open,true,"it is asked once what a cancelled sign-in means");
+ assert.notEqual(cancelled("notice-title").textContent,"Sign-in cancelled");
+ await cancelled("ending-cancel").events.click();
+ assert.equal(cancelled("notice-title").textContent,"Sign-in cancelled");
  assert.equal(cancelled("address-warning").hidden,false);
  assert.equal(cancelled("address-warning").textContent,"Check in the address bar of your browser that this page is at your DataRelay Reach address (reach.example:8443). The logo alone does not prove that this page is real.");
 });
@@ -219,7 +231,7 @@ test("live hand-back drains queued text in order and remembers refusals",async()
  type("late");
  await returning;
  assert.deepEqual(requests.map(([path,body])=>[path,JSON.parse(body).text]),[["input","first"],["input","second"]]);
- assert.equal(element("return").textContent,"Return control without that input");
+ assert.equal(element("missing").open,true);
 });
 
 test("a timed out browser write drops dependent text and the next explicit return works",async()=>{
@@ -232,8 +244,9 @@ test("a timed out browser write drops dependent text and the next explicit retur
  }
  void returnControl();
  await new Promise(resolve=>setTimeout(resolve,100));
- assert.equal(element("return").textContent,"Return control without that input");
- await returnControl();
+ assert.equal(element("missing").open,true);
+ element("missing-return").events.click();
+ await new Promise(resolve=>setTimeout(resolve,50));
  assert.deepEqual(requests.map(([path])=>path),["input","return"]);
 });
 

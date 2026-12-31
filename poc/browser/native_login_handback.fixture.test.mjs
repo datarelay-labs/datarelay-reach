@@ -83,11 +83,11 @@ test("C04 Return control stays pending and says why when a typed input is refuse
   });
   await view.keyboard.type("b");
   await view.locator("#return").click();
-  await view.waitForFunction(()=>/not reached the page/i.test(document.getElementById("status").textContent)&&!document.getElementById("return").disabled,null,{timeout:15000});
+  await view.waitForFunction(()=>document.getElementById("missing").open&&/could not confirm that some text reached the page/i.test(document.getElementById("missing-text").textContent)&&!document.getElementById("return").disabled,null,{timeout:15000});
   assert.deepEqual(returns,[],"control was not handed back over a lost keystroke");
   assert.equal(await view.locator("#notice").isHidden(),true,"the viewer stays usable");
   refuse=false;
-  await view.locator("#return").click();
+  await view.locator("#missing-return").click();
   await view.waitForFunction(()=>!document.getElementById("notice").hidden,null,{timeout:15000});
   assert.equal(returns.length,1);
   assert.equal(await product.locator("#user").inputValue(),"a");

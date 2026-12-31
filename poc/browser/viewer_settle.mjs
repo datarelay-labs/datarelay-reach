@@ -1,8 +1,7 @@
-// The viewer sizes the product page's viewport to the person's window (Adaptive Viewport, clamped to 1024x576..2560x1440,
-// even pixels) and shows the picture pixel for pixel. A person acts on the settled picture, so a test that measures where
+import {sharedViewport} from "./shared_viewport.mjs";
+// The viewer sizes the product page's viewport to the person's window (Adaptive Viewport, within 1024x576..2560x1440 in the
+// window's proportions, even pixels) and shows the picture pixel for pixel. A person acts on the settled picture, so a test that measures where
 // something is waits for it first. Frame pixels equal the product viewport in CSS pixels once settled.
-const even=n=>Math.round(n)-Math.round(n)%2;
-const clamp=(value,low,high)=>even(Math.min(high,Math.max(low,value)));
 
 const readStage=view=>view.evaluate(()=>{const s=document.getElementById("stage"),i=document.getElementById("screen");
   return {w:s.clientWidth*devicePixelRatio,h:s.clientHeight*devicePixelRatio,nw:i.naturalWidth,nh:i.naturalHeight};});
@@ -13,7 +12,7 @@ export async function waitForSettledPicture(view,{timeoutMs=20000}={}){
  let previous="";
  for(;;){
   const stage=await readStage(view);
-  const expected={width:clamp(stage.w,1024,2560),height:clamp(stage.h,576,1440)};
+  const expected=sharedViewport({width:stage.w,height:stage.h});
   const state=JSON.stringify([stage.nw,stage.nh]);
   if(stage.nw===expected.width&&stage.nh===expected.height&&state===previous)return expected;
   previous=state;

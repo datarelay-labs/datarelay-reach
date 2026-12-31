@@ -25,7 +25,7 @@ const scenarios=[
  {label:"the page stays odd when sizing is refused (odd height only)",odd:{width:1280,height:721},refuseSizing:true},
 ];
 
-for(const {label,odd,refuseSizing} of scenarios)test("odd original viewport: "+label+", clicks land and the original comes back",{timeout:120000},async()=>{
+for(const {label,odd,refuseSizing} of scenarios)test("odd original viewport: "+label+", clicks land and a hand-back changes no size",{timeout:120000},async()=>{
  const {key,cert,pin}=await createRelayCertificate();
  const app=express(),server=https.createServer({key,cert},app);
  const controller=new AbortController();
@@ -82,7 +82,7 @@ for(const {label,odd,refuseSizing} of scenarios)test("odd original viewport: "+l
   const end=Date.now()+10000;
   while(handbacks===0&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,100));
   assert.equal(handbacks,1);
-  assert.deepEqual(viewAtHandback,odd,"the odd original viewport is restored before the hand-back is verified");
+  assert.deepEqual(viewAtHandback,viewport,"the page stands as the person left it when the hand-back is verified");
  }finally{
   controller.abort();
   await browser?.close().catch(()=>{});

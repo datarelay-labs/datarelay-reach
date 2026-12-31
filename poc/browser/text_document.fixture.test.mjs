@@ -214,6 +214,8 @@ test("C45 HTML text is unavailable and every existing view keeps its response by
      assert.equal(region.status,"OK",JSON.stringify(region).slice(0,300));
      return JSON.stringify([...views,region],(key,value)=>{
        if(key==="snapshot_ms")return 0;
+       // How long it took is no part of what was read, and is told only when it was long.
+       if(key==="phase_ms")return undefined;
        if(typeof value==="string"&&/^[a-f0-9-]{36}$/u.test(value))return "<opaque>";
        return value;
      });

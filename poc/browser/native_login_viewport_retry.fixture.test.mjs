@@ -116,8 +116,9 @@ test("after a dropped click, typing waits for the next click, Return control war
   await view.waitForTimeout(800);
   assert.deepEqual(inputs.filter(kind=>kind==="key"||kind==="text"),[],"typing before the next click was not sent: "+JSON.stringify(inputs));
   await view.click("#return");
-  await view.waitForFunction(()=>/has not reached the page/i.test(document.getElementById("status")?.textContent??""),null,{timeout:10000});
-  assert.match(await view.textContent("#return"),/without that input/i,"Return control no longer hands over silently");
+  await view.waitForFunction(()=>document.getElementById("missing").open,null,{timeout:10000});
+  assert.match(await view.textContent("#missing-text"),/text reached the page/i,"Return control no longer hands over silently");
+  await view.click("#missing-look");
   // The person aims again at the picture now on screen; that picture is current, so the click is accepted.
   await view.waitForFunction(()=>document.getElementById("screen")?.naturalWidth===1100,null,{timeout:15000});
   await aim();

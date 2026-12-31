@@ -1,6 +1,6 @@
 // Real Chromium on both sides. The person's window (FHD) sets the browser viewport while they hold control, the picture
 // is shown pixel for pixel, clicks land where the person sees them (including far corners that a 1280x720 page would not
-// have), a later resize is followed, and the AI gets its original viewport back on hand-back. Synthetic loopback only.
+// have), a later resize is followed, and the AI goes on at that size after the hand-back. Synthetic loopback only.
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import https from "node:https";
@@ -25,7 +25,7 @@ for(const id of ["corner","left"])document.getElementById(id).addEventListener("
 
 const percentile=(values,p)=>[...values].sort((a,b)=>a-b)[Math.min(values.length-1,Math.floor(values.length*p))];
 
-test("the person's window sets the browser viewport, clicks land where they see them and the AI gets its viewport back",{timeout:120000},async t=>{
+test("the person's window sets the browser viewport, clicks land where they see them and the AI goes on at the same size",{timeout:120000},async t=>{
  const {key,cert,pin}=await createRelayCertificate();
  const app=express(),server=https.createServer({key,cert},app);
  const controller=new AbortController();
@@ -122,14 +122,14 @@ test("the person's window sets the browser viewport, clicks land where they see 
   await product.waitForFunction(()=>window.clicks.length===13,null,{timeout:10000});
   assert.equal((await product.evaluate(()=>window.clicks)).at(-1),"corner");
 
-  // Hand-back: the AI works at the viewport it had before.
+  // Hand-back: the page keeps the size the person saw.
   await view.locator("#return").click();
   await view.waitForFunction(()=>!document.getElementById("work")||document.getElementById("work").hidden,null,{timeout:15000}).catch(()=>{});
   const end=Date.now()+10000;
   while(handbacks===0&&Date.now()<end)await new Promise(resolve=>setTimeout(resolve,100));
   assert.equal(handbacks,1);
-  assert.deepEqual(viewAtHandback,{width:1280,height:720},"restored before the hand-back is verified");
-  assert.deepEqual(product.viewportSize(),{width:1280,height:720});
+  assert.deepEqual(viewAtHandback,size2,"the page stands as the person saw it when the hand-back is verified");
+  assert.deepEqual(product.viewportSize(),size2,"and the AI goes on with it");
  }finally{
   controller.abort();
   await browser?.close().catch(()=>{});

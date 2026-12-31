@@ -27,7 +27,7 @@ async function page({ left = { status: "OK" }, answer = () => ({ status: "OK" })
       addEventListener(type, fn) { listeners[`${id}:${type}`] = fn; },
       setAttribute(name, value) { attributes[name] = String(value); }, getAttribute: (name) => attributes[name] ?? null, removeAttribute(name) { delete attributes[name]; },
       replaceChildren(...children) { this.firstElementChild = children[0]; this.textContent = children.map((child) => child.textContent).join(''); },
-      focus() { this.focused += 1; }, blur() { listeners[`${id}:blur`]?.({}); }, setPointerCapture() {},
+      classList: { toggle() {} }, focus() { this.focused += 1; }, blur() { listeners[`${id}:blur`]?.({}); }, setPointerCapture() {},
       showModal() { this.open = true; }, close() { this.open = false; },
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 240 }),
     };
@@ -57,6 +57,7 @@ async function page({ left = { status: "OK" }, answer = () => ({ status: "OK" })
         if (url.endsWith('/return')) { if (giveBack.status === 'OK') session.state = WATCHED; return reply(200, {}, giveBack); }
         return reply(200, {}, url.endsWith('/leave') ? left : await answer(init.signal));
       }
+      if (url.endsWith('/views')) return reply(200, {}, { views: [] });
       if (url.endsWith('/state')) return reply(200, {}, session.state);
       frames += 1;
       // The first request is answered; the next ones wait, as a desktop that has not changed does not answer.
@@ -492,7 +493,8 @@ test('uncertain desktop input keeps control until an explicit decision', async (
   view.write('one');
   await view.click();
   assert.equal(view.posts.some(post => post.url.endsWith('/return')), false);
-  assert.equal(view.back.textContent, 'Return control without that input');
+  assert.equal(view.others.missing.open, true);
+  assert.match(view.others['missing-text'].textContent, /could not confirm/);
 });
 
 test('closing during a takeover withdraws it before the window closes', async () => {
@@ -531,8 +533,9 @@ test('an unanswered input expires, drops dependent input and allows an explicit 
   view.type('second');
   view.press('return');
   await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(view.back.textContent, 'Return control without that input');
-  await view.click();
+  assert.equal(view.others.missing.open, true);
+  await view.choose('missing-return');
+  await new Promise(resolve => setTimeout(resolve, 100));
   assert.deepEqual(view.posts.map(p => p.url.split('/').at(-1)), ['input', 'return']);
 });
 

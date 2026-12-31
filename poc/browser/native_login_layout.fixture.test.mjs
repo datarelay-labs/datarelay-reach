@@ -188,6 +188,8 @@ for(const width of [360,1280]){
   assert.ok(await view.locator("#bar").evaluate(bar=>bar.scrollWidth<=bar.clientWidth&&bar.getBoundingClientRect().right<=innerWidth));
   if(width===1280)await view.locator("#more").click();
   await view.locator("#cancel").click();
+  assert.equal(await view.locator("#notice").isVisible(),false,"it is asked once first");
+  await view.locator("#ending-cancel").click();
   await view.locator("#notice").waitFor();
   assert.ok(await view.locator("#notice svg").isVisible());
   const line=await view.locator("#address-warning").innerText();

@@ -118,3 +118,21 @@ test("late attachment is detached and the same tab is tried again",async()=>{
  finally {await view.driver.end();}
  assert.equal(detached,2);
 });
+
+test("the window of whoever looks on gives the page its shape, between two requests of the AI, and a difference nobody sees changes nothing",async()=>{
+ const page=await context.newPage();
+ await page.setContent("<body style='background:red'>");
+ const asked=[];let busy=true;
+ const driver=createWatchDriver({pages:()=>[{id:"tab",page,origin:null}],shown:()=>page,resize:async(at,size)=>{asked.push(size);if(busy)return false;await at.setViewportSize(size);return true;}});
+ assert.equal(await driver.viewport({width:1440,height:848}),409,"a request of the AI runs: the window asks again");
+ assert.deepEqual(page.viewportSize(),{width:900,height:600});
+ busy=false;
+ assert.equal(await driver.viewport({width:1440,height:848}),204);
+ assert.deepEqual(page.viewportSize(),{width:1440,height:848});
+ assert.equal(await driver.viewport({width:1436,height:850}),204);
+ assert.equal(asked.length,2,"the page is not laid out anew for four pixels");
+ for(const wrong of [{},{width:0,height:5},{width:10,height:10,x:1},null])assert.equal(await driver.viewport(wrong),422);
+ await driver.end();
+ assert.equal(await driver.viewport({width:1440,height:900}),404);
+ await page.close();
+});
