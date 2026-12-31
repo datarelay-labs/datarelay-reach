@@ -53,6 +53,9 @@ pub(super) struct Row {
     /// What the person calls the AI client whose Work it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<ClientLabel>,
+    /// When it last asked for anything. A Work that waits for its AI client is idle, not broken.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_ms: Option<u64>,
     pub state_label: &'static str,
     #[serde(serialize_with = "serialize_generation")]
     pub generation: u64,
@@ -375,7 +378,7 @@ fn over_works(states: &[&State]) -> Option<State> {
 fn desktop(d: &Desktop) -> State {
     let mut s = match d.state.as_str() {
         "active" | "connected" => state(CONNECTED, "Desktop connected", CHECK),
-        "connecting" | "authenticating" => state(REQUIRED, "Windows connection in progress", CHECK)
+        "connecting" | "authenticating" => state(REQUIRED, "Windows connection in progress", CHECK).called("Connecting")
             .progress(if d.state == "connecting" {
                 "Connecting"
             } else {
@@ -384,7 +387,7 @@ fn desktop(d: &Desktop) -> State {
         "none" | "disconnected" | "auth_required" => {
             let mut result = match d.result {
                 Some("AUTH_FAILED") => {
-                    state(REQUIRED, "Check username, domain and password", "Sign in")
+                    state(REQUIRED, "Check username, domain and password", "Sign in").called("Sign-in required")
                 }
                 Some(
                     "ACCOUNT_LOCKED" | "ACCOUNT_DISABLED" | "PASSWORD_EXPIRED"
@@ -405,7 +408,7 @@ fn desktop(d: &Desktop) -> State {
                     "The last try did not reach the desktop. If it happens again, test the desktop below or ask your administrator",
                     "Sign in",
                 ),
-                _ => state(REQUIRED, "Windows sign-in required", "Sign in"),
+                _ => state(REQUIRED, "Windows sign-in required", "Sign in").called("Sign-in required"),
             };
             if let Some(p @ ("link_pending" | "form_open")) = d.login {
                 result.next_action = "Finish the sign-in page you opened";
@@ -442,6 +445,7 @@ fn row(data: &Summary, w: &Work, mut state: State) -> Row {
         id: w.id.clone(),
         label,
         client: w.client.clone(),
+        last_used_ms: Some(w.last_used),
         state_label: state.label,
         generation: w.generation,
         state,

@@ -7,6 +7,15 @@ export function localDateTime(ms: number, timeZone?: string) {
   return clock(timeZone)(ms);
 }
 
+/** A Work without a call is waiting for its AI client. That is not the same as broken, and reads differently. */
+export function idle(last?: number, now = Date.now()) {
+  if (!last) return undefined;
+  const minutes = Math.floor((now - last) / 60000);
+  if (minutes < 1) return "Working now";
+  const time = minutes < 120 ? `${minutes} min` : minutes < 2880 ? `${Math.floor(minutes / 60)} hours` : `${Math.floor(minutes / 1440)} days`;
+  return `Idle for ${time}, waiting for your AI client`;
+}
+
 // Count distinct Works, even when one Work appears under several targets.
 export function workIdentity(items: (Work | DesktopSession)[], now = Date.now(), timeZone = zone()) {
   const identities = new Map<string, Identity>();

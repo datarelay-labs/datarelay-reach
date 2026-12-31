@@ -623,20 +623,31 @@ test("sign-in and Administration", async (t) => {
       await field.press("Escape");
       assert.equal(await results.count(), 0);
     }
+    const save = (label) => p.locator("section").filter({ has: p.getByRole("combobox", { name: label }) }).last().getByRole("button", { name: "Save", exact: true });
+    assert.ok(await save("Your timezone").isDisabled(), "nothing is chosen yet");
     const mine = p.getByRole("combobox", { name: "Your timezone" });
     await mine.fill("japan");
     await shot(p, "timezone-search");
     await mine.press("Enter");
     assert.match(await p.getByTestId("chosen-zone").first().innerText(), /Asia\/Tokyo\s+Japan · GMT\+09:00/);
-    await p.getByRole("button", { name: "Save", exact: true }).click();
+    await save("Your timezone").click();
     await p.getByText(/Your times are shown in Asia\/Tokyo now/).waitFor();
     assert.match(await p.getByTestId("chosen-zone").last().innerText(), /Asia\/Seoul/);
     await mine.click();
     assert.match(await results.first().innerText(), /System default \(Asia\/Seoul\)/);
     await results.first().click();
-    await p.getByRole("button", { name: "Save", exact: true }).click();
+    await save("Your timezone").click();
     await p.getByText(/Your times are shown in Asia\/Seoul now/).waitFor();
-    assert.deepEqual(sent("timezone").map(({ scope, timezone }) => [scope, timezone]), [["personal", "Asia/Tokyo"], ["personal", null]]);
+    // The one for everybody works the same way: choose, then save. A choice alone changes nothing.
+    assert.ok(await save("System timezone").isDisabled());
+    const all = p.getByRole("combobox", { name: "System timezone" });
+    await all.fill("new york");
+    await all.press("Enter");
+    assert.equal(sent("timezone").length, 2);
+    await save("System timezone").click();
+    await p.getByText(/America\/New_York is what everybody sees/).waitFor();
+    assert.ok(await save("System timezone").isDisabled());
+    assert.deepEqual(sent("timezone").map(({ scope, timezone }) => [scope, timezone]), [["personal", "Asia/Tokyo"], ["personal", null], ["platform", "America/New_York"]]);
     assert.ok(await fits(p));
     await close(p);
   });
@@ -1113,6 +1124,7 @@ test("sign-in and Administration", async (t) => {
       const row = p.locator('[id="desktop-d1"]');
       if (width > 768) assert.match(await row.innerText(), /Lab desk[\s\S]*Remote Desktop \(RDP\)/);
       const detail = p.locator(".reach-detail");
+      await detail.getByText("Where it is", { exact: true }).click();
       await detail.getByText("Set in", { exact: true }).waitFor();
       assert.match(await detail.innerText(), /10\.0\.0\.5[\s\S]*3389[\s\S]*ab12ab12ab12/);
       await detail.getByRole("button", { name: "Test the desktop" }).click();

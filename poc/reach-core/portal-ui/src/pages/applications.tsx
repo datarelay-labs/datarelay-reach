@@ -5,6 +5,7 @@ import { write } from "../admin/api";
 import { submitted, Text, Told, useWork, type Said } from "../admin/parts";
 import { ActionMenu, DetailPanel, HeaderAction, ItemList, KeyValueList, ListRow, StatePill } from "../ui";
 import { Form } from "../ui/forms";
+import { idle } from "../ui/work";
 import { AddApplication } from "./add";
 import { DESKTOP_KIND, DesktopRegistration } from "./desktops";
 
@@ -87,7 +88,7 @@ function doing(w: Connection["works"][number], desktop: boolean) {
   if (w.next_action === "Open trusted viewer" || /^human/i.test(w.target_auth.control_owner)) return "You have control";
   if (w.status === "action_required" || w.status === "expired") return w.progress ? `${w.reason} · ${w.progress}` : w.reason;
   if (w.status === "unavailable") return w.reason;
-  return desktop ? "Your AI client uses the desktop" : "Your AI client uses the page";
+  return idle(w.last_used_ms) ?? (desktop ? "Your AI client uses the desktop" : "Your AI client uses the page");
 }
 
 /** What the registration says, and the form to change it in the same place. */

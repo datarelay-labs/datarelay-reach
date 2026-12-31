@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { Block } from "../model";
 import { KeyValueList } from "./index";
-import { localDateTime, type Identity } from "./work";
+import { idle, localDateTime, type Identity } from "./work";
 
 export function WorkIdentity({ identity, id, label, rows }: {
   identity: Identity; id: string; label: string; rows: [string, string][];
@@ -51,6 +51,7 @@ export function WorkFacts({ block, identity, desktops }: {
       ["Last used", localDateTime(work.last_used_ms)],
       ...browsers.map(({site, control}, i): [string,string] => [`Browser ${i + 1} · ${site}`, control]),
     ]} />
+    <div>{idle(work.last_used_ms)}</div>
     {browsers.map(({site, control, native}, i) => {
       const owner = control.startsWith("Human") ? "You have control"
         : control.startsWith("AI") ? "AI has control" : control;

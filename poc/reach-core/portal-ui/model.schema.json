@@ -816,6 +816,10 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 64
+              },
+              "last_used_ms": {
+                "type": "integer",
+                "minimum": 0
               }
             }
           }
