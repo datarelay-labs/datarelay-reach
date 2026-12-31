@@ -55,6 +55,16 @@ test("a table that is ordered anew while it is read is never called whole",()=>{
  // Six records, the first window with four of them, and one that comes to the front meanwhile.
  for(const mark of [keyed,both])assert.equal(read([..."ABCDEF"],{shown:4,by:2,mark,later:[..."EBCDAF"]}).unsure,true);
 });
+test("the totals at the foot of a table are given once, and hide neither a hole nor a gap",()=>{
+ const row=(text,top)=>({number:null,key:null,cells:[text],top,height:25}),foot=top=>({...row("Total",top),foot:0}),rows=givenRows();
+ // At the end of the whole table, far below what is drawn.
+ assert.deepEqual(rows.fresh([row("a",0),row("b",25),foot(175)],0),[0,1,2]);
+ assert.deepEqual(rows.fresh([row("b",0),row("c",25),foot(150)],25),[1]);
+ assert.deepEqual([rows.unsure,rows.apart,rows.size],[false,false,4]);
+ // Held at the bottom of what is in view.
+ assert.deepEqual(rows.fresh([row("e",0),row("f",25),foot(50)],100),[0,1]);
+ assert.deepEqual([rows.unsure,rows.apart],[false,true]);
+});
 test("a window that shares nothing with the one before is new as a whole",()=>{
  const row=(text,top)=>({number:null,key:null,cells:[text],top,height:25}),rows=givenRows();
  rows.fresh([row("a",0),row("Same",25)],0);

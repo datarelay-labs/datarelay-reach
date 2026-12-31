@@ -166,6 +166,9 @@ for(const [name,body,expected,prepare] of [
  ["one that keeps the place of a single row with an empty one",spaced(14),events(14)],
  ["one with something below it in the same scrolled part",spaced(40).replace("</table>","</table><p>That is all.</p>"),events(40)],
  ["one that keeps the place with the padding of what scrolls",padded(14),events(14)],
+ ["one with a heading in what scrolls, which keeps the place with its padding",padded(14).replace("<table>","<h2>Events</h2><table>"),events(14)],
+ ["one with several groups of rows, the last of which goes on",spaced(14).replace("<tbody></tbody>","<tbody class=own></tbody>").replace('querySelector("tbody")','querySelector(".own")')
+  .replace("</thead>","</thead><tbody><tr><td>Newest</td><td>1</td></tr></tbody>"),["Newest",...events(14)]],
  ["one with an empty element below it that keeps the place",beside(30),events(30)],
  ["one that draws more rows than one look takes",drawnOnScroll(700,{numbered:false,drawn:230}),events(700)],
  ["one that keeps the place of its other rows with empty ones",spaced(60),events(60)],
@@ -203,6 +206,12 @@ test("records that read alike are all given, and the table is still complete",as
   assert.deepEqual([answer.data.complete,answer.data.total_rows,answer.data.gaps],[true,60,0]);
  }finally{await page.close();}
 });
+for(const [count,held] of [[14,""],[60,""],[60,"tfoot td{position:sticky;bottom:0;background:#fff}"]])
+test("a line of totals below the rows does not hide that some are not drawn: "+count+(held&&", held in view"),async()=>{
+ const {names,data}=await wholeTable(spaced(count).replace("</style>",held+"</style>").replace("</tbody>","</tbody><tfoot><tr><td>Total</td><td>14</td></tr></tfoot>"));
+ assert.deepEqual(names.toSorted(),[...events(count),"Total"].toSorted());
+ assert.equal(data.complete,true);
+});
 for(const cells of ["","<td style=height:auto></td>".repeat(2)])
 test("a table that says how many rows it has is not whole when empty rows make up the number: "+(cells||"no cells"),async()=>{
  const {names,data}=await wholeTable(spaced(14).replace("<table>",'<table aria-rowcount="15">').replace('px"></tr>','px">'+cells+'</tr>'));
@@ -219,6 +228,7 @@ test("a whole table beside other things of the page is given at once",async()=>{
  const rows=events(8).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join(""),table='<table><tbody>'+rows+'</tbody></table>';
  for(const body of ['<div style="display:flex"><section style="flex:1"><h2>Events</h2>'+table+'</section><aside style="height:1500px">Other things</aside></div>',
   '<style>.card{padding:80px 0}</style><main style="height:300px;overflow:auto"><h1>Report</h1><div class="card">'+table+'</div><p style="margin-top:60px">Words</p><p style="height:900px">More words</p></main>',
+  '<div style="height:150px;overflow:auto"><div style="position:relative">'+table+'<div style="position:absolute;inset:0"></div></div></div>',
   '<table aria-rowcount="8"><tbody>'+rows+'</tbody></table><div style="height:1500px">Other things</div>',
   '<div style="height:150px;overflow:auto">'+table+'</div><p>1 - 8 of 8</p>']){
   const {names,data}=await wholeTable(body);
@@ -237,7 +247,7 @@ test("what a page keeps as a secret in a button of a row is no part of what the 
  try{
   await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:`<table aria-label="Keys"><thead><tr><th>Name</th><th>Copy</th><th>Show</th><th>More</th></tr></thead><tbody><tr><td>Key</td><td><button>Copy <span data-secret>canary-one</span></button></td>
 <td><button aria-label="Show canary-two">Show <b data-secret>canary-two</b></button></td><td><button aria-describedby=note><svg width=9 height=9></svg></button><i id=note data-secret>canary-three</i></td></tr>
-<tr><td>Bare</td><td><button aria-label="canary-four" title="canary-four"><span data-secret>canary-four</span></button></td><td aria-label="canary-five"><span data-secret>canary-five</span></td><td>1</td></tr></tbody></table>`}));
+<tr><td>Bare</td><td><button aria-label="canary-four" title="canary-four"><span data-secret>canary-four</span></button></td><td aria-label="canary-five"><span data-secret>canary-five</span></td><td title="canary-six"><span data-secret>canary-six</span><button><svg width=16 height=16></svg></button></td></tr></tbody></table>`}));
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
   for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Bare"}},{view:"compact"},{view:"interactive"}]){

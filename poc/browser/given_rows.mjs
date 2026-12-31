@@ -4,6 +4,8 @@
 // never tells one row from another, because two records can read alike. At a place that was read once nothing is given a second time.
 // What does not fit to what was read before (a table that was ordered anew, got new records or measured its rows again) makes the
 // reading unsure, and then it does not call itself complete.
+// The lines at the foot of a table (its totals) are there in every window, at the end or held in view: they are given once and say
+// nothing about the place of the records.
 
 /** Closer to each other than half of the lower one: the same place, measured again. */
 const together=(left,right)=>Math.abs(left.y-right.y)<Math.min(left.height,right.height)*0.45;
@@ -14,8 +16,9 @@ const alike=(left,right)=>left.text===right.text||left.cells.length===right.cell
  left.cells.filter((cell,at)=>cell===right.cells[at]).length*2>left.cells.length;
 
 export function givenRows(){
- const numbers=new Map(),keys=new Map(),places=new Map(),covered=[],by=new Set();
- let size=0,unsure=false;
+ const numbers=new Map(),keys=new Map(),places=new Map(),by=new Set(),feet=new Set();
+ let covered=[];
+ let size=0,unsure=false,apart=false;
  const ofKey=key=>keys.get(key)??[];
  const read=row=>covered.some(([from,to])=>row.y+row.height/2>from&&row.y+row.height/2<to);
  /** The row that was given for this one, or undefined. */
@@ -58,12 +61,14 @@ export function givenRows(){
  }
  return Object.freeze({
   get size(){return size;},get unsure(){return unsure;},
+  /** Whether the last window held no record that was given before: some may lie between. */
+  get apart(){return apart;},
   /** By what the rows were told apart, the weakest that was needed. */
   get known_by(){return ["place","key","number"].find(what=>by.has(what));},
   /** Which of the rows of a window are new, by their place in it. `scrolled` is how far the table is scrolled, and
    *  `scale` how much larger the page shows it: rows are measured as they are shown. */
   fresh(marks,scrolled,scale=1){
-   const measured=marks.map(({number,key,cells,top,height})=>({number,key,cells,text:JSON.stringify(cells),y:top/scale+scrolled,height:Math.max(1,height/scale)}));
+   const measured=marks.filter(({foot})=>foot===undefined).map(({number,key,cells,top,height})=>({number,key,cells,text:JSON.stringify(cells),y:top/scale+scrolled,height:Math.max(1,height/scale)}));
    const off=drift(measured),now=measured.map(row=>({...row,y:row.y+off})),fresh=[];
    now.forEach((row,at)=>{if(isNew(row))fresh.push(at);});
    for(const at of fresh){
@@ -74,12 +79,18 @@ export function givenRows(){
     if(row.key!==null)keys.set(row.key,[...ofKey(row.key),row]);
     if(row.number===null&&row.key===null)places.set(bandOf(row.y),[...(places.get(bandOf(row.y))??[]),row]);
    }
-   if(now.length){
-    const from=Math.min(...now.map(({y})=>y)),to=Math.max(...now.map(({y,height})=>y+height)),last=covered.at(-1);
-    if(last&&from<=last[1]&&to>=last[0])covered[covered.length-1]=[Math.min(from,last[0]),Math.max(to,last[1])];
-    else covered.push([from,to]);
+   // What was read is what the rows cover, and what lies between two that follow each other; not a hole between them.
+   const runs=[];
+   for(const [from,to,near=1] of [...covered,...now.map(({y,height})=>[y,y+height,height/2])].sort(([a],[b])=>a-b)){
+    const last=runs.at(-1);
+    if(last&&from<=last[1]+near)last[1]=Math.max(last[1],to);else runs.push([from,to]);
    }
-   return fresh;
+   covered=runs;
+   // The numbers are those of all lines of the window.
+   const records=marks.flatMap(({foot},at)=>foot===undefined?[at]:[]),lines=marks.flatMap(({foot},at)=>foot!==undefined&&!feet.has(foot)?[at]:[]);
+   for(const at of lines){feet.add(marks[at].foot);size++;}
+   apart=records.length>0&&fresh.length===records.length;
+   return [...fresh.map(at=>records[at]),...lines].sort((a,b)=>a-b);
   }
  });
 }

@@ -1235,7 +1235,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      if(last.status!=="OK"||last.order!==virtual.order||JSON.stringify(last.columns)!==virtual.columns||virtual.total!==undefined&&last.paging?.total!==virtual.total)return changed("table_changed");
      const fresh=virtual.rows.fresh(last.marks,step.after,step.scale).map(at=>last.rows[at]);
      // Nothing of what was given before is still drawn: rows may lie between.
-     if(fresh.length&&fresh.length===last.rows.length&&!first)virtual.gaps++;
+     if(virtual.rows.apart&&!first)virtual.gaps++;
      take(fresh.map(row=>({...row,row_index:virtual.numbered=(virtual.numbered??virtual.collected-1)+1})));
      // Rows that were drawn before they came into view bring nothing new when they do.
      quiet=fresh.length||step.filled&&step.after!==step.before?0:quiet+1;
