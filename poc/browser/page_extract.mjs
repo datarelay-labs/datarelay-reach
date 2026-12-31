@@ -441,8 +441,11 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   for(const {row} of parts)for(const node of row.querySelectorAll(pressable)){
    if(out.length>=12||offered.length>=80)break;
    if(node.closest(tableSelector)!==table&&!rows.some(entry=>entry.row===node.closest(rowSelector))||node.closest(skip)||!visible(node)||insideSecret(node,secrets,known))continue;
-   const text=normalized(node.getAttribute("aria-label")||(node.innerText??node.textContent).replace(/\p{Co}/gu,"")).slice(0,120);
-   const hint=text?null:controlHint(node,skip),expanded=node.getAttribute("aria-expanded");
+   // What is kept secret in a button is no part of its name.
+   const kept=[...node.querySelectorAll(secrets)].filter(part=>insideSecret(part,secrets,known)).map(part=>normalized(part.textContent)).filter(Boolean);
+   const label=node.getAttribute("aria-label"),own=label&&!kept.some(value=>label.includes(value))?label:kept.length?shownText(node,skip,secrets,known,300):node.innerText??node.textContent;
+   const text=normalized(own.replace(/\p{Co}/gu,"")).slice(0,120);
+   const hint=text?null:controlHint(node,skip+",[data-secret]"),expanded=node.getAttribute("aria-expanded");
    out.push({role:roleOf(node),...(text?{name:text}:hint?{label_hint:hint.text,label_source:hint.source}:{unnamed:true}),
     ...(expanded===null?{}:{expandable:true,expanded:expanded==="true"}),...(node.matches(":disabled,[aria-disabled=true]")?{disabled:true}:{})});
    offered.push({node,row:at,control:out.length-1,place:placeOf(node)});
@@ -509,37 +512,47 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  if(!match&&!next&&stopped&&place<logical.length)next={logical:place,row:total};
  if(next&&!stopped&&total<=next.row)next=null;
  const declaredData=declared>0?Math.max(0,declared-(lead?1:0)):0;
- // A list that only draws the rows in view is much taller than the rows it holds, also when it does not say how many it has.
+ const filled=node=>!!node.textContent.trim()||!!node.querySelector("img,svg,canvas,input,button,video");
+ // A row that only keeps the place of others: nothing is in it, and it does not even have the cells of a row.
+ const drawn=logical.filter(parts=>parts.some(({row,cells})=>cells.length>1||filled(row))).length;
+ // Whether the table keeps a place for rows that are not drawn, when it does not say how many it has. To look for them where there are
+ // none costs one more step; to miss them loses rows. So any place counts that is larger than what lies between rows.
  const drawnOnly=(()=>{
-  if(declared>0||!logical.length)return false;
+  if(declared>0||!drawn)return false;
   // The part that scrolls may lie around the table or in it, beside a header that stands still; or it is the page.
   const node=scrollPort(logical[0][0].row.parentElement),whole=node===document.scrollingElement||node===document.documentElement;
   if(!node)return false;
   const boxes=rows.filter(({row})=>row.textContent.trim()).map(({row})=>row.getBoundingClientRect()).filter(box=>box.height>0);
   if(!boxes.length)return false;
-  const top=Math.min(...boxes.map(box=>box.top)),bottom=Math.max(...boxes.map(box=>box.bottom));
-  if(!whole&&node.scrollHeight>(bottom-top)*1.5+node.clientHeight)return true;
-  // The place of the rows that are not drawn is kept empty, before the first or after the last. Even one row is one. What the style of the
-  // page leaves free by itself is none; a list sets the space for its rows on the element.
-  const free=boxes.map(box=>box.height).sort((a,b)=>a-b)[boxes.length>>1]*0.6,filled=child=>!!child.textContent.trim()||!!child.querySelector("img,svg,canvas,input,button,video");
-  for(let around=logical[0][0].row.parentElement;around&&around!==document.body;around=around.parentElement){
-   let {top:from,bottom:to}=around.getBoundingClientRect();
+  const top=Math.min(...boxes.map(box=>box.top)),bottom=Math.max(...boxes.map(box=>box.bottom)),between=8;
+  let inner=logical[0][0].row;
+  for(let around=inner.parentElement;around&&around!==document.body&&around!==document.documentElement;inner=around,around=around.parentElement){
+   const children=[...around.children],style=getComputedStyle(around),at=children.indexOf(inner);
+   const box=child=>child.getBoundingClientRect(),shown=child=>filled(child)&&box(child).height>0;
+   // An element with nothing in it, right before the rows or right after them.
+   const empty=child=>child&&!filled(child)&&box(child).height>between;
+   const inRows=around===logical[0][0].row.parentElement;
+   if(!inRows&&(empty(children[at-1])||empty(children[at+1])))return true;
+   // Beyond the table, what is free beside other things of the page is no place of rows.
+   if(!table.contains(around)&&children.some(child=>child!==inner&&shown(child)))return false;
+   let {top:from,bottom:to}=box(around);
    if(around===node){from+=node.clientTop-node.scrollTop;to=from+node.scrollHeight;}
-   const children=[...around.children],style=getComputedStyle(around),own=name=>around.style[name]?0:parseFloat(style[name])||0;
+   // What the style of the page leaves free by itself is none either; a list sets the space for its rows on the element.
+   const own=name=>around!==node&&around.style[name]?0:parseFloat(style[name])||0;
    from+=own("paddingTop")+(around===node?0:parseFloat(style.borderTopWidth)||0);
    to-=own("paddingBottom")+(around===node?0:parseFloat(style.borderBottomWidth)||0);
-   const edge=(list,side,most)=>list.slice(0,24).filter(filled).map(child=>{
+   const edge=(list,side,most)=>list.slice(0,24).filter(shown).map(child=>{
     const margin=parseFloat(getComputedStyle(child)[side==="top"?"marginTop":"marginBottom"])||0;
-    return child.getBoundingClientRect()[side]+(side==="top"?-margin:margin);
+    return box(child)[side]+(side==="top"?-margin:margin);
    }).reduce((a,b)=>most(a,b),side==="top"?top:bottom);
-   if(to-edge(children.toReversed(),"bottom",Math.max)>free||edge(children,"top",Math.min)-from>free)return true;
+   if(to-edge(children.toReversed(),"bottom",Math.max)>between||edge(children,"top",Math.min)-from>between)return true;
    if(around===node)break;
   }
-  return false;
+  return !whole&&node.scrollHeight>(bottom-top)*1.5+node.clientHeight;
  })();
  const pager=tablePager(table,skip),onPage=pager?.shown?pager.shown[1]-pager.shown[0]+1:null;
  // A pager says how many rows there are, and the rows of its page are all here: nothing is left to scroll for.
- const virtualized=drawnOnly||(onPage===null?!pager&&declared>logical.length+(lead?1:0):logical.length>0&&onPage>logical.length&&declared>onPage);
+ const virtualized=drawnOnly||(onPage===null?!pager&&declared>drawn+(lead?1:0):drawn>0&&onPage>drawn&&declared>onPage);
  const port=hold&&virtualized&&logical.length?scrollPort(logical[0][0].row):null;
  const paging=pager?{kind:"pager",...(pager.shown?{shown:pager.shown,total:pager.total}:{}),...(pager.ended?{last_page:true}:{})}:
   virtualized?{kind:"virtual",...(declaredData>0?{total:declaredData}:{})}:{kind:"none"};
@@ -561,7 +574,7 @@ const revisionOf=async text=>{
 
 const contentInPage=withHelpers(pageContent,withoutSecrets,isSecretField,insideSecret,shownText);
 const overviewInPage=withHelpers(pageOverview,isSecretField,insideSecret,shownText);
-const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,controlHint,scrollPort,tablePager);
+const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,shownText,controlHint,scrollPort,tablePager);
 const askedRows=request=>[skipSelector,request,HOLD_MS,secretTextSelector];
 
 /** The overview, and with `hold` the things that scroll as they were found (a handle whose `ports` are in the order of the list). */

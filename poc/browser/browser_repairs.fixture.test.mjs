@@ -139,11 +139,29 @@ const spaced=count=>`<!doctype html><meta charset=utf-8><style>#port{height:200p
 <script>const draw=()=>{const first=Math.max(0,Math.floor(port.scrollTop/25)-2),last=Math.min(${count},first+13),gap=n=>'<tr style="height:'+n*25+'px"></tr>';
 document.querySelector("tbody").innerHTML=gap(first)+Array.from({length:last-first},(_,i)=>'<tr><td>Event '+(first+i)+'</td><td>1</td></tr>').join("")+gap(${count}-last);};
 port.addEventListener("scroll",()=>setTimeout(draw,40));draw();</script>`;
+// Rows of different heights in a list that is as tall as all of them.
+const uneven=heights=>`<!doctype html><meta charset=utf-8><style>#port{height:200px;width:420px;overflow:auto}#space{position:relative}[role=row]{position:absolute;left:0;right:0;display:flex}[role=gridcell]{width:200px}</style>
+<div id=port role=table><div id=space></div></div><script>const heights=${JSON.stringify(heights)},tops=[0];for(const height of heights)tops.push(tops.at(-1)+height);space.style.height=tops.at(-1)+"px";
+const draw=()=>{const first=Math.max(0,tops.findIndex(top=>top>port.scrollTop)-3),last=Math.min(heights.length,first+13);
+space.innerHTML=heights.slice(first,last).map((height,i)=>'<div role=row style="top:'+tops[first+i]+'px;height:'+height+'px"><div role=gridcell>Event '+(first+i)+'</div><div role=gridcell>1</div></div>').join("");};
+port.addEventListener("scroll",()=>setTimeout(draw,40));draw();</script>`;
+// The place of the other rows is kept by elements beside the table.
+const beside=count=>`<!doctype html><meta charset=utf-8><style>#port{height:200px;overflow:auto;overflow-anchor:none}td,th{height:25px;padding:0;border:0}table{border-spacing:0}</style><div id=port><div id=before></div><table><tbody></tbody></table><div id=after></div><p>That is all.</p></div>
+<script>const draw=()=>{const first=Math.max(0,Math.floor(port.scrollTop/25)-2),last=Math.min(${count},first+13);before.style.height=first*25+"px";after.style.height=(${count}-last)*25+"px";
+document.querySelector("tbody").innerHTML=Array.from({length:last-first},(_,i)=>'<tr><td>Event '+(first+i)+'</td><td>1</td></tr>').join("");};
+port.addEventListener("scroll",()=>setTimeout(draw,40));draw();</script>`;
 const events=count=>Array.from({length:count},(_,n)=>"Event "+n);
 for(const [name,body,expected,prepare] of [
  ...[14,15,20].map(count=>["a short one, most of which is drawn: "+count,drawnOnScroll(count,{numbered:false}),events(count)]),
  ["one that is shown a little smaller and draws far ahead, with records that read alike",drawnOnScroll(192,{numbered:false,drawn:100}),Array(192).fill("Event 7"),
   ()=>{document.body.style.transform="scale(0.99)";document.body.style.transformOrigin="0 0";redraw(order=>order.map(()=>7));}],
+ ["one that is only shown less tall",drawnOnScroll(192,{numbered:false,drawn:100}),Array(192).fill("Event 7"),
+  ()=>{document.body.style.transform="scaleY(0.99)";document.body.style.transformOrigin="0 0";redraw(order=>order.map(()=>7));}],
+ ["one whose last row is lower than the others",uneven([...Array(13).fill(50),25]),events(14)],
+ ["one whose rows are all of another height",uneven(Array.from({length:80},(_,n)=>20+n*7%45)),events(80)],
+ ["one that keeps the place of a single row with an empty one",spaced(14),events(14)],
+ ["one with something below it in the same scrolled part",spaced(40).replace("</table>","</table><p>That is all.</p>"),events(40)],
+ ["one with an empty element below it that keeps the place",beside(30),events(30)],
  ["one that draws more rows than one look takes",drawnOnScroll(700,{numbered:false,drawn:230}),events(700)],
  ["one that keeps the place of its other rows with empty ones",spaced(60),events(60)],
  ["one that is shown smaller than it is laid out, with records that read alike",drawnOnScroll(60,{numbered:false}),Array(60).fill("Event 7"),
@@ -178,6 +196,40 @@ test("records that read alike are all given, and the table is still complete",as
   }
   assert.deepEqual(names,Array.from({length:60},(_,at)=>"Event "+([12,30,31,55].includes(at)?7:at)));
   assert.deepEqual([answer.data.complete,answer.data.total_rows,answer.data.gaps],[true,60,0]);
+ }finally{await page.close();}
+});
+test("a table that says how many rows it has is not whole when empty rows make up the number",async()=>{
+ const {names,data}=await wholeTable(spaced(14).replace("<table>",'<table aria-rowcount="15">'));
+ assert.deepEqual(names,events(14));
+ assert.deepEqual([data.complete,data.total_rows],[true,14]);
+});
+test("a whole table beside other things of the page is given at once",async()=>{
+ const rows=events(8).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join(""),table='<table><tbody>'+rows+'</tbody></table>';
+ for(const body of ['<div style="display:flex"><section style="flex:1"><h2>Events</h2>'+table+'</section><aside style="height:1500px">Other things</aside></div>',
+  '<style>.card{padding:80px 0}</style><main style="height:300px;overflow:auto"><h1>Report</h1><div class="card">'+table+'</div><p style="margin-top:60px">Words</p><p style="height:900px">More words</p></main>',
+  '<div style="height:150px;overflow:auto;padding:80px 0">'+table+'</div>']){
+  const {names,data}=await wholeTable(body);
+  assert.deepEqual([names,data.complete,data.virtualized],[events(8),true,false],body);
+ }
+});
+test("space that an element sets itself around a whole table costs a step and loses nothing",async()=>{
+ const rows=events(20).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join("");
+ const {names,data}=await wholeTable('<div style="height:200px;overflow:auto"><div style="padding:80px 0"><table><tbody>'+rows+'</tbody></table></div></div>');
+ assert.deepEqual([names,data.complete,data.total_rows],[events(20),true,20]);
+});
+test("what a page keeps as a secret in a button of a row is no part of what the button is called",async()=>{
+ const page=await browser.newPage();
+ try{
+  await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:`<table aria-label="Keys"><thead><tr><th>Name</th><th>Copy</th><th>Show</th><th>More</th></tr></thead><tbody><tr><td>Key</td><td><button>Copy <span data-secret>canary-one</span></button></td>
+<td><button aria-label="Show canary-two">Show <b data-secret>canary-two</b></button></td><td><button aria-describedby=note><svg width=9 height=9></svg></button><i id=note data-secret>canary-three</i></td></tr></tbody></table>`}));
+  const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+  await page.goto(origin);
+  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}}]){
+   const answer=await ui.observe(input);
+   assert.equal(answer.status,"OK",JSON.stringify(answer));
+   assert.doesNotMatch(JSON.stringify(answer),/canary/u);
+   if(input.controls)assert.deepEqual(answer.data.rows[0].controls.map(({name})=>name),["Copy","Show",undefined]);
+  }
  }finally{await page.close();}
 });
 for(const [limit,within] of [[5,"beside"],[200,"beside"],[200,"in the same scrolled part"]])

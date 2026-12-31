@@ -52,16 +52,23 @@ export async function scrollInPage(element,{x=0,y=0,to=null,skip}){
   ...(moved?{}:{reason:at_end&&(to==="end"||(sideways?x:y)>0)?"at_end":at_start?"at_start":"held_by_the_page"})};
 }
 
-/** How much larger or smaller the page shows an element than it lays it out: 1, unless something around it is transformed or zoomed. */
-export function shownAt(node){
- let changed=false;
- for(let at=node;at;at=at.parentElement){
-  const {transform,scale,zoom}=getComputedStyle(at);
-  if(transform!=="none"||scale&&scale!=="none"||zoom&&Number(zoom)!==1&&zoom!=="normal"){changed=true;break;}
+/** How much larger or smaller the page shows an element from top to bottom than it lays it out: 1, unless something around it is transformed
+ *  or zoomed. */
+export function shownAt(port){
+ const changes=node=>{
+  const {transform,scale,zoom}=getComputedStyle(node);
+  return transform!=="none"||!!scale&&scale!=="none"||!!zoom&&zoom!=="normal"&&Number(zoom)!==1;
+ };
+ let at=port;
+ while(at&&!changes(at))at=at.parentElement;
+ if(!at)return 1;
+ // Measured on the tallest thing in it: what is laid out is told in whole pixels.
+ let tallest=port;
+ for(let node=port,level=0;node&&level<8;level++){
+  node=[...node.children].slice(0,50).filter(child=>!changes(child)).reduce((most,child)=>(child.offsetHeight||0)>(most?.offsetHeight||0)?child:most,null);
+  if((node?.offsetHeight||0)>tallest.offsetHeight)tallest=node;
  }
- // Measured where it is longest: what is laid out is told in whole pixels.
- const box=node.getBoundingClientRect(),wide=node.offsetWidth>node.offsetHeight,own=wide?node.offsetWidth:node.offsetHeight;
- return changed&&own>0?(wide?box.width:box.height)/own||1:1;
+ return tallest.offsetHeight>0?tallest.getBoundingClientRect().height/tallest.offsetHeight||1:1;
 }
 
 /** One step down in a table that draws its rows while it is scrolled, with an overlap that shows that no row was passed over. */
