@@ -141,7 +141,9 @@ document.querySelector("tbody").innerHTML=gap(first)+Array.from({length:last-fir
 port.addEventListener("scroll",()=>setTimeout(draw,40));draw();</script>`;
 const events=count=>Array.from({length:count},(_,n)=>"Event "+n);
 for(const [name,body,expected,prepare] of [
- ["a short one, most of which is drawn",drawnOnScroll(20,{numbered:false}),events(20)],
+ ...[14,15,20].map(count=>["a short one, most of which is drawn: "+count,drawnOnScroll(count,{numbered:false}),events(count)]),
+ ["one that is shown a little smaller and draws far ahead, with records that read alike",drawnOnScroll(192,{numbered:false,drawn:100}),Array(192).fill("Event 7"),
+  ()=>{document.body.style.transform="scale(0.99)";document.body.style.transformOrigin="0 0";redraw(order=>order.map(()=>7));}],
  ["one that draws more rows than one look takes",drawnOnScroll(700,{numbered:false,drawn:230}),events(700)],
  ["one that keeps the place of its other rows with empty ones",spaced(60),events(60)],
  ["one that is shown smaller than it is laid out, with records that read alike",drawnOnScroll(60,{numbered:false}),Array(60).fill("Event 7"),
@@ -153,9 +155,10 @@ test("an ordinary table is given whole: "+name,async()=>{
  assert.deepEqual(names,expected);
  assert.deepEqual([data.complete,data.total_rows,data.gaps,data.rows_known_by],[true,expected.length,0,"place"]);
 });
-test("a table that is there as a whole is not taken for one that is drawn while it is scrolled",async()=>{
+for(const [style,after] of [["","<p>That is all.</p>"],["padding:80px 0",""],["padding:80px 0;border-bottom:30px solid","<p>That is all.</p>"]])
+test("a table that is there as a whole is not taken for one that is drawn while it is scrolled: "+style,async()=>{
  const rows=events(30).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join("");
- const {names,data}=await wholeTable('<div style="height:200px;overflow:auto"><table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody>'+rows+'</tbody></table><p>That is all.</p></div>');
+ const {names,data}=await wholeTable('<style>#around{height:200px;overflow:auto;'+style+'}</style><div id="around"><table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody>'+rows+'</tbody></table>'+after+'</div>');
  assert.deepEqual([names.length,data.complete,data.virtualized],[30,true,false]);
 });
 test("records that read alike are all given, and the table is still complete",async()=>{

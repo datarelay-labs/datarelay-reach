@@ -455,16 +455,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  };
  // What a row is known by while its table is scrolled: its number, its key, what stands in it and where it stands (given_rows.mjs).
  const markOf=({parts,cells})=>({number:parts.find(part=>part.index)?.index??null,key:parts.find(part=>part.key)?.key??null,cells,
-  top:parts[0].rect.top/scale(),height:parts[0].rect.height/scale()});
- // How much larger or smaller the page is shown than it is laid out: what is measured on the screen is told in the units it scrolls in.
- let shownAt=null;
- const scale=()=>{
-  if(shownAt===null){
-   const node=rows[0]?.row,box=node?.getBoundingClientRect().height,own=node?.offsetHeight;
-   shownAt=box>0&&own>0&&Math.abs(box/own-1)>0.02?box/own:1;
-  }
-  return shownAt;
- };
+  top:parts[0].rect.top,height:parts[0].rect.height});
  const marks=[];
  // The place of an element in its document, to ask later whether it still stands there.
  const placeOf=element=>{
@@ -528,13 +519,19 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   if(!boxes.length)return false;
   const top=Math.min(...boxes.map(box=>box.top)),bottom=Math.max(...boxes.map(box=>box.bottom));
   if(!whole&&node.scrollHeight>(bottom-top)*1.5+node.clientHeight)return true;
-  // The place of the rows that are not drawn is kept empty: more than two rows of it, before the first or after the last.
-  const free=boxes.map(box=>box.height).sort((a,b)=>a-b)[boxes.length>>1]*2,filled=child=>!!child.textContent.trim()||!!child.querySelector("img,svg,canvas,input,button,video");
+  // The place of the rows that are not drawn is kept empty, before the first or after the last. Even one row is one. What the style of the
+  // page leaves free by itself is none; a list sets the space for its rows on the element.
+  const free=boxes.map(box=>box.height).sort((a,b)=>a-b)[boxes.length>>1]*0.6,filled=child=>!!child.textContent.trim()||!!child.querySelector("img,svg,canvas,input,button,video");
   for(let around=logical[0][0].row.parentElement;around&&around!==document.body;around=around.parentElement){
    let {top:from,bottom:to}=around.getBoundingClientRect();
    if(around===node){from+=node.clientTop-node.scrollTop;to=from+node.scrollHeight;}
-   const children=[...around.children];
-   const edge=(list,side,most)=>list.slice(0,24).filter(filled).map(child=>child.getBoundingClientRect()[side]).reduce((a,b)=>most(a,b),side==="top"?top:bottom);
+   const children=[...around.children],style=getComputedStyle(around),own=name=>around.style[name]?0:parseFloat(style[name])||0;
+   from+=own("paddingTop")+(around===node?0:parseFloat(style.borderTopWidth)||0);
+   to-=own("paddingBottom")+(around===node?0:parseFloat(style.borderBottomWidth)||0);
+   const edge=(list,side,most)=>list.slice(0,24).filter(filled).map(child=>{
+    const margin=parseFloat(getComputedStyle(child)[side==="top"?"marginTop":"marginBottom"])||0;
+    return child.getBoundingClientRect()[side]+(side==="top"?-margin:margin);
+   }).reduce((a,b)=>most(a,b),side==="top"?top:bottom);
    if(to-edge(children.toReversed(),"bottom",Math.max)>free||edge(children,"top",Math.min)-from>free)return true;
    if(around===node)break;
   }

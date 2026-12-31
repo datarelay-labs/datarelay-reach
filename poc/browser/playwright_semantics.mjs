@@ -1087,9 +1087,9 @@ export function createSemanticObserver(page,fileTransfer=false,
        const port=(await held.evaluateHandle(({port})=>port).catch(()=>null))?.asElement(),place=await port?.evaluate(scrollState).catch(()=>null);
        // The table itself as well: what scrolls it can hold another one beside it.
        const own=port&&place?(await held.evaluateHandle(({table})=>table).catch(()=>null))?.asElement():null;
-       if(own)virtual={port,own,top:place.top,rows:givenRows(),collected:0,gaps:0,columns:JSON.stringify(data.columns),order,started:false,total:data.paging?.total};
+       if(own)virtual={port,own,top:place.top,scale:place.scale,rows:givenRows(),collected:0,gaps:0,columns:JSON.stringify(data.columns),order,started:false,total:data.paging?.total};
      }
-     if(virtual){virtual.rows.fresh(marks,virtual.top);virtual.collected+=data.rows.length;}
+     if(virtual){virtual.rows.fresh(marks,virtual.top,virtual.scale);virtual.collected+=data.rows.length;}
      const token=resume||virtual?randomUUID():null;
      rowPage={...context,cursor:token,next:resume??null,table:index,mark,virtual,limit};
      if(virtual)Object.assign(data,{collected:virtual.collected,next_step:"pass row_cursor to go on: Reach scrolls this table by itself, gives only rows that were not given yet, and puts it back at the end"});
@@ -1233,7 +1233,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        if(!same)return changed("table_replaced");
      }
      if(last.status!=="OK"||last.order!==virtual.order||JSON.stringify(last.columns)!==virtual.columns||virtual.total!==undefined&&last.paging?.total!==virtual.total)return changed("table_changed");
-     const fresh=virtual.rows.fresh(last.marks,step.after).map(at=>last.rows[at]);
+     const fresh=virtual.rows.fresh(last.marks,step.after,step.scale).map(at=>last.rows[at]);
      // Nothing of what was given before is still drawn: rows may lie between.
      if(fresh.length&&fresh.length===last.rows.length&&!first)virtual.gaps++;
      take(fresh.map(row=>({...row,row_index:virtual.numbered=(virtual.numbered??virtual.collected-1)+1})));

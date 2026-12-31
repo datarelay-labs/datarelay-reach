@@ -1,5 +1,6 @@
 // Scrolling as an action with a result: what was moved, from where to where, and whether there is more. The functions run in the page and
 // must not close over module scope.
+import {withHelpers} from "./page_secrets.mjs";
 
 /** Scrolls one container and answers what became of it. `element` is a container or anything in it; without one the document is meant if
  *  it scrolls, else the largest scrolling part of the screen. */
@@ -51,18 +52,30 @@ export async function scrollInPage(element,{x=0,y=0,to=null,skip}){
   ...(moved?{}:{reason:at_end&&(to==="end"||(sideways?x:y)>0)?"at_end":at_start?"at_start":"held_by_the_page"})};
 }
 
+/** How much larger or smaller the page shows an element than it lays it out: 1, unless something around it is transformed or zoomed. */
+export function shownAt(node){
+ let changed=false;
+ for(let at=node;at;at=at.parentElement){
+  const {transform,scale,zoom}=getComputedStyle(at);
+  if(transform!=="none"||scale&&scale!=="none"||zoom&&Number(zoom)!==1&&zoom!=="normal"){changed=true;break;}
+ }
+ // Measured where it is longest: what is laid out is told in whole pixels.
+ const box=node.getBoundingClientRect(),wide=node.offsetWidth>node.offsetHeight,own=wide?node.offsetWidth:node.offsetHeight;
+ return changed&&own>0?(wide?box.width:box.height)/own||1:1;
+}
+
 /** One step down in a table that draws its rows while it is scrolled, with an overlap that shows that no row was passed over. */
-export async function stepPort(port,{start=false}={}){
+async function stepPortInPage(port,{start=false}={}){
  const before=port.scrollTop,rows=()=>port.querySelectorAll("tr,[role=row],.ag-row"),mark=()=>{const all=rows();return all.length+"|"+(all[0]?.textContent??"")+"|"+(all[all.length-1]?.textContent??"");};
  const drawn=mark(),height=port.scrollHeight;
  // How far the rows that are drawn go on without a hole below what is in view, in the units the table scrolls in. A row without words
  // is the place of rows that are not drawn.
- const whole=port===document.scrollingElement||port===document.documentElement,shownAt=!whole&&port.offsetHeight?port.getBoundingClientRect().height/port.offsetHeight||1:1;
+ const whole=port===document.scrollingElement||port===document.documentElement,scale=shownAt(port);
  const ahead=()=>{
   const edge=whole?port.clientHeight:port.getBoundingClientRect().bottom;let reach=edge-4;
   for(const box of [...rows()].filter(row=>row.textContent.trim()).map(row=>row.getBoundingClientRect()).sort((a,b)=>a.top-b.top))
    if(box.top<=reach+4&&box.bottom>reach)reach=box.bottom;
-  return reach>edge-4?(reach-edge)/shownAt:-Infinity;
+  return reach>edge-4?(reach-edge)/scale:-Infinity;
  };
  if(start)port.scrollTo({top:0,behavior:"instant"});
  else port.scrollBy({top:Math.max(20,Math.floor(port.clientHeight*0.7),Math.floor(Math.min(ahead(),port.scrollHeight))),behavior:"instant"});
@@ -74,7 +87,8 @@ export async function stepPort(port,{start=false}={}){
   // Rows that were drawn anew and hold still are the next ones. At the end of the way the page may still be fetching more.
   if(still>=2&&!waits()&&(mark()!==drawn||performance.now()>until-300))break;
  }
- return {before:Math.round(before),after:Math.round(port.scrollTop),at_end:port.scrollTop>=port.scrollHeight-port.clientHeight-1,grew:port.scrollHeight>height,pending:waits(),filled:ahead()>=-4,connected:port.isConnected};
+ return {before:Math.round(before),after:Math.round(port.scrollTop),at_end:port.scrollTop>=port.scrollHeight-port.clientHeight-1,grew:port.scrollHeight>height,pending:waits(),filled:ahead()>=-4,scale,connected:port.isConnected};
 }
-export const scrollState=port=>({top:port.scrollTop,connected:port.isConnected});
+export const stepPort=withHelpers(stepPortInPage,shownAt);
+export const scrollState=withHelpers(port=>({top:port.scrollTop,scale:shownAt(port),connected:port.isConnected}),shownAt);
 export const putBack=(port,{top,left})=>{if(port.isConnected&&(left===undefined||Math.abs(port.scrollTop-left)<=2))port.scrollTo({top,behavior:"instant"});};

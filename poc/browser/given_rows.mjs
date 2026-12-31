@@ -60,9 +60,10 @@ export function givenRows(){
   get size(){return size;},get unsure(){return unsure;},
   /** By what the rows were told apart, the weakest that was needed. */
   get known_by(){return ["place","key","number"].find(what=>by.has(what));},
-  /** Which of the rows of a window are new, by their place in it. `scrolled` is how far the table is scrolled. */
-  fresh(marks,scrolled){
-   const measured=marks.map(({number,key,cells,top,height})=>({number,key,cells,text:JSON.stringify(cells),y:top+scrolled,height:Math.max(1,height)}));
+  /** Which of the rows of a window are new, by their place in it. `scrolled` is how far the table is scrolled, and
+   *  `scale` how much larger the page shows it: rows are measured as they are shown. */
+  fresh(marks,scrolled,scale=1){
+   const measured=marks.map(({number,key,cells,top,height})=>({number,key,cells,text:JSON.stringify(cells),y:top/scale+scrolled,height:Math.max(1,height/scale)}));
    const off=drift(measured),now=measured.map(row=>({...row,y:row.y+off})),fresh=[];
    now.forEach((row,at)=>{if(isNew(row))fresh.push(at);});
    for(const at of fresh){
