@@ -113,14 +113,14 @@ for (const [page,key,change] of [["clients","grant",{client:"x".repeat(2049)}],
   Object.assign(model.cards[0].sections[0][key],change);
   invalid.push(model);
 }
-for (const change of [{principal:"private"},{client:"private"},{generation:1.5},{created_ms:-1},{last_used_ms:"0"}]) {
+for (const change of [{principal:"private"},{client:""},{client:"x".repeat(65)},{generation:1.5},{created_ms:-1},{last_used_ms:"0"}]) {
   const m = json("fixtures/sessions.json");
   Object.assign(m.cards[0].sections[0].work,change);
   invalid.push(m);
 }
 const session = {created_ms:0,work_label:"Report",work_id:"id",state:"none",control:"none"};
 for (const change of [{account:""},{account:"x".repeat(257)},{sessions:[{}]},
-  {sessions:[{...session,client:"private"}]}, {sessions:[{...session,created_ms:-1}]},
+  {sessions:[{...session,client:""}]}, {sessions:[{...session,created_ms:-1}]},
   {sessions:[{...session,extra:true}]},{sessions:[{...session,login:"pending"}]},
   {sessions:[{...session,work_id:""}]},{sessions:[{...session,control:42}]}])
   invalid.push({...overview,readiness:[{...overview.readiness[0],...change}]});
