@@ -64,6 +64,10 @@ exit 0
 EOF
 stand_in uname <<<'echo "Linux ${ARCH:-x86_64}"'
 stand_in getent <<<'exit 0'
+stand_in df <<'EOF'
+[[ -n ${DISK:-} ]] || exec /usr/bin/df "$@"
+printf 'Filesystem 1048576-blocks Used Available Capacity Mounted on\n/dev/sda %s 0 %s 0%% /\n' $DISK
+EOF
 stand_in curl <<'EOF'
 url=${*: -1}
 # The Core of a version that is marked broken answers nothing.
@@ -134,7 +138,7 @@ reach() { # VERSION COMMAND...: with the password on the input
   (
     echo "$BASHPID" >"$W/pid"
     export PATH=$BIN:$PATH SYSTEMCTL=$BIN/systemctl REACH_NGINX=$BIN/nginx CURL=$BIN/curl SS=$BIN/ss SIGNAL=$BIN/signal LOCK=$W/lock
-    export READY_SECONDS=1 STABLE_SECONDS=0 DRAIN_SECONDS=1 MIN_MEMORY=100 MIN_DISK=${MIN_DISK:-10}
+    export READY_SECONDS=1 STABLE_SECONDS=0 DRAIN_SECONDS=1 MIN_MEMORY=100 MIN_DISK=${MIN_DISK-10}
     exec "$T/bundle-$version/reach-install" "$@"
   ) >"$T/said" 2>&1 <<<"${INPUT-a first password}" && status=0 || status=$?
   # What a killed one had started ends by itself; the next one waits for it as a person would.
@@ -162,6 +166,11 @@ TAKEN=443 ends 3 "a port of another program" 1.0.0 "${INSTALL[@]}"; says "a port
 TAKEN=18548 ends 3 "the port of the Core" 1.0.0 "${INSTALL[@]}"; says "the port of the Core" "--core-port"
 MISSING=libnss3.so ends 3 "a missing library" 1.0.0 "${INSTALL[@]}"; says "a library" "libnss3.so"
 MIN_DISK=999999999 ends 3 "too little room" 1.0.0 "${INSTALL[@]}"; says "too little room" "are free"
+# The number that is asked for is the one with which a new Reach finds its disk good: 5 % of this one, and what the files may take.
+MIN_DISK='' DISK="299271 21595" ends 3 "one MB too little" 1.0.0 "${INSTALL[@]}"; says "one MB too little" "Reach needs 21596 MB there: 14964 MB"
+MIN_DISK='' DISK="299271 21596" ends 0 "just enough" 1.0.0 preflight --host reach.example.com
+MIN_DISK='' DISK="20000 8539" ends 3 "too little on a small disk" 1.0.0 "${INSTALL[@]}"; says "too little on a small disk" "Reach needs 8540 MB there: 1908 MB"
+MIN_DISK='' DISK="20000 8540" ends 0 "just enough on a small disk" 1.0.0 preflight --host reach.example.com
 ends 2 "no name" 1.0.0 install
 ends 2 "a name that is none" 1.0.0 install --host localhost
 ends 2 "a certificate without its key" 1.0.0 "${INSTALL[@]}" --cert /dev/null

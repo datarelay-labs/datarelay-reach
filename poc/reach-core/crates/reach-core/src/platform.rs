@@ -1645,6 +1645,26 @@ fn gigabytes(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
 }
 
+/// What `disk` is measured by, in the numbers of this server. Rounded up, so that what is named is enough.
+fn room_needed(stays: u64, files: u64) -> String {
+    let up = |bytes: u64| bytes.div_ceil(100_000_000) * 100_000_000;
+    let (stays, files) = (up(stays), up(files));
+    format!(
+        "Reach needs {} free here: {} that always stay free (2 GB, or 5% of a larger disk), and {} that working and kept files may still take. Make room, or lower the file limits on the page Operation.",
+        gigabytes(stays + files),
+        gigabytes(stays),
+        gigabytes(files)
+    )
+}
+
+#[test]
+fn the_room_a_server_needs_is_named_in_its_own_numbers() {
+    // The server on which a new installation was "bad" at once, with 17.5 GB free and a note that asked for 5% (15.7 GB).
+    let note = room_needed(15_690_416_128, 5_905_580_032);
+    assert!(note.starts_with("Reach needs 21.7 GB free here: 15.7 GB that always stay free"));
+    assert!(note.contains("and 6.0 GB that working and kept files may still take."));
+}
+
 fn metric(id: &str, label: &str, value: Option<String>, status: &str, notes: &str) -> Value {
     let mut row = json!({"id": id, "label": label, "available": value.is_some(), "value": value,
         "status": if value.is_some() { status } else { "unknown" }});
@@ -1725,23 +1745,34 @@ impl Server {
         }
         let space = free(&self.state_dir);
         let evidence = self.workers.evidence();
+        let held = || crate::file_limits::Held {
+            working: self.workers.artifact_usage().held_bytes(),
+            kept: evidence.usage().sealed_bytes(),
+        };
         let quotas = space.map(|(free, total)| {
-            evidence.limits.get().check(
-                crate::file_limits::Disk { free, total },
-                crate::file_limits::Held {
-                    working: self.workers.artifact_usage().held_bytes(),
-                    kept: evidence.usage().sealed_bytes(),
-                },
-            )
+            evidence
+                .limits
+                .get()
+                .check(crate::file_limits::Disk { free, total }, held())
+        });
+        let room = space.map_or_else(String::new, |(free, total)| {
+            let (stays, files) = evidence
+                .limits
+                .get()
+                .room(&crate::file_limits::Disk { free, total }, &held());
+            room_needed(stays, files)
         });
         metrics.push(metric(
             "disk",
             "Free space for the state",
             space.map(|(free, all)| format!("{} of {}", gigabytes(free), gigabytes(all))),
             space.map_or("unknown", |(free, all)| {
-                grade(free < 1_000_000_000 || free * 50 < all || matches!(quotas,Some(Err(_))), free * 10 < all || matches!(quotas,Some(Ok(ref risks)) if !risks.is_empty()))
+                grade(
+                    free < 1_000_000_000 || free * 50 < all || matches!(quotas, Some(Err(_))),
+                    free * 10 < all || matches!(quotas,Some(Ok(ref risks)) if !risks.is_empty()),
+                )
             }),
-            "Check free space and file quotas. Leave at least 2 GB or 5% of the disk free, whichever is larger.",
+            &room,
         ));
         let lock = reach_state::lock_stats::snapshot();
         let uses = lock.exclusive + lock.shared;

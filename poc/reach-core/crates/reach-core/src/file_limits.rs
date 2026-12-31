@@ -134,6 +134,15 @@ impl FileLimits {
         Ok(())
     }
 
+    /// What has to be free for `check` to accept them: what always stays free, and what the files may still take.
+    pub fn room(&self, disk: &Disk, held: &Held) -> (u64, u64) {
+        let files = self.working_bytes.saturating_add(self.vault_bytes);
+        (
+            disk.reserve(),
+            files.saturating_sub(held.working.saturating_add(held.kept)),
+        )
+    }
+
     /// Whether the disk has room for them.
     pub fn check(&self, disk: Disk, held: Held) -> Result<Vec<Risk>, String> {
         self.agree()?;
@@ -229,4 +238,44 @@ fn quotas_leave_a_reserve_and_one_person_cannot_take_more_than_half() {
     let mut value = serde_json::to_value(l).unwrap();
     value["typo"] = serde_json::json!(1);
     assert!(serde_json::from_value::<FileLimits>(value).is_err());
+}
+
+#[test]
+fn the_room_that_is_named_is_the_room_that_is_enough() {
+    let l = FileLimits::default();
+    for total in [
+        20_000_000_000u64,
+        40_000_000_000,
+        313_808_322_560,
+        4_000_000_000_000,
+    ] {
+        for (working, kept) in [(0, 0), (1 << 30, 3 << 30)] {
+            let held = || Held { working, kept };
+            let (stays, files) = l.room(&Disk { free: 0, total }, &held());
+            let need = stays + files;
+            assert!(l.check(Disk { free: need, total }, held()).is_ok());
+            assert!(l
+                .check(
+                    Disk {
+                        free: need - 1,
+                        total
+                    },
+                    held()
+                )
+                .is_err());
+        }
+    }
+}
+
+/// The installer says the same before there is a Core to ask.
+#[test]
+fn the_installer_asks_for_the_room_the_core_asks_for() {
+    let installer = include_str!("../../../release/reach-install");
+    let l = FileLimits::default();
+    let files = (l.working_bytes + l.vault_bytes) >> 20;
+    assert!(installer.contains(&format!("FILES_MB={files} ")));
+    // MiB that are 2 GB, and a twentieth of a larger disk, both rounded up.
+    assert_eq!(2_000_000_000u64.div_ceil(1 << 20), 1908);
+    assert!(installer.contains("stays=$(((total + 19) / 20))"));
+    assert!(installer.contains("((stays >= 1908)) || stays=1908"));
 }

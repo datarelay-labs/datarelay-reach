@@ -79,7 +79,7 @@ libraries() { # PROGRAM...: the shared libraries the loader does not find
 shell_of() { find "$1/chromium" -name chrome-headless-shell -type f | head -1; }
 
 preflight() { # [first|upgrade]
-  local memory disk missing who
+  local memory missing who
   FOUND=0
   [[ $(uname -sm) == "Linux x86_64" ]] || lacks "This is $(uname -sm)." "This archive is for Linux on x86_64."
   [[ $(printf '%s\n2.35\n' "$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')" | sort -V | head -1) == 2.35 ]] ||
@@ -94,8 +94,7 @@ preflight() { # [first|upgrade]
     note "No Korean font is installed." "Korean text shows as empty boxes in captures. On Ubuntu and Debian: apt install fontconfig fonts-noto-cjk."
   memory=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
   ((memory >= ${MIN_MEMORY:-3500})) || lacks "The server has $memory MB of memory." "Reach needs 4 GB, and 16 GB for five people who work at the same time."
-  disk=$(df -Pm "$(existing "$OPT")" | awk 'NR == 2 {print $4}')
-  ((disk >= ${MIN_DISK:-6000})) || lacks "Only $disk MB are free for $OPT." "Reach needs 6 GB for its programs, state and backups."
+  room "${1:-first}"
   [[ $(date +%Y) -ge 2026 ]] || lacks "The clock says $(date)." "Set it, for example with timedatectl set-ntp true. Certificates and sign-ins depend on it."
   if [[ -e /proc/sys/user/max_user_namespaces && $(cat /proc/sys/user/max_user_namespaces) == 0 ]] ||
     [[ -e /proc/sys/kernel/unprivileged_userns_clone && $(cat /proc/sys/kernel/unprivileged_userns_clone) == 0 ]]; then
@@ -123,6 +122,33 @@ preflight() { # [first|upgrade]
     die "$FOUND thing(s) stand in the way. Nothing was changed." 3
   fi
   say "This server is ready for Reach."
+}
+# The programs with their version before, and the files people work with and keep (the limits a new Reach starts with).
+PROGRAMS_MB=1000 FILES_MB=5632 # a test of the Core holds the second one and `room` to what the Core asks for
+# Without that much the state of a new Reach would be "bad" from its first minute. An update needs room for itself only.
+room() { # first|upgrade
+  local need total disk held stays
+  read -r total disk < <(df -Pm "$(existing "$OPT")" | awk 'NR == 2 {print $2, $4}')
+  if [[ $1 == upgrade ]]; then
+    ((disk >= ${MIN_DISK:-6000})) || lacks "Only $disk MB are free for $OPT." "The update needs 6000 MB for the new programs, a copy of the state and backups."
+    return 0
+  fi
+  if [[ $(stat -c %d "$(existing "$OPT")") != $(stat -c %d "$(existing "$VAR")") ]]; then
+    ((disk >= ${MIN_DISK:-$PROGRAMS_MB})) || lacks "Only $disk MB are free for $OPT." "The programs of Reach need $PROGRAMS_MB MB."
+    read -r total disk < <(df -Pm "$(existing "$VAR")" | awk 'NR == 2 {print $2, $4}')
+    need=$FILES_MB
+  else
+    need=$((PROGRAMS_MB + FILES_MB))
+  fi
+  # What a Reach that was here holds already does not need its room again.
+  held=0
+  [[ ! -e $VAR ]] || held=$(du -sm "$VAR" | cut -f1)
+  ((held < FILES_MB)) || held=$FILES_MB
+  stays=$(((total + 19) / 20))
+  ((stays >= 1908)) || stays=1908
+  need=$((need - held + stays))
+  ((disk >= ${MIN_DISK:-$need})) || lacks "Only $disk MB are free for $VAR." \
+    "Reach needs $need MB there: $stays MB that always stay free (2 GB, or 5% of a larger disk), and the rest for programs, working files and kept files. Backups come on top."
 }
 existing() { local path=$1; while [[ ! -e $path ]]; do path=$(dirname "$path"); done; printf '%s' "$path"; }
 restricted_namespaces() { [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns && $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; }

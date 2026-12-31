@@ -9,7 +9,7 @@ holds Reach, its address service, its desktop and browser workers, Node.js and t
 |---|---|
 | System | Linux on x86_64 with systemd: Ubuntu 22.04 or later, Debian 12 or later, RHEL 10 or later |
 | Size | 4 processors and 8 GB for a trial of two people; 8 and 16 GB for five people at the same time; 16 and 32 GB for ten |
-| Disk | 6 GB for the programs, and room for state and backups: 20 GB is a good start |
+| Disk | 1 GB for the programs, 6 GB for the files people work with and keep, and 2 GB that always stay free, or 5 % of a larger disk. So 10 GB have to be free on a disk of 40 GB, and 23 GB on one of 300 GB. Backups come on top. `preflight` names the number for your server |
 | Packages | `nginx`, `curl`, `openssl`, `iproute2`, and the libraries of the browser. `preflight` names those that are missing |
 | Name | A host name, such as `reach.example.com`, that people and AI clients can look up |
 | Ports | 443 and 80 from outside. ChatGPT and Claude reach Reach over the internet on 443 |
