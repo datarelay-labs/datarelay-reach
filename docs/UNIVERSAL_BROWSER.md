@@ -194,7 +194,8 @@ the same place, it is used and the answer says `rereferenced: true`. In every ot
 named control outside of a row is not looked for again.
 
 **Tables that go on.** `paging.kind` is `pager` (the page shows a part and a control leads on: `shown`, `total`, `next.ref`; Reach does not
-press it by itself), `virtual` (rows exist only while they are in view) or `none`. A `virtual` table is read with `row_cursor`: Reach
+press it by itself), `virtual` (rows exist only while they are in view) or `none`. Any place that is kept free around the rows, and any number
+the page gives that is larger than the rows it holds, makes a table `virtual`: one that was whole after all takes one more step and loses nothing. A `virtual` table is read with `row_cursor`: Reach
 scrolls the table's own container step by step with an overlap, gives each row once, counts `collected`, and at the end puts the
 table back where it was. `gaps` counts places where no row of the step before was left in view; `complete` is true only with the end
 reached, no gap and, where the table says its number of rows, that many. Another column heading, another total or a replaced table ends

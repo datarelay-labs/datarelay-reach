@@ -193,12 +193,16 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   }
   return normalized(text);
  };
+ // What is kept secret in an element: a label that repeats it does not tell it either.
+ const keptIn=element=>[element,...element.querySelectorAll(secrets)].filter(part=>part.matches(secrets)&&insideSecret(part,secrets,known)).map(part=>normalized(part.textContent)).filter(Boolean);
+ const open=(text,kept)=>text&&!kept.some(value=>normalized(text).includes(value))?text:"";
  const cellText=element=>{
   if(!eligible(element))return "";
   const text=textOf(element);
   if(text)return text;
+  const kept=keptIn(element);
   const names=new Set();
-  const add=value=>{const name=normalized(value);if(name)names.add(name);};
+  const add=value=>{const name=normalized(open(value,kept));if(name)names.add(name);};
   const named=node=>{
    if(!eligible(node))return;
    for(const attribute of ["aria-labelledby","aria-describedby"]){
@@ -230,7 +234,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
     const parent=node.parentElement;
     if(eligible(parent,notShown)&&!/(?:^|[ _-])(?:icons?|symbols)(?:[ _-]|["',]|$)/iu.test(getComputedStyle(parent).fontFamily))text+=node.nodeValue;
    }
-   const shown=normalized(text.replace(/\p{Co}/gu,""))||normalized(button.getAttribute("aria-label")??button.getAttribute("title"));
+   const shown=normalized(text.replace(/\p{Co}/gu,""))||["aria-label","title"].map(name=>normalized(open(button.getAttribute(name),keptIn(button)))).find(Boolean);
    if(shown)parts.push(shown);
   }
   return normalized(parts.join(", "));
@@ -441,10 +445,8 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   for(const {row} of parts)for(const node of row.querySelectorAll(pressable)){
    if(out.length>=12||offered.length>=80)break;
    if(node.closest(tableSelector)!==table&&!rows.some(entry=>entry.row===node.closest(rowSelector))||node.closest(skip)||!visible(node)||insideSecret(node,secrets,known))continue;
-   // What is kept secret in a button is no part of its name.
-   const kept=[...node.querySelectorAll(secrets)].filter(part=>insideSecret(part,secrets,known)).map(part=>normalized(part.textContent)).filter(Boolean);
-   const label=node.getAttribute("aria-label"),own=label&&!kept.some(value=>label.includes(value))?label:kept.length?shownText(node,skip,secrets,known,300):node.innerText??node.textContent;
-   const text=normalized(own.replace(/\p{Co}/gu,"")).slice(0,120);
+   const kept=keptIn(node),label=open(node.getAttribute("aria-label"),kept);
+   const text=normalized((label||(kept.length?shownText(node,skip,secrets,known,300):node.innerText??node.textContent)).replace(/\p{Co}/gu,"")).slice(0,120);
    const hint=text?null:controlHint(node,skip+",[data-secret]"),expanded=node.getAttribute("aria-expanded");
    out.push({role:roleOf(node),...(text?{name:text}:hint?{label_hint:hint.text,label_source:hint.source}:{unnamed:true}),
     ...(expanded===null?{}:{expandable:true,expanded:expanded==="true"}),...(node.matches(":disabled,[aria-disabled=true]")?{disabled:true}:{})});
@@ -513,12 +515,10 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  if(next&&!stopped&&total<=next.row)next=null;
  const declaredData=declared>0?Math.max(0,declared-(lead?1:0)):0;
  const filled=node=>!!node.textContent.trim()||!!node.querySelector("img,svg,canvas,input,button,video");
- // A row that only keeps the place of others: nothing is in it, and it does not even have the cells of a row.
- const drawn=logical.filter(parts=>parts.some(({row,cells})=>cells.length>1||filled(row))).length;
  // Whether the table keeps a place for rows that are not drawn, when it does not say how many it has. To look for them where there are
  // none costs one more step; to miss them loses rows. So any place counts that is larger than what lies between rows.
- const drawnOnly=(()=>{
-  if(declared>0||!drawn)return false;
+ const keepsPlace=()=>{
+  if(!total||!logical.length)return false;
   // The part that scrolls may lie around the table or in it, beside a header that stands still; or it is the page.
   const node=scrollPort(logical[0][0].row.parentElement),whole=node===document.scrollingElement||node===document.documentElement;
   if(!node)return false;
@@ -538,7 +538,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
    let {top:from,bottom:to}=box(around);
    if(around===node){from+=node.clientTop-node.scrollTop;to=from+node.scrollHeight;}
    // What the style of the page leaves free by itself is none either; a list sets the space for its rows on the element.
-   const own=name=>around!==node&&around.style[name]?0:parseFloat(style[name])||0;
+   const own=name=>around.style[name]?0:parseFloat(style[name])||0;
    from+=own("paddingTop")+(around===node?0:parseFloat(style.borderTopWidth)||0);
    to-=own("paddingBottom")+(around===node?0:parseFloat(style.borderBottomWidth)||0);
    const edge=(list,side,most)=>list.slice(0,24).filter(shown).map(child=>{
@@ -549,10 +549,12 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
    if(around===node)break;
   }
   return !whole&&node.scrollHeight>(bottom-top)*1.5+node.clientHeight;
- })();
+ };
  const pager=tablePager(table,skip),onPage=pager?.shown?pager.shown[1]-pager.shown[0]+1:null;
- // A pager says how many rows there are, and the rows of its page are all here: nothing is left to scroll for.
- const virtualized=drawnOnly||(onPage===null?!pager&&declared>drawn+(lead?1:0):drawn>0&&onPage>drawn&&declared>onPage);
+ // Whether rows are left to scroll for. Where the page says how many there are, by a pager beside the table or on the table, that number is
+ // compared with the rows that were read as data, and with nothing else: a row that only keeps a place is none.
+ const found=stopped?logical.length:total;
+ const virtualized=onPage!==null?found>0&&(onPage>found||onPage<found&&keepsPlace()):declared>0&&!pager?declaredData>found:keepsPlace();
  const port=hold&&virtualized&&logical.length?scrollPort(logical[0][0].row):null;
  const paging=pager?{kind:"pager",...(pager.shown?{shown:pager.shown,total:pager.total}:{}),...(pager.ended?{last_page:true}:{})}:
   virtualized?{kind:"virtual",...(declaredData>0?{total:declaredData}:{})}:{kind:"none"};

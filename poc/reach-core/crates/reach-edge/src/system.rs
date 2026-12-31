@@ -201,6 +201,11 @@ mod tests {
         let number = held.local_addr().unwrap().port();
         assert_eq!(port(number), Port::Taken);
         drop(held);
+        // A program that another test starts in this moment holds a copy of the listener until it runs.
+        let started = Instant::now();
+        while port(number) != Port::Free && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert_eq!(port(number), Port::Free);
     }
 

@@ -20,13 +20,15 @@ export function controlHint(element,skip){
  const own=[["label",()=>label(element)],["title",()=>tip(element)],
   ["icon",()=>clean(element.querySelector("svg > title")?.textContent)||clean(element.querySelector("svg[aria-label],i[aria-label],i[title],svg[title]")?.getAttribute("aria-label")??element.querySelector("i[title],svg[title]")?.getAttribute("title"))],
   ["alt",()=>clean(element.querySelector("img[alt]")?.getAttribute("alt"))],["description",()=>said("aria-describedby")(element)]];
- for(const [source,read] of own){const text=read();if(text)return {text,source};}
+ // A label that repeats what is kept secret in the control says nothing that may be told.
+ const kept=[...element.querySelectorAll?.("[data-secret]")??[]].map(part=>clean(part.textContent)).filter(Boolean),tells=text=>kept.some(value=>text.includes(value));
+ for(const [source,read] of own){const text=read();if(text&&!tells(text))return {text,source};}
  const controls="a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=switch],[role=tab],[role=combobox],[onclick]";
  const edge="td,th,li,tr,table,form,main,nav,body,[role=cell],[role=gridcell],[role=row],[role=listitem],[role=toolbar],[role=dialog],.ag-cell,.ag-row";
  for(let node=element.parentElement,level=0;node&&level<5;node=node.parentElement,level++){
   if(node.matches(skip)||[...node.querySelectorAll(controls)].some(other=>other!==element&&!element.contains(other)))return null;
   const text=label(node)||tip(node)||said("aria-describedby")(node);
-  if(text)return {text,source:"around"};
+  if(text&&!tells(text))return {text,source:"around"};
   if(node.matches(edge))return null;
  }
  return null;

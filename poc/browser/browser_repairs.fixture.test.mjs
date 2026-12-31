@@ -150,6 +150,10 @@ const beside=count=>`<!doctype html><meta charset=utf-8><style>#port{height:200p
 <script>const draw=()=>{const first=Math.max(0,Math.floor(port.scrollTop/25)-2),last=Math.min(${count},first+13);before.style.height=first*25+"px";after.style.height=(${count}-last)*25+"px";
 document.querySelector("tbody").innerHTML=Array.from({length:last-first},(_,i)=>'<tr><td>Event '+(first+i)+'</td><td>1</td></tr>').join("");};
 port.addEventListener("scroll",()=>setTimeout(draw,40));draw();</script>`;
+const padded=count=>`<!doctype html><meta charset=utf-8><style>#port{box-sizing:border-box;height:200px;overflow:auto;overflow-anchor:none}td{height:25px;padding:0;border:0}table{border-spacing:0}</style><div id=port><table><tbody></tbody></table></div>
+<script>const draw=()=>{const first=Math.max(0,Math.floor(port.scrollTop/25)-2),last=Math.min(${count},first+13);port.style.paddingTop=first*25+"px";port.style.paddingBottom=(${count}-last)*25+"px";
+document.querySelector("tbody").innerHTML=Array.from({length:last-first},(_,i)=>'<tr><td>Event '+(first+i)+'</td><td>1</td></tr>').join("");};
+port.addEventListener("scroll",()=>setTimeout(draw,40));draw();</script>`;
 const events=count=>Array.from({length:count},(_,n)=>"Event "+n);
 for(const [name,body,expected,prepare] of [
  ...[14,15,20].map(count=>["a short one, most of which is drawn: "+count,drawnOnScroll(count,{numbered:false}),events(count)]),
@@ -161,6 +165,7 @@ for(const [name,body,expected,prepare] of [
  ["one whose rows are all of another height",uneven(Array.from({length:80},(_,n)=>20+n*7%45)),events(80)],
  ["one that keeps the place of a single row with an empty one",spaced(14),events(14)],
  ["one with something below it in the same scrolled part",spaced(40).replace("</table>","</table><p>That is all.</p>"),events(40)],
+ ["one that keeps the place with the padding of what scrolls",padded(14),events(14)],
  ["one with an empty element below it that keeps the place",beside(30),events(30)],
  ["one that draws more rows than one look takes",drawnOnScroll(700,{numbered:false,drawn:230}),events(700)],
  ["one that keeps the place of its other rows with empty ones",spaced(60),events(60)],
@@ -198,33 +203,44 @@ test("records that read alike are all given, and the table is still complete",as
   assert.deepEqual([answer.data.complete,answer.data.total_rows,answer.data.gaps],[true,60,0]);
  }finally{await page.close();}
 });
-test("a table that says how many rows it has is not whole when empty rows make up the number",async()=>{
- const {names,data}=await wholeTable(spaced(14).replace("<table>",'<table aria-rowcount="15">'));
+for(const cells of ["","<td style=height:auto></td>".repeat(2)])
+test("a table that says how many rows it has is not whole when empty rows make up the number: "+(cells||"no cells"),async()=>{
+ const {names,data}=await wholeTable(spaced(14).replace("<table>",'<table aria-rowcount="15">').replace('px"></tr>','px">'+cells+'</tr>'));
  assert.deepEqual(names,events(14));
  assert.deepEqual([data.complete,data.total_rows],[true,14]);
+});
+for(const declared of [false,true])
+test("a table with all of its rows on one page of a pager is read to the last of them"+(declared?", also when it tells their number":""),async()=>{
+ const {names,data}=await wholeTable(uneven(Array(100).fill(25)).replace("role=table","role=table"+(declared?' aria-rowcount=100':"")).replace("<script>","<p>1 - 100 of 100</p><script>"));
+ assert.deepEqual(names,events(100));
+ assert.deepEqual([data.complete,data.total_rows],[true,100]);
 });
 test("a whole table beside other things of the page is given at once",async()=>{
  const rows=events(8).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join(""),table='<table><tbody>'+rows+'</tbody></table>';
  for(const body of ['<div style="display:flex"><section style="flex:1"><h2>Events</h2>'+table+'</section><aside style="height:1500px">Other things</aside></div>',
   '<style>.card{padding:80px 0}</style><main style="height:300px;overflow:auto"><h1>Report</h1><div class="card">'+table+'</div><p style="margin-top:60px">Words</p><p style="height:900px">More words</p></main>',
-  '<div style="height:150px;overflow:auto;padding:80px 0">'+table+'</div>']){
+  '<table aria-rowcount="8"><tbody>'+rows+'</tbody></table><div style="height:1500px">Other things</div>',
+  '<div style="height:150px;overflow:auto">'+table+'</div><p>1 - 8 of 8</p>']){
   const {names,data}=await wholeTable(body);
   assert.deepEqual([names,data.complete,data.virtualized],[events(8),true,false],body);
  }
 });
 test("space that an element sets itself around a whole table costs a step and loses nothing",async()=>{
- const rows=events(20).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join("");
- const {names,data}=await wholeTable('<div style="height:200px;overflow:auto"><div style="padding:80px 0"><table><tbody>'+rows+'</tbody></table></div></div>');
- assert.deepEqual([names,data.complete,data.total_rows],[events(20),true,20]);
+ const table='<table><tbody>'+events(20).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join("")+'</tbody></table>';
+ for(const body of ['<div style="height:200px;overflow:auto"><div style="padding:80px 0">'+table+'</div></div>','<div style="height:200px;overflow:auto;padding:80px 0">'+table+'</div>']){
+  const {names,data}=await wholeTable(body);
+  assert.deepEqual([names,data.complete,data.total_rows],[events(20),true,20],body);
+ }
 });
 test("what a page keeps as a secret in a button of a row is no part of what the button is called",async()=>{
  const page=await browser.newPage();
  try{
   await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:`<table aria-label="Keys"><thead><tr><th>Name</th><th>Copy</th><th>Show</th><th>More</th></tr></thead><tbody><tr><td>Key</td><td><button>Copy <span data-secret>canary-one</span></button></td>
-<td><button aria-label="Show canary-two">Show <b data-secret>canary-two</b></button></td><td><button aria-describedby=note><svg width=9 height=9></svg></button><i id=note data-secret>canary-three</i></td></tr></tbody></table>`}));
+<td><button aria-label="Show canary-two">Show <b data-secret>canary-two</b></button></td><td><button aria-describedby=note><svg width=9 height=9></svg></button><i id=note data-secret>canary-three</i></td></tr>
+<tr><td>Bare</td><td><button aria-label="canary-four" title="canary-four"><span data-secret>canary-four</span></button></td><td aria-label="canary-five"><span data-secret>canary-five</span></td><td>1</td></tr></tbody></table>`}));
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
-  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}}]){
+  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Bare"}},{view:"compact"},{view:"interactive"}]){
    const answer=await ui.observe(input);
    assert.equal(answer.status,"OK",JSON.stringify(answer));
    assert.doesNotMatch(JSON.stringify(answer),/canary/u);
