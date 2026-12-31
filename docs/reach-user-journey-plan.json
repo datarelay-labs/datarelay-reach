@@ -44,7 +44,7 @@
   ".engineering/execution-profile.yaml": "b56e21380cb4450dd7ea3891c475e7b0455fbe8004894a2f348797efcc74982c",
   "poc/reach-core/contract/gateway_catalog.json": "92f9ab5d47314249fceef5447626681524090d96ebbc636052410f61df247aff",
   "poc/reach-core/crates/reach-core/src/native.rs": "acbe0ba55335d4c09c08e1bdd78f962756fd3367287fe35ac542daa34dba10b6",
-  "poc/reach-core/crates/reach-core/src/runtime.rs": "a567d5463145f138005872069a183d7305a7fc55c0077130a67a75c71bcc4eb1",
+  "poc/reach-core/crates/reach-core/src/runtime.rs": "3b352f1d27b3ad15c71ffa929bef9751e2b311682172900add5d0194eee152ce",
   "poc/reach-core/crates/reach-core/src/config.rs": "19f45680e53debbec76e79774c171e18fef6d54a6bb85ae52fd6d4d3b1755f7a",
   "poc/reach-core/crates/reach-core/src/main.rs": "1195d013938b4db790732ad35cc0a4226e529c73e18ab9f79dc0d6dacb9ef03a",
   "poc/reach-core/crates/reach-gateway/src/catalog.rs": "6664b7bdc91898f7ed98f8d2d1f6b7bec305aa45337354f1ba5a60379fe06a31",
