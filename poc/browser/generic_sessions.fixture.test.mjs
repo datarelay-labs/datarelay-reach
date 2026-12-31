@@ -801,11 +801,11 @@ test("C21 compact projection, point basis and capture limits on nested browser c
  assert.equal((await artifacts.read(ids[0])).status,"OK");
  const ninth=await ui.capture({kind:"viewport"});
  assert.deepEqual(ninth.data.evicted_artifact_ids,[ids[1]]);
- await page.locator("body").evaluate(body=>{body.style.minHeight="20000px";});
+ await page.locator("body").evaluate(body=>{body.style.minHeight="2000000px";});
  const oversized=await ui.capture({kind:"full_page"});
  assert.equal(oversized.status,"CAPTURE_LIMIT");
- assert.ok(oversized.data.height_pixels>=20000);
- assert.equal(oversized.data.max_tiles,12);
+ assert.ok(oversized.data.height_pixels>=2000000);
+ assert.equal(oversized.data.max_tiles,600);
 });
 
 test("C21 site switching preserves live page IDs and reads wait for Chromium navigation",{timeout:60000},async t=>{
