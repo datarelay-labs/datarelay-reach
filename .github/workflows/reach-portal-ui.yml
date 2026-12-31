@@ -1,9 +1,7 @@
 name: Reach portal UI
 on:
+  # Every pull request: `portal` is a required check, and one that never starts blocks a merge for good.
   pull_request:
-    paths:
-      - poc/reach-core/portal-ui/**
-      - .github/workflows/reach-portal-ui.yml
   push:
     branches: [codex/reach-f0-integration-20261218]
     paths:
