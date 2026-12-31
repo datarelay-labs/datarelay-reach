@@ -199,7 +199,7 @@ scrolls the table's own container step by step with an overlap, gives each row o
 table back where it was. `gaps` counts places where no row of the step before was left in view; `complete` is true only with the end
 reached, no gap and, where the table says its number of rows, that many. Another column heading, another total or a replaced table ends
 the reading with `STALE_REFERENCE` and `table_changed` or `table_replaced`. A table that brings nothing new before its end is not finished:
-`stopped` is `waiting_for_rows` with a cursor to go on once, then `not_advancing`, or `row_limit` after 20,000 rows; `complete` stays false.
+`stopped` is `waiting_for_rows` with a cursor to go on once, then `not_advancing`, or `row_limit` after 20,000 rows; `complete` stays false. It is `rows_moved` when rows were met elsewhere than they stood before: the table was ordered anew or got new records while it was read, and some may have been passed over. In a table that gives its rows numbers and neither a key nor its order (`aria-sort`), a new order cannot be told from records that read alike.
 
 **Scrolling says what moved.** Without `ref` the document is scrolled or, where it stands still, the largest part of the screen that scrolls;
 `container` names it. Nothing moved is told by its `reason`: `at_end`, `at_start` and `everything_is_in_view` are results,

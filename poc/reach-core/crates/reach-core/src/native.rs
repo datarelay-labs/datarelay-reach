@@ -1385,7 +1385,7 @@ async fn public_answer(
                     return BindingReply::Status(roster::refused(
                         "REVISION_CHANGED",
                         "tenant_name_changed_meanwhile",
-                        "look the name up again: another tenant has it now, or this one has another; the Work was bound to none",
+                        "look the name up again: another tenant has it now, or this one has another. No new tenant was bound; one the Work had already stays",
                     ));
                 }
                 // No unverified data may accompany a failed projection.

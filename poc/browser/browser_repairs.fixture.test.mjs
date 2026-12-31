@@ -107,6 +107,10 @@ test("a table that draws its rows while it is scrolled is read to its end, once 
   await page.evaluate(()=>port.scrollTo(0,0));
   await page.waitForTimeout(150);
   answer=await ui.observe({view:"rows"});
+  await page.evaluate(()=>document.querySelector("[role=columnheader]").setAttribute("aria-sort","descending"));
+  answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor});
+  assert.deepEqual([answer.status,answer.data.reason],["STALE_REFERENCE","table_changed"]);
+  answer=await ui.observe({view:"rows"});
   await page.evaluate(()=>document.querySelector("[role=columnheader]").textContent="Other");
   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor});
   assert.deepEqual([answer.status,answer.data.reason],["STALE_REFERENCE","table_changed"]);
@@ -131,18 +135,20 @@ test("records that read alike are all given, and the table is still complete",as
   assert.deepEqual([answer.data.complete,answer.data.total_rows,answer.data.gaps],[true,60,0]);
  }finally{await page.close();}
 });
-test("a table that another one has taken the place of is not read on in it",async()=>{
+for(const limit of [5,200])
+test("a table that another one has taken the place of is not read on in it: "+limit,async()=>{
  const page=await browser.newPage({viewport:{width:500,height:360}});
  try{
   await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:drawnOnScroll(60)}));
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
-  let first=await ui.observe({view:"rows",limit:5});
-  first=await ui.observe({view:"rows",row_cursor:first.data.row_cursor,limit:5});
+  // With rows that are drawn and not given yet, and after all of these were given.
+  let first=await ui.observe({view:"rows",limit});
+  if(limit===5)first=await ui.observe({view:"rows",row_cursor:first.data.row_cursor,limit});
   assert.equal(first.status,"OK",JSON.stringify(first));
   await page.evaluate(()=>{const other=document.querySelector("[role=grid]").cloneNode(true);other.querySelector("#port").style.height="100px";document.body.prepend(other);});
   const next=await ui.observe({view:"rows",row_cursor:first.data.row_cursor,limit:50});
-  assert.deepEqual([next.status,next.data.reason],["STALE_REFERENCE","observation_changed"],JSON.stringify(next));
+  assert.deepEqual([next.status,next.data.reason],["STALE_REFERENCE",limit===5?"observation_changed":"table_replaced"],JSON.stringify(next));
  }finally{await page.close();}
 });
 // The bottom of a table is its end only when the page no longer says that it is fetching.

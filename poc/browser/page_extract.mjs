@@ -151,7 +151,7 @@ function pageContent(root,[skip,holdMs,secrets]){
  return {text:out.join("\n"),links,links_truncated:anchors.length>200,...(stopped?{stopped}:{})};
 }
 
-function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hold=false,controls:withControls=false,seen:known_rows=null},holdMs,secrets]){
+function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hold=false,controls:withControls=false,marks:marked=false},holdMs,secrets]){
  const began=performance.now(),known=new WeakMap();
  // One read holds the page's own thread for so long and no longer. What is left is said, and the next page of the answer goes on
  // where this one stopped.
@@ -453,9 +453,10 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   const merged=mergedOf(parts);
   return {row_index,cells,...(merged.length?{merged}:{}),...(withControls?controlsOf(parts,slice.length):{})};
  };
- // What a row is known by while its table is scrolled: its number or key, and what stands in it where the page gives neither.
- const identityOf=({parts,cells})=>parts.map(({index:number,key})=>number??key).find(Boolean)??JSON.stringify(cells);
- const keys=[],tops=[];
+ // What a row is known by while its table is scrolled: its number, its key, what stands in it and where it stands (given_rows.mjs).
+ const markOf=({parts,cells})=>({number:parts.find(part=>part.index)?.index??null,key:parts.find(part=>part.key)?.key??null,text:JSON.stringify(cells),
+  top:parts[0].rect.top,height:parts[0].rect.height});
+ const marks=[];
  // The place of an element in its document, to ask later whether it still stands there.
  const placeOf=element=>{
   const steps=[];
@@ -466,6 +467,8 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  // Rows are read in their order until the page of the answer is full, and counted on for a moment after that: `total` is exact
  // unless the time ran out, and then the least there is.
  const slice=[],elements=[];
+ // How the page says that the table is ordered: a table that is sorted anew while it is read is another one.
+ const orderOf=()=>[...table.querySelectorAll("[aria-sort]")].slice(0,64).map(node=>node.getAttribute("aria-sort")+" "+textOf(node).slice(0,80)).join("|");
  let matched,total=resume?.row??0,place=resume?.logical??0,next=null,read=0;
  const step=()=>{
   if(++read%16===0&&late(next?holdMs/3:holdMs)){stopped=true;return undefined;}
@@ -496,11 +499,9 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   if(entry===undefined)break;
   if(!entry)continue;
   if(total>=start&&slice.length<count){
-   const key=known_rows?identityOf(entry):null;
-   if(known_rows?.includes(key)){total++;continue;}
    if(hold)elements.push(entry.parts[0].row);
    slice.push(shaped(entry,total));
-   if(known_rows){keys.push(key);tops.push(entry.parts[0].rect.top);}
+   if(marked)marks.push(markOf(entry));
    if(slice.length===count)next={logical:place,row:total+1};
   }
   total++;
@@ -533,7 +534,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   caption:table.caption?textOf(table.caption).slice(0,200)||undefined:undefined,
   columns,rows:slice,rendered_rows:total,
   total_rows:pager?.total??(virtualized?Math.max(declaredData,total):total),
-  virtualized,paging,...(known_rows?{keys,tops}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
+  virtualized,paging,...(marked?{marks,order:orderOf()}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
   ...(next?{resume:next}:{}),...(hold?{elements,table,port,next:pager?.next??null,next_place:pager?.next?placeOf(pager.next):null,offered}:{})
  };
 }
@@ -613,15 +614,15 @@ export async function chooseTable(target,{frames=[]}={}){
 // Tables are numbered through the page and then through its readable child frames. `resume` is where the page of the answer before
 // this one ended, as it was given with it; `unread` counts the frames nobody could look into.
 // With `hold` the answer carries `held`: the table, its rows, the controls offered in them and what it scrolls in, as they were read.
-export async function extractRows(target,{table=0,cursor=0,resume=null,limit=rowLimits.default,frames=[],named=null,match=null,unread=0,hold=false,controls=false,seen=null}={}){
+export async function extractRows(target,{table=0,cursor=0,resume=null,limit=rowLimits.default,frames=[],named=null,match=null,unread=0,hold=false,controls=false,marks=false}={}){
  cursor=resume?.row??cursor;
  if(![table,cursor,limit].every(Number.isSafeInteger)||table<0||cursor<0||limit<1||limit>rowLimits.max)return {status:"INVALID_INPUT"};
- if(named!==null||match)return extractMatched(target,{table:named===null?table:null,named,match,limit,frames,unread,hold,controls,seen});
+ if(named!==null||match)return extractMatched(target,{table:named===null?table:null,named,match,limit,frames,unread,hold,controls,marks});
  let result=null,before=0,total=0,at=null,held=null,holder=null;
  for(const place of [{frame:target,path:null},...frames]){
   if(place.current?.()===false)continue;
   let found=null,kept=null;
-  const request=askedRows({index:result?Number.MAX_SAFE_INTEGER:table-before,start:cursor,count:limit,resume,hold,controls,seen});
+  const request=askedRows({index:result?Number.MAX_SAFE_INTEGER:table-before,start:cursor,count:limit,resume,hold,controls,marks});
   try{
    if(hold&&place.frame.evaluateHandle){kept=await place.frame.evaluateHandle(rowsInPage,request);found=await kept.evaluate(plainRows);}
    else found=await place.frame.evaluate(rowsInPage,request);
@@ -640,13 +641,13 @@ export async function extractRows(target,{table=0,cursor=0,resume=null,limit=row
 // A table by its name, and the rows of it that hold one value in one column. Names and values are compared whole. Exactly one table
 // is meant, wherever it is in the page; what else there is comes with a refusal, for the caller to name it better. A frame that
 // could not be read may hold another one: that is said with the answer, which is then not complete.
-async function extractMatched(target,{table,named,match,limit,frames,unread,hold,controls,seen}){
+async function extractMatched(target,{table,named,match,limit,frames,unread,hold,controls,marks}){
  let before=0,names=[],found=null;
  for(const place of [{frame:target,path:null},...frames]){
   if(place.current?.()===false){unread++;continue;}
   let part=null,held=null;
   try{
-   held=await place.frame.evaluateHandle(rowsInPage,askedRows({index:named===null?table-before:null,start:0,count:limit,named,match,hold:!!match||hold,controls,seen}));
+   held=await place.frame.evaluateHandle(rowsInPage,askedRows({index:named===null?table-before:null,start:0,count:limit,named,match,hold:!!match||hold,controls,marks}));
    part=await held.evaluate(plainRows);
   }catch(error){if(!place.path)throw error;}
   if(!part||place.current?.()===false){unread++;await held?.dispose().catch(()=>{});continue;}

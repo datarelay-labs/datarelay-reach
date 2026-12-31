@@ -90,8 +90,8 @@ pub(crate) fn may_name(title: &str) -> bool {
                 && words(&plain).any(|word| word.len() >= 5 && mixed(word)))
 }
 
-/// The address as it may be shown beside a kept file. This version stores none that signs somebody in and marks what it took out. What
-/// an earlier version stored is shown as its origin where it might.
+/// The address as it may be shown beside a kept file: as its origin where anything in it might sign somebody in. What was taken out
+/// before it was stored is marked and says nothing about the rest.
 pub(crate) fn shown_address(url: &str) -> String {
     let Ok(parsed) = url::Url::parse(url) else {
         return String::new();
@@ -99,6 +99,11 @@ pub(crate) fn shown_address(url: &str) -> String {
     let rest = url.to_lowercase();
     let rest = rest.split_once("://").map_or("", |(_, rest)| rest);
     let rest = rest.split_once('/').map_or("", |(_, rest)| rest);
+    let rest: String = rest
+        .split_inclusive(['/', '?', '&', '#', ';'])
+        .filter(|part| !part.contains("redacted"))
+        .collect();
+    let rest = rest.as_str();
     let speaks = [
         "pass",
         "pwd",
@@ -130,10 +135,7 @@ pub(crate) fn shown_address(url: &str) -> String {
     .iter()
     .any(|word| rest.contains(word));
     let long = words(rest).any(|word| word.len() >= 16 && mixed(word));
-    if parsed.username().is_empty()
-        && parsed.password().is_none()
-        && (url.contains("REDACTED") || !speaks && !long)
-    {
+    if parsed.username().is_empty() && parsed.password().is_none() && !speaks && !long {
         url.to_owned()
     } else {
         parsed.origin().ascii_serialization()
@@ -302,6 +304,10 @@ fn an_address_an_earlier_version_kept_is_shown_only_as_far_as_it_signs_nobody_in
         (
             "https://reports.example/a?access_token=REDACTED",
             "https://reports.example/a?access_token=REDACTED",
+        ),
+        (
+            "https://reports.example/reset/AbCd123456?access_token=REDACTED",
+            "https://reports.example",
         ),
         (
             "https://reports.example/a/f3a9c1d27b8e4f60aa",
