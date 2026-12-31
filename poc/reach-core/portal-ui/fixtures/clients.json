@@ -44,14 +44,6 @@
       "icon": "download"
     },
     {
-      "id": "target",
-      "label": "Target login",
-      "path": "/native-login/member/portal/target",
-      "current": false,
-      "group": "WORKSPACE",
-      "icon": "info"
-    },
-    {
       "id": "admin",
       "label": "Administration",
       "path": "/native-login/member/portal/administration",
@@ -76,12 +68,50 @@
   "empty": "No items available.",
   "cards": [
     {
-      "title": "ChatGPT",
+      "title": "My analyst GPT",
       "sections": [
         {
           "title": "Grant",
           "lines": [],
           "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "grant-111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "action",
+                  "value": "name"
+                }
+              ],
+              "submit": {
+                "label": "Save name",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "label": "Name",
+                  "name": "name",
+                  "required": false,
+                  "value": "My analyst GPT"
+                }
+              ]
+            },
             {
               "method": "post",
               "action": "/native-login/member/portal",
@@ -125,7 +155,8 @@
             "callback": "chatgpt.com",
             "expires": "2027-01-01T12:34:56.000Z",
             "created": "2026-12-19T12:34:56.000Z",
-            "last_used": "2026-12-20T12:34:56.000Z"
+            "last_used": "2026-12-20T12:34:56.000Z",
+            "kind": "ChatGPT"
           }
         }
       ]
@@ -137,6 +168,44 @@
           "title": "Grant",
           "lines": [],
           "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "grant-222222222222222222222222222222222222222222222222222222222222222222222222222222222222222222"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "action",
+                  "value": "name"
+                }
+              ],
+              "submit": {
+                "label": "Save name",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "label": "Name",
+                  "name": "name",
+                  "required": false,
+                  "value": "Claude"
+                }
+              ]
+            },
             {
               "method": "post",
               "action": "/native-login/member/portal",
@@ -179,7 +248,8 @@
             "scope": "mcp:tools",
             "callback": "claude.ai",
             "expires": "2027-01-01T12:34:56.000Z",
-            "created": "2026-12-19T12:34:56.000Z"
+            "created": "2026-12-19T12:34:56.000Z",
+            "kind": "Claude"
           }
         }
       ]
@@ -191,6 +261,44 @@
           "title": "Grant",
           "lines": [],
           "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "grant-333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": ""
+                },
+                {
+                  "name": "action",
+                  "value": "name"
+                }
+              ],
+              "submit": {
+                "label": "Save name",
+                "variant": "primary"
+              },
+              "inputs": [
+                {
+                  "label": "Name",
+                  "name": "name",
+                  "required": false,
+                  "value": "Unrecognized client"
+                }
+              ]
+            },
             {
               "method": "post",
               "action": "/native-login/member/portal",
@@ -232,7 +340,8 @@
             "id": "grant-333333333333333333333333333333333333333333333333333333333333333333333333333333333333333333",
             "scope": "mcp:tools",
             "callback": "Unavailable",
-            "expires": "2027-01-01T12:34:56.000Z"
+            "expires": "2027-01-01T12:34:56.000Z",
+            "kind": "Unrecognized client"
           }
         }
       ]

@@ -44,14 +44,6 @@
       "icon": "download"
     },
     {
-      "id": "target",
-      "label": "Target login",
-      "path": "/native-login/member/portal/target",
-      "current": false,
-      "group": "WORKSPACE",
-      "icon": "info"
-    },
-    {
       "id": "admin",
       "label": "Administration",
       "path": "/native-login/member/portal/administration",
@@ -84,7 +76,77 @@
             "Office",
             "Independent of Browser. Sign in from an open Work."
           ],
-          "kind": "Desktop target"
+          "kind": "Desktop target",
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "office"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": "grant-1"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "New Work · Claude",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "office"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": "grant-2"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "New Work · My analyst GPT",
+                "variant": "primary"
+              }
+            }
+          ]
         },
         {
           "title": "Authentication",
@@ -155,7 +217,7 @@
           ],
           "connection": {
             "kind": "rdp",
-            "label": "Action required",
+            "label": "Sign-in required",
             "registration": {
               "id": "office",
               "alias": "Office",
@@ -185,7 +247,9 @@
                   "control_owner": "Human",
                   "save_phase": "Not applicable",
                   "scope": "Report"
-                }
+                },
+                "client": "Claude",
+                "last_used_ms": 1797580800000
               },
               {
                 "id": "ws_22222222222222222222222222222222",
@@ -200,14 +264,16 @@
                   "control_owner": "No one",
                   "save_phase": "Not applicable",
                   "scope": "Report"
-                }
+                },
+                "client": "My analyst GPT",
+                "last_used_ms": 1797580860000
               },
               {
                 "id": "ws_33333333333333333333333333333333",
                 "label": "Report",
                 "generation": "9",
                 "status": "action_required",
-                "state_label": "Action required",
+                "state_label": "Sign-in required",
                 "reason": "Windows sign-in required",
                 "next_action": "Sign in",
                 "target_auth": {
@@ -215,7 +281,9 @@
                   "control_owner": "No one",
                   "save_phase": "Not applicable",
                   "scope": "Report"
-                }
+                },
+                "client": "Claude",
+                "last_used_ms": 1797580920000
               }
             ],
             "impacts": {

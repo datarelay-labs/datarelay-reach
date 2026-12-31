@@ -44,14 +44,6 @@
       "icon": "download"
     },
     {
-      "id": "target",
-      "label": "Target login",
-      "path": "/native-login/member/portal/target",
-      "current": false,
-      "group": "WORKSPACE",
-      "icon": "info"
-    },
-    {
       "id": "admin",
       "label": "Administration",
       "path": "/native-login/member/portal/administration",
@@ -84,7 +76,77 @@
             "Office",
             "Independent of Browser. Sign in from an open Work."
           ],
-          "kind": "Desktop target"
+          "kind": "Desktop target",
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "office"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": "grant-1"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "New Work · Claude",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "office"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": "grant-2"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "New Work · My analyst GPT",
+                "variant": "primary"
+              }
+            }
+          ]
         },
         {
           "title": "Authentication",
@@ -132,7 +194,9 @@
                   "control_owner": "Human",
                   "save_phase": "Not applicable",
                   "scope": "Report"
-                }
+                },
+                "client": "Claude",
+                "last_used_ms": 1797580800000
               }
             ],
             "impacts": {

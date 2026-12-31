@@ -44,14 +44,6 @@
       "icon": "download"
     },
     {
-      "id": "target",
-      "label": "Target login",
-      "path": "/native-login/member/portal/target",
-      "current": false,
-      "group": "WORKSPACE",
-      "icon": "info"
-    },
-    {
       "id": "admin",
       "label": "Administration",
       "path": "/native-login/member/portal/administration",
@@ -197,7 +189,7 @@
             "reason": "Browser control returned",
             "next_action": "Check status",
             "target_auth": {
-              "evidence": "Browser control returned",
+              "evidence": "You returned control; Reach has not verified the account on the site",
               "control_owner": "AI",
               "save_phase": "Saved",
               "scope": "Registration"
@@ -212,11 +204,13 @@
                 "reason": "Browser control returned",
                 "next_action": "Check status",
                 "target_auth": {
-                  "evidence": "Browser control returned",
+                  "evidence": "You returned control; Reach has not verified the account on the site",
                   "control_owner": "AI",
                   "save_phase": "Saved",
                   "scope": "Report"
-                }
+                },
+                "client": "Claude",
+                "last_used_ms": 1797580800000
               }
             ],
             "impacts": {
@@ -361,7 +355,7 @@
                 }
               ],
               "submit": {
-                "label": "Start sign-in",
+                "label": "Sign in",
                 "variant": "primary"
               }
             },
@@ -395,7 +389,7 @@
             "ai_access": "1 active grants across your account",
             "status": "action_required",
             "reason": "Finish signing in",
-            "next_action": "Start sign-in",
+            "next_action": "Sign in",
             "target_auth": {
               "evidence": "Finish signing in",
               "control_owner": "Human",
@@ -410,13 +404,15 @@
                 "status": "action_required",
                 "state_label": "Sign-in required",
                 "reason": "Finish signing in",
-                "next_action": "Start sign-in",
+                "next_action": "Sign in",
                 "target_auth": {
                   "evidence": "Finish signing in",
                   "control_owner": "Human",
                   "save_phase": "Unknown",
                   "scope": "Report"
-                }
+                },
+                "client": "Claude",
+                "last_used_ms": 1797580800000
               }
             ],
             "impacts": {
@@ -470,7 +466,9 @@
               "scope": "Registration"
             },
             "works": [],
-            "impacts": {"writes": "Native API only reads here: no change is open for this tenant and the DP's build. An administrator opens them. In the browser your AI client may do on the DP's pages what your DP account may do and you ask for."}
+            "impacts": {
+              "writes": "Native API only reads here: no change is open for this tenant and the DP's build. An administrator opens them. In the browser your AI client may do on the DP's pages what your DP account may do and you ask for."
+            }
           }
         }
       ],
@@ -758,7 +756,7 @@
                 }
               ],
               "submit": {
-                "label": "Start sign-in",
+                "label": "Sign in",
                 "variant": "primary"
               }
             },
@@ -783,7 +781,7 @@
           ],
           "connection": {
             "kind": "browser",
-            "label": "Ready",
+            "label": "Not signed in",
             "registration": {
               "id": "site4",
               "alias": "Library",
@@ -791,10 +789,10 @@
             },
             "ai_access": "1 active grants across your account",
             "status": "ready",
-            "reason": "Opens without a sign-in. You are asked only if the site shows its sign-in page or your AI client needs your account",
-            "next_action": "Start sign-in",
+            "reason": "Public pages open without a sign-in. Sign in if you need your account",
+            "next_action": "Sign in",
             "target_auth": {
-              "evidence": "Opens without a sign-in. You are asked only if the site shows its sign-in page or your AI client needs your account",
+              "evidence": "Public pages open without a sign-in. Sign in if you need your account",
               "control_owner": "No one",
               "save_phase": "Not applicable",
               "scope": "Registration"
@@ -955,10 +953,10 @@
             },
             "ai_access": "1 active grants across your account",
             "status": "connected",
-            "reason": "Reach restores it when your AI client opens the app",
+            "reason": "Used the next time your AI client opens it. Nothing is open now",
             "next_action": "Check status",
             "target_auth": {
-              "evidence": "Reach restores it when your AI client opens the app",
+              "evidence": "Saved sign-in, not yet used",
               "control_owner": "No one",
               "save_phase": "Saved",
               "scope": "Registration"
@@ -1141,7 +1139,9 @@
                   "control_owner": "Human",
                   "save_phase": "Unknown",
                   "scope": "Report"
-                }
+                },
+                "client": "Claude",
+                "last_used_ms": 1797580800000
               }
             ],
             "impacts": {
@@ -1299,10 +1299,10 @@
             },
             "ai_access": "1 active grants across your account",
             "status": "unavailable",
-            "reason": "Status unavailable right now",
+            "reason": "Reach could not read the state. This says nothing about the application",
             "next_action": "Refresh",
             "target_auth": {
-              "evidence": "Status unavailable right now",
+              "evidence": "Reach could not read the state. This says nothing about the application",
               "control_owner": "No one",
               "save_phase": "Unknown",
               "scope": "Registration"
@@ -1357,7 +1357,77 @@
             "Studio",
             "Independent of Browser. Sign in from an open Work."
           ],
-          "kind": "Desktop target"
+          "kind": "Desktop target",
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "studio"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": "grant-1"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "New Work · Claude",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "studio"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": "grant-2"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "New Work · My analyst GPT",
+                "variant": "primary"
+              }
+            }
+          ]
         },
         {
           "title": "Authentication",
@@ -1412,7 +1482,7 @@
           ],
           "connection": {
             "kind": "rdp",
-            "label": "Action required",
+            "label": "Sign-in required",
             "registration": {
               "id": "studio",
               "alias": "Studio",
@@ -1434,7 +1504,7 @@
                 "label": "Report",
                 "generation": "7",
                 "status": "action_required",
-                "state_label": "Action required",
+                "state_label": "Sign-in required",
                 "reason": "Windows sign-in required",
                 "next_action": "Sign in",
                 "target_auth": {
@@ -1442,7 +1512,9 @@
                   "control_owner": "No one",
                   "save_phase": "Not applicable",
                   "scope": "Report"
-                }
+                },
+                "client": "Claude",
+                "last_used_ms": 1797580800000
               }
             ],
             "impacts": {
@@ -1469,7 +1541,77 @@
             "Office",
             "Independent of Browser. Sign in from an open Work."
           ],
-          "kind": "Desktop target"
+          "kind": "Desktop target",
+          "forms": [
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "office"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": "grant-1"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "New Work · Claude",
+                "variant": "primary"
+              }
+            },
+            {
+              "method": "post",
+              "action": "/native-login/member/portal",
+              "fields": [
+                {
+                  "name": "id",
+                  "value": "office"
+                },
+                {
+                  "name": "generation",
+                  "value": "0"
+                },
+                {
+                  "name": "work",
+                  "value": ""
+                },
+                {
+                  "name": "site",
+                  "value": "grant-2"
+                },
+                {
+                  "name": "action",
+                  "value": "login"
+                },
+                {
+                  "name": "surface",
+                  "value": "desktop"
+                }
+              ],
+              "submit": {
+                "label": "New Work · My analyst GPT",
+                "variant": "primary"
+              }
+            }
+          ]
         },
         {
           "title": "Authentication",
@@ -1525,7 +1667,7 @@
           ],
           "connection": {
             "kind": "rdp",
-            "label": "Action required",
+            "label": "Sign-in required",
             "registration": {
               "id": "office",
               "alias": "Office",
@@ -1547,7 +1689,7 @@
                 "label": "Report",
                 "generation": "7",
                 "status": "action_required",
-                "state_label": "Action required",
+                "state_label": "Sign-in required",
                 "reason": "Windows sign-in required",
                 "next_action": "Sign in",
                 "target_auth": {
@@ -1555,7 +1697,9 @@
                   "control_owner": "No one",
                   "save_phase": "Not applicable",
                   "scope": "Report"
-                }
+                },
+                "client": "Claude",
+                "last_used_ms": 1797580800000
               }
             ],
             "impacts": {

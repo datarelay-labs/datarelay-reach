@@ -44,14 +44,6 @@
       "icon": "download"
     },
     {
-      "id": "target",
-      "label": "Target login",
-      "path": "/native-login/member/portal/target",
-      "current": false,
-      "group": "WORKSPACE",
-      "icon": "info"
-    },
-    {
       "id": "admin",
       "label": "Administration",
       "path": "/native-login/member/portal/administration",
@@ -78,7 +70,7 @@
   "readiness": [],
   "stats": [
     {
-      "label": "Ready applications",
+      "label": "Applications signed in",
       "value": "0"
     },
     {

@@ -44,14 +44,6 @@
       "icon": "download"
     },
     {
-      "id": "target",
-      "label": "Target login",
-      "path": "/native-login/member/portal/target",
-      "current": false,
-      "group": "WORKSPACE",
-      "icon": "info"
-    },
-    {
       "id": "admin",
       "label": "Administration",
       "path": "/native-login/member/portal/administration",
@@ -107,7 +99,50 @@
           "label": "Sales analytics",
           "path": "/native-login/member/?app=site2"
         }
-      ]
+      ],
+      "connection": {
+        "kind": "browser",
+        "label": "Signed in",
+        "registration": {
+          "id": "site2",
+          "alias": "Sales analytics",
+          "reference": "https://sales.example.invalid"
+        },
+        "ai_access": "1 active grants across your account",
+        "status": "connected",
+        "reason": "Browser control returned",
+        "next_action": "Check status",
+        "target_auth": {
+          "evidence": "You returned control; Reach has not verified the account on the site",
+          "control_owner": "AI",
+          "save_phase": "Saved",
+          "scope": "Registration"
+        },
+        "works": [
+          {
+            "id": "work-111111",
+            "label": "Report",
+            "generation": "7",
+            "status": "connected",
+            "state_label": "Signed in",
+            "reason": "Browser control returned",
+            "next_action": "Check status",
+            "target_auth": {
+              "evidence": "You returned control; Reach has not verified the account on the site",
+              "control_owner": "AI",
+              "save_phase": "Saved",
+              "scope": "Report"
+            },
+            "client": "Claude",
+            "last_used_ms": 1797580800000
+          }
+        ],
+        "impacts": {
+          "remove": "Deleting closes what is open.",
+          "disconnect": "Forgets the saved sign-in.",
+          "close": "Closes the browsers of this app."
+        }
+      }
     },
     {
       "title": "Library",
@@ -121,7 +156,32 @@
           "label": "Library",
           "path": "/native-login/member/?app=site4"
         }
-      ]
+      ],
+      "connection": {
+        "kind": "browser",
+        "label": "Not signed in",
+        "registration": {
+          "id": "site4",
+          "alias": "Library",
+          "reference": "https://library.example.invalid"
+        },
+        "ai_access": "1 active grants across your account",
+        "status": "ready",
+        "reason": "Public pages open without a sign-in. Sign in if you need your account",
+        "next_action": "Sign in",
+        "target_auth": {
+          "evidence": "Public pages open without a sign-in. Sign in if you need your account",
+          "control_owner": "No one",
+          "save_phase": "Not applicable",
+          "scope": "Registration"
+        },
+        "works": [],
+        "impacts": {
+          "remove": "Deleting closes what is open.",
+          "disconnect": "Forgets the saved sign-in.",
+          "close": "Closes the browsers of this app."
+        }
+      }
     },
     {
       "title": "Finance",
@@ -135,7 +195,32 @@
           "label": "Finance",
           "path": "/native-login/member/?app=site5"
         }
-      ]
+      ],
+      "connection": {
+        "kind": "browser",
+        "label": "Sign-in saved",
+        "registration": {
+          "id": "site5",
+          "alias": "Finance",
+          "reference": "https://finance.example.invalid"
+        },
+        "ai_access": "1 active grants across your account",
+        "status": "connected",
+        "reason": "Used the next time your AI client opens it. Nothing is open now",
+        "next_action": "Check status",
+        "target_auth": {
+          "evidence": "Saved sign-in, not yet used",
+          "control_owner": "No one",
+          "save_phase": "Saved",
+          "scope": "Registration"
+        },
+        "works": [],
+        "impacts": {
+          "remove": "Deleting closes what is open.",
+          "disconnect": "Forgets the saved sign-in.",
+          "close": "Closes the browsers of this app."
+        }
+      }
     },
     {
       "title": "Research",
@@ -149,7 +234,50 @@
           "label": "Research",
           "path": "/native-login/member/?app=site6"
         }
-      ]
+      ],
+      "connection": {
+        "kind": "browser",
+        "label": "You have control",
+        "registration": {
+          "id": "site6",
+          "alias": "Research",
+          "reference": "https://research.example.invalid"
+        },
+        "ai_access": "1 active grants across your account",
+        "status": "action_required",
+        "reason": "Return control in the viewer",
+        "next_action": "Return control in the viewer",
+        "target_auth": {
+          "evidence": "Return control in the viewer",
+          "control_owner": "Human",
+          "save_phase": "Unknown",
+          "scope": "Registration"
+        },
+        "works": [
+          {
+            "id": "work-111111",
+            "label": "Report",
+            "generation": "7",
+            "status": "action_required",
+            "state_label": "You have control",
+            "reason": "Return control in the viewer",
+            "next_action": "Return control in the viewer",
+            "target_auth": {
+              "evidence": "Return control in the viewer",
+              "control_owner": "Human",
+              "save_phase": "Unknown",
+              "scope": "Report"
+            },
+            "client": "Claude",
+            "last_used_ms": 1797580800000
+          }
+        ],
+        "impacts": {
+          "remove": "Deleting closes what is open.",
+          "disconnect": "Forgets the saved sign-in.",
+          "close": "Closes the browsers of this app."
+        }
+      }
     },
     {
       "title": "Archive",
@@ -163,7 +291,32 @@
           "label": "Archive",
           "path": "/native-login/member/?app=site7"
         }
-      ]
+      ],
+      "connection": {
+        "kind": "browser",
+        "label": "Unavailable",
+        "registration": {
+          "id": "site7",
+          "alias": "Archive",
+          "reference": "https://archive.example.invalid"
+        },
+        "ai_access": "1 active grants across your account",
+        "status": "unavailable",
+        "reason": "Reach could not read the state. This says nothing about the application",
+        "next_action": "Refresh",
+        "target_auth": {
+          "evidence": "Reach could not read the state. This says nothing about the application",
+          "control_owner": "No one",
+          "save_phase": "Unknown",
+          "scope": "Registration"
+        },
+        "works": [],
+        "impacts": {
+          "remove": "Deleting closes what is open.",
+          "disconnect": "Forgets the saved sign-in.",
+          "close": "Closes the browsers of this app."
+        }
+      }
     },
     {
       "title": "Studio",
@@ -174,7 +327,49 @@
           "label": "Studio",
           "path": "/native-login/member/?app=desktop-studio"
         }
-      ]
+      ],
+      "connection": {
+        "kind": "rdp",
+        "label": "Sign-in required",
+        "registration": {
+          "id": "studio",
+          "alias": "Studio",
+          "reference": "studio"
+        },
+        "ai_access": "1 active grants across your account",
+        "status": "action_required",
+        "reason": "Windows sign-in required",
+        "next_action": "Sign in",
+        "target_auth": {
+          "evidence": "Windows sign-in required",
+          "control_owner": "No one",
+          "save_phase": "Not applicable",
+          "scope": "Registration"
+        },
+        "works": [
+          {
+            "id": "abcd1234-1234-4321-9876-123456789abc",
+            "label": "Report",
+            "generation": "7",
+            "status": "action_required",
+            "state_label": "Sign-in required",
+            "reason": "Windows sign-in required",
+            "next_action": "Sign in",
+            "target_auth": {
+              "evidence": "Windows sign-in required",
+              "control_owner": "No one",
+              "save_phase": "Not applicable",
+              "scope": "Report"
+            },
+            "client": "Claude",
+            "last_used_ms": 1797580800000
+          }
+        ],
+        "impacts": {
+          "login": "Sign in replaces any earlier link for this target in this Work.",
+          "desktop": "Ends one desktop."
+        }
+      }
     },
     {
       "title": "Office",
@@ -185,12 +380,54 @@
           "label": "Office",
           "path": "/native-login/member/?app=desktop-office"
         }
-      ]
+      ],
+      "connection": {
+        "kind": "rdp",
+        "label": "Sign-in required",
+        "registration": {
+          "id": "office",
+          "alias": "Office",
+          "reference": "office"
+        },
+        "ai_access": "1 active grants across your account",
+        "status": "action_required",
+        "reason": "Windows sign-in required",
+        "next_action": "Sign in",
+        "target_auth": {
+          "evidence": "Windows sign-in required",
+          "control_owner": "No one",
+          "save_phase": "Not applicable",
+          "scope": "Registration"
+        },
+        "works": [
+          {
+            "id": "abcd1234-1234-4321-9876-123456789abc",
+            "label": "Report",
+            "generation": "7",
+            "status": "action_required",
+            "state_label": "Sign-in required",
+            "reason": "Windows sign-in required",
+            "next_action": "Sign in",
+            "target_auth": {
+              "evidence": "Windows sign-in required",
+              "control_owner": "No one",
+              "save_phase": "Not applicable",
+              "scope": "Report"
+            },
+            "client": "Claude",
+            "last_used_ms": 1797580800000
+          }
+        ],
+        "impacts": {
+          "login": "Sign in replaces any earlier link for this target in this Work.",
+          "desktop": "Ends one desktop."
+        }
+      }
     }
   ],
   "stats": [
     {
-      "label": "Ready applications",
+      "label": "Applications signed in",
       "value": "1",
       "detail": "Sales analytics"
     },
