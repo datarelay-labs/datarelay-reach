@@ -30,7 +30,9 @@ async function open(t,{state,views=[],width=1440,height=900}){
    let body="";for await(const part of req)body+=part;
    world.sized.push([req.headers["x-reach-page"]?.length,JSON.parse(body)]);
    const want=JSON.parse(body);
-   await painter.setViewportSize(want);picture=await painter.screenshot({type:"jpeg"});size=[want.width,want.height];push?.();
+   // The test may be over while the window still asks for its shape: then there is nothing left to paint.
+   try{await painter.setViewportSize(want);picture=await painter.screenshot({type:"jpeg"});size=[want.width,want.height];push?.();}
+   catch(error){if(!painter.isClosed())throw error;}
    res.writeHead(204);return res.end();
   }
   if(at==="stream"){
