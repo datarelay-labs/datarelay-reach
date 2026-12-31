@@ -143,20 +143,22 @@ export function DesktopRegistration({ id, name }: { id: string; name: string }) 
   });
   return (
     <section className="reach-stack">
-      <header className="reach-line"><h3>Registration</h3></header>
+      <header className="reach-line"><h3>Manage</h3></header>
       <Told said={said ?? (error ? { tone: "critical", text: error } : null)} />
       {mine?.outside && !editing && <p role="status">Reach does not connect to this desktop: {mine.host} lies in no allowed network. Allow it under <a href={NETWORKS}>Remote Desktop networks</a>.</p>}
       {editing && mine ? <DesktopForm now={mine} networks={state?.networks ?? []} cancel={() => setEditing(false)} /> : (
         <>
-          <KeyValueList rows={[["Type", DESKTOP_KIND], ["Name", name],
-            ...(mine ? [["Address", mine.host], ["Port", String(mine.port)], ["Certificate starts with", mine.certificate.slice(0, 12)],
-              ["Set in", mine.managed ? "Reach" : "The configuration file of the server"]] as [string, string][] : [])]} />
           <div className="reach-actions">
             <Button variant="secondary" disabled={busy} onClick={() => void test()}>{busy ? "Working…" : "Test the desktop"}</Button>
             {mine?.managed && <Button variant="secondary" disabled={busy} onClick={() => { setSaid(null); setEditing(true); }}>Change registration</Button>}
             {mine?.managed && <Sure label="Delete desktop" disabled={busy} run={() => void remove()}
               question={`“${name}” is deleted for everybody it was given to, and what is open on it ends now.`} />}
           </div>
+          {mine && !mine.managed && <p>This desktop is set in the server's configuration file. The operator of the server changes and removes it there.</p>}
+          {state && !mine && <p className="reach-meta">A Platform Administrator registered this desktop and gave it to you. Only they can change or delete it.</p>}
+          {mine && <details><summary>Where it is</summary>
+            <KeyValueList rows={[["Address", mine.host], ["Port", String(mine.port)], ["Certificate starts with", mine.certificate.slice(0, 12)],
+              ["Set in", mine.managed ? "Reach" : "The configuration file of the server"]]} /></details>}
           {mine && <p className="reach-meta">Who may use it is chosen for each user under <a href="/native-login/member/portal/administration/users">Users</a>.</p>}
         </>
       )}

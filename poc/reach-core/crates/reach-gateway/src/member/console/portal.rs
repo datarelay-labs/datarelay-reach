@@ -1,4 +1,5 @@
 //! Reach-owned views in the existing trusted console. Foundation mounts over the server fallback.
+mod guide;
 use super::access::{
     AccessChange, AccessDone, AccessImpact, AccessRefusal, AccessState, ShownCertificate,
 };
@@ -429,6 +430,7 @@ pub(super) fn routes() -> Router<Console> {
         )
         .route("/reach", get(public))
         .route("/reach/docs", get(documentation))
+        .route("/reach/connect/{client}", get(guide::page))
         .route("/native-login/member/portal/password", get(password))
         .route("/native-login/member/password", post(set_password))
         .route("/native-login/member/portal/{page}", get(page))

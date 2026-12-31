@@ -618,3 +618,51 @@ body {
     display: none;
   }
 }
+/* What is registered, at one look. */
+.reach-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.reach-table th,
+.reach-table td {
+  padding: var(--dr-space-2) var(--dr-space-3);
+  text-align: start;
+  font-weight: inherit;
+  border-top: 1px solid var(--dr-border-divider);
+}
+.reach-table thead th {
+  border-top: 0;
+  color: var(--dr-text-secondary);
+  font-size: max(13px, var(--dr-font-size-sm));
+}
+.reach-table tbody th {
+  font-weight: var(--dr-font-weight-strong);
+}
+.reach-table :is(th, td):last-child {
+  text-align: end;
+  white-space: nowrap;
+}
+/* A sign-in that waits is said; when none waits, nothing stands here. */
+.reach-pending:not(:has(li)) {
+  display: none;
+}
+.reach-choices > summary {
+  list-style: none;
+  width: fit-content;
+}
+.reach-choices > summary::-webkit-details-marker {
+  display: none;
+}
+.reach-choices > div {
+  padding-block: var(--dr-space-3);
+}
+.reach-guide {
+  display: grid;
+  gap: var(--dr-space-4);
+  padding-inline-start: var(--dr-space-5);
+}
+.reach-drawing {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+}

@@ -371,7 +371,7 @@ pub(super) struct Model {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    html: Option<&'static str>,
+    html: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     empty: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -430,9 +430,9 @@ impl Model {
             ..Default::default()
         }
     }
-    pub fn public(page: &str, title: &str, html: &'static str) -> Self {
+    pub fn public(page: &str, title: &str, html: &str) -> Self {
         Self {
-            html: Some(html),
+            html: Some(html.to_owned()),
             ..Self::new(page, title)
         }
     }
@@ -600,13 +600,12 @@ impl Model {
         registration.engines = Some(engines);
         registration.account = site.account.clone();
         let mut forms = vec![post("disconnect", "Disconnect and forget saved sign-in")];
-        if connection.state.login() {
-            let mut login = post("login", connection.state.next_action);
-            if auth == "ready" {
-                login.note = Some(connection::REUSE.into());
-            }
-            forms.insert(0, login);
+        // The person can always sign in, also over a sign-in that is there.
+        let mut login = post("login", connection.state.sign_in_label());
+        if auth == "ready" {
+            login.note = Some(connection::REUSE.into());
         }
+        forms.insert(0, login);
         let mut authentication = Block::new("Authentication", vec![], forms);
         authentication.auth = Some(auth.into());
         authentication.badge = Some(

@@ -1,9 +1,18 @@
 import { authStatus } from "./status";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { Card, StatusBadge } from "@datarelay-labs/foundation";
 
 type Content = { children: ReactNode };
+const SLOT = "reach-header-action";
+/** The place at the right end of the title line. A page fills it with what it offers first. */
+export const HeaderSlot = () => <div id={SLOT} />;
+export function HeaderAction({ children }: Content) {
+  const [slot, set] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => set(document.getElementById(SLOT)), []);
+  return slot && createPortal(children, slot);
+}
 export function ContentWidth({
   children,
   prose,

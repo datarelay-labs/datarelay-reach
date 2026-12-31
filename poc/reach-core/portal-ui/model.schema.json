@@ -811,6 +811,11 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 64
+              },
+              "client": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
               }
             }
           }
@@ -1196,53 +1201,6 @@
           "items": {
             "$ref": "#/definitions/task"
           }
-        }
-      }
-    },
-    {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "version",
-        "title",
-        "nav",
-        "page",
-        "cards",
-        "empty"
-      ],
-      "properties": {
-        "version": {
-          "const": 1
-        },
-        "title": {
-          "type": "string"
-        },
-        "subtitle": {
-          "type": "string"
-        },
-        "notice": {
-          "$ref": "#/definitions/notice"
-        },
-        "nav": {
-          "$ref": "#/definitions/nav"
-        },
-        "page": {
-          "type": "string",
-          "enum": [
-            "target"
-          ]
-        },
-        "principal": {
-          "$ref": "#/definitions/principal"
-        },
-        "logout": {
-          "$ref": "#/definitions/form"
-        },
-        "cards": {
-          "$ref": "#/definitions/cards"
-        },
-        "empty": {
-          "type": "string"
         }
       }
     },

@@ -1,8 +1,9 @@
 import { WorkFacts } from "../ui/workFacts";
 import { workIdentity, type Identity } from "../ui/work";
 import { DesktopFacts } from "../ui/desktop";
-import { Card } from "@datarelay-labs/foundation";
-import type { Block, Model } from "../model";
+import { useState } from "react";
+import { Button, Card } from "@datarelay-labs/foundation";
+import type { Block, Model, Post } from "../model";
 import { ActionMenu, Grid, ItemList, KeyValueList, ListRow, PageSection, StatusPill } from "../ui";
 import { CopyField } from "../ui/copy";
 import { clock, size, timed } from "../admin/time";
@@ -24,15 +25,17 @@ function Guide() {
     <div id="connect">
       <PageSection title="Connect a client">
         <Card>
+          <p>Add Reach to your AI client once. You need the address above and your Reach account.</p>
           <Grid columns={2}>
             {["ChatGPT", "Claude"].map(client => (
-              <section key={client}>
+              <section key={client} className="reach-stack">
                 <h3>{client}</h3>
                 <ol>
-                  <li>{client === "ChatGPT" ? "Create an MCP app." : "Add a custom connector."}</li>
-                  <li>Use your Reach address above.</li>
-                  <li>Use OAuth and approve your own connection.</li>
+                  <li>{client === "ChatGPT" ? "Create an app with a custom MCP server." : "Add a custom connector."}</li>
+                  <li>Paste your Reach address and choose OAuth.</li>
+                  <li>Sign in to Reach and approve.</li>
                 </ol>
+                <div><a className="dr-button dr-button--secondary" href={"/reach/connect/" + client.toLowerCase()} target="_blank" rel="noopener">Setup guide with pictures</a></div>
               </section>
             ))}
           </Grid>
@@ -42,42 +45,19 @@ function Guide() {
   );
 }
 
-function TrustedLogin({pending}: {pending: HTMLElement | null}) {
-  return (
-    <>
-      <Card>
-        <ol className="reach-grid reach-steps" data-columns="3">
-          <li>Sign in using the trusted viewer.</li>
-          <li>Check the target and account.</li>
-          <li>Return control in the viewer only when you own input.</li>
-        </ol>
-        <p className="reach-meta">Signing in alone does not hand back control.</p>
-      </Card>
-      {pending && (
-        <PageSection title="Pending trusted logins">
-          <Card>
-            <div ref={node => { if (node) node.append(pending); }} />
-          </Card>
-        </PageSection>
-      )}
-    </>
-  );
-}
-
 function Facts({block: b, title}: {block: Block; title: string}) {
   const { grant, evidence } = b;
   const time = clock();
   if (grant) return <>
-    <KeyValueList rows={[
-      ["Connected", grant.created ? time(grant.created) : "Unknown"],
-      ["Last used", grant.last_used ? time(grant.last_used) : "Not yet"],
-      ["Access until", time(grant.expires)],
-      ["Callback host", grant.callback],
-    ]} />
-    <div>Reach cannot see whether the client is connected right now.</div>
+    <div>{grant.kind && grant.kind !== title && `${grant.kind} · `}Last used {grant.last_used ? time(grant.last_used) : "not yet"}</div>
     <details>
       <summary>Details</summary>
-      <KeyValueList rows={[["Grant", grant.id], ["Client ID digest", grant.client], ["Scope", grant.scope]]} />
+      <KeyValueList rows={[
+        ["Connected", grant.created ? time(grant.created) : "Unknown"],
+        ["Access until", time(grant.expires)],
+        ["Callback host", grant.callback],
+        ["Grant", grant.id], ["Client ID digest", grant.client], ["Scope", grant.scope]]} />
+      <div>Reach cannot see whether the client is connected right now.</div>
     </details>
   </>;
   if (evidence) return (
@@ -102,6 +82,19 @@ function Facts({block: b, title}: {block: Block; title: string}) {
   );
 }
 
+/** The name of a connection is changed where it stands. */
+function Rename({ form }: { form: Post }) {
+  const [editing, set] = useState(false);
+  if (!editing) return <Button type="button" variant="secondary" onClick={() => set(true)}>Rename</Button>;
+  return (
+    <div className="reach-stack">
+      <Form form={form} variant="primary" />
+      <div className="reach-meta">Up to 40 characters. Only you see it. The connection and its rights stay as they are.</div>
+      <Button type="button" variant="secondary" onClick={() => set(false)}>Cancel</Button>
+    </div>
+  );
+}
+
 function ActivityRow({page, title, block, identity, desktops}: {
   page: ActivityModel["page"];
   title: string;
@@ -113,6 +106,10 @@ function ActivityRow({page, title, block, identity, desktops}: {
   const visible: React.ReactNode[] = [], more: React.ReactNode[] = [];
   for (const form of block.forms ?? []) {
     const op = form.fields.find(field => field.name === "action")?.value;
+    if (op === "name") {
+      visible.push(<Rename key="name" form={form} />);
+      continue;
+    }
     const danger = form.confirm || form.dangerous || form.submit.variant === "danger";
     const list = danger || op === "retain" ? more : visible;
     list.push(<Form key={form.submit.label} form={form} newTab={op === "login"} variant={danger ? "danger" : "secondary"} />);
@@ -140,13 +137,13 @@ function ActivityRow({page, title, block, identity, desktops}: {
 
 const headings = {
   clients: "Your connections", sessions: "Active Work",
-  files: "Available files", target: "Registered applications", "sign-ins": "Your sign-ins",
+  files: "Available files", "sign-ins": "Your sign-ins",
 };
 type ActivityModel = Extract<Model, { cards: unknown }> & {page: keyof typeof headings};
 
-export function Activity({model: m, pending}: {model: ActivityModel; pending: HTMLElement | null}) {
+export function Activity({model: m}: {model: ActivityModel}) {
   const cards = m.cards.filter(c => c.id !== "pending-logins");
-  const workCards = m.page === "sessions" || m.page === "target" ? cards : [];
+  const workCards = m.page === "sessions" ? cards : [];
   const blocks = workCards.flatMap(card => card.sections);
   const identities = workIdentity([
     ...blocks.flatMap(b => b.sessions ?? []),
@@ -161,11 +158,10 @@ export function Activity({model: m, pending}: {model: ActivityModel; pending: HT
     }
   }
   const address = m.page === "clients" && m.address;
-  if (!cards.length && m.notice?.tone === "critical" && !pending) return null;
+  if (!cards.length && m.notice?.tone === "critical") return null;
   return (
     <>
       {address && <><Address address={address} /><Guide /></>}
-      {m.page === "target" && <TrustedLogin pending={pending} />}
       <PageSection title={headings[m.page]}>
         <Card>
           {cards.length ? (
@@ -186,8 +182,8 @@ export function Activity({model: m, pending}: {model: ActivityModel; pending: HT
           ) : m.empty}
         </Card>
         {m.page === "clients" && <div className="reach-meta">
-          Client names are self-registered and unverified. Labels reflect registered callback hosts.
-          Revoking a grant stops only that connection. Reach and target sign-ins stay separate.
+          The name you choose is shown wherever this connection works: in Sessions, Applications, the viewer and Evidence.
+          Revoking a grant stops only that connection. Your sign-ins stay.
         </div>}
         {m.page === "sessions" && cards.length > 0 && <div className="reach-meta">
           Ending Work closes its browsers and ends its desktop sessions later.

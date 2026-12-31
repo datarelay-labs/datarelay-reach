@@ -16,7 +16,7 @@ import { setZone } from "./admin/time";
 import { draftsOf } from "./pages/drafts";
 
 import { Continuations, Form, type Continuation } from "./ui/forms";
-import { ContentWidth } from "./ui";
+import { ContentWidth, HeaderSlot } from "./ui";
 import { Applications } from "./pages/applications";
 import { Overview } from "./pages/overview";
 
@@ -31,7 +31,6 @@ const descriptions = {
   sessions: "Work your AI clients have open.",
   files: "Files captured during your Work.",
   administration: "Which parts of Reach work for you right now.",
-  target: "Sign in to a target and return control in the trusted viewer.",
   "sign-ins": "Browsers signed in to Reach as you, and what ends what.",
 };
 
@@ -103,6 +102,7 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
       onNavigate={(path) => location.assign(path)}
       pageTitle={m.title}
       pageSubtitle={m.page === "admin" ? purposes[m.admin.task] : descriptions[m.page]}
+      headerActions={m.page === "applications" ? <HeaderSlot /> : undefined}
       principal={m.principal}
       userActions={m.logout && (m.logout.note
         ? <details><summary>Sign out</summary><Form form={m.logout} variant="danger" /></details>
@@ -119,7 +119,7 @@ function Portal({ m, pending, viewers }: { m: Model; viewers: Map<string,string>
         ) : m.page === "overview" ? (
           <Overview model={m} />
         ) : (
-          <Activity model={m} pending={pending} />
+          <Activity model={m} />
         )}
       </ContentWidth>
     </ProductShell>

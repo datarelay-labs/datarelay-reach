@@ -16,7 +16,8 @@ export type Post = {
   submit: { label: string; variant: "primary" | "secondary" | "danger" };
   dangerous?: boolean;
 };
-type Client = "Claude" | "ChatGPT" | "Unrecognized client";
+/** What the person calls the connection of an AI client. */
+type Client = string;
 export type Work = {
   id: string;
   label: string;
@@ -48,7 +49,7 @@ export type Connection = ConnectionState & {
   label: string;
   registration: { id: string; alias: string; reference: string };
   ai_access: string;
-  works: (ConnectionState & { id: string; generation: string; label: string; state_label: string })[];
+  works: (ConnectionState & { id: string; generation: string; label: string; state_label: string; client?: Client })[];
   impacts: Partial<Record<"remove" | "disconnect" | "close" | "login" | "desktop" | "writes", string>>;
 };
 export type Block = {
@@ -64,6 +65,8 @@ export type Block = {
   engines?: string;
   grant?: {
     client: string;
+    /** What kind of AI client it is, by its registered callback host. */
+    kind?: "Claude" | "ChatGPT" | "Unrecognized client";
     id: string;
     callback: string;
     created?: string;
@@ -132,7 +135,7 @@ export type Model = {
         }
       | { page: "clients"; address?: string }
       | { page: "applications" }
-      | { page: "target" | "sessions" | "files" | "sign-ins" }
+      | { page: "sessions" | "files" | "sign-ins" }
     ))
 );
 

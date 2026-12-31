@@ -1213,14 +1213,10 @@ fn render_sites(
             r#"<span data-auth="{auth}">{}</span>"#,
             connection.state.label()
         );
-        let login = if connection.state.login() {
-            format!(
-                r#"<button name="action" value="login">{}</button>"#,
-                connection.state.next_action
-            )
-        } else {
-            String::new()
-        };
+        let login = format!(
+            r#"<button name="action" value="login">{}</button>"#,
+            connection.state.sign_in_label()
+        );
         let close = r#"<button name="action" value="close">End working session for this app across all Work</button>"#;
         let (_, line) = portal::work_facts(data, &id.to_string(), false);
         model.site(&site, engines.clone(), auth, line.clone(), connection, api);

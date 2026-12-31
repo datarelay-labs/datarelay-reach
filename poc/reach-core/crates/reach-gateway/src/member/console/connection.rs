@@ -50,6 +50,9 @@ pub(super) struct Auth {
 pub(super) struct Row {
     pub id: String,
     pub label: String,
+    /// What the person calls the AI client whose Work it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<ClientLabel>,
     pub state_label: &'static str,
     #[serde(serialize_with = "serialize_generation")]
     pub generation: u64,
@@ -86,7 +89,7 @@ const READY: &str = "ready";
 const UNAVAILABLE: &str = "unavailable";
 const CHECK: &str = "Check status";
 const AGAIN: &str = "Sign in again";
-const START: &str = "Start sign-in";
+const START: &str = "Sign in";
 const VIEW: &str = "Open trusted viewer";
 /// A look at what the AI does. It takes nothing from it.
 const WATCH: &str = "Watch AI";
@@ -127,6 +130,13 @@ impl State {
     }
     pub fn login(&self) -> bool {
         matches!(self.next_action, START | AGAIN)
+    }
+    pub fn sign_in_label(&self) -> &'static str {
+        if self.login() {
+            self.next_action
+        } else {
+            AGAIN
+        }
     }
     fn html(&self, key: &str, work: Option<&str>) -> String {
         let a = &self.target_auth;
@@ -431,6 +441,7 @@ fn row(data: &Summary, w: &Work, mut state: State) -> Row {
     Row {
         id: w.id.clone(),
         label,
+        client: w.client.clone(),
         state_label: state.label,
         generation: w.generation,
         state,

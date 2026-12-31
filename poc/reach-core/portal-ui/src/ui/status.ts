@@ -1,7 +1,11 @@
 type Status = { label: string; reason: string; tone?: "success" | "info" | "warning" | "critical" };
 const states = new Map<string, Status>([
   ["ready", { label: "Signed in", reason: "Browser control returned", tone: "success" }],
-  ["open", { label: "Ready", reason: "Opens without a sign-in", tone: "info" }],
+  ["open", { label: "Not signed in", reason: "Public pages open without a sign-in", tone: "info" }],
+  ["rejected_by_site", { label: "Sign-in required", reason: "The application did not accept the saved sign-in", tone: "warning" }],
+  ["unreadable", { label: "Sign-in required", reason: "The saved sign-in cannot be used any more", tone: "warning" }],
+  ["empty", { label: "Sign-in required", reason: "The saved sign-in cannot be used any more", tone: "warning" }],
+  ["corrupt", { label: "Sign-in required", reason: "The saved sign-in cannot be used any more", tone: "warning" }],
   ["login_required", { label: "Sign-in required", reason: "Waiting for you to sign in", tone: "warning" }],
   ["expired", { label: "Session expired", reason: "The saved sign-in has expired", tone: "critical" }],
   ["none", { label: "Sign-in required", reason: "Not signed in yet" }],
@@ -19,7 +23,7 @@ export function authReason(state: string) {
 }
 
 export function needsSignIn(state: string) {
-  return state === "login_required" || state === "expired";
+  return ["login_required", "expired", "rejected_by_site", "unreadable", "empty", "corrupt"].includes(state);
 }
 
 export function desktopSignIn(state: string) {

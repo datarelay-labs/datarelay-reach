@@ -1,31 +1,22 @@
-import { authReason, needsSignIn } from "../ui/status";
+import { needsSignIn } from "../ui/status";
 import { Card } from "@datarelay-labs/foundation";
-import type { Model } from "../model";
+import type { Block, Model } from "../model";
 import { DESKTOP_KIND } from "./desktops";
-import {
-  Grid,
-  ItemList,
-  ListRow,
-  PageSection,
-  StatTile,
-  StatusPill,
-} from "../ui";
+import { Grid, PageSection, StatePill, StatTile, StatusPill } from "../ui";
+
+const kindOf = (row: Block) => row.kind === "Desktop target" ? DESKTOP_KIND : row.kind === "DP" ? "Stellar Cyber DP" : row.kind;
 
 export function Overview({
   model: m,
 }: {
   model: Extract<Model, { page: "overview" }>;
 }) {
-  const apps = m.readiness.filter((row) => row.kind !== "Desktop target");
-  const needed = apps.flatMap(({ auth, links, title, account }) => {
+  const needed = m.readiness.flatMap(({ auth, links, title, account, connection }) => {
     const path = links?.[0]?.path;
     return path && auth && needsSignIn(auth)
-      ? [{ path, title, account, reason: authReason(auth) }]
+      ? [{ path, title, account, reason: connection?.reason ?? "" }]
       : [];
   });
-  const desktops = m.readiness.filter(
-    (row) => row.kind === "Desktop target",
-  ).length;
   return (
     <>
       {needed.length > 0 && (
@@ -53,42 +44,28 @@ export function Overview({
           ))}
         </Grid>
       )}
-      <PageSection
-          title="Application readiness"
-          description={
-            m.stats &&
-            [
-              apps.length + " registered",
-              desktops +
-                (desktops === 1 ? " remote desktop" : " remote desktops"),
-              m.stats[1].value +
-                (m.stats[1].value === "1" ? " active grant" : " active grants"),
-            ].join(" · ")
-          }
-        >
-          <Card>
-          <div className="reach-stack">
-          {!m.readiness.length && (
-            <div>{m.stats ? "No registered applications." : m.empty}</div>
-          )}
-          <ItemList>
-            {m.readiness.map((row, i) => {
-              const link = row.links?.[0];
-              return (
-                <ListRow
-                  key={i}
-                  title={link ? <a href={link.path}>{row.title}</a> : row.title}
-                  meta={row.kind === "Desktop target" ? DESKTOP_KIND : row.kind}
-                  status={row.auth && <StatusPill state={row.auth} />}
-                />
-              );
-            })}
-          </ItemList>
-          <div className="reach-meta">
-            Your AI client starts Work. Reach does not open Work for you.
-          </div>
-          </div>
-          </Card>
+      <PageSection title="Application readiness">
+        <Card>
+          {m.readiness.length ? (
+            <table className="reach-table">
+              <thead><tr><th scope="col">Application type</th><th scope="col">Name</th><th scope="col">Status</th></tr></thead>
+              <tbody>
+                {m.readiness.map((row, i) => {
+                  const link = row.links?.[0];
+                  return (
+                    <tr key={i}>
+                      <td>{kindOf(row)}</td>
+                      <th scope="row">{link ? <a href={link.path}>{row.title}</a> : row.title}</th>
+                      <td>{row.connection
+                        ? <StatePill status={row.connection.status} label={row.connection.label} />
+                        : row.auth && <StatusPill state={row.auth} />}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : <div>{m.stats ? "No registered applications." : m.empty}</div>}
+        </Card>
       </PageSection>
     </>
   );

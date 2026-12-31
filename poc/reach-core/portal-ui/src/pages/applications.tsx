@@ -3,8 +3,8 @@ import { Button, Card } from "@datarelay-labs/foundation";
 import type { Connection, ConnectionState, Block, DesktopSession, Post } from "../model";
 import { write } from "../admin/api";
 import { submitted, Text, Told, useWork, type Said } from "../admin/parts";
-import { ActionMenu, DetailPanel, ItemList, KeyValueList, ListRow, PageSection, StatePill } from "../ui";
-import { Form, Section } from "../ui/forms";
+import { ActionMenu, DetailPanel, HeaderAction, ItemList, KeyValueList, ListRow, StatePill } from "../ui";
+import { Form } from "../ui/forms";
 import { AddApplication } from "./add";
 import { DESKTOP_KIND, DesktopRegistration } from "./desktops";
 
@@ -31,6 +31,8 @@ function application(card: Entry) {
     login: op(authentication, "login"),
     disconnect: op(authentication, "disconnect"),
     close: op(work, "close"),
+    /** What the person calls the AI client of each Work. */
+    clients: new Map((authentication.connection!.works ?? []).flatMap((w) => w.client ? [[w.id, w.client] as const] : [])),
   };
 }
 type App = ReturnType<typeof application>;
@@ -75,9 +77,18 @@ function desktopLogins(app: App) {
 
 const saved: Record<string, string> = {
   Saved: "Saved, and used again in later Work", SavePending: "Being saved", SaveIncomplete: "Not saved. The next Work asks for it again",
-  Restored: "Restored from the saved sign-in", "Not applicable": "Nothing saved", Unknown: "Unknown",
+  Restored: "Opened with the saved sign-in", "Not applicable": "None", Unknown: "None that can be used",
 };
+const confirmed = (state: ConnectionState) => state.target_auth.save_phase === "Not applicable" ? "Nothing to confirm"
+  : state.target_auth.evidence;
 const holds = (owner: string) => (/^(no one|none)$/i.test(owner) ? "Nobody" : /^human/i.test(owner) ? "You" : /^ai/i.test(owner) ? "Your AI client" : owner);
+/** What goes on in one Work, in one line: who has the page or the desktop, and what is waited for. */
+function doing(w: Connection["works"][number], desktop: boolean) {
+  if (w.next_action === "Open trusted viewer" || /^human/i.test(w.target_auth.control_owner)) return "You have control";
+  if (w.status === "action_required" || w.status === "expired") return w.progress ? `${w.reason} · ${w.progress}` : w.reason;
+  if (w.status === "unavailable") return w.reason;
+  return desktop ? "Your AI client uses the desktop" : "Your AI client uses the page";
+}
 
 /** What the registration says, and the form to change it in the same place. */
 function Registration({ app }: { app: App }) {
@@ -91,11 +102,13 @@ function Registration({ app }: { app: App }) {
     location.assign(`/native-login/member/?app=${encodeURIComponent(id)}`);
   });
   const test = () => work(async (): Promise<Said> => ({ tone: "success", text: (await write<{ message: string }>("applications/test", { id: app.key })).message }));
-  const account = app.registration.account;
   return (
     <section className="reach-stack">
-      <header className="reach-line"><h3>Registration</h3>
-        {app.remove && <ActionMenu label="Registration"><Form form={app.remove} variant="danger" label="Delete application" /></ActionMenu>}
+      <header className="reach-line"><h3>Manage</h3>
+        {(app.disconnect || app.remove) && <ActionMenu label={app.name}>
+          {app.disconnect && app.connection.target_auth.save_phase !== "Not applicable" && <Form form={app.disconnect} variant="danger" />}
+          {app.remove && <Form form={app.remove} variant="danger" label="Delete application" />}
+        </ActionMenu>}
       </header>
       <Told said={said} />
       {editing ? (
@@ -107,19 +120,29 @@ function Registration({ app }: { app: App }) {
             <Button type="button" variant="secondary" disabled={busy} onClick={() => { setEditing(false); setName(c.alias); setAddress(c.reference); }}>Cancel</Button>
           </div>
         </form>
-      ) : (
-        <>
-          <KeyValueList rows={[["Type", app.kind], ["Name", c.alias], ["Address", c.reference],
-            ...(account ? [["DP account", `${account} (as entered; the DP decides who signed in)`] as [string, string]] : [])]} />
-          {app.editable && (
-            <div className="reach-actions">
-              <Button variant="secondary" disabled={busy} onClick={() => setEditing(true)}>Change name or address</Button>
-              <Button variant="secondary" disabled={busy} onClick={() => void test()}>Test the address</Button>
-            </div>
-          )}
-        </>
+      ) : app.editable && (
+        <div className="reach-actions">
+          <Button variant="secondary" disabled={busy} onClick={() => setEditing(true)}>Change name or address</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void test()}>Test the address</Button>
+        </div>
       )}
     </section>
+  );
+}
+
+/** Signing in to a desktop needs a Work, because the desktop belongs to the job that uses it. The person says which one. */
+function DesktopSignIn({ app, started }: { app: App; started: () => void }) {
+  const places = app.registration.forms ?? [];
+  if (!places.length) return <div><a href="/native-login/member/portal/clients#connect">Connect an AI client first</a></div>;
+  if (places.length === 1) return <Form form={places[0]} label="Sign in" newTab onSubmit={started} />;
+  return (
+    <details className="reach-choices">
+      <summary className="dr-button dr-button--primary">Sign in</summary>
+      <div className="reach-stack">
+        <p>Choose the Work the desktop is for. Only that Work can use it.</p>
+        {places.map((form) => <Form key={form.submit.label} form={form} variant="secondary" newTab onSubmit={started} />)}
+      </div>
+    </details>
   );
 }
 
@@ -129,88 +152,72 @@ function Detail({ app, viewers }: { app: App; viewers: Map<string, string> }) {
   useRefreshOnReturn(started || !!c.progress || (!app.desktop && c.status === "action_required") || c.works.some(w => !!w.progress || w.next_action === "Open trusted viewer"));
   const logins = desktopLogins(app);
   const a = c.target_auth;
-  const single = c.kind === "rdp" && c.works.length === 1 && c.next_action === "Sign in";
-  function action(state: ConnectionState, work?: Connection["works"][number]) {
-    const label = state.next_action;
-    // One thing stands out at a time: what the top asks for, not each row below it.
-    const quiet = work && !single ? "secondary" : "primary";
-    if (label === "Refresh" || label === "Check status")
-      return <Button type="button" variant="secondary" onClick={() => location.reload()}>{label}</Button>;
-    if (label === "Open trusted viewer") {
-      const url = viewers.get(app.key + (work ? ":" + work.id : ""));
-      return url ? <Button type="button" variant={quiet} onClick={() => { setStarted(true); window.open(url, "_blank", "noopener"); }}>{label}</Button>
-        : <Button type="button" variant="secondary" onClick={() => location.reload()}>Refresh</Button>;
-    }
-    if (label === "Choose a Work to sign in")
-      return <Button type="button" onClick={() => document.getElementById("connection-works")?.focus()}>{label}</Button>;
-    if (label === "Sign in" && work) {
-      const session = app.authentication.sessions?.find(s =>
-        s.work_id === work.id && s.login_generation === work.generation && waiting(s));
-      const post = session && logins.get(JSON.stringify([work.id, work.generation]));
-      return post ? <Form form={post} variant={quiet} newTab note={c.impacts.login} onSubmit={() => setStarted(true)} /> : "Refresh to check this Work";
-    }
-    if (!work && app.login && !app.desktop && ["Start sign-in", "Sign in again"].includes(label)) {
-      // Nothing waits for it, so it does not stand out as the thing to do.
-      const optional = state.status === "ready";
-      return <Form form={app.login} newTab label={optional ? "Sign in to this site" : label} variant={optional ? "secondary" : "primary"} onSubmit={() => setStarted(true)} />;
-    }
-    return <strong>{label}</strong>;
+  const begin = () => setStarted(true);
+  const viewer = (work?: Connection["works"][number]) => viewers.get(app.key + (work ? ":" + work.id : ""));
+  function look(work: Connection["works"][number] | undefined, label: string, main = false) {
+    const url = viewer(work);
+    return url && <Button type="button" variant={main ? "primary" : "secondary"} aria-label={work ? `${label} in ${work.label}` : undefined}
+      onClick={() => { if (main) begin(); window.open(url, "_blank", "noopener"); }}>{label}</Button>;
   }
-  // To look at what the AI does takes nothing from it, so it stands beside what asks to be done and never in its place.
-  function watch(state: ConnectionState, work?: Connection["works"][number]) {
-    const url = viewers.get(app.key + (work ? ":" + work.id : ""));
-    return url && state.next_action !== "Open trusted viewer"
-      ? <Button type="button" variant="secondary" aria-label={"Watch AI in " + (work?.label ?? app.name)} onClick={() => { window.open(url, "_blank", "noopener"); }}>Watch AI</Button>
-      : null;
+  function desktopLogin(work: Connection["works"][number], main: boolean) {
+    const session = app.authentication.sessions?.find(s => s.work_id === work.id && s.login_generation === work.generation && waiting(s));
+    const post = session && logins.get(JSON.stringify([work.id, work.generation]));
+    return post && <Form form={post} variant={main ? "primary" : "secondary"} newTab note={c.impacts.login} onSubmit={begin} />;
   }
   const open = c.works.length;
+  const alone = open === 1 ? c.works[0] : undefined;
+  // The person has the page, or was asked for something on it: that comes first.
+  const mine = c.next_action === "Open trusted viewer" && look(undefined, "Open trusted viewer", true);
+  const calm = c.status === "connected" || c.status === "ready";
+  const own = ["Sign in", "Sign in again", "Choose a Work to sign in", "Refresh", "Check status", "Open trusted viewer", "Connect an AI client"];
+  const trouble = native && (native.status === "expired" || (native.status === "unavailable" && !["Off", "Not set up"].includes(native.label)));
   return <DetailPanel>
     <header className="reach-stack">
       <div className="reach-line"><h2>{app.name}</h2><StatePill status={c.status} label={c.label} /></div>
       <div>{c.reason}{c.progress && ` · ${c.progress}`}</div>
-      {action(c, single ? c.works[0] : undefined)}
-      {!open && watch(c)}
-      {native && <div className="reach-field reach-stack">
-        <div className="reach-line"><strong>Native API</strong><StatePill status={native.status} label={native.label} /></div>
-        <div>{native.reason}</div>
-        {native.status !== "connected" && native.status !== "ready" && <div>Next: {native.next_action}</div>}
-        {native.status === "connected" && <div className="reach-meta">Checked in {native.target_auth.scope}</div>}
-        <div className="reach-meta">{native.impacts.writes}</div>
-      </div>}
+      {!own.includes(c.next_action) && <strong>{c.next_action}</strong>}
+      {trouble && <div>Native API · {native.label}. {native.reason}</div>}
+      <div className="reach-actions">
+        {mine}
+        {!app.desktop && app.login && <Form form={app.login} newTab variant={mine || calm ? "secondary" : "primary"} onSubmit={begin} />}
+        {app.desktop && (alone ? desktopLogin(alone, true) : !open && c.status !== "unavailable" && <DesktopSignIn app={app} started={begin} />)}
+        {!mine && !open && look(undefined, "Watch AI")}
+        {c.status === "unavailable" && <Button type="button" variant="secondary" onClick={() => location.reload()}>Refresh</Button>}
+      </div>
+      <div className="reach-meta">You can also ask your AI client to sign in: it gives you a link to this same page of Reach.</div>
     </header>
-    <section className="reach-stack">
-      <header className="reach-line"><h3>How things stand</h3>
-        {app.disconnect && c.status !== "ready" && <ActionMenu label="Saved sign-in"><Form form={app.disconnect} variant="danger" /></ActionMenu>}
-      </header>
-      <KeyValueList rows={[
-        [app.desktop ? "Windows sign-in" : "Sign-in to the application", `${c.label} · ${a.evidence}`],
-        ...(app.desktop ? [] : [["Saved sign-in", saved[a.save_phase] ?? a.save_phase] as [string, string]]),
-        [app.desktop ? "Desktop session" : "Browser", open ? `Open in ${open === 1 ? c.works[0].label : `${open} Works`}` : "Not open. Your AI client opens it when it needs it"],
-        ["In control", open || holds(a.control_owner) !== "Nobody" ? holds(a.control_owner) : "Nobody, because nothing is open"],
-        ["AI clients", c.ai_access],
-      ]} />
-      <div className="reach-meta">Your sign-in to Reach, the connection of an AI client and the sign-in to this application are three separate things. <a href="/native-login/member/portal/clients">AI clients</a></div>
-    </section>
     <section className="reach-stack" id="connection-works" tabIndex={-1}>
       <header className="reach-line"><h3>Work</h3>
         {app.close && open > 0 && <ActionMenu label="Work"><Form form={app.close} variant="danger" label="End app sessions" /></ActionMenu>}
       </header>
-      {!open && app.work.lines.map(line => <div key={line}>{line}</div>)}
+      {!open && <div>Nothing is open now. When your AI client opens this application, Watch AI appears here.</div>}
       <ItemList>{c.works.map(w => {
-        const proof = native?.works.find(x => x.id === w.id && x.generation === w.generation);
+        const asked = w.next_action === "Open trusted viewer";
+        const says = doing(w, app.desktop);
         return <ListRow key={w.id} title={w.label} status={<StatePill status={w.status} label={w.state_label} />}
-          meta={<>
-            <div>{w.reason}{w.progress && ` · ${w.progress}`} · In control: {holds(w.target_auth.control_owner)}</div>
-            {proof && <div>Native API · {proof.state_label} · {proof.reason}</div>}
-          </>}
-          action={!single && (c.works.length > 1 || c.next_action !== w.next_action) &&
-            (w.next_action === "Sign in" || w.next_action === "Open trusted viewer" ||
-              (app.desktop && w.status === "action_required")) ? action(w, w) : watch(w, w)} />;
+          meta={<div>{app.clients.get(w.id) && <strong>{app.clients.get(w.id)} · </strong>}{says}</div>}
+          action={(app.desktop && !alone && desktopLogin(w, false)) || look(w, asked ? "Open trusted viewer" : "Watch AI", asked && !mine)} />;
       })}</ItemList>
+      {app.desktop && open > 0 && (app.registration.forms?.length ?? 0) > 0 && <DesktopSignIn app={app} started={begin} />}
       {app.desktop && c.works.some(w => w.status === "connected") &&
         <a href="/native-login/member/portal/sessions">Manage desktop sessions</a>}
     </section>
     {app.desktop ? <DesktopRegistration id={app.key.replace(/^desktop-/, "")} name={app.name} /> : <Registration app={app} />}
+    <details>
+      <summary>Details</summary>
+      <KeyValueList rows={[
+        ["Type", app.kind],
+        ...(app.desktop ? [] : [["Address", c.registration.reference] as [string, string]]),
+        ...(app.registration.account ? [["DP account", `${app.registration.account} (as entered; the DP decides who signed in)`] as [string, string]] : []),
+        ...(app.desktop ? [] : [["Saved sign-in", saved[a.save_phase] ?? a.save_phase] as [string, string], ["Confirmed by the application", confirmed(c)] as [string, string]]),
+        ["Open now", open ? `In ${open === 1 ? c.works[0].label : `${open} Works`}` : "No"],
+        ["In control", open || holds(a.control_owner) !== "Nobody" ? holds(a.control_owner) : "Nobody, because nothing is open"],
+        ...(native ? [["Native API", `${native.label} · ${native.reason}`] as [string, string], ["Changes by Native API", native.impacts.writes ?? "Unknown"] as [string, string]] : []),
+        ["AI clients", c.ai_access],
+      ]} />
+      {native?.works.map(w => <div key={w.id} className="reach-meta">Native API in {w.label} · {w.state_label} · {w.reason}</div>)}
+      <div className="reach-meta">Your sign-in to Reach, the connection of an AI client and the sign-in to this application are three separate things. <a href="/native-login/member/portal/clients">AI clients</a></div>
+    </details>
   </DetailPanel>;
 }
 
@@ -237,7 +244,6 @@ export function Applications({ cards, viewers, pending, empty }: {
   }, []);
   const apps = cards.filter((c) => c.id && c.sections[1]?.connection).map(application);
   const kinds = cards.find((c) => c.title === "Register applications")?.sections.map((section) => section.title) ?? [];
-  const trusted = cards.find((c) => c.id === "pending-logins");
   const selected = apps.find((app) => app.key === key);
   const active =
     selected ??
@@ -256,20 +262,18 @@ export function Applications({ cards, viewers, pending, empty }: {
     setAdding(false);
     focus(selection() ? ".reach-detail" : ".reach-master");
   }
-  const add = <Button onClick={() => { setAdding(true); focus(".reach-detail"); }}>Add application</Button>;
+  const add = <Button type="button" onClick={() => { setAdding(true); focus(".reach-detail"); }}>Add application</Button>;
   let detail: ReactNode = null;
   if (adding) detail = <AddApplication kinds={kinds} first={adding === "desktop" ? "rdp" : undefined} cancel={() => { setAdding(false); focus(".reach-master"); }} />;
   else if (active) detail = <Detail key={active.id} app={active} viewers={viewers} />;
   return (
     <>
+      {kinds.length > 0 && apps.length > 0 && <HeaderAction>{add}</HeaderAction>}
       <div className="reach-split" data-selected={!!selected || !!adding}>
         <div className="reach-master" tabIndex={-1}>
           <Card>
             <div className="reach-stack">
-              <div className="reach-line">
-                <h2>Your applications</h2>
-                {kinds.length > 0 && apps.length > 0 && add}
-              </div>
+              <h2>Your applications</h2>
               {!apps.length && (kinds.length ? (
                 <div className="reach-stack reach-empty">
                   <strong>No registered applications.</strong>
@@ -289,12 +293,9 @@ export function Applications({ cards, viewers, pending, empty }: {
                       </a>
                     }
                     status={
-                      <div className="reach-stack reach-states">
-                        <span data-auth={app.authentication.auth}>
-                          {app.native && "Browser · "}<StatePill status={app.connection.status} label={app.connection.label} />
-                        </span>
-                        {app.native && <span>Native API · <StatePill status={app.native.status} label={app.native.label} /></span>}
-                      </div>
+                      <span data-auth={app.authentication.auth}>
+                        <StatePill status={app.connection.status} label={app.connection.label} />
+                      </span>
                     }
                   />
                 ))}
@@ -309,14 +310,7 @@ export function Applications({ cards, viewers, pending, empty }: {
           </div>
         )}
       </div>
-      {trusted && (
-        <div id={pending ? undefined : trusted.id}>
-          <PageSection title={trusted.title}><Card>
-            {pending && <div ref={(node) => { if (node) node.append(pending); }} />}
-            {trusted.sections.map((section) => <Section key={section.title} data={section} />)}
-          </Card></PageSection>
-        </div>
-      )}
+      {pending && <div className="reach-pending" ref={(node) => { if (node) node.append(pending); }} />}
     </>
   );
 }
