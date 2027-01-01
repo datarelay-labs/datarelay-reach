@@ -97,5 +97,19 @@ async function stepPortInPage(port,{start=false}={}){
  return {before:Math.round(before),after:Math.round(port.scrollTop),at_end:port.scrollTop>=port.scrollHeight-port.clientHeight-1,grew:port.scrollHeight>height,pending:waits(),filled:ahead()>=-4,scale,connected:port.isConnected};
 }
 export const stepPort=withHelpers(stepPortInPage,shownAt);
+/** Looks at the end of something that scrolls: `came` says that rows came there, `pending` that the page says it is fetching. It stays there, so
+ *  that what the page asks for can be waited for; putBack puts it back. */
+export async function goToEnd(port,{again=null}={}){
+ const mark=()=>port.scrollHeight+"|"+port.querySelectorAll("tr,[role=row],.ag-row").length,waits=()=>Boolean(port.closest('[aria-busy="true"]')||port.querySelector('[aria-busy="true"]'));
+ const top=port.scrollTop,was=again??mark();
+ port.scrollTo({top:port.scrollHeight,behavior:"instant"});
+ const until=performance.now()+600;
+ for(let still=0,last=null;performance.now()<until&&still<4&&mark()===was;){
+  await new Promise(resolve=>{const timer=setTimeout(resolve,60);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(timer);setTimeout(resolve,20);}));});
+  const now=mark();
+  still=now===last&&!waits()?still+1:0;last=now;
+ }
+ return {top,left:port.scrollTop,was,came:mark()!==was,pending:waits(),connected:port.isConnected};
+}
 export const scrollState=withHelpers(port=>({top:port.scrollTop,scale:shownAt(port),connected:port.isConnected}),shownAt);
 export const putBack=(port,{top,left})=>{if(port.isConnected&&(left===undefined||Math.abs(port.scrollTop-left)<=2))port.scrollTo({top,behavior:"instant"});};

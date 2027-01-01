@@ -2,7 +2,9 @@
 // They read text, structure and geometry only: form control values, credential fields and hidden content are
 // never read, and no caller-supplied script runs. Costs are proportional to the part of the page requested
 // (about 25 ms per 50 table rows measured), unlike a full accessibility snapshot of a dense page.
-import {controlHint,rowWords,scrollPort,tablePager} from "./control_hint.mjs";
+import {controlHint,rowWords,scrollPort} from "./control_hint.mjs";
+import {tablePaging} from "./table_paging.mjs";
+import {standingExtent} from "./table_extent.mjs";
 import {insideSecret,isSecretField,masked,protectedWords,repeats,secretsBeside,secretTextSelector,shownText,withHelpers,withoutSecrets} from "./page_secrets.mjs";
 
 export const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
@@ -194,14 +196,11 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   return normalized(text);
  };
  // What is kept secret in the row of an element: a label anywhere in it that repeats that does not tell it either.
- const keptOf=new WeakMap();
+ const keptOf=new Map();
  let anySecret;
  const keptIn=element=>{
-  const row=element.closest(rowSelector)??element;
   anySecret??=protectedWords(table).length>0;
-  if(!anySecret)return [];
-  if(!keptOf.has(row))keptOf.set(row,protectedWords(row));
-  return keptOf.get(row);
+  return anySecret?secretsBeside(element,keptOf):[];
  };
  const open=(text,kept)=>text&&!repeats(text,kept)?text:"";
  const cellText=element=>{
@@ -573,13 +572,23 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   const boxes=rows.filter(({row})=>row.textContent.trim()).map(({row})=>box(row)).filter(({height})=>height>0);
   return !whole&&boxes.length>0&&table.contains(node)&&node.scrollHeight>(Math.max(...boxes.map(({bottom})=>bottom))-Math.min(...boxes.map(({top})=>top)))*1.5+node.clientHeight;
  };
- const pager=tablePager(table,skip),onPage=pager?.shown?pager.shown[1]-pager.shown[0]+1:null;
+ const leads=tablePaging(table,skip),pager=leads?.kind==="pager"?leads:null,onPage=pager?.shown?pager.shown[1]-pager.shown[0]+1:null;
  // Whether rows are left to scroll for: the page promises more than were read as data, by a pager beside the table or on the table, or the
  // table keeps a place for them. A number that fits proves nothing: a line of totals may have made it up.
  const feet=logical.filter(parts=>inFoot(parts[0].row)&&holdsData(parts)).length,lines=stopped?logical.length:total;
  const virtualized=onPage!==null?lines>0&&onPage>lines-feet||keepsPlace():declared>0&&!pager&&declaredData>lines||keepsPlace();
- const port=hold&&virtualized&&logical.length?scrollPort(logical[0][0].row):null;
- const paging=pager?{kind:"pager",...(pager.shown?{shown:pager.shown,total:pager.total}:{}),...(pager.ended?{last_page:true}:{})}:
+ // A table without a number, at the end of something that can be scrolled on: whether it is whole is known when that end was seen.
+ const endUnseen=(()=>{
+  if(virtualized||stopped||next||leads||declared>0||!total||!hold)return false;
+  const scroller=scrollPort(logical[0][0].row);
+  if(!scroller)return false;
+  const whole=scroller===document.scrollingElement||scroller===document.documentElement,from=whole?0:scroller.getBoundingClientRect().top;
+  const below=scroller.scrollHeight-scroller.scrollTop-scroller.clientHeight;
+  const bottom=Math.max(...logical.slice(-3).flat().map(({row})=>row.getBoundingClientRect().bottom));
+  return below>1&&scroller.scrollHeight-scroller.scrollTop-(bottom-from)<=scroller.clientHeight;
+ })();
+ const port=hold&&(virtualized||endUnseen)&&logical.length?scrollPort(logical[0][0].row):null;
+ const paging=leads?{kind:leads.kind,...(leads.shown?{shown:leads.shown,total:leads.total}:{}),...(leads.ended?{last_page:true}:{})}:
   virtualized?{kind:"virtual",...(declaredData>0?{total:declaredData}:{})}:{kind:"none"};
  return {
   status:"OK",
@@ -587,8 +596,8 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   caption:table.caption?textOf(table.caption).slice(0,200)||undefined:undefined,
   columns,rows:slice,rendered_rows:total,
   total_rows:pager?.total??(virtualized?Math.max(declaredData,total):total),
-  virtualized,paging,...(marked?{marks,order:orderOf()}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
-  ...(next?{resume:next}:{}),...(hold?{elements,table,port,next:pager?.next??null,next_place:pager?.next?placeOf(pager.next):null,offered}:{})
+  virtualized,paging,...(endUnseen?{end_unseen:true}:{}),...(marked?{marks,order:orderOf()}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
+  ...(next?{resume:next}:{}),...(hold?{elements,table,port,next:leads?.next??null,next_place:leads?.next?placeOf(leads.next):null,offered}:{})
  };
 }
 
@@ -599,7 +608,7 @@ const revisionOf=async text=>{
 
 const contentInPage=withHelpers(pageContent,withoutSecrets,isSecretField,insideSecret,protectedWords,secretsBeside,masked,shownText);
 const overviewInPage=withHelpers(pageOverview,isSecretField,insideSecret,shownText);
-const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,protectedWords,repeats,masked,shownText,controlHint,scrollPort,tablePager);
+const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,protectedWords,secretsBeside,repeats,masked,shownText,controlHint,scrollPort,tablePaging);
 const askedRows=request=>[skipSelector,request,HOLD_MS,secretTextSelector];
 
 /** The overview, and with `hold` the things that scroll as they were found (a handle whose `ports` are in the order of the list). */
@@ -640,8 +649,6 @@ export async function extractContent(target,{offset=0,limit=contentPageSize,revi
 
 // What of a read of rows is plain data. The elements stay in the page.
 const plainRows=({elements,table,port,next,offered,...plain})=>({...plain,...(offered?.length?{offered:offered.map(({node,...at})=>at)}:{}),...(next?{next_offered:true}:{}),...(port?{scrolls:true}:{})});
-/** Whether a pager has rows on other pages than the one that is shown. */
-export const otherPages=paging=>paging?.kind==="pager"&&(paging.shown?paging.shown[0]>1||paging.shown[1]<paging.total:!paging.last_page);
 
 // Which table is meant when none is named: the one that holds the most, the first of several alike. A chart's legend, a key or a table
 // that only arranges the page often stands before the data, and its rows read as data would be a wrong answer. The others are
@@ -688,7 +695,7 @@ export async function extractRows(target,{table=0,cursor=0,resume=null,limit=row
  }
  if(!result)return {status:"NOT_FOUND",tables:total};
  return {...result,table_index:table,tables:total,...(at?{frame:at}:{}),...(hold?{held,holder}:{}),cursor,next_cursor:result.resume?.row??null,
-  complete:!result.resume&&!result.virtualized&&!result.incomplete&&!otherPages(result.paging)};
+  ...standingExtent({...result,left:!!result.resume})};
 }
 
 // A table by its name, and the rows of it that hold one value in one column. Names and values are compared whole. Exactly one table
@@ -722,5 +729,5 @@ async function extractMatched(target,{table,named,match,limit,frames,unread,hold
  const {resume,...rest}=part;
  return {...rest,...unseen,...(match||hold?{held:found.held}:{}),...(!match&&resume?{resume}:{}),table_index,tables:before,...(found.path?{frame:found.path}:{}),holder:found.frame,cursor:0,
   next_cursor:match?null:resume?.row??null,
-  complete:!unread&&!part.incomplete&&!part.virtualized&&!otherPages(part.paging)&&(match?part.matched<=part.rows.length:!resume)};
+  ...standingExtent({...part,unread,left:!match&&!!resume,missed:!!match&&part.matched>part.rows.length})};
 }

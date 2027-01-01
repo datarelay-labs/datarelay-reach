@@ -120,6 +120,7 @@ test("a table that draws its rows while it is scrolled is read to its end, once 
 async function wholeTable(body,prepare=null){
  const page=await browser.newPage({viewport:{width:500,height:360}});
  try{
+  await page.route(origin+"/rows",async route=>{await new Promise(resolve=>setTimeout(resolve,500));await route.fulfill({body:"{}"});});
   await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body}));
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
@@ -266,6 +267,42 @@ test("a pager at the foot of the table itself, or in the grid beside its rows, i
  const plain=await wholeTable('<table><tbody><tr><td>Event 0</td><td><nav class="pagination"><span>1 - 2 of 9</span><button>Next</button></nav></td></tr></tbody></table>');
  assert.deepEqual([plain.data.complete,plain.data.paging.kind],[true,"none"]);
 });
+test("a table is only called complete when nothing leads on from it, and the answer says what may",async()=>{
+ const rows=events(25).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join(""),table='<table><thead><tr><th>Name</th><th>Size</th></tr></thead><tbody>'+rows+"</tbody>",pair="<button disabled>Previous</button><button>Next</button>";
+ for(const [body,kind,why] of [
+  [table+"<tfoot><tr><td colspan=2>"+pair+"</td></tr></tfoot></table>","pager","other_pages"],
+  [table+"</table><div>"+pair+"</div>","pager","other_pages"],
+  [table+'</table><div><a href="#">1</a><b class="current">2</b><a href="#">3</a></div>',"unclear","paging_unclear"],
+  [table.replace("</tbody>","<tr><td colspan=2><table><tr><td><span>1</span></td><td><a href='#'>2</a></td></tr></table></td></tr></tbody></table>"),"unclear","paging_unclear"],
+  [table+"</table><button>Load more</button>","more","more_to_load"],
+  [table+'</table><p><a href="#">View all</a></p>',"more","more_to_load"],
+  ["<meta charset=utf-8>"+table+"</table><button>더 보기</button>","more","more_to_load"]]){
+  const {data}=await wholeTable(body);
+  assert.deepEqual([data.complete,data.paging.kind,data.incomplete_because],[false,kind,[why]],body);
+  assert.ok(data.next_step);
+ }
+ for(const body of [table+"</table>",
+  // The last page, by its control and by its number.
+  table+'</table><div><button>Previous</button><button disabled>Next</button></div>',
+  table+'</table><div><a href="#">1</a><a href="#">2</a><b class="current">3</b></div>',
+  // What turns a calendar, goes with another table or stands in a record leads nowhere from here.
+  "<div><button>Previous month</button><button>Next month</button></div>"+table+"</table>",
+  "<section>"+table+"</table></section><section><h2>Other</h2><table><tbody><tr><td>a</td></tr><tr><td>b</td></tr></tbody></table><div>"+pair+"</div></section>",
+  table.replace("Event 3</td><td>1","Event 3</td><td><button>Previous</button><button>Next</button>")+"</table>"]){
+  const {names,data}=await wholeTable(body);
+  assert.deepEqual([data.complete,data.incomplete_because],[true,undefined],body+JSON.stringify(data.paging));
+  assert.equal(names.length>=2,true);
+ }
+});
+test("rows that only come at the end of a scrolled table are not missed",async()=>{
+ const body=(more,wait)=>`<div id=port style="height:200px;overflow:auto"><table><tbody id=list></tbody></table></div><script>let n=0,busy=false;
+const add=count=>{for(let i=0;i<count;i++)list.insertAdjacentHTML("beforeend","<tr><td>Event "+(n++)+"</td><td>1</td></tr>");};add(20);
+port.addEventListener("scroll",async()=>{if(busy||n>=${more}||port.scrollTop<port.scrollHeight-port.clientHeight-5)return;busy=true;${wait?'await fetch("/rows");':""}add(20);busy=false;});</script>`;
+ for(const wait of [false,true])for(const count of [20,60]){
+  const {names,data}=await wholeTable(body(count,wait));
+  assert.deepEqual([names,data.complete],[events(count),true],wait+" "+count+" "+JSON.stringify(data));
+ }
+});
 test("a line of totals that nothing tells from a record does not make a number fit",async()=>{
  const {names,data}=await wholeTable(totals(spaced(14),"<tbody><tr><td>Total</td><td>14</td></tr></tbody>").replace("<script>","<p>1 - 14 of 14</p><script>"));
  assert.deepEqual(names.toSorted(),[...events(14),"Total"].toSorted(),JSON.stringify(data));
@@ -318,13 +355,16 @@ test("what a page keeps as a secret in a button of a row is no part of what the 
 <td><button data-secret>canary-twelve</button><div data-secret><input readonly value="canary-eleven"></div><a href="#" aria-label="canary-eleven"><svg width=16 height=16></svg></a></td></tr>
 <tr><td>Long</td><td><input readonly data-secret value="canary-${"x1y2z3".repeat(60)}"><button aria-label="Copy canary-${"x1y2z3".repeat(60)}"><svg width=16 height=16></svg></button></td><td><input readonly data-secret value="canary-more"><button>Copy canary-more</button></td>
 <td><input readonly data-secret value="canary-${"a9b8c7".repeat(20)}"><button title="Copy canary-${"a9b8c7".repeat(12)}…"><svg width=16 height=16></svg></button></td></tr>
-<tr><td>Words</td><td><input readonly data-secret value="canary-link"><a href="#">Copy canary-link</a></td><td><input readonly data-secret value="canary-plain"><span>It is canary-plain now</span></td><td>1</td></tr></tbody></table><ul><li><input readonly data-secret value="canary-list"> <a href="#">canary-list</a></li></ul>`}));
+<tr><td>Words</td><td><input readonly data-secret value="canary-link"><a href="#">Copy canary-link</a></td><td><input readonly data-secret value="canary-plain"><span>It is canary-plain now</span></td><td>1</td></tr>
+<tr><td>Short</td><td><input readonly data-secret value="731"><span>CVV 731</span></td><td>Order 17310</td><td>1</td></tr></tbody></table><section id="host"></section><script>document.getElementById("host").attachShadow({mode:"open"}).innerHTML='<table><tbody><tr><td>Shadow</td><td><input readonly data-secret value="canary-shadow"><a href="#">Copy canary-shadow</a></td></tr></tbody></table>';</script><ul><li><input readonly data-secret value="canary-list"> <a href="#">canary-list</a></li></ul>`}));
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
-  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Bare"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Beside"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Field"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Long"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Words"}},{view:"rows"},{view:"content",links:true},{view:"compact"},{view:"interactive"}]){
+  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Bare"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Beside"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Field"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Long"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Words"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Short"}},{view:"rows"},{view:"rows",table:1},{view:"content",links:true},{view:"compact"},{view:"interactive"}]){
    const answer=await ui.observe(input);
    assert.equal(answer.status,"OK",JSON.stringify(answer));
-   assert.doesNotMatch(JSON.stringify(answer),/canary/u);
+   assert.doesNotMatch(JSON.stringify(answer),/canary|CVV 731/u);
+   // What only looks like it stays as the page shows it.
+   if(input.view==="content")assert.match(answer.data.text,/Order 17310/u);
    if(input.controls)assert.deepEqual(answer.data.rows[0].controls.map(({name})=>name),["Copy","Show",undefined]);
   }
  }finally{await page.close();}

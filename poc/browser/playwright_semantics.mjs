@@ -1,9 +1,10 @@
 import {createHash,randomUUID} from "node:crypto";
 import {readTextDocument} from "./text_document.mjs";
-import {chooseTable,extractContent,extractOverview,extractRows,otherPages,rowLimits} from "./page_extract.mjs";
+import {chooseTable,extractContent,extractOverview,extractRows,rowLimits} from "./page_extract.mjs";
+import {otherPages,scrolledExtent,standingExtent} from "./table_extent.mjs";
 import {callEnded} from "./call_signal.mjs";
 import {controlHint,rowWords} from "./control_hint.mjs";
-import {scrollInPage,stepPort,scrollState,putBack} from "./page_scroll.mjs";
+import {scrollInPage,stepPort,scrollState,putBack,goToEnd} from "./page_scroll.mjs";
 import {givenRows} from "./given_rows.mjs";
 import {isSecretField,masked,protectedWords,repeats,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
@@ -196,6 +197,10 @@ function addControlDetails(data,detail,selected){
 const textRoles=new Set(["cell","row","rowheader","columnheader","table","region","main","navigation","listitem","heading","status","alert","dialog","alertdialog"]);
 const fieldValue=field=>field?.value!=null?{value:clean(field.value)}:field?.secret?{value_withheld:true}:{};
 const controlValueOptions={selector:credentialFields,limit:caps.text*2};
+// How a table goes on that is not all there.
+const ONWARD={pager:"this is one page of a pager: press the control in paging.next, wait, and read rows again",
+ more:"these are not all rows: press the control in paging.next, wait, and read rows again",
+ unclear:"these may not be all rows: look at the page for what leads to others"};
 const boxKeys=["x","y","width","height"];
 const geometry=box=>plain(box)&&boxKeys.every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0?
  {x:box.x,y:box.y,width:box.width,height:box.height}:null;
@@ -243,9 +248,9 @@ function readProjectionInPage(element,{selector,hint,generic,mixed,limit,depth})
  }
  return {text:text.replace(/\s+/gu," ").trim(),truncated,safeName,...picture(text)};
 }
-const readProjection=Object.defineProperty(withHelpers(readProjectionInPage,controlHint,rowWords,protectedWords,repeats,isSecretField),"name",{value:"readProjection"});
-const hintsOf=withHelpers((elements,skip)=>elements.slice(0,2000).map(element=>controlHint(element,skip)?.text??null),controlHint,protectedWords,repeats,isSecretField);
-const hintOf=withHelpers((element,skip)=>controlHint(element,skip),controlHint,protectedWords,repeats,isSecretField);
+const readProjection=Object.defineProperty(withHelpers(readProjectionInPage,controlHint,rowWords,protectedWords,masked,repeats,isSecretField),"name",{value:"readProjection"});
+const hintsOf=withHelpers((elements,skip)=>elements.slice(0,2000).map(element=>controlHint(element,skip)?.text??null),controlHint,protectedWords,masked,repeats,isSecretField);
+const hintOf=withHelpers((element,skip)=>controlHint(element,skip),controlHint,protectedWords,masked,repeats,isSecretField);
 const rowsWords=withHelpers(rows=>rows.slice(0,5000).map(row=>rowWords(row)),rowWords);
 const wordsOf=withHelpers(element=>rowWords(element),rowWords);
 
@@ -765,7 +770,7 @@ const laterIdentity=Object.freeze({tag:null});
 const glyphs=name=>!name.replace(/\p{Co}/gu,"").trim();
 const readGeneric=withHelpers(function readGenericInPage(element,{detail,identity}){
  return {detail:readProjectionInPage(element,detail),identity:fastElementIdentity(element,identity)};
-},controlHint,rowWords,readProjectionInPage,fastElementIdentity,protectedWords,repeats,isSecretField);
+},controlHint,rowWords,readProjectionInPage,fastElementIdentity,protectedWords,masked,repeats,isSecretField);
 
 // The projection reads every candidate node through its own selector resolution, one at a time; on a page with a few
 // hundred controls those independent reads, not the accessibility snapshot, are most of the observe time. The reads
@@ -1072,6 +1077,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      try{
      if(named!==null&&result.status==="OK")index=result.table_index;
      const afterMark=await mutationProbe?.();
+     const end=result.status==="OK"&&result.end_unseen&&held&&(!mark||sameMutation(mark,afterMark))?await seeEnd(held):null;
      const denial=await finish();
      if(denial)return denial;
      if(row_cursor!==undefined&&!live(previous,scope))return refuse("cursor_expired");
@@ -1081,14 +1087,21 @@ export function createSemanticObserver(page,fileTransfer=false,
        return {status:status==="NOT_FOUND"?"TARGET_NOT_FOUND":status,data:{reason:reason+(status==="TARGET_AMBIGUOUS"?"_ambiguous":"_not_found"),...known}};
      }
      if(result.status!=="OK")return row_cursor===undefined?result:refuse("rows_unreadable");
-     const {status,cursor:_position,next_cursor:_next,marks=[],order="",offered=[],next_offered,scrolls,next_place,...data}=result;
+     const {status,cursor:_position,next_cursor:_next,marks=[],order="",offered=[],next_offered,scrolls,next_place,end_unseen=false,...data}=result;
+     if(end_unseen){
+       // More came when the end was looked at: it is read on as a table that draws its rows while it is scrolled.
+       if(end?.came&&row_cursor===undefined&&!match)Object.assign(data,{virtualized:true,paging:{kind:"virtual"}});
+       delete data.incomplete_because;
+       Object.assign(data,standingExtent({...data,left:!!resume,missed:!!match&&data.matched>data.rows.length,unread:data.frames_unread,
+         end_unseen:!end,came:end?.came&&!data.virtualized,fetching:end?.pending}));
+     }
      // A row that was asked for by its value can be pointed at: to read it as a region, to scroll to it, and to take its picture.
      if(match)Object.assign(data,await holdRows(data.rows,held,holder??page,scope,data.frame??[],match.value));
      const entry=isolation.entries.find(candidate=>sameScope(candidate.path,data.frame??[]));
      Object.assign(data,await offerFromTable({data,offered,next_offered,next_place,held,entry,scope,revision:data.revision}));
      // A table that draws its rows while it is scrolled goes on by scrolling it: its place, and which rows were given, are kept here.
      let virtual=previous?.virtual&&row_cursor!==undefined?previous.virtual:null;
-     if(!virtual&&scrolls&&!match&&held){
+     if(!virtual&&scrolls&&data.virtualized&&!match&&held){
        const port=(await held.evaluateHandle(({port})=>port).catch(()=>null))?.asElement(),place=await port?.evaluate(scrollState).catch(()=>null);
        // The table itself as well: what scrolls it can hold another one beside it.
        const own=port&&place?(await held.evaluateHandle(({table})=>table).catch(()=>null))?.asElement():null;
@@ -1098,7 +1111,8 @@ export function createSemanticObserver(page,fileTransfer=false,
      const token=resume||virtual?randomUUID():null;
      rowPage={...context,cursor:token,next:resume??null,table:index,mark,virtual,limit};
      if(virtual)Object.assign(data,{collected:virtual.collected,next_step:"pass row_cursor to go on: Reach scrolls this table by itself, gives only rows that were not given yet, and puts it back at the end"});
-     else if(otherPages(data.paging))data.next_step="this is one page of a pager: press the control in paging.next, wait, and read rows again";
+     else if(otherPages(data.paging))data.next_step=ONWARD[data.paging.kind];
+     else if(!data.complete&&!resume&&!match)data.next_step="it is not sure that these are all rows (incomplete_because): wait a moment and read rows again";
      return {status,data:{...shown,...data,...(chosen?.others.length?{other_tables:chosen.others}:{}),row_cursor:token,truncated:!data.complete,
        counts:{...counts,tables:data.tables,rows:data.total_rows}}};
      }finally{await held?.dispose().catch(()=>{});}
@@ -1195,6 +1209,31 @@ export function createSemanticObserver(page,fileTransfer=false,
    }
    return state.refs.size&&(!revision||state.revision===revision)?{revision:state.revision}:{};
  }
+ // Goes to the end of what a table stands in and back: rows that only come when somebody gets there are no longer missed. What the page asks
+ // for there is waited for, for a moment. Null when the end could not be seen.
+ async function seeEnd(held){
+   const port=(await held.evaluateHandle(({port})=>port).catch(()=>null))?.asElement();
+   if(!port)return null;
+   const asked=watchRequests();
+   try{
+     let end=await port.evaluate(goToEnd).catch(()=>null);
+     if(!end?.connected)return null;
+     const {top,was}=end;
+     if(!end.came&&await asked.over(2000)!==0)end={...await port.evaluate(goToEnd,{again:was}).catch(()=>end),pending:asked.open()>0};
+     else if(!end.came&&asked.any())end=await port.evaluate(goToEnd,{again:was}).catch(()=>end);
+     if(!callEnded())await port.evaluate(putBack,{top}).catch(()=>{});
+     return end;
+   }finally{asked.stop();await port.dispose().catch(()=>{});}
+ }
+ // What the page asks of its server from now on.
+ function watchRequests(){
+   const open=new Set();let any=false,lately=false;
+   const begun=request=>{if(["xhr","fetch"].includes(request.resourceType())){open.add(request);any=lately=true;}},done=request=>open.delete(request);
+   page.on?.("request",begun);page.on?.("requestfinished",done);page.on?.("requestfailed",done);
+   return {any:()=>any,open:()=>open.size,since:()=>{const asked=lately;lately=false;return asked||open.size>0;},
+     over:async limit=>{for(const until=performance.now()+limit;open.size&&performance.now()<until&&!callEnded();)await new Promise(resolve=>setTimeout(resolve,40));return open.size;},
+     stop:()=>{page.off?.("request",begun);page.off?.("requestfinished",done);page.off?.("requestfailed",done);}};
+ }
  // What was scrolled to read a table is put back where the person had it.
  // It is done before the answer is given. What somebody else has scrolled since, and a page a person has taken over, stay as they are.
  async function letGoOfTable(state){
@@ -1213,13 +1252,15 @@ export function createSemanticObserver(page,fileTransfer=false,
    let ended=false,stopped=null,last=null,quiet=0,same=false;
    if(!virtual?.port)return refuse("cursor_replaced");
    const changed=async reason=>{await letGoOfTable(previous);rowPage=null;return {status:"STALE_REFERENCE",data:{reason,collected:virtual.collected,complete:false}};};
-   const waiting=virtual.waiting??[];
+   const waiting=virtual.waiting??[],asked=watchRequests();
+   try{
    virtual.waiting=[];
    const take=found=>{for(const row of found)if(rows.length<limit)rows.push(row);else virtual.waiting.push(row);};
    take(waiting);
    while(rows.length<limit&&!ended){
      if(callEnded()||performance.now()>until)break;
      const first=!virtual.started&&virtual.top>4;
+     asked.since();
      const step=await virtual.port.evaluate(stepPort,{start:first}).catch(()=>null);
      virtual.started=true;
      if(step){virtual.left=step.after;virtual.pending=step.pending;}
@@ -1246,32 +1287,30 @@ export function createSemanticObserver(page,fileTransfer=false,
      // Rows that were drawn before they came into view bring nothing new when they do.
      quiet=fresh.length||step.filled&&step.after!==step.before?0:quiet+1;
      // The bottom of a table that says it is still fetching is not its end yet.
-     if(step.at_end&&!step.grew&&!step.pending&&!fresh.length&&!last.resume&&!last.incomplete)ended=true;
+     const end=step.at_end&&!step.grew&&!step.pending&&!fresh.length&&!last.resume&&!last.incomplete;
+     // Nor is it while the page asks its server for something that it began to ask for there.
+     if(end&&!asked.since())ended=true;
+     else if(end&&quiet<4)virtual.pending=await asked.over(Math.min(1500,until-performance.now()))>0;
      else if(virtual.rows.size>=20000){stopped="row_limit";break;}
      // Steps that bring nothing new before the end: the page may still be fetching. The caller can go on once, and is told when that brings
      // nothing either. It is never taken for the end.
      else if(quiet>=4){stopped=virtual.held?"not_advancing":"waiting_for_rows";break;}
    }
+   }finally{asked.stop();}
    virtual.held=stopped==="waiting_for_rows";
    const over=ended||stopped==="row_limit"||stopped==="not_advancing",more=!over||virtual.waiting.length>0;
    if(!more)await letGoOfTable(previous);
    const denial=await finish();
    if(denial)return denial;
    virtual.collected+=rows.length;
-   // A page may tell with the words of a pager what is in view. Where they stay the same, other pages have rows that are not here, and
-   // the end of this one is not the end.
-   const others=!virtual.moving&&otherPages(virtual.paging),records=virtual.collected-virtual.rows.feet;
-   // Also a table with a number is still being filled as long as it says that it is.
-   const full=!virtual.pending&&!virtual.rows.unsure&&!others&&(virtual.total===undefined?ended&&!virtual.gaps:records>=virtual.total||ended&&!virtual.gaps&&virtual.paging?.kind!=="pager"&&virtual.collected>=virtual.total);
-   // Every row of this page of a pager was read, and there are other pages.
-   const paged=!more&&others&&ended&&!virtual.gaps&&!virtual.pending&&!virtual.rows.unsure&&(!virtual.paging.shown||records>=virtual.paging.shown[1]-virtual.paging.shown[0]+1);
+   const {page_read:paged,...extent}=scrolledExtent({...virtual,records:virtual.collected-virtual.rows.feet,lines:virtual.collected,ended,unsure:virtual.rows.unsure,more,stopped}),full=extent.complete;
    const token=more?randomUUID():null;
    rowPage={...context,cursor:token,next:null,table:previous.table,virtual,limit};
    return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,
-     paging:paged?{kind:"pager",...(virtual.paging.shown?{shown:virtual.paging.shown,total:virtual.paging.total}:{})}:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
-     ...(virtual.total===undefined?{[more||!full?"at_least":"total_rows"]:virtual.rows.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
-     complete:!more&&full,row_cursor:token,truncated:more||!full,rows_known_by:virtual.rows.known_by,...(full?{}:virtual.rows.unsure&&!more?{stopped:"rows_moved"}:stopped?{stopped}:{}),counts:{...counts,rows:virtual.collected},
-     ...(more?{next_step:"pass row_cursor to go on"}:full?{}:paged?{next_step:"this is one page of a pager, read whole: read rows without a cursor for the control in paging.next, press it, wait, and read rows again"}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
+     paging:paged?{kind:virtual.paging.kind,...(virtual.paging.shown?{shown:virtual.paging.shown,total:virtual.paging.total}:{})}:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
+     ...(virtual.total===undefined?{[!full?"at_least":"total_rows"]:virtual.rows.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
+     ...extent,row_cursor:token,truncated:more||!full,rows_known_by:virtual.rows.known_by,...(full?{}:virtual.rows.unsure&&!more?{stopped:"rows_moved"}:stopped?{stopped}:{}),counts:{...counts,rows:virtual.collected},
+     ...(more?{next_step:"pass row_cursor to go on"}:full?{}:paged?{next_step:"all rows that are here were read. Read rows without a cursor for the control in paging.next. Then "+ONWARD[virtual.paging.kind]}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
  }
 
  // A table that only draws what is in view gives the same element to another row when it is scrolled or sorted. So a row is its
@@ -1614,7 +1653,8 @@ export function createSemanticObserver(page,fileTransfer=false,
    const withoutSecrets=(value,node,{secrets})=>{
      if(typeof value!=="string"||!secrets?.length||!node.box)return value;
      let text=value.replace(/\s+/gu," ");
-     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box))||within(node.box,secret.near))text=masked(text.replaceAll(secret.text,"[withheld]"),[secret.text]);
+     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box)))text=masked(text.replaceAll(secret.text,"[withheld]"),[secret.text]);
+       else if(within(node.box,secret.near))text=masked(text,[secret.text]);
      return text;
    };
    const onScreen=(box,{origin})=>box&&origin?{...box,x:box.x+origin.x,y:box.y+origin.y}:null;

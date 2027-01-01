@@ -52,23 +52,37 @@ export function insideSecret(element,selector,known){
  return false;
 }
 
-// What is kept secret in a part of the page, in words: so that nothing else there tells it, such as the name of a button that copies it.
-// The value of a sign-in field is never read, not even for this.
+// What a page keeps secret is taken out of everything that is told about it in one way, whatever could repeat it: a cell, a link, the name of
+// a button, a tooltip, a description. protectedWords reads the values (the one place that does), secretsBeside says which of them go with an
+// element, and masked and repeats compare. All of them are asked before a text is cut: a part of a value is a part of a secret.
+
+/** The values that are kept secret in a part of the page, its open shadow trees included. The value of a sign-in field is never read, not even
+ *  for this. */
 export function protectedWords(place){
- const fields="input,textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=spinbutton]";
- return [...place?.querySelectorAll?.("[data-secret],"+fields)??[]].filter(node=>!node.matches('input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"]')&&
-  (node.closest("[data-secret]")||isSecretField(node))).map(node=>(typeof node.value==="string"&&node.value||node.textContent||"").replace(/\s+/gu," ").trim()).filter(Boolean);
+ const fields="[data-secret],input,textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=spinbutton]",found=new Set();
+ const hosts=root=>root?.querySelectorAll?[...root.querySelectorAll("*")].filter(node=>node.shadowRoot).map(node=>node.shadowRoot):[];
+ for(let roots=place?.shadowRoot?[place,place.shadowRoot]:[place],i=0;i<roots.length&&i<200;i++){
+  const root=roots[i];
+  for(const node of [...root?.matches?.("[data-secret]")?[root]:[],...root?.querySelectorAll?.(fields)??[]]){
+   if(node.matches('input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"]')||!node.closest("[data-secret]")&&!isSecretField(node))continue;
+   const text=(typeof node.value==="string"&&node.value||node.textContent||"").replace(/\s+/gu," ").trim();
+   if(text)found.add(text);
+  }
+  roots.push(...hosts(root));
+ }
+ return [...found].sort((a,b)=>b.length-a.length);
 }
 
-/** Whether a text tells one of these words, or enough of a long one that was cut off. Ask before the text itself is cut. */
-export function repeats(text,words){
- const whole=(text??"").replace(/\s+/gu," ");
- return words.some(word=>whole.includes(word.length>16?word.slice(0,16):word));
-}
-
-/** A text that the page shows, without these words in it. Words of less than four letters are in too much else. */
+/** A text that the page shows, without these words in it. A short word is only meant where it stands by itself: "731" is not in "17310". One
+ *  letter or two are in too much else. */
 export function masked(text,words){
- for(const word of words)if(word.length>3){
+ for(const word of words){
+  if(word.length<3)continue;
+  if(word.length<6){
+   const exact=word.replace(/[.*+?^${}()|[\]\\]/gu,"\\$&");
+   text=text.replace(new RegExp("(?<![\\p{L}\\p{N}])"+exact+"(?![\\p{L}\\p{N}])","gu"),"[withheld]");
+   continue;
+  }
   text=text.replaceAll(word,"[withheld]");
   // A long one that was cut off somewhere.
   for(let at;word.length>16&&(at=text.indexOf(word.slice(0,16)))>=0;)text=text.slice(0,at)+"[withheld]"+text.slice(at).replace(/^\S+/u,"");
@@ -76,13 +90,18 @@ export function masked(text,words){
  return text;
 }
 
-/** What is kept secret beside an element: in its row, its list item or what is right around it. Empty where the document has nothing secret. */
+/** Whether a text tells one of these words. */
+export function repeats(text,words){
+ const whole=(text??"").replace(/\s+/gu," ");
+ return masked(whole,words)!==whole||words.some(word=>whole.trim()===word);
+}
+
+/** What is kept secret beside an element, for a reader of many: `known` remembers, and nothing is looked for where nothing in this part of the
+ *  document is secret. */
 export function secretsBeside(element,known){
- if(!known.has(document))known.set(document,protectedWords(document).length>0||protectedWords(element.getRootNode()).length>0);
- if(!known.get(document))return [];
- const place=element.closest("tr,[role=row],.ag-row")??element.closest("li")??element.parentElement??element;
- if(!known.has(place))known.set(place,protectedWords(place));
- return known.get(place);
+ const root=element.getRootNode(),of=place=>{if(!known.has(place))known.set(place,protectedWords(place));return known.get(place);};
+ if(!of(root).length)return [];
+ return of(element.closest("tr,[role=row],.ag-row")??element.parentElement?.closest("li")??element.closest("li")??element.parentElement??element);
 }
 
 // What the secret fields of a document hold, and where the elements lie that take their name from what is in them. The name of a
