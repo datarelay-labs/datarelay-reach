@@ -5,6 +5,7 @@ import {createBrowserNavigation} from "./playwright_navigation.mjs";
 import {createEffectGate} from "./effect_gate.mjs";
 import {drawnOnScroll,scrollingInventory} from "./generic_fixture_app.mjs";
 import {renderOriginalPng} from "./playwright_capture.mjs";
+import {scrolledExtent} from "./table_extent.mjs";
 let browser;
 before(async()=>{browser=await chromium.launch({chromiumSandbox:true});});
 after(()=>browser.close());
@@ -117,7 +118,7 @@ test("a table that draws its rows while it is scrolled is read to its end, once 
  }finally{await page.close();}
 });
 /** Reads a table to its end and gives the first cell of every row, with the last answer. */
-async function wholeTable(body,prepare=null){
+async function wholeTable(body,prepare=null,limit=200){
  const page=await browser.newPage({viewport:{width:500,height:360}});
  try{
   await page.route(origin+"/rows",async route=>{await new Promise(resolve=>setTimeout(resolve,500));await route.fulfill({body:"{}"});});
@@ -125,13 +126,13 @@ async function wholeTable(body,prepare=null){
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
   if(prepare)await page.evaluate(prepare);
-  const names=[];let answer=await ui.observe({view:"rows",limit:200});
+  const names=[];let answer=await ui.observe({view:"rows",limit});
   for(let calls=0;;calls++){
    assert.ok(calls<20);
    assert.equal(answer.status,"OK",JSON.stringify(answer));
    names.push(...answer.data.rows.map(row=>row.cells[0]));
    if(!answer.data.row_cursor)return {names,data:answer.data};
-   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor,limit:200});
+   answer=await ui.observe({view:"rows",row_cursor:answer.data.row_cursor,limit});
   }
  }finally{await page.close();}
 }
@@ -274,7 +275,14 @@ test("a table is only called complete when nothing leads on from it, and the ans
   [table+"</table><div>"+pair+"</div>","pager","other_pages"],
   [table+'</table><div><a href="#">1</a><b class="current">2</b><a href="#">3</a></div>',"unclear","paging_unclear"],
   [table.replace("</tbody>","<tr><td colspan=2><table><tr><td><span>1</span></td><td><a href='#'>2</a></td></tr></table></td></tr></tbody></table>"),"unclear","paging_unclear"],
+  [table+"</table><div><span>1</span> <a href='#'>2</a></div>","unclear","paging_unclear"],
+  [table+"</table><ul><li><b>1</b></li><li><a href='#'>2</a></li></ul>","unclear","paging_unclear"],
   [table+"</table><button>Load more</button>","more","more_to_load"],
+  // The heading of the table's own panel, and a panel that holds nothing else, go with the table.
+  ["<section><div><h3>Events</h3><a href='#'>View all</a></div>"+table+"</table></section>","more","more_to_load"],
+  ["<div>"+table+"</table></div><section><button>Load more</button></section>","more","more_to_load"],
+  ["<div>"+table+"</table></div><nav><button>Load more</button><button>Back to top</button></nav>","more","more_to_load"],
+  ["<section><div><h3>Events</h3><ul><li>Open</li><li>Closed</li></ul><a href='#'>View all</a></div><div>"+table+"</table></div></section>","more","more_to_load"],
   [table+'</table><p><a href="#">View all</a></p>',"more","more_to_load"],
   ["<meta charset=utf-8>"+table+"</table><button>더 보기</button>","more","more_to_load"]]){
   const {data}=await wholeTable(body);
@@ -285,13 +293,18 @@ test("a table is only called complete when nothing leads on from it, and the ans
   // The last page, by its control and by its number.
   table+'</table><div><button>Previous</button><button disabled>Next</button></div>',
   table+'</table><div><a href="#">1</a><a href="#">2</a><b class="current">3</b></div>',
+  // A control of another panel or of the menu, and a number that is no page.
+  "<main><div>"+table+"</table></div><aside><h3>Notifications</h3><ul><li>New sign-in</li></ul><a href='#'>View all</a></aside></main>",
+  "<div><div>"+table+"</table></div><div><h3>Notifications</h3><ul><li>New sign-in <a href='#'>View all</a></li></ul></div></div>",
+  "<nav><ul><li><a href='#'>Home</a></li><li><a href='#'>View all</a></li></ul></nav>"+table+"</table>",
+  table+"</table><p>Open <a href='#'>3</a> cases</p>",
   // What turns a calendar, goes with another table or stands in a record leads nowhere from here.
   "<div><button>Previous month</button><button>Next month</button></div>"+table+"</table>",
   "<section>"+table+"</table></section><section><h2>Other</h2><table><tbody><tr><td>a</td></tr><tr><td>b</td></tr></tbody></table><div>"+pair+"</div></section>",
   table.replace("Event 3</td><td>1","Event 3</td><td><button>Previous</button><button>Next</button>")+"</table>"]){
   const {names,data}=await wholeTable(body);
   assert.deepEqual([data.complete,data.incomplete_because],[true,undefined],body+JSON.stringify(data.paging));
-  assert.equal(names.length>=2,true);
+  assert.deepEqual(names,events(25),body);
  }
 });
 test("rows that only come at the end of a scrolled table are not missed",async()=>{
@@ -302,6 +315,33 @@ port.addEventListener("scroll",async()=>{if(busy||n>=${more}||port.scrollTop<por
   const {names,data}=await wholeTable(body(count,wait));
   assert.deepEqual([names,data.complete],[events(count),true],wait+" "+count+" "+JSON.stringify(data));
  }
+});
+test("a number that fits says nothing where the end of the table was never reached",()=>{
+ const read={paging:{kind:"virtual",total:40},total:40,records:40,lines:40,gaps:0,stopped:"not_advancing"};
+ assert.deepEqual(scrolledExtent({...read,ended:false}).incomplete_because,["not_advancing"]);
+ assert.deepEqual(scrolledExtent({...read,ended:false,stopped:"row_limit"}).incomplete_because,["row_limit"]);
+ // The page goes on asking its server for something else while the table stands at its end.
+ assert.equal(scrolledExtent({...read,ended:false,bottom:true}).complete,true);
+ assert.equal(scrolledExtent({...read,ended:true,gaps:1,stopped:undefined}).complete,true);
+});
+const grows=(first,most,act)=>`<div id=port style="height:200px;overflow:auto"><table><tbody id=list></tbody></table></div><script>let n=0,busy=false,timer;
+const add=count=>{for(let i=0;i<count;i++)list.insertAdjacentHTML("beforeend","<tr><td>Event "+(n++)+"</td><td>1</td></tr>");};add(${first});
+const atEnd=()=>port.scrollTop>=port.scrollHeight-port.clientHeight-5;port.addEventListener("scroll",()=>{${act.replaceAll("MOST",most)}});</script>`;
+test("rows that come at the end of a table that is read in parts go on from the last part",async()=>{
+ for(const act of ["if(!busy&&n<MOST&&atEnd()){busy=true;add(100);busy=false;}","if(!busy&&n<MOST&&atEnd()){busy=true;fetch('/rows').then(()=>{add(100);busy=false;});}"]){
+  const {names,data}=await wholeTable(grows(100,300,act),undefined,50);
+  assert.deepEqual([names,data.complete],[events(300),true],JSON.stringify(data));
+ }
+});
+test("rows that a page asks for a moment after its end was reached are not missed",async()=>{
+ const act="clearTimeout(timer);timer=setTimeout(()=>{if(!busy&&n<MOST&&atEnd()){busy=true;fetch('/rows').then(()=>{add(20);busy=false;});}},500);";
+ const {names,data}=await wholeTable(grows(20,60,act));
+ assert.deepEqual([names,data.complete],[events(60),true],JSON.stringify(data));
+});
+test("a control that brings more and is only drawn at the end of a table keeps it from being called whole",async()=>{
+ const body=uneven(Array(50).fill(25)).replace("port.addEventListener",'port.addEventListener("scroll",()=>{if(port.scrollTop>=port.scrollHeight-port.clientHeight-5&&!window.more){window.more=true;port.insertAdjacentHTML("afterend","<button>Load more</button>");}});port.addEventListener');
+ const {names,data}=await wholeTable(body);
+ assert.deepEqual([names,data.complete,data.incomplete_because],[events(50),false,["more_to_load"]],JSON.stringify(data));
 });
 test("a line of totals that nothing tells from a record does not make a number fit",async()=>{
  const {names,data}=await wholeTable(totals(spaced(14),"<tbody><tr><td>Total</td><td>14</td></tr></tbody>").replace("<script>","<p>1 - 14 of 14</p><script>"));

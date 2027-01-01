@@ -149,8 +149,17 @@ pub(crate) fn shown_address(url: &str) -> String {
     ]
     .iter()
     .any(|word| rest.contains(word));
+    // "/pin/482913", "/user-pin/": not "pinned" or "shipping". What a query says is judged by its names.
+    let path: String = url::form_urlencoded::parse(parsed.path().replace('+', "%2b").as_bytes())
+        .map(|(name, value)| format!("{name}/{value}/").to_lowercase())
+        .collect();
+    let pin = words(&path).any(|word| {
+        ["pin", "pw", "mfa", "2fa", "cvv", "cvc"]
+            .iter()
+            .any(|end| word.ends_with(end))
+    });
     let long = words(rest).any(|word| word.len() >= 16 && mixed(word));
-    if parsed.username().is_empty() && parsed.password().is_none() && !speaks && !long {
+    if parsed.username().is_empty() && parsed.password().is_none() && !pin && !speaks && !long {
         if ordinary(&parsed) {
             url.to_owned()
         } else {
@@ -416,6 +425,23 @@ fn an_address_an_earlier_version_kept_is_shown_only_as_far_as_it_signs_nobody_in
         (
             "https://reports.example/a#n=482913",
             "https://reports.example/a",
+        ),
+        // A secret can stand in the path as well.
+        (
+            "https://reports.example/pin/482913",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/user-pin/482913?page=2",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/%6dfa/482913",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/shipping/pinned/482913",
+            "https://reports.example/shipping/pinned/482913",
         ),
         ("", ""),
     ] {

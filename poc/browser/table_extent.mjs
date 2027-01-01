@@ -15,13 +15,14 @@ export const standingExtent=({paging,virtualized=false,left=false,incomplete=nul
  incomplete,unread&&"frame_unreadable",left&&"rows_left",virtualized&&"rows_not_drawn",missed&&"rows_left",came&&"rows_came",fetching&&"still_fetching",
  end_unseen&&"end_not_seen",...elsewhere(paging)]);
 
-/** Of a table that was read while it was scrolled. `ended` is that its end was reached and nothing more came there. `moving` is that the
- *  words of its pager told what was in view, and no page. */
-export function scrolledExtent({paging,total,records,lines,ended,gaps,pending,unsure,more,moving,stopped}){
+/** Of a table that was read while it was scrolled. `ended` is that its end was reached and nothing more came there, `bottom` that it stood
+ *  at its end when the reading stopped. `moving` is that the words of its pager told what was in view, and no page. */
+export function scrolledExtent({paging,total,records,lines,ended,gaps,pending,unsure,more,moving,stopped,bottom=false}){
  const paged=!moving&&otherPages(paging);
  // The number a table gives of itself can count the lines at its foot; the one of a pager counts records.
  const enough=total===undefined||records>=total||paging?.kind!=="pager"&&lines>=total;
- const sure=ended&&!gaps||total!==undefined&&records>=total;
+ // A number that fits makes up for a gap. It can be the number of what the page has loaded so far, so the end was reached as well.
+ const sure=ended&&!gaps||(ended||bottom)&&total!==undefined&&records>=total;
  return {...verdict([more&&"rows_left",unsure&&"rows_moved",pending&&"still_fetching",!sure&&!more&&(stopped??(gaps?"rows_passed_over":"end_not_seen")),
   !enough&&!more&&!paged&&"fewer_than_told",...paged?elsewhere(paging):[]]),
   // One page of several, and all of it was read.

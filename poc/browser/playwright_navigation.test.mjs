@@ -1688,7 +1688,8 @@ test("C22 rows align split cells with their headers using generic geometry",asyn
    querySelectorAll(selector){
     return children.flatMap(child=>[...(child.matches(selector)?[child]:[]),...child.querySelectorAll(selector)]);
    },
-   closest(selector){return this.matches(selector)?this:this.parentElement?.closest(selector)??null;}
+   closest(selector){return this.matches(selector)?this:this.parentElement?.closest(selector)??null;},
+   contains(other){return other===node||children.some(child=>child.contains(other));}
   };
   for(const child of children)child.parentElement=node;
   return node;

@@ -103,8 +103,9 @@ export async function goToEnd(port,{again=null}={}){
  const mark=()=>port.scrollHeight+"|"+port.querySelectorAll("tr,[role=row],.ag-row").length,waits=()=>Boolean(port.closest('[aria-busy="true"]')||port.querySelector('[aria-busy="true"]'));
  const top=port.scrollTop,was=again??mark();
  port.scrollTo({top:port.scrollHeight,behavior:"instant"});
- const until=performance.now()+600;
- for(let still=0,last=null;performance.now()<until&&still<4&&mark()===was;){
+ // A page often waits for a moment of rest before it asks for more.
+ const begun=performance.now(),until=begun+1100,rest=begun+750;
+ for(let still=0,last=null;performance.now()<until&&(still<4||performance.now()<rest)&&mark()===was;){
   await new Promise(resolve=>{const timer=setTimeout(resolve,60);requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(timer);setTimeout(resolve,20);}));});
   const now=mark();
   still=now===last&&!waits()?still+1:0;last=now;

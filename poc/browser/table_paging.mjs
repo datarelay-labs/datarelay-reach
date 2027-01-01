@@ -31,6 +31,27 @@ export function tablePaging(table,skip){
  const off=node=>!!node&&(node.matches(":disabled")||node.closest('[aria-disabled="true"],.disabled')!==null);
  const data="table,[role=grid],[role=treegrid],[role=table],.ag-root",controls="button,a,[role=button],[role=link],input[type=button],input[type=submit]";
  const marked='.ag-paging-panel,.pagination,[aria-label*="pagination" i],[class*="paginator" i],[class*="pagination" i],[class*="pager" i]';
+ // A panel of its own beside the table, or the menu of the page: "View all" there is about something else. One that holds nothing but the
+ // control goes with the table, and so does a heading above a table that has none of its own.
+ const headings="h1,h2,h3,h4,h5,h6,[role=heading]",lists="ul,ol,dl,[role=list],[role=feed]",menus="nav,[role=navigation],[role=menu],[role=menubar]";
+ const elsewhere=(node,around,inner)=>{
+  if(node.closest(marked))return false;
+  for(let at=node.parentElement;at&&at!==around&&!at.contains(table);at=at.parentElement){
+   if(at.matches(menus)&&at.querySelectorAll(controls+",[role=menuitem]").length>1&&(before(at,table)||at.querySelector(lists)))return true;
+   if(at.querySelector(lists)&&(at.matches("aside,[role=complementary]")||at.querySelector(headings)&&(before(table,at)||inner?.querySelector(headings+",caption"))))return true;
+  }
+  return false;
+ };
+ // Beside a single number that can be pressed stands the one of the page that is shown: "1 [2]".
+ const besideNumber=node=>{
+  for(let at=node.parentElement,up=0;at&&up<3&&!at.contains(table);at=at.parentElement,up++){
+   const words=[...at.querySelectorAll("*")].filter(each=>!each.childElementCount).map(flat).concat([...at.childNodes].filter(each=>each.nodeType===Node.TEXT_NODE).map(each=>each.nodeValue.trim())).filter(Boolean);
+   if(words.length>12||words.some(word=>!/^(?:\d{1,5}|[^\p{L}\p{N}]{1,3})$/u.test(word)))return false;
+   const own=Number(flat(node));
+   if(words.some(word=>/^\d+$/u.test(word)&&Math.abs(Number(word)-own)===1))return true;
+  }
+  return false;
+ };
  // A table of a single line arranges the controls of a pager; one of several is another table, and what goes with it is not ours.
  const isData=node=>node.matches(data)&&node!==table&&node.querySelectorAll("tr,[role=row],.ag-row").length>1;
  // A record is a row of the table. The line at its foot and one whose single cell goes over several columns can hold the pager.
@@ -67,10 +88,10 @@ export function tablePaging(table,skip){
   const scope=node=>near||places.some(place=>place.contains(node))||!!words&&!!words.node.parentElement?.parentElement?.parentElement?.contains(node);
   const found=[...around.querySelectorAll(controls)].filter(node=>++looked<20_000&&scope(node)&&!inner?.contains(node)&&visible(node)&&ours(node))
    .map(node=>({node,name:named(node)+(typeof node.value==="string"&&node.localName==="input"?" | "+node.value:"")}));
-  const next=found.find(({name})=>isNext(name))?.node??null,previous=found.find(({name})=>isPrevious(name))?.node??null,more=found.find(({name})=>isMore(name))?.node??null;
+  const next=found.find(({name})=>isNext(name))?.node??null,previous=found.find(({name})=>isPrevious(name))?.node??null,more=found.find(({node,name})=>isMore(name)&&!elsewhere(node,around,inner))?.node??null;
   // "1 2 3": the pages by their numbers. The one that is shown is often no control.
   const pages=found.filter(({node})=>/^\d{1,5}$/u.test(flat(node))).map(({node})=>({node,number:Number(flat(node))}));
-  const numbered=pages.length>1||pages.length===1&&(places.length>0||inside);
+  const numbered=pages.length>1||pages.length===1&&(places.length>0||inside||besideNumber(pages[0].node));
   const box=words?.node??places[0]??null;
   // One of several next controls: the one with the words or the mark.
   let ahead=null;

@@ -596,7 +596,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   caption:table.caption?textOf(table.caption).slice(0,200)||undefined:undefined,
   columns,rows:slice,rendered_rows:total,
   total_rows:pager?.total??(virtualized?Math.max(declaredData,total):total),
-  virtualized,paging,...(endUnseen?{end_unseen:true}:{}),...(marked?{marks,order:orderOf()}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
+  virtualized,paging,...(endUnseen?{end_unseen:true,onward:{logical:place,row:total}}:{}),...(marked?{marks,order:orderOf()}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
   ...(next?{resume:next}:{}),...(hold?{elements,table,port,next:leads?.next??null,next_place:leads?.next?placeOf(leads.next):null,offered}:{})
  };
 }
