@@ -662,7 +662,11 @@ async fn public_call(
         .deadline
         .saturating_duration_since(Instant::now())
         .as_millis() as u64;
-    let expect = input.get("expect").cloned();
+    // What goes with the address, for the site that takes the page over.
+    let beside: Map<String, Value> = ["expect", "then_observe"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_owned(), input.get(key)?.clone())))
+        .collect();
     let outcome = plane
         .page_call(
             member,
@@ -704,7 +708,7 @@ async fn public_call(
                 return ended(effect, &body).map_or_else(unavailable, scoped);
             }
             match body["registered_site_id"].as_str() {
-                Some(site) => registered_redirect(plane, member, site, &body, expect, bounds).await,
+                Some(site) => registered_redirect(plane, member, site, &body, beside, bounds).await,
                 None => {
                     let mut body = body;
                     if let Err(code) = adopt(plane, member, &context, operation, &mut body).await {
@@ -726,7 +730,7 @@ async fn registered_redirect(
     member: &str,
     site: &str,
     body: &Value,
-    expect: Option<Value>,
+    beside: Map<String, Value>,
     bounds: Bounds,
 ) -> BindingReply {
     let unavailable = || reply(json!({"status": "ROUTE_UNAVAILABLE"}));
@@ -753,8 +757,8 @@ async fn registered_redirect(
     if let Some(url) = destination.filter(|url| url.origin().ascii_serialization() == record.origin)
     {
         let mut arguments = json!({"site_id": site, "surface": "page", "url": url.as_str()});
-        if let Some(expect) = expect {
-            arguments["expect"] = expect;
+        for (key, value) in beside {
+            arguments[key] = value;
         }
         return Box::pin(page_tool(
             plane,
@@ -1544,6 +1548,40 @@ mod tests {
             *input,
             json!({"url": "https://example.org/", "surface": "page"})
         );
+    }
+
+    #[tokio::test]
+    async fn a_navigation_to_an_address_takes_the_look_that_goes_with_it() {
+        let (docs, plane) = open_site();
+        let answer = || done(json!({"status": "OK", "data": {}, "observation": {"status": "OK"}}));
+        let plane = plane
+            .then(answer())
+            .then(answer())
+            .then(done(json!({"status": "AUTH_REQUIRED",
+                "registered_site_id": docs.site_id, "registered_url": "https://docs.example/b"})))
+            .then(answer());
+        let look = json!({"view": "rows", "limit": 50});
+        for (url, site) in [
+            ("https://example.org/", json!(PUBLIC)),
+            ("https://docs.example/a", json!(docs.site_id)),
+            // A public page that leads to a registered site is opened there, and looked at there.
+            ("https://example.org/b", json!(docs.site_id)),
+        ] {
+            let result = call(
+                &plane,
+                "browser_navigate",
+                json!({"url": url, "then_observe": look}),
+            )
+            .await;
+            assert_eq!(result["status"], "OK", "{url} {result}");
+            assert_eq!(result["site_id"], site, "{url} {result}");
+            assert_eq!(result["observation"]["status"], "OK", "{url} {result}");
+        }
+        let world = plane.world.lock().unwrap();
+        assert_eq!(world.page_calls.len(), 4);
+        for (_, _, input, _) in &world.page_calls {
+            assert_eq!(input["then_observe"], look, "{input}");
+        }
     }
 
     #[tokio::test]

@@ -163,7 +163,7 @@ pub(crate) async fn plan(
         };
         if input
             .keys()
-            .any(|key| !matches!(key.as_str(), "url" | "surface" | "expect"))
+            .any(|key| !matches!(key.as_str(), "url" | "surface" | "expect" | "then_observe"))
             || input
                 .get("surface")
                 .is_some_and(|surface| surface != "page")

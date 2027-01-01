@@ -43,7 +43,9 @@ const clean=value=>typeof value==="string"?Array.from(value.slice(0,caps.text*2)
 // A name longer than an item may carry is cut, and says so: it is no longer the name another tool would find the control by.
 const cutName=value=>typeof value==="string"&&Array.from(value.replace(/[\x00-\x1f\x7f-\x9f]/gu," ").trim()).length>caps.text?{name_truncated:true}:{};
 const digest=value=>createHash("sha256").update(value).digest("hex");
-const linkDigest=value=>typeof value==="string"&&value.length<=2048?digest(value):null;
+// What a control that is a link leads to, as far as it can be told again. One without any address (a button that calls itself a link, as the
+// pagers of many tables do) is known by that; null is an address that cannot be held on to.
+const linkDigest=(value="")=>typeof value==="string"&&value.length<=2048?digest(value):null;
 
 const escapePattern=value=>value.replace(/[.*+?^${}()|[\]\\]/gu,"\\$&");
 export const normalizeTargetName=(value,icons=[])=>{
@@ -1884,7 +1886,7 @@ export function createSemanticObserver(page,fileTransfer=false,
              const byReference=!batch&&!viewportLocator&&!generic&&!["link","listbox"].includes(role);
              const identity=(dense||configuredMode!=="snapshot"||role==="link")?
                byReference?laterIdentity:await read(fastElementIdentity,identityArgs(generic,role==="link"),"identity"):null;
-             const link=role==="link"?linkDigest(identity?.href):null;
+             const link=role==="link"&&identity?linkDigest(identity.href):null;
              item.ref=prior?.frame===frame&&prior.role===role&&prior.nameDigest===nameDigest&&prior.link===link?
                prior.opaque:randomUUID();
              if(budgetCut){cut();return;}

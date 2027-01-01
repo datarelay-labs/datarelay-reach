@@ -316,6 +316,30 @@ port.addEventListener("scroll",async()=>{if(busy||n>=${more}||port.scrollTop<por
   assert.deepEqual([names,data.complete],[events(count),true],wait+" "+count+" "+JSON.stringify(data));
  }
 });
+test("the way on that a table names can be pressed, also when it calls itself a link and has no address",async()=>{
+ const rows=n=>Array.from({length:10},(_,i)=>`<tr><td>Event ${n+i}</td><td>1</td></tr>`).join("");
+ for(const next of ['<button role="link" type="button" aria-label="Next" onclick="go()">›</button>','<a role="link" aria-label="Next" tabindex="0" onclick="go()">›</a>','<span role="link" aria-label="Next" tabindex="0" onclick="go()">›</span>','<button type="button" onclick="go()">Next</button>']){
+  const page=await browser.newPage({viewport:{width:500,height:900}});
+  try{
+   await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:`<meta charset=utf-8><table><thead><tr><th>Name</th><th>Count</th></tr></thead><tbody id=list>${rows(0)}</tbody></table><div id=info>Showing 1 to 10 of 20 entries</div><nav aria-label="pagination"><button role="link" disabled aria-label="Previous">‹</button>${next}</nav><script>function go(){list.innerHTML=${JSON.stringify(rows(10))};info.textContent="Showing 11 to 20 of 20 entries";document.querySelector("nav").lastElementChild.remove();}</script>`}));
+   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
+   await page.goto(origin);
+   const first=await ui.observe({view:"rows"}),{revision,paging}=first.data;
+   const pressed=await ui.act_ref({revision,ref:paging.next.ref,kind:"click",then_observe:{view:"rows"}});
+   assert.equal(pressed.status,"OK",next+JSON.stringify(pressed).slice(0,300));
+   assert.deepEqual(pressed.observation.data.rows.map(row=>row.cells[0]),events(20).slice(10),next);
+   // The same control, looked up by its name and out of a whole look at the page.
+   await page.goto(origin);
+   for(const look of [{view:"target",target:{role:next.includes("role")?"link":"button",name:"Next"}},{view:"interactive"}]){
+    await page.goto(origin);
+    const {data}=await ui.observe(look),item=data.items.find(({name})=>name==="Next");
+    const again=await ui.act_ref({revision:data.revision,ref:item.ref,kind:"click",then_observe:{view:"rows"}});
+    assert.equal(again.status,"OK",look.view+next+JSON.stringify(again).slice(0,300));
+    assert.equal(again.observation.data.rows[0].cells[0],"Event 10",look.view+next);
+   }
+  }finally{await page.close();}
+ }
+});
 test("a number that fits says nothing where the end of the table was never reached",()=>{
  const read={paging:{kind:"virtual",total:40},total:40,records:40,lines:40,gaps:0,stopped:"not_advancing"};
  assert.deepEqual(scrolledExtent({...read,ended:false}).incomplete_because,["not_advancing"]);
