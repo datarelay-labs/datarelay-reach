@@ -10,6 +10,7 @@
 export function isSecretField(element){
  if(!element.matches("input,textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=spinbutton]"))return false;
  if(element.matches("input[type=password],[data-secret],[autocomplete*=password],[autocomplete~=one-time-code],[autocomplete*=cc-number],[autocomplete*=cc-csc],[autocomplete*=cc-exp]"))return true;
+ if(element.closest?.("[data-secret]"))return true;
  if(element.matches("input[type=checkbox],input[type=radio],input[type=button],input[type=submit],input[type=reset],input[type=range],input[type=color],input[type=file]"))return false;
  // It was a password field when it was last looked at: showing the text does not make it public.
  if(globalThis[Symbol.for("reach.secret-fields")]?.has(element))return true;
@@ -51,6 +52,14 @@ export function insideSecret(element,selector,known){
  return false;
 }
 
+// What is kept secret in a part of the page, in words: so that nothing else there tells it, such as the name of a button that copies it.
+// The value of a sign-in field is never read, not even for this.
+export function protectedWords(place){
+ const fields="input,textarea,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=searchbox],[role=spinbutton]";
+ return [...place?.querySelectorAll?.("[data-secret],"+fields)??[]].filter(node=>!node.matches('input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"]')&&
+  (node.closest("[data-secret]")||isSecretField(node))).map(node=>(typeof node.value==="string"&&node.value||node.textContent||"").replace(/\s+/gu," ").trim()).filter(Boolean);
+}
+
 // What the secret fields of a document hold, and where the elements lie that take their name from what is in them. The name of a
 // table cell or a button is the text in it, a field's value included.
 // The value of a sign-in field (`credentials`) is never read, not even for this; names around one are withheld as a whole.
@@ -59,8 +68,8 @@ export function secretsInNames([selector,credentials]){
  const rect=element=>{const {x,y,width,height}=element.getBoundingClientRect();return {x:Math.round(x),y:Math.round(y),width:Math.round(width),height:Math.round(height)};};
  for(let i=0,seen=0;i<roots.length&&found.length<200;i++)for(const node of roots[i].querySelectorAll("*")){
   if(node.shadowRoot)roots.push(node.shadowRoot);
-  if(!node.matches(selector+",input,textarea")||node.matches(credentials)||++seen>2000||!(node.matches("[data-secret]")||isSecretField(node)))continue;
-  const text=(typeof node.value==="string"?node.value:node.textContent).replace(/\s+/gu," ").trim();
+  if(!node.matches(selector+",input,textarea")||node.matches(credentials)||++seen>2000||!(node.closest("[data-secret]")||isSecretField(node)))continue;
+  const text=(typeof node.value==="string"&&node.value||node.textContent||"").replace(/\s+/gu," ").trim();
   if(!text)continue;
   const boxes=[];
   for(let at=node,level=0;at&&level<12;at=at.parentElement??at.getRootNode().host,level++)boxes.push(rect(at));

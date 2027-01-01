@@ -227,6 +227,17 @@ test("one page of a pager whose rows are drawn while it is scrolled is read whol
  assert.deepEqual(names,events(50));
  assert.deepEqual([data.complete,data.paging,data.stopped],[false,{kind:"pager",shown:[1,50],total:200},undefined]);
  assert.match(data.next_step,/one page of a pager/u);
+ // A pager that gives no numbers, and one with a line of totals under its page.
+ const bare=await wholeTable(uneven(Array(50).fill(25)).replace("<script>",'<nav class="pagination"><button disabled>Previous</button><button>Next</button></nav><script>'));
+ assert.deepEqual([bare.names,bare.data.complete,bare.data.paging],[events(50),false,{kind:"pager"}]);
+ assert.match(bare.data.next_step,/one page of a pager/u);
+ for(const foot of [undefined,"<tbody><tr><td>Total</td><td>14</td></tr></tbody>"]){
+  const more=await wholeTable(totals(spaced(14),foot).replace("<script>","<p>1 - 14 of 15</p><button>Next</button><script>"));
+  assert.deepEqual([more.names.toSorted(),more.data.complete],[[...events(14),"Total"].toSorted(),false]);
+ }
+ // The last page of one without numbers is the end.
+ const last=await wholeTable(uneven(Array(50).fill(25)).replace("<script>",'<nav class="pagination"><button>Previous</button><button disabled>Next</button></nav><script>'));
+ assert.deepEqual([last.names,last.data.complete],[events(50),true]);
  // A page may tell with the same words what is in view: then the end of the table is the end.
  const view=await wholeTable(uneven(Array(50).fill(25)).replace("<script>","<p id=info>1 - 13 of 50</p><script>").replace("port.addEventListener",'port.addEventListener("scroll",()=>{info.textContent=(Math.floor(port.scrollTop/25)+1)+" - "+Math.min(50,Math.floor(port.scrollTop/25)+13)+" of 50";});port.addEventListener'));
  assert.deepEqual([view.names,view.data.complete,view.data.total_rows],[events(50),true,50]);
@@ -278,10 +289,12 @@ test("what a page keeps as a secret in a button of a row is no part of what the 
   await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:`<table aria-label="Keys"><thead><tr><th>Name</th><th>Copy</th><th>Show</th><th>More</th></tr></thead><tbody><tr><td>Key</td><td><button>Copy <span data-secret>canary-one</span></button></td>
 <td><button aria-label="Show canary-two">Show <b data-secret>canary-two</b></button></td><td><button aria-describedby=note><svg width=9 height=9></svg></button><i id=note data-secret>canary-three</i></td></tr>
 <tr><td>Bare</td><td><button aria-label="canary-four" title="canary-four"><span data-secret>canary-four</span></button></td><td aria-label="canary-five"><span data-secret>canary-five</span></td><td title="canary-six"><span data-secret>canary-six</span><button><svg width=16 height=16></svg></button></td></tr>
-<tr><td>Beside</td><td><span data-secret>canary-seven</span><button aria-label="Copy canary-seven"><svg width=16 height=16></svg></button></td><td><button title="Copy canary-seven"><svg width=16 height=16></svg></button></td><td><ul><li data-secret>canary-eight</li></ul><button aria-label="Copy canary-eight"><svg width=16 height=16></svg></button></td></tr></tbody></table>`}));
+<tr><td>Beside</td><td><span data-secret>canary-seven</span><button aria-label="Copy canary-seven"><svg width=16 height=16></svg></button></td><td><button title="Copy canary-seven"><svg width=16 height=16></svg></button></td><td><ul><li data-secret>canary-eight</li></ul><button aria-label="Copy canary-eight"><svg width=16 height=16></svg></button></td></tr>
+<tr><td>Field</td><td><input readonly data-secret value="canary-nine"><button aria-label="Copy canary-nine"><svg width=16 height=16></svg></button></td><td><input readonly aria-label="API key" value="canary-ten"><button title="Copy canary-ten"><svg width=16 height=16></svg></button></td>
+<td><button data-secret>canary-twelve</button><div data-secret><input readonly value="canary-eleven"></div><a href="#" aria-label="canary-eleven"><svg width=16 height=16></svg></a></td></tr></tbody></table>`}));
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
-  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Bare"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Beside"}},{view:"compact"},{view:"interactive"}]){
+  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Bare"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Beside"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Field"}},{view:"compact"},{view:"interactive"}]){
    const answer=await ui.observe(input);
    assert.equal(answer.status,"OK",JSON.stringify(answer));
    assert.doesNotMatch(JSON.stringify(answer),/canary/u);

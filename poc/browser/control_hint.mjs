@@ -1,3 +1,4 @@
+// controlHint calls protectedWords and isSecretField (page_secrets.mjs): whatever carries it into the page carries them too.
 // In-page helpers that say what a control is called when it has no name of its own, and how a table goes on. They are written into the
 // page with whatever calls them (withHelpers) and must not close over module scope.
 
@@ -22,7 +23,7 @@ export function controlHint(element,skip){
   ["alt",()=>clean(element.querySelector("img[alt]")?.getAttribute("alt"))],["description",()=>said("aria-describedby")(element)]];
  // A label that repeats what is kept secret in it, beside it or in its row says nothing that may be told.
  const beside=element.closest?.("tr,[role=row],.ag-row")??element.parentElement?.closest?.("li")??element.parentElement;
- const tells=(node,text)=>[...new Set([node,beside])].flatMap(place=>[...place?.querySelectorAll?.("[data-secret]")??[]]).map(part=>clean(part.textContent)).some(value=>value&&text.includes(value));
+ const tells=(node,text)=>[...new Set([node,beside])].some(place=>protectedWords(place).some(value=>text.includes(clean(value))));
  for(const [source,read] of own){const text=read();if(text&&!tells(element,text))return {text,source};}
  const controls="a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=switch],[role=tab],[role=combobox],[onclick]";
  const edge="td,th,li,tr,table,form,main,nav,body,[role=cell],[role=gridcell],[role=row],[role=listitem],[role=toolbar],[role=dialog],.ag-cell,.ag-row";

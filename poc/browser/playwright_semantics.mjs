@@ -5,7 +5,7 @@ import {callEnded} from "./call_signal.mjs";
 import {controlHint,rowWords} from "./control_hint.mjs";
 import {scrollInPage,stepPort,scrollState,putBack} from "./page_scroll.mjs";
 import {givenRows} from "./given_rows.mjs";
-import {isSecretField,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
+import {isSecretField,protectedWords,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
@@ -199,7 +199,11 @@ const controlValueOptions={selector:credentialFields,limit:caps.text*2};
 const boxKeys=["x","y","width","height"];
 const geometry=box=>plain(box)&&boxKeys.every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0?
  {x:box.x,y:box.y,width:box.width,height:box.height}:null;
-const within=(inner,outer)=>inner&&outer&&inner.x>=outer.x&&inner.y>=outer.y&&inner.x+inner.width<=outer.x+outer.width&&inner.y+inner.height<=outer.y+outer.height;
+// Whether a box lies in another one, by its middle: words on a line reach a little out of it.
+const within=(inner,outer)=>{
+ const x=inner?.x+inner?.width/2,y=inner?.y+inner?.height/2;
+ return !!outer&&x>=outer.x&&y>=outer.y&&x<=outer.x+outer.width&&y<=outer.y+outer.height;
+};
 const sameBox=(left,right)=>left&&right&&boxKeys.every(key=>left[key]===right[key]);
 const frameField=path=>path.length?{frame:path}:{};
 
@@ -239,9 +243,9 @@ function readProjectionInPage(element,{selector,hint,generic,mixed,limit,depth})
  }
  return {text:text.replace(/\s+/gu," ").trim(),truncated,safeName,...picture(text)};
 }
-const readProjection=Object.defineProperty(withHelpers(readProjectionInPage,controlHint,rowWords),"name",{value:"readProjection"});
-const hintsOf=withHelpers((elements,skip)=>elements.slice(0,2000).map(element=>controlHint(element,skip)?.text??null),controlHint);
-const hintOf=withHelpers((element,skip)=>controlHint(element,skip),controlHint);
+const readProjection=Object.defineProperty(withHelpers(readProjectionInPage,controlHint,rowWords,protectedWords,isSecretField),"name",{value:"readProjection"});
+const hintsOf=withHelpers((elements,skip)=>elements.slice(0,2000).map(element=>controlHint(element,skip)?.text??null),controlHint,protectedWords,isSecretField);
+const hintOf=withHelpers((element,skip)=>controlHint(element,skip),controlHint,protectedWords,isSecretField);
 const rowsWords=withHelpers(rows=>rows.slice(0,5000).map(row=>rowWords(row)),rowWords);
 const wordsOf=withHelpers(element=>rowWords(element),rowWords);
 
@@ -761,7 +765,7 @@ const laterIdentity=Object.freeze({tag:null});
 const glyphs=name=>!name.replace(/\p{Co}/gu,"").trim();
 const readGeneric=withHelpers(function readGenericInPage(element,{detail,identity}){
  return {detail:readProjectionInPage(element,detail),identity:fastElementIdentity(element,identity)};
-},controlHint,rowWords,readProjectionInPage,fastElementIdentity);
+},controlHint,rowWords,readProjectionInPage,fastElementIdentity,protectedWords,isSecretField);
 
 // The projection reads every candidate node through its own selector resolution, one at a time; on a page with a few
 // hundred controls those independent reads, not the accessibility snapshot, are most of the observe time. The reads
@@ -1234,6 +1238,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        if(!same)return changed("table_replaced");
      }
      if(last.status!=="OK"||last.order!==virtual.order||JSON.stringify(last.columns)!==virtual.columns||virtual.total!==undefined&&last.paging?.total!==virtual.total)return changed("table_changed");
+     virtual.moving||=JSON.stringify(last.paging?.shown)!==JSON.stringify(virtual.paging?.shown);
      const fresh=virtual.rows.fresh(last.marks,step.after,step.scale).map(at=>last.rows[at]);
      // Nothing of what was given before is still drawn: rows may lie between.
      if(virtual.rows.apart&&!first)virtual.gaps++;
@@ -1253,14 +1258,17 @@ export function createSemanticObserver(page,fileTransfer=false,
    const denial=await finish();
    if(denial)return denial;
    virtual.collected+=rows.length;
+   // A page may tell with the words of a pager what is in view. Where they stay the same, other pages have rows that are not here, and
+   // the end of this one is not the end.
+   const others=!virtual.moving&&otherPages(virtual.paging),records=virtual.collected-virtual.rows.feet;
    // Also a table with a number is still being filled as long as it says that it is.
-   const full=!virtual.pending&&!virtual.rows.unsure&&(virtual.total===undefined?ended&&!virtual.gaps:virtual.collected-virtual.rows.feet>=virtual.total||ended&&!virtual.gaps&&virtual.collected>=virtual.total);
+   const full=!virtual.pending&&!virtual.rows.unsure&&!others&&(virtual.total===undefined?ended&&!virtual.gaps:records>=virtual.total||ended&&!virtual.gaps&&virtual.paging?.kind!=="pager"&&virtual.collected>=virtual.total);
    // Every row of this page of a pager was read, and there are other pages.
-   const paged=!more&&!full&&ended&&!virtual.gaps&&!virtual.pending&&!virtual.rows.unsure&&otherPages(virtual.paging)&&(!virtual.paging.shown||virtual.collected-virtual.rows.feet>=virtual.paging.shown[1]-virtual.paging.shown[0]+1);
+   const paged=!more&&others&&ended&&!virtual.gaps&&!virtual.pending&&!virtual.rows.unsure&&(!virtual.paging.shown||records>=virtual.paging.shown[1]-virtual.paging.shown[0]+1);
    const token=more?randomUUID():null;
    rowPage={...context,cursor:token,next:null,table:previous.table,virtual,limit};
    return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,
-     paging:paged?{kind:"pager",shown:virtual.paging.shown,total:virtual.paging.total}:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
+     paging:paged?{kind:"pager",...(virtual.paging.shown?{shown:virtual.paging.shown,total:virtual.paging.total}:{})}:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
      ...(virtual.total===undefined?{[more||!full?"at_least":"total_rows"]:virtual.rows.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
      complete:!more&&full,row_cursor:token,truncated:more||!full,rows_known_by:virtual.rows.known_by,...(full?{}:virtual.rows.unsure&&!more?{stopped:"rows_moved"}:stopped?{stopped}:{}),counts:{...counts,rows:virtual.collected},
      ...(more?{next_step:"pass row_cursor to go on"}:full?{}:paged?{next_step:"this is one page of a pager, read whole: read rows without a cursor for the control in paging.next, press it, wait, and read rows again"}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
