@@ -1327,7 +1327,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
     if(!["hover","scroll"].includes(kind)&&(!data.enabled||!await element.isEnabled()))return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"disabled"}};
     // Only a select has options that can be chosen by their label; what a page draws as one is opened and its option is clicked.
     if(kind==="choose"&&await element.evaluate(node=>node.localName!=="select"))
-      return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_a_select",effect:"none"}};
+      return {status:"ELEMENT_NOT_ACTIONABLE",data:{reason:"not_a_select",effect:"none",hint:"The page draws this list itself. Click the control to open it, then click the option by its name."}};
     if(!await stillCurrent())return staleReference();
     if(callEnded()||reservation&&performance.now()>=reservation.expires)return {status:"DEADLINE_REACHED"};
     const shown={surface:data.surface,...(data.object?{object:data.object}:{}),ref:data.ref};

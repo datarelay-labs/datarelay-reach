@@ -295,6 +295,25 @@ test("a plus that stands beside the words of a pager is not its number",async()=
  const {data}=await wholeTable(spaced(14).replace("<script>","<p>1 - 14 of 14 + Add</p><script>"));
  assert.deepEqual([data.complete,data.paging.total],[true,14]);
 });
+test("the control that leads on is found below the table where the words of its pager stand above it",async()=>{
+ const rows=events(14).map(name=>"<tr><td>"+name+"</td></tr>").join(""),table=words=>'<section><div><div class="bar"><span>'+words+'</span><button>Refresh</button></div><div><table><tbody>'+rows+"</tbody></table></div></div>";
+ const pager='<div class="mat-paginator"><span>1 - 14 of 50</span><button aria-label="Previous page" disabled>&lt;</button><input value="1"><button aria-label="Next page">&gt;</button></div>';
+ const {data}=await wholeTable(table("1 - 14 of 50 Results")+pager+"</section>");
+ assert.deepEqual([data.complete,data.paging.shown,data.paging.total],[false,[1,14],50]);
+ assert.ok(data.paging.next?.ref,JSON.stringify(data.paging));
+ assert.match(data.next_step,/press the control in paging.next/);
+ const deep=await wholeTable(table("1 - 14 of 50 Results").replace("<div><table>","<div>".repeat(9)+"<table>").replace("</table></div>","</table>"+"</div>".repeat(9))+"<div><div>"+pager+"</div></div></section>");
+ assert.ok(deep.data.paging.next?.ref,JSON.stringify(deep.data.paging));
+ // What goes on with something else is not taken for it, and a table that is whole needs none.
+ const wizard=await wholeTable(table("1 - 14 of 50 Results")+"<footer><button>Next</button></footer></section>");
+ assert.equal(wizard.data.paging.next?.ref,undefined);
+ assert.match(wizard.data.next_step,/was not found/);
+ const last=await wholeTable(table("37 - 50 of 50 Results")+pager.replace("1 - 14","37 - 50").replace('"Next page"','"Next page" disabled')+"</section>");
+ assert.deepEqual([last.data.complete,last.data.incomplete_because],[false,["other_pages"]]);
+ assert.match(last.data.next_step,/last page/);
+ const whole=await wholeTable(table("1 - 14 of 14 Results")+pager.replace("of 50","of 14")+"</section>");
+ assert.deepEqual([whole.data.complete,whole.data.paging.next?.ref],[true,undefined]);
+});
 test("the pager of a table with much in it is found",async()=>{
  const cell="<td><div><span>Value</span></div></td>",rows=events(100).map(name=>"<tr><td>"+name+"</td>"+cell.repeat(20)+"</tr>").join("");
  for(const pager of ['<nav class="pagination"><button disabled>Previous</button><button>Next</button></nav>','<div><span>1 - 100 of 300</span><button>Next</button></div>']){

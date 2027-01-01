@@ -178,6 +178,7 @@ test("choosing by label on a combobox that is not a select sends nothing and say
   const chosen=await act("combobox","Period","choose",{text:"last 24 hours"});
   assert.equal(chosen.status,"ELEMENT_NOT_ACTIONABLE",JSON.stringify(chosen));
   assert.equal(chosen.data.reason,"not_a_select");
+  assert.match(chosen.data.hint,/open it, then click the option/);
   assert.equal(chosen.data.effect,"none");
   assert.equal(await page.locator("#period").inputValue(),"last 12 hours");
  });

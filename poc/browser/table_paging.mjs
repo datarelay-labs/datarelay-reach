@@ -66,7 +66,8 @@ export function tablePaging(table,skip){
   return false;
  };
  const before=(left,right)=>Boolean(left.compareDocumentPosition(right)&Node.DOCUMENT_POSITION_FOLLOWING);
- let letters=0,looked=0;
+ let letters=0,looked=0,told=null;
+ const answer=next=>({kind:"pager",shown:told.shown,total:told.total,...(told.at_least?{at_least:true}:{}),next,ended:off(next)});
  const root=table.getRootNode?.();
  for(let around=table,inner=null,level=0;around&&level<12&&around!==document.documentElement;inner=around,around=around.parentElement??around.getRootNode?.().host,level++){
   const inside=around===table,others=[...around.querySelectorAll(data)].filter(node=>(inside||!table.contains(node)&&!node.contains(table))&&isData(node));
@@ -100,7 +101,13 @@ export function tablePaging(table,skip){
   let ahead=null;
   for(let at=box,up=0;at&&!at.contains(table)&&up<5&&!ahead;at=at.parentElement,up++)ahead=found.find(({node,name})=>at.contains(node)&&isNext(name))?.node??null;
   ahead??=next;
-  if(words)return {kind:"pager",shown:words.shown,total:words.total,...(words.at_least?{at_least:true}:{}),next:ahead,ended:off(ahead)};
+  // The words can stand above the table and the controls below it, further out. What is only called next there has to look like a pager.
+  if(told){if(ahead&&(places.length||previous||numbered))return answer(ahead);continue;}
+  if(words){
+   told=words;
+   if(ahead||told.shown[0]===1&&told.shown[1]===told.total&&!told.at_least)return answer(ahead);
+   continue;
+  }
   if(ahead&&(places.length||previous||numbered||inside))return {kind:"pager",next:ahead,ended:off(ahead)};
   if(more&&!off(more))return {kind:"more",next:more,ended:false};
   if(numbered){
@@ -110,5 +117,5 @@ export function tablePaging(table,skip){
   }
   if(ahead||previous&&!off(previous)&&places.length)return {kind:"unclear",next:ahead,ended:off(ahead)};
  }
- return null;
+ return told&&answer(null);
 }

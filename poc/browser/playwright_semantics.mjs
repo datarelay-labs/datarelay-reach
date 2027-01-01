@@ -202,7 +202,10 @@ const controlValueOptions={selector:credentialFields,limit:caps.text*2};
 // How a table goes on that is not all there.
 const ONWARD={pager:"this is one page of a pager: press the control in paging.next, wait, and read rows again",
  more:"these are not all rows: press the control in paging.next, wait, and read rows again",
- unclear:"these may not be all rows: look at the page for what leads to others"};
+ unclear:"these may not be all rows: look at the page for what leads to others",
+ last:"this is the last page of a pager: the other rows are on the pages before it",
+ unseen:"this is one page of several, and the control that leads on was not found: look for it at the end of the table, press it, wait, and read rows again"};
+const wayOn=paging=>ONWARD[paging.kind==="pager"&&(paging.last_page||paging.total!==undefined&&paging.shown?.[1]===paging.total)?"last":paging.kind==="unclear"||paging.next?.ref?paging.kind:"unseen"];
 const boxKeys=["x","y","width","height"];
 const geometry=box=>plain(box)&&boxKeys.every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0?
  {x:box.x,y:box.y,width:box.width,height:box.height}:null;
@@ -1119,7 +1122,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      const token=resume||virtual?randomUUID():null;
      rowPage={...context,cursor:token,next:resume??null,table:index,mark:stands,virtual,limit};
      if(virtual)Object.assign(data,{collected:virtual.collected,next_step:"pass row_cursor to go on: Reach scrolls this table by itself, gives only rows that were not given yet, and puts it back at the end"});
-     else if(otherPages(data.paging))data.next_step=ONWARD[data.paging.kind];
+     else if(otherPages(data.paging))data.next_step=wayOn(data.paging);
      else if(!data.complete&&!resume&&!match)data.next_step="it is not sure that these are all rows (incomplete_because): wait a moment and read rows again";
      return {status,data:{...shown,...data,...(chosen?.others.length?{other_tables:chosen.others}:{}),row_cursor:token,truncated:!data.complete,
        counts:{...counts,tables:data.tables,rows:data.total_rows??data.paging.total_at_least}}};
