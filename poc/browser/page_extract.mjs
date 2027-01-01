@@ -3,7 +3,7 @@
 // never read, and no caller-supplied script runs. Costs are proportional to the part of the page requested
 // (about 25 ms per 50 table rows measured), unlike a full accessibility snapshot of a dense page.
 import {controlHint,rowWords,scrollPort,tablePager} from "./control_hint.mjs";
-import {insideSecret,isSecretField,protectedWords,secretTextSelector,shownText,withHelpers,withoutSecrets} from "./page_secrets.mjs";
+import {insideSecret,isSecretField,protectedWords,repeats,secretTextSelector,shownText,withHelpers,withoutSecrets} from "./page_secrets.mjs";
 
 export const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 export const contentPageSize=20000;
@@ -197,10 +197,10 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  const keptOf=new WeakMap();
  const keptIn=element=>{
   const row=element.closest(rowSelector)??element;
-  if(!keptOf.has(row))keptOf.set(row,protectedWords(row).map(normalized));
+  if(!keptOf.has(row))keptOf.set(row,protectedWords(row));
   return keptOf.get(row);
  };
- const open=(text,kept)=>text&&!kept.some(value=>normalized(text).includes(value))?text:"";
+ const open=(text,kept)=>text&&!repeats(text,kept)?text:"";
  const cellText=element=>{
   if(!eligible(element))return "";
   const text=textOf(element);
@@ -239,7 +239,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
     const parent=node.parentElement;
     if(eligible(parent,notShown)&&!/(?:^|[ _-])(?:icons?|symbols)(?:[ _-]|["',]|$)/iu.test(getComputedStyle(parent).fontFamily))text+=node.nodeValue;
    }
-   const shown=normalized(text.replace(/\p{Co}/gu,""))||["aria-label","title"].map(name=>normalized(open(button.getAttribute(name),keptIn(button)))).find(Boolean);
+   const kept=keptIn(button),shown=[text.replace(/\p{Co}/gu,""),button.getAttribute("aria-label"),button.getAttribute("title")].map(name=>normalized(open(name,kept))).find(Boolean);
    if(shown)parts.push(shown);
   }
   return normalized(parts.join(", "));
@@ -595,7 +595,7 @@ const revisionOf=async text=>{
 
 const contentInPage=withHelpers(pageContent,withoutSecrets,isSecretField,insideSecret,shownText);
 const overviewInPage=withHelpers(pageOverview,isSecretField,insideSecret,shownText);
-const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,protectedWords,shownText,controlHint,scrollPort,tablePager);
+const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,protectedWords,repeats,shownText,controlHint,scrollPort,tablePager);
 const askedRows=request=>[skipSelector,request,HOLD_MS,secretTextSelector];
 
 /** The overview, and with `hold` the things that scroll as they were found (a handle whose `ports` are in the order of the list). */

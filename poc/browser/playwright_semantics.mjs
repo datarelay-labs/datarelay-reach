@@ -5,7 +5,7 @@ import {callEnded} from "./call_signal.mjs";
 import {controlHint,rowWords} from "./control_hint.mjs";
 import {scrollInPage,stepPort,scrollState,putBack} from "./page_scroll.mjs";
 import {givenRows} from "./given_rows.mjs";
-import {isSecretField,protectedWords,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
+import {isSecretField,protectedWords,repeats,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
@@ -243,9 +243,9 @@ function readProjectionInPage(element,{selector,hint,generic,mixed,limit,depth})
  }
  return {text:text.replace(/\s+/gu," ").trim(),truncated,safeName,...picture(text)};
 }
-const readProjection=Object.defineProperty(withHelpers(readProjectionInPage,controlHint,rowWords,protectedWords,isSecretField),"name",{value:"readProjection"});
-const hintsOf=withHelpers((elements,skip)=>elements.slice(0,2000).map(element=>controlHint(element,skip)?.text??null),controlHint,protectedWords,isSecretField);
-const hintOf=withHelpers((element,skip)=>controlHint(element,skip),controlHint,protectedWords,isSecretField);
+const readProjection=Object.defineProperty(withHelpers(readProjectionInPage,controlHint,rowWords,protectedWords,repeats,isSecretField),"name",{value:"readProjection"});
+const hintsOf=withHelpers((elements,skip)=>elements.slice(0,2000).map(element=>controlHint(element,skip)?.text??null),controlHint,protectedWords,repeats,isSecretField);
+const hintOf=withHelpers((element,skip)=>controlHint(element,skip),controlHint,protectedWords,repeats,isSecretField);
 const rowsWords=withHelpers(rows=>rows.slice(0,5000).map(row=>rowWords(row)),rowWords);
 const wordsOf=withHelpers(element=>rowWords(element),rowWords);
 
@@ -765,7 +765,7 @@ const laterIdentity=Object.freeze({tag:null});
 const glyphs=name=>!name.replace(/\p{Co}/gu,"").trim();
 const readGeneric=withHelpers(function readGenericInPage(element,{detail,identity}){
  return {detail:readProjectionInPage(element,detail),identity:fastElementIdentity(element,identity)};
-},controlHint,rowWords,readProjectionInPage,fastElementIdentity,protectedWords,isSecretField);
+},controlHint,rowWords,readProjectionInPage,fastElementIdentity,protectedWords,repeats,isSecretField);
 
 // The projection reads every candidate node through its own selector resolution, one at a time; on a page with a few
 // hundred controls those independent reads, not the accessibility snapshot, are most of the observe time. The reads
@@ -1614,7 +1614,12 @@ export function createSemanticObserver(page,fileTransfer=false,
    const withoutSecrets=(value,node,{secrets})=>{
      if(typeof value!=="string"||!secrets?.length||!node.box)return value;
      let text=value.replace(/\s+/gu," ");
-     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box))||within(node.box,secret.near))text=text.replaceAll(secret.text,"[withheld]");
+     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box))||within(node.box,secret.near)){
+       text=text.replaceAll(secret.text,"[withheld]");
+       // A long one that was cut off somewhere.
+       const at=secret.text.length>16?text.indexOf(secret.text.slice(0,16)):-1;
+       if(at>=0)text=text.slice(0,at)+"[withheld]";
+     }
      return text;
    };
    const onScreen=(box,{origin})=>box&&origin?{...box,x:box.x+origin.x,y:box.y+origin.y}:null;

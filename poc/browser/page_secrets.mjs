@@ -60,6 +60,12 @@ export function protectedWords(place){
   (node.closest("[data-secret]")||isSecretField(node))).map(node=>(typeof node.value==="string"&&node.value||node.textContent||"").replace(/\s+/gu," ").trim()).filter(Boolean);
 }
 
+/** Whether a text tells one of these words, or enough of a long one that was cut off. Ask before the text itself is cut. */
+export function repeats(text,words){
+ const whole=(text??"").replace(/\s+/gu," ");
+ return words.some(word=>whole.includes(word.length>16?word.slice(0,16):word));
+}
+
 // What the secret fields of a document hold, and where the elements lie that take their name from what is in them. The name of a
 // table cell or a button is the text in it, a field's value included.
 // The value of a sign-in field (`credentials`) is never read, not even for this; names around one are withheld as a whole.

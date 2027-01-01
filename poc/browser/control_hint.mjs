@@ -1,4 +1,4 @@
-// controlHint calls protectedWords and isSecretField (page_secrets.mjs): whatever carries it into the page carries them too.
+// controlHint calls repeats, protectedWords and isSecretField (page_secrets.mjs): whatever carries it into the page carries them too.
 // In-page helpers that say what a control is called when it has no name of its own, and how a table goes on. They are written into the
 // page with whatever calls them (withHelpers) and must not close over module scope.
 
@@ -6,7 +6,7 @@
  *  title, picture or description, then the label of what is wrapped around this one control alone. A wrapper that holds another control
  *  as well says nothing about either, and neither does anything beyond the cell or list item the control is in. */
 export function controlHint(element,skip){
- const clean=text=>(text??"").replace(/\p{Co}/gu,"").replace(/\s+/gu," ").trim().slice(0,120);
+ const clean=text=>(text??"").replace(/\p{Co}/gu,"").replace(/\s+/gu," ").trim();
  const root=element.getRootNode?.();
  const said=attribute=>node=>clean((node.getAttribute(attribute)??"").split(/\s+/u).filter(Boolean).slice(0,8).map(id=>root?.getElementById?.(id))
   .filter(target=>target&&!target.closest(skip)&&!target.querySelector(skip)).map(target=>target.textContent).join(" "));
@@ -23,14 +23,14 @@ export function controlHint(element,skip){
   ["alt",()=>clean(element.querySelector("img[alt]")?.getAttribute("alt"))],["description",()=>said("aria-describedby")(element)]];
  // A label that repeats what is kept secret in it, beside it or in its row says nothing that may be told.
  const beside=element.closest?.("tr,[role=row],.ag-row")??element.parentElement?.closest?.("li")??element.parentElement;
- const tells=(node,text)=>[...new Set([node,beside])].some(place=>protectedWords(place).some(value=>text.includes(clean(value))));
- for(const [source,read] of own){const text=read();if(text&&!tells(element,text))return {text,source};}
+ const tells=(node,text)=>[...new Set([node,beside])].some(place=>repeats(text,protectedWords(place)));
+ for(const [source,read] of own){const text=read();if(text&&!tells(element,text))return {text:text.slice(0,120),source};}
  const controls="a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=switch],[role=tab],[role=combobox],[onclick]";
  const edge="td,th,li,tr,table,form,main,nav,body,[role=cell],[role=gridcell],[role=row],[role=listitem],[role=toolbar],[role=dialog],.ag-cell,.ag-row";
  for(let node=element.parentElement,level=0;node&&level<5;node=node.parentElement,level++){
   if(node.matches(skip)||[...node.querySelectorAll(controls)].some(other=>other!==element&&!element.contains(other)))return null;
   const text=label(node)||tip(node)||said("aria-describedby")(node);
-  if(text&&!tells(node,text))return {text,source:"around"};
+  if(text&&!tells(node,text))return {text:text.slice(0,120),source:"around"};
   if(node.matches(edge))return null;
  }
  return null;
@@ -74,11 +74,13 @@ export function tablePager(table,skip){
  const isNext=text=>/(?:^|[^a-z])next(?:[^a-z]|$)|btnext\b|\uB2E4\uC74C|suivant|weiter|siguiente|chevron[-_ ]?right|arrow[-_ ]?right|(?:^|\| )[>\u203A\u2192](?: \||$)/iu.test(text)&&!/(?:^|[^a-z])last(?:[^a-z]|$)|btlast\b/iu.test(text);
  const controls="button,a,[role=button],[role=link]",root=table.getRootNode?.();
  let looked=0;
- for(let around=table.parentElement??root?.host,level=0;around&&level<7;around=around.parentElement??around.getRootNode?.().host,level++){
+ for(let around=table.parentElement??root?.host,inner=table,level=0;around&&level<7;inner=around,around=around.parentElement??around.getRootNode?.().host,level++){
   let best=null;
-  for(const node of around.querySelectorAll("*")){
-   if(++looked>6000)return null;
-   if(table.contains(node)||node.contains(table)||node.matches(skip)||node.closest("table,[role=grid],[role=table],.ag-root")&&!node.closest(".ag-paging-panel"))continue;
+  // What stands in the table, in another one or in what was looked through before is no pager of this one, and costs nothing.
+  const walker=document.createTreeWalker(around,NodeFilter.SHOW_ELEMENT,{acceptNode:node=>node===table||node===inner||node.matches("table,[role=grid],[role=table],.ag-root")?NodeFilter.FILTER_REJECT:
+   node.matches(skip)?NodeFilter.FILTER_SKIP:NodeFilter.FILTER_ACCEPT});
+  // A page can have more in it than there is time for. What is marked as a pager is found all the same.
+  for(let node=walker.nextNode();node&&++looked<=6000;node=walker.nextNode()){
    if((node.textContent??"").length>240||!/\d/u.test(node.textContent??"")||!node.checkVisibility({visibilityProperty:true}))continue;
    const text=flat(node),range=text.length<=200?rangeOf(text):null;
    if(range&&(!best||best.node.contains(node)))best={node,...range};
