@@ -15,10 +15,13 @@ import {createNativeLifecycle} from "../cert-verify/native_lifecycle.mjs";
 import {credentialFields,identifierFields,pageBlank,protectedBrowserView} from "./playwright_protected_view.mjs";
 import {prepareRestore} from "./session_restore.mjs";
 import {waitUntilQuiet} from "./restore_quiet.mjs";
+import {openBareDocument} from "./bare_document.mjs";
 
 const unavailable=()=>({authenticated:false,binding_invalid:true});
 // What the service calls it too when it ends a browser nobody signed in to.
 const LOGIN_ENDED="login_wait_expired";
+// Operations that look at the mark with which the product tells its web application that it runs as a service (read_catalog.mjs).
+const readsProductDocument=operation=>typeof operation==="string"&&/^(?:receiver\.|internal\.config\.receiver\.|organization\.ai_setting\.|system\.timezone\.)/u.test(operation);
 const duration=value=>Number.isSafeInteger(value)&&value>0&&value<=2147483647;
 
 // Runs in the page. A database that another page is upgrading does not open; it is counted without its records.
@@ -44,6 +47,12 @@ async function countStoredRecords(){
     }finally{database.close();}
   }
   return [known.length,records];
+}
+
+// Runs in the page. True only when the product says that nobody is signed in; no answer says nothing.
+async function askSignedOut(){
+  const reply=await fetch("/auth/is_authenticated",{credentials:"same-origin",redirect:"error",cache:"no-store"});
+  return reply.status===401||reply.status===200&&(await reply.json())?.isAuthenticated===false;
 }
 
 // The universal tunnel leaves HTTPS opaque. Intercept only the marked browser
@@ -489,6 +498,39 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     return result.finish();
   }
   const navigation=new Map();
+  // The page of a Work whose sign-in was proven without the web application (bare_document.mjs), for as long as nothing else was
+  // opened in it. The Native API works on it as it is. Whoever uses it as a page gets the application first.
+  let bare=null,openingApplication=null;
+  async function bareShown(candidate){
+    const held=bare;
+    if(held===null||held.page!==candidate)return false;
+    if(await held.present())return true;
+    if(bare===held)bare=null;
+    return false;
+  }
+  // One call at a time leaves the empty document, and the others wait for what becomes of it.
+  const leaveBare=leaving=>{
+    const mine=openingApplication=Promise.resolve().then(leaving).finally(()=>{if(openingApplication===mine)openingApplication=null;});
+    return mine;
+  };
+  const applicationOpened=async()=>{while(openingApplication)await openingApplication.catch(()=>{});};
+  // The same step as browser_navigate to the address the application starts at, with everything that watches over it. A call that was
+  // cancelled or refused on its way there leaves the empty document to the next one.
+  async function openApplication(candidate){
+    for(;;){
+      await applicationOpened();
+      if(!await bareShown(candidate))return {status:"OK"};
+      if(!openingApplication)return leaveBare(()=>navigation.get(candidate).open());
+    }
+  }
+  // A person looks on. The AI's own call goes first; one that comes meanwhile waits for the application like for any other page.
+  async function openForPerson(){
+    while(phase==="AI"&&bare&&await bareShown(bare.page)){
+      const candidate=bare.page,answer=await tabGate.exclusive(()=>openApplication(candidate)).catch(()=>null);
+      if(answer?.status!=="BROWSER_BUSY")return;
+      await new Promise(resolve=>setTimeout(resolve,200));
+    }
+  }
   const tabGate=createTabActionGate();
   // See tab_action_gate.mjs: overlapping actions in different tabs are refused, reads are not.
   const tabAction=(candidate,name,fn)=>!tabs||["artifact_list","file_put"].includes(name)?fn:tabGate.wrap(candidate,name,fn);
@@ -509,9 +551,27 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
      navigationRecoverable:()=>navigationRecoverable(candidate),
      downloadBrowserOriginal:spool&&context?downloadBrowserOriginal:null,
      openedPages:tabs?()=>(publicContext?tabs.list():tabs.app()).filter(entry=>entry.opener===pageId):null});
+    // A call that goes to an address of its own opens the application there, and not at its start before.
+    const goesItself=(name,input)=>name==="navigate"||name==="batch"&&input?.steps?.[0]?.op==="navigate";
+    const onApplication=(name,fn)=>["artifact_list","file_put"].includes(name)?fn:async(...args)=>{
+      if(bare?.page===candidate){
+        if(goesItself(name,args[0])){
+          await applicationOpened();
+          return leaveBare(()=>fn(...args));
+        }
+        const opened=await openApplication(candidate);
+        if(opened.status!=="OK")return opened;
+      }
+      return fn(...args);
+    };
+    // Waited for before the call takes its turn among the tabs: what opens the application may hold that turn.
+    const inTurn=fn=>async(...args)=>{
+      if(openingApplication)await applicationOpened();
+      return fn(...args);
+    };
     const ui=Object.freeze(Object.fromEntries(Object.entries(browser)
-      .map(([name,fn])=>[name,markActivity(tabAction(candidate,name,fn))])));
-    navigation.set(candidate,{ui,clearClientState});
+      .map(([name,fn])=>[name,markActivity(inTurn(tabAction(candidate,name,onApplication(name,fn))))])));
+    navigation.set(candidate,{ui,clearClientState,open:()=>browser.navigate({surface:"page",path:"/"})});
     return ui;
   }
   const ui=pageUi(page);
@@ -522,7 +582,18 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // Which step of the last hand-back said no, as one fixed word (never a value); the first refusal stays.
   let handbackRefusal=null;
   const decline=reason=>{handbackRefusal??=reason;return false;};
-  function returnControl(candidate=page,restoring=false){
+  // The product itself says who is signed in, on a build that is approved for it, and the page is bound to that answer.
+  let proving=false;
+  async function bindNativeIdentity(candidate){
+    try{
+      registeredReads??=createRegisteredReads({origin,account:registeredNativeAccount,
+        phase:()=>proving&&phase==="HUMAN"?"VERIFYING":phase,epoch:()=>clientEpoch,isPage:onApprovedSite});
+      if(await registeredReads.attach(holdLargeFunctions(candidate))===true)return true;
+    }catch{registeredReads?.clear();}
+    return false;
+  }
+  // `proven`: the identity was bound on this page a moment ago, and is not asked for a second time.
+  function returnControl(candidate=page,restoring=false,proven=false){
     if(handBack)return handBack;
     if(phase!=="HUMAN")return Promise.resolve(false);
     candidate=landing(candidate);
@@ -568,12 +639,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         }
         // Optional DP read proof on this exact returned page. Failure must
         // not make a generic browser sign-in fail or grant native authority.
-        if(generic&&registeredNativeAccount!==undefined){
-          try{
-            registeredReads??=createRegisteredReads({origin,account:registeredNativeAccount,
-              phase:()=>phase,epoch:()=>clientEpoch,isPage:onApprovedSite});
-            await registeredReads.attach(holdLargeFunctions(candidate));
-          }catch{registeredReads?.clear();}
+        if(generic&&registeredNativeAccount!==undefined&&!proven){
+          await bindNativeIdentity(candidate);
           if(phase!=="VERIFYING")return decline("phase_changed");
         }
         thrownAs="handback_error";
@@ -618,11 +685,40 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // What the restored page showed. That a page came up is no proof of a sign-in, and an empty one not even of the page.
   let restoredPage=null;
   const restoreEvidence=()=>restoredPage===null?{}:{page:restoredPage};
+  const expired=()=>Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now();
+  async function openBare(){
+    bare=await openBareDocument(page,origin);
+  }
+  // A saved sign-in of a site whose product can be asked who is signed in. Its answer is the proof, and the web application is not
+  // needed for it: true or false as `restoreSession`, or null when the product did not confirm the registered account (signed out,
+  // another account, a build that is not approved, no answer). Nothing is decided then, and the application is looked at as before.
+  const PROOF_MS=10000;
+  async function restoreIdentity(times={}){
+    restoreRefusal=null;
+    const refuse=reason=>{restoreRefusal=reason;return false;};
+    if(expired())return refuse("expired");
+    const since=performance.now();
+    let proven=false,timer;
+    proving=true;
+    try{
+      proven=await Promise.race([bindNativeIdentity(page),new Promise(resolve=>{timer=setTimeout(resolve,PROOF_MS,false);})]);
+    }finally{
+      clearTimeout(timer);
+      proving=false;
+    }
+    times.identity=Math.round(performance.now()-since);
+    if(phase!=="HUMAN")return refuse("not_human_phase");
+    if(!proven){registeredReads?.clear();return null;}
+    restoredPage="not_opened";
+    const returned=await returnControl(page,true,true);
+    times.handback=Math.round(performance.now()-since)-times.identity;
+    return returned||refuse(handbackRefusal??"handback_refused");
+  }
   async function restoreSession(times={}){
     const since=performance.now();
     restoreRefusal=null;
     const refuse=reason=>{restoreRefusal=reason;return false;};
-    if(Number.isFinite(restoredExpiresAt)&&restoredExpiresAt<=Date.now())return refuse("expired");
+    if(expired())return refuse("expired");
     if(generic){
       // Restored cookies are not proof that the application still accepts them. A single-page application draws its
       // sign-in form after the document has loaded, so the page must stay free of credential fields for a short window.
@@ -651,7 +747,10 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     }
     times.proven=Math.round(performance.now()-since)-(times.watched??0);
     if(!ready)return restoreRefusal===null?refuse("not_ready"):false;
-    return await returnControl(page,true)||refuse(handbackRefusal??"handback_refused");
+    const returning=performance.now();
+    const returned=await returnControl(page,true);
+    times.handback=Math.round(performance.now()-returning);
+    return returned||refuse(handbackRefusal??"handback_refused");
   }
   const sessionExpiresAt=()=>absoluteEnd;
   // The saved sign-in is cookies and localStorage. Cookies belong to the browser process and are always readable; localStorage is read
@@ -663,9 +762,12 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     let timer;
     return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})]).finally(()=>clearTimeout(timer));
   };
+  const productSaysSignedOut=async candidate=>await bareShown(candidate)&&await within(candidate.evaluate(askSignedOut),3000).catch(()=>false)===true;
   async function signInShown(){
     const open=(tabs?tabs.app().map(entry=>entry.page):[page]).filter(candidate=>onApprovedSite(candidate));
     if(!open.length)return false;
+    // Without the application there is no sign-in page to see: the product is asked whether it still knows the person.
+    if(open.length===1&&await bareShown(open[0]))return productSaysSignedOut(open[0]);
     // One page of the application that is not a sign-in is enough: another tab may show a sign-in of its own.
     const views=await Promise.all(open.map(candidate=>protectedBrowserView(candidate,{identifierFirst:true,overview:true,budgetMs:1500}).catch(()=>null)));
     return views.every(view=>view?.loginPage===true);
@@ -778,11 +880,25 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     else touch();
   }else if(!publicContext)deadline(loginTtlMs,LOGIN_ENDED);
   if(publicContext)frames?.start();
+  // The few Native operations that read a mark of the product's own document. An answer other than null is why it could not be opened.
+  async function applicationFor(candidate,input){
+    if(!readsProductDocument(input?.operation)||bare?.page!==candidate)return null;
+    const opened=await openApplication(candidate);
+    return opened.status==="OK"?null:{status:opened.status==="AUTH_REQUIRED"?"AUTH_REQUIRED":"UPSTREAM_ERROR"};
+  }
+  // The web application goes to its sign-in page when the product ended the sign-in, and that ends the browser (observePage). Without
+  // the application the product is asked, when a call was refused for want of a sign-in. The answer of the call leaves first.
+  async function endWhenSignedOut(candidate,result){
+    if(result?.status==="AUTH_REQUIRED"&&phase==="AI"&&await productSaysSignedOut(candidate))
+      endAfterCalls(()=>upstreamEnded("UPSTREAM_SIGNED_OUT"),true);
+  }
   const executeRegisteredNativeRead=markActivity(async(pageId,input,signal,until)=>{
     if(!registeredReads||phase!=="AI"||signal?.aborted)return {status:"AUTH_REQUIRED"};
     const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
     if(!candidate)return {status:"AUTH_REQUIRED"};
-    const result=await tabGate.exclusive(()=>registeredReads.execute(candidate,input,signal,until));
+    if(openingApplication)await applicationOpened();
+    const result=await tabGate.exclusive(async()=>await applicationFor(candidate,input)??registeredReads.execute(candidate,input,signal,until));
+    await endWhenSignedOut(candidate,result);
     // A read cut off because the session ended says so. Any other failure of the browser keeps its own answer.
     return result?.status==="UPSTREAM_ERROR"&&phase!=="AI"?{status:"AUTH_REQUIRED"}:result;
   });
@@ -790,7 +906,10 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     if(!registeredReads||phase!=="AI"||signal?.aborted)return {status:"AUTH_REQUIRED"};
     const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
     if(!candidate)return {status:"AUTH_REQUIRED"};
-    return tabGate.exclusive(()=>registeredReads.executeEffect(candidate,input,signal));
+    if(openingApplication)await applicationOpened();
+    const result=await tabGate.exclusive(async()=>await applicationFor(candidate,input)??registeredReads.executeEffect(candidate,input,signal));
+    await endWhenSignedOut(candidate,result);
+    return result;
   });
   return Object.freeze({surface:generic?"browser":"native_api",...(registeredNativeAccount!==undefined?{executeRegisteredNativeRead,executeRegisteredNativeEffect}:{}),proof:guarded,ui,browserSettings,...(tabs?{listPages,recoverablePages}:{}),...(generic?{browserControlAvailable,navigationRecoverable}:{}),...(adapter?{executeNativeOperation:adapter.executeNativeOperation}:{}),readArtifact:markActivity(artifacts.read),exportArtifact:markActivity(artifacts.exportEntry),importArtifact:markActivity(artifacts.importEntry),dropArtifact:artifacts.dropEntry,humanReady,
     clearClientState,beginReauthentication,
@@ -800,14 +919,18 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       page:id=>tabs.get(id)?.page??tabs.app()[0]?.page??null,
       subscribe:notify=>tabs.subscribe(()=>notify()),
       // A browser at rest draws nothing. It draws for as long as somebody looks.
-      hold:()=>frames?.hold()??(()=>{})
+      hold:()=>{
+        const release=frames?.hold()??(()=>{});
+        void openForPerson();
+        return release;
+      }
     })}:{}),
     cancelHuman:()=>{
       if(phase!=="HUMAN")return Promise.resolve();
       endBrowserScope();
       return lifecycle.nativeClosed("revoked");
     },
-    ...(!publicContext?{returnControl,restoreSession,restoreFailure,restoreEvidence,captureLoginBaseline,captureState,captureStateExplained,storageUsage}:{}),dispose,
+    ...(!publicContext?{returnControl,...(registeredNativeAccount!==undefined?{openBare,restoreIdentity}:{}),bareShown,restoreSession,restoreFailure,restoreEvidence,captureLoginBaseline,captureState,captureStateExplained,storageUsage}:{}),dispose,
     ...(!publicContext?{sessionExpiresAt,preserveSession:()=>{if(phase==="AI")preserve=true;}}:{}),
     logoutCurrent:async()=>{
     preserve=false;

@@ -89,6 +89,8 @@ Open site browsers have no fixed idle deadline by default. Reach closes a browse
 
 `LOGIN_REQUIRED` in the `session_state` journal records a fixed reason word, such as `ABSENT`, `LOGOUT`, or `sign_in_form`.
 
+A registered Stellar Cyber site proves a saved sign-in apart from its web application. The browser of the Work gets its cookies and storage and an empty document at the site's address, which Reach answers itself (`bare_document.mjs`). From there the product is asked for its build and for the current user, and the answer has to name the registered account on an approved build. The Native API then works without the application ever being loaded. The application is opened in that Work's own page the first time something uses it as a page: a `browser_*` tool, a person who looks on, or a person who takes over. Without that proof (signed out, another account, a build that is not approved, no answer) nothing is decided, and the application is opened and watched for a sign-in form as for any other site. When a Native call is refused and the product says that nobody is signed in, the browser ends with `UPSTREAM_SIGNED_OUT`, as it does at a sign-in page. The product is asked the same when the sign-in of such a Work is saved, because there is no page on which an ended one could be seen. Nothing is shared between Works: each has its own worker, browser, cookies and page.
+
 ## MCP surface plan
 Rule: extend existing tools with optional parameters and additive result fields; add a tool only when a different input contract is needed. Existing names, required parameters and the `page_id` and `site_id` routing stay valid for current clients. Descriptions must state actual behavior (F23). Every row needs schema tests, error cases and, for changes, a regression in T01 and the row's test.
 | Tool | Decision | Change |
@@ -237,7 +239,8 @@ answers `HUMAN_CONTROL` at once and says to wait for the person.
 **Where the time went.** A page call of two seconds or more carries `timing_ms`: `total`, `waiting_for_page` (the document, and the page until it
 rests), `reading` (what Reach read and checked) and, for a document that came with this call, `document_response` (its server's time to begin the
 answer) and `document_loaded`. What is left of `total` is Reach's own handling. The journal has the same as `browser_diagnostic kind=slow_call`, and
-for a restored sign-in `kind=restore_timed` (`loaded`, `watched`, `proven`) beside `session_restore ms=`. The time between two calls is the AI
+for a restored sign-in `kind=restore_timed` (`launched`, `committed`, then `identity` or `loaded`, `watched` and `proven`, and `handback`)
+beside `site_open_timed` (`prepare_ms`, `spawn_ms`, `stage_ms`, `open_ms`) and `session_restore ms=`. The time between two calls is the AI
 client's and the network's, and no part of this. A page that asks its server for ever is waited for three seconds, not longer.
 
 **A page of many pictures.** `full_page`, `element` and `tile` captures of more than 8 tiles come in several answers. `plan` has the measured size,

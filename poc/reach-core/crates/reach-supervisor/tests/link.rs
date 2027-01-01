@@ -969,6 +969,16 @@ fn a_browser_diagnostic_forwards_only_its_fixed_vocabulary() {
         .next_event(Duration::from_millis(1000))
         .expect("the second diagnostic event");
     assert_eq!(event.data, json!({ "cause": "ok_word", "rounds": 1 }));
+    // Every step of a restore reaches the journal, so that a slow one can be told from the others.
+    let steps = json!({
+        "kind": "restore_timed", "ms": 24045, "launched": 900, "committed": 60, "identity": 700, "loaded": 1500,
+        "watched": 20000, "proven": 3, "handback": 40
+    });
+    l.fake.out.event("diagnostic", steps.clone());
+    let event = handle
+        .next_event(Duration::from_millis(1000))
+        .expect("the steps of a restore");
+    assert_eq!(event.data, steps);
 }
 
 #[test]

@@ -185,6 +185,7 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      }
      requireActive();
    }
+   const launched=Math.round(performance.now()-loginStarted);
    note("browser_started");
    const nativeEvents={origin:target.origin,publicContext,mode:()=>mode,labelPath,downloadResponses,
      onDiagnostic:noteRequest,onFailure:noteFailure,onLoginResourceFailure:markLoginFailure,
@@ -305,8 +306,15 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    page.on("domcontentloaded",contentLoaded);
    // The trusted viewer can show progress as soon as the login document commits.
    // A slow DP script should not prevent the viewer from attaching.
-   try{await page.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});}
-   catch(error){note(lifecycle.signal.aborted?"document_cancelled":"document_failed");throw error;}
+   const openStart=async()=>{
+     try{await page.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});}
+     catch(error){note(lifecycle.signal.aborted?"document_cancelled":"document_failed");throw error;}
+   };
+   // A saved sign-in of a site whose product can be asked who is signed in is proven first, and the web application is opened
+   // only when it is used (playwright_session.mjs, `restoreIdentity`).
+   let bare=restoreState!==undefined&&registeredNativeAccount!==undefined;
+   if(bare)try{await binding.openBare();}catch{requireActive();bare=false;}
+   if(!bare)await openStart();
    requireActive();
    note("document_committed");
    await binding.captureLoginBaseline();
@@ -335,17 +343,31 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
      throw Error("Authenticated human control lease required");
    note("viewer_attached");
    if(restoreState!==undefined){
-     let restored=false,loaded=false,loadedAt;
-     const began=performance.now(),times={};
-     try{
+     let restored=false,loaded=false;
+     const began=performance.now(),times={launched,committed:Math.round(began-loginStarted)-launched};
+     if(bare){
+       const proven=await binding.restoreIdentity(times).catch(()=>null);
+       restored=proven===true;
+       loaded=proven!==null;
+       // Nothing was decided, or the person has to sign in: either way the application is what is shown from here on. One that does
+       // not come ends the allocation, as it does for a first document: the empty one is never looked at in its place.
+       if(!restored&&!lifecycle.signal.aborted){
+         await openStart();
+         await binding.captureLoginBaseline();
+         requireActive();
+       }
+     }
+     if(!loaded)try{
+       const asked=performance.now();
        await page.waitForLoadState("domcontentloaded",{timeout:15000});
-       loadedAt=performance.now();
+       times.loaded=Math.round(performance.now()-asked);
        requireActive();
        loaded=true;
        restored=await binding.restoreSession(times);
      }catch{}
-     // How long the page took to come, how long it was watched for a sign-in form, and how long the proof of the account took.
-     try{onDiagnostic?.({kind:"restore_timed",ms:Math.round(performance.now()-began),...(loadedAt===undefined?{}:{loaded:Math.round(loadedAt-began)}),...times});}catch{}
+     // How long the browser took to start and its first document to come; then the proof by the product (`identity`), or the
+     // application: how long it took to come, was watched for a sign-in form and to be found ready; and the return to the AI.
+     try{onDiagnostic?.({kind:"restore_timed",ms:Math.round(performance.now()-began),...times});}catch{}
      // A failed restore says which step refused it, as one fixed word.
      const reason=restored?undefined:!loaded?"load_failed":binding.restoreFailure?.()??"restore_error";
      try{await onRestoreResult?.(restored?{outcome:"RESTORED",...binding.restoreEvidence?.()}:{outcome:"FAILED",reason});}catch{}
@@ -361,7 +383,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    recentFailures.length=0;
    const candidate=(keep&&wanted&&tabs?.find(wanted)?wanted:null)??tabs?.app()[0]?.page??tabs?.list()[0]?.page??page;
    loginPage=candidate;
-   if(!keep&&new URL(candidate.url()).origin!==target.origin)
+   // The person gets the application, and never the empty document of a Work that only used the Native API.
+   if(!keep&&new URL(candidate.url()).origin!==target.origin||await binding.bareShown(candidate))
      await candidate.goto(target.origin+"/",{waitUntil:"commit",timeout:15000});
    requireActive();
    await binding.captureLoginBaseline();

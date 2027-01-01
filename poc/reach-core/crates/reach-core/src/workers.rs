@@ -1770,7 +1770,9 @@ impl Workers {
         };
 
         let file_limits = self.evidence.limits.worker();
+        let timed_site = site.site_id.clone();
         let (worker, ready, browser, restore_report) = tokio::task::spawn_blocking(move || {
+            let prepared = opened_at.elapsed();
             let worker = supervisor.spawn_admitted(WorkerKind::Browser, &member, WorkerLimits {
                 hello_timeout: Duration::from_secs(10),
                 ..WorkerLimits::default()
@@ -1781,6 +1783,7 @@ impl Workers {
                 );
                 spawn_failure(&error)
             })?;
+            let spawned = opened_at.elapsed();
             let mut args = json!({
                 "fileLimits":file_limits,"kind":"registered", "origin":target.origin, "pin":target.pin,
                 "connectAddress":target.connect_address,
@@ -1803,7 +1806,19 @@ impl Workers {
                 }
                 args["restore"] = worker.stage_state(&saved).map_err(|_| SiteActivation::OutcomeUnknown)?;
             }
+            let staged = opened_at.elapsed();
             let reply = request(&worker, "open", args, 60_000);
+            // Where the time went before the browser's own steps (`restore_timed`) began.
+            crate::observe::event(
+                "site_open_timed",
+                &[
+                    ("site", &timed_site),
+                    ("prepare_ms", &prepared.as_millis()),
+                    ("spawn_ms", &(spawned - prepared).as_millis()),
+                    ("stage_ms", &(staged - spawned).as_millis()),
+                    ("open_ms", &(opened_at.elapsed() - staged).as_millis()),
+                ],
+            );
             if !reply.is_ok() {
                 return Err(refused_reply("open", &reply.status));
             }

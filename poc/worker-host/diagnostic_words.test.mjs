@@ -38,3 +38,8 @@ test("the diagnostics that were explained before are unchanged",()=>{
   {kind:"isolation_denied",cause:"scan_deadline",stage:"scan",main:"unresponsive",ms:8254});
  assert.equal(explained({kind:"login_render",reason:"x"}),null);
 });
+
+test("every step of a restore leaves as a counter, and a step that did not happen is not there",()=>{
+ const steps={kind:"restore_timed",ms:900,launched:500,committed:60,identity:300,handback:4};
+ assert.deepEqual(explained({...steps,watched:undefined,url:"https://example.com/"}),steps);
+});

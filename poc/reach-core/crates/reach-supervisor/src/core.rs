@@ -355,11 +355,20 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// The fields of a browser diagnostic that may be forwarded: words of 1..=32 lowercase letters and underscores, and counters
 /// up to a billion. Any other field, or a value of another shape, is dropped.
 fn diagnostic_vocabulary(data: &Value) -> Value {
-    const WORDS: [&str; 10] = [
-        "kind", "cause", "stage", "main", "source", "method", "dest", "category", "asked_as",
+    const WORDS: [&str; 11] = [
+        "kind",
+        "cause",
+        "stage",
+        "main",
+        "source",
+        "method",
+        "dest",
+        "category",
+        "asked_as",
         "reply",
+        "operation",
     ];
-    const COUNTERS: [&str; 14] = [
+    const COUNTERS: [&str; 24] = [
         "status",
         "route",
         "rounds",
@@ -374,6 +383,16 @@ fn diagnostic_vocabulary(data: &Value) -> Value {
         "aria",
         "data",
         "other",
+        "launched",
+        "committed",
+        "identity",
+        "loaded",
+        "watched",
+        "proven",
+        "handback",
+        "waited",
+        "read",
+        "response",
     ];
     let mut out = serde_json::Map::new();
     for key in WORDS {

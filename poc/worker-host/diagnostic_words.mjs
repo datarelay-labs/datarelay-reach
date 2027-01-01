@@ -24,7 +24,8 @@ export function explained(event){
  }else if(event.kind==="slow_call"){
    data={kind:event.kind,operation:event.operation,ms:event.ms,waited:event.waited,read:event.read,response:event.document_response,loaded:event.document_loaded};
  }else if(event.kind==="restore_timed"){
-   data={kind:event.kind,ms:event.ms,loaded:event.loaded,watched:event.watched,proven:event.proven};
+   data={kind:event.kind,ms:event.ms,launched:event.launched,committed:event.committed,identity:event.identity,loaded:event.loaded,
+     watched:event.watched,proven:event.proven,handback:event.handback};
  }else return null;
  const out={};
  for(const [key,value] of Object.entries(data)){

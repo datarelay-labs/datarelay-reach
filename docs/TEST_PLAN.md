@@ -1523,6 +1523,14 @@ Twelve findings of a first analysis with the Native API alone, on the owner's re
 
 Three tests of the round before were wrong about the page and not the page: one read a certificate before it had been loaded, one pressed a key before the focus had moved to the detail (both waits are for what the page itself does; without the second one the failure is there on every run when the page's next frame is late), and the list of models still had the page of a team.
 
+### The time a saved sign-in takes (2027-01-01)
+
+On dev with `8c01990e` a new Work on PoC APAC took 29.0, 28.0 and 29.7 s before its first answer, with the person signed in and the tenant the same. 24 to 26 s of it was the restore (`restore_timed`): the whole web application was loaded and watched for a sign-in form, also for a Work that only used the Native API. The Native API needs the address, the cookies and `fetch`. So the product is now asked who is signed in before the application is opened, and the application is opened in the Work's own page when something uses it as a page ([UNIVERSAL_BROWSER](UNIVERSAL_BROWSER.md)).
+
+Measured on one machine against a stand-in that computes for twice eight seconds and never stops asking its server, before and after: the first Native answer 18.45 s (p50, 5 runs) and 0.34 s (p50, 10 runs; p95 0.40 s); the first rows of the application 18.4 s and 17.6 s, which is the application's own time. The stand-in is no product: the time on PoC APAC is known only after a deployment.
+
+`session_split.fixture.test.mjs` holds what may not change: the proof is the registered account on an approved build; signed out, another account or another build leads to the application and its sign-in form as before; a sign-in the product ends during the Work ends the browser; two Works keep their own sign-in, tenant and page; no `browser_*` tool, onlooker or person who takes over ever gets the empty document; what is saved at the end is what was restored.
+
 ## Foundation rework (2026-12-29)
 
 What runs in CI is in `.engineering/tests.yaml`; the ledger is [FOUNDATION_REWORK](FOUNDATION_REWORK.md) and the verdict on every
