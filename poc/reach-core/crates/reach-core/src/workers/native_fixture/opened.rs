@@ -246,6 +246,11 @@ async fn from_a_name(app: &crate::Application, site: &str) {
     let v = desk
         .ask("work.tenant.lookup", json!({"name":" lab  TENANT-A "}))
         .await;
+    // Written differently, it is offered and not taken.
+    assert_eq!(v["data"]["match"], "NOT_EXACT", "{v}");
+    assert!(v["data"]["tenant"].is_null(), "{v}");
+    let name = v["data"]["candidates"][0]["name"].clone();
+    let v = desk.ask("work.tenant.lookup", json!({"name":name})).await;
     assert_eq!(v["data"]["match"], "MATCHED", "{v}");
     let tenant = v["data"]["tenant"]["tenant_id"].clone();
     // Looking up chose nothing, and what this account does not see is only not found.

@@ -5,7 +5,7 @@ import { write } from "../admin/api";
 import { submitted, Text, Told, useWork, type Said } from "../admin/parts";
 import { ActionMenu, DetailPanel, HeaderAction, ItemList, KeyValueList, ListRow, StatePill } from "../ui";
 import { Form } from "../ui/forms";
-import { idle } from "../ui/work";
+import { lastRequest, useNow } from "../ui/work";
 import { AddApplication } from "./add";
 import { DESKTOP_KIND, DesktopRegistration } from "./desktops";
 
@@ -84,10 +84,10 @@ const confirmed = (state: ConnectionState) => state.target_auth.save_phase === "
   : state.target_auth.evidence;
 const holds = (owner: string) => (/^(no one|none)$/i.test(owner) ? "Nobody" : /^human/i.test(owner) ? "You" : /^ai/i.test(owner) ? "Your AI client" : owner);
 /** What goes on in one Work, in one line: who has the page or the desktop, and what is waited for. */
-function doing(w: Connection["works"][number], desktop: boolean) {
+function doing(w: Connection["works"][number], desktop: boolean, now: number) {
   if (["action_required", "expired", "unavailable"].includes(w.status)) return w.progress ? `${w.reason} · ${w.progress}` : w.reason;
-  if (w.next_action === "Open trusted viewer" || /^human/i.test(w.target_auth.control_owner)) return "You have control";
-  return idle(w.last_used_ms) ?? (desktop ? "Your AI client uses the desktop" : "Your AI client uses the page");
+  if (/^human/i.test(w.target_auth.control_owner)) return "You have control";
+  return lastRequest(w.last_used_ms, now) ?? (desktop ? "Your AI client uses the desktop" : "Your AI client uses the page");
 }
 
 /** What the registration says, and the form to change it in the same place. */
@@ -148,6 +148,7 @@ function DesktopSignIn({ app, started, further }: { app: App; started: () => voi
 }
 
 function Detail({ app, viewers }: { app: App; viewers: Map<string, string> }) {
+  const now = useNow();
   const { connection: c, native } = app;
   const [started, setStarted] = useState(false);
   useRefreshOnReturn(started || !!c.progress || (!app.desktop && c.status === "action_required") || c.works.some(w => !!w.progress || w.next_action === "Open trusted viewer"));
@@ -194,7 +195,7 @@ function Detail({ app, viewers }: { app: App; viewers: Map<string, string> }) {
       {!open && <div>Nothing is open now. When your AI client opens this application, Watch AI appears here.</div>}
       <ItemList>{c.works.map(w => {
         const asked = w.next_action === "Open trusted viewer";
-        const says = doing(w, app.desktop);
+        const says = doing(w, app.desktop, now);
         return <ListRow key={w.id} title={w.label} status={<StatePill status={w.status} label={w.state_label} />}
           meta={<div>{app.clients.get(w.id) && <strong>{app.clients.get(w.id)} · </strong>}{says}</div>}
           action={(app.desktop && !alone && desktopLogin(w, false)) || look(w, asked ? "Open trusted viewer" : "Watch AI", asked && !mine)} />;

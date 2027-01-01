@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { DesktopSession, Work } from "../model";
 import { clock, zone } from "../admin/time";
 
@@ -7,13 +8,24 @@ export function localDateTime(ms: number, timeZone?: string) {
   return clock(timeZone)(ms);
 }
 
-/** A Work without a call is waiting for its AI client. That is not the same as broken, and reads differently. */
-export function idle(last?: number, now = Date.now()) {
+/** When the AI client last asked for something in a Work. Whether it is at work now is not known here: one request can take long, and a
+ *  client that has just opened a Work has not done anything yet. So neither is said. */
+export function lastRequest(last?: number, now = Date.now()) {
   if (!last) return undefined;
   const minutes = Math.floor((now - last) / 60000);
-  if (minutes < 1) return "Working now";
+  if (minutes < 1) return "Last request from your AI client less than a minute ago";
   const time = minutes < 120 ? `${minutes} min` : minutes < 2880 ? `${Math.floor(minutes / 60)} hours` : `${Math.floor(minutes / 1440)} days`;
-  return `Idle for ${time}, waiting for your AI client`;
+  return `Last request from your AI client ${time} ago`;
+}
+
+/** The time of now, again every half minute: what is said about "ago" stays true while the page is open. */
+export function useNow() {
+  const [now, set] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => set(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
 }
 
 // Count distinct Works, even when one Work appears under several targets.

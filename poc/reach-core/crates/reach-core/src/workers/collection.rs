@@ -119,12 +119,6 @@ pub(crate) fn shown_address(url: &str) -> String {
         .collect();
     rest = format!("{rest}&{plain}");
     let rest = rest.as_str();
-    // "?pin=", "&userPin=", "/pin/": not "pinned" or "shipping".
-    let pin = rest.split(['/', '?', '&', '#', ';', '=']).any(|word| {
-        ["pin", "pw", "mfa", "2fa", "cvv", "cvc"]
-            .iter()
-            .any(|end| word.ends_with(end))
-    });
     let speaks = [
         "pass",
         "pwd",
@@ -156,11 +150,66 @@ pub(crate) fn shown_address(url: &str) -> String {
     .iter()
     .any(|word| rest.contains(word));
     let long = words(rest).any(|word| word.len() >= 16 && mixed(word));
-    if parsed.username().is_empty() && parsed.password().is_none() && !pin && !speaks && !long {
-        url.to_owned()
+    if parsed.username().is_empty() && parsed.password().is_none() && !speaks && !long {
+        if ordinary(&parsed) {
+            url.to_owned()
+        } else {
+            let (origin, path) = (parsed.origin().ascii_serialization(), parsed.path());
+            format!("{origin}{path}")
+        }
     } else {
         parsed.origin().ascii_serialization()
     }
+}
+
+/// Whether everything after the path only says which page it was. A name that is not known to do so is not shown: what it means cannot be
+/// told from here, and "pin_number" or "c" can sign somebody in.
+fn ordinary(url: &url::Url) -> bool {
+    const KNOWN: [&str; 40] = [
+        "page",
+        "pages",
+        "per_page",
+        "page_size",
+        "pagesize",
+        "size",
+        "limit",
+        "offset",
+        "start",
+        "end",
+        "from",
+        "to",
+        "since",
+        "until",
+        "date",
+        "time",
+        "range",
+        "tz",
+        "timezone",
+        "sort",
+        "sortby",
+        "sort_by",
+        "order",
+        "orderby",
+        "dir",
+        "tab",
+        "view",
+        "mode",
+        "lang",
+        "locale",
+        "theme",
+        "filter",
+        "status",
+        "severity",
+        "type",
+        "category",
+        "id",
+        "case",
+        "alert",
+        "tenant",
+    ];
+    url.query_pairs().all(|(name, value)| {
+        value == "REDACTED" || KNOWN.contains(&name.to_lowercase().replace('-', "_").as_str())
+    }) && url.fragment().is_none_or(|part| !part.contains(['=', '?']))
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -341,19 +390,32 @@ fn an_address_an_earlier_version_kept_is_shown_only_as_far_as_it_signs_nobody_in
         ("https://me:pw@reports.example/a", "https://reports.example"),
         (
             "https://reports.example/enter?pin=482913",
-            "https://reports.example",
+            "https://reports.example/enter",
         ),
         (
             "https://reports.example/enter?a=1&user%50in=482913",
-            "https://reports.example",
+            "https://reports.example/enter",
         ),
         (
             "https://reports.example/enter?%74oken=x1",
             "https://reports.example",
         ),
         (
-            "https://reports.example/shipping?pinned=1&id=482913",
-            "https://reports.example/shipping?pinned=1&id=482913",
+            "https://reports.example/cases?id=482913&sort=-time&page-size=50",
+            "https://reports.example/cases?id=482913&sort=-time&page-size=50",
+        ),
+        // What is not known to say which page it was is not shown; the page is.
+        (
+            "https://reports.example/enter?pin_number=482913",
+            "https://reports.example/enter",
+        ),
+        (
+            "https://reports.example/enter?pin-number=482913&page=2",
+            "https://reports.example/enter",
+        ),
+        (
+            "https://reports.example/a#n=482913",
+            "https://reports.example/a",
         ),
         ("", ""),
     ] {

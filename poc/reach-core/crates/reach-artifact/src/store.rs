@@ -2724,7 +2724,7 @@ impl<E: Env> ArtifactStore<E> {
         let (mut spared, mut freed) = (Vec::new(), 0);
         // After a restart they stand in the order in which the directory gave them.
         let mut oldest: Vec<_> = kept.filter(|(_, metadata)| spare(metadata)).collect();
-        oldest.sort_by_key(|(entry, _)| entry.created);
+        oldest.sort_by(|(a, _), (b, _)| (a.created, &a.id).cmp(&(b.created, &b.id)));
         let mut oldest = oldest.into_iter();
         while items >= self.shared.kept().0 || held + size > self.shared.kept().1 || freed < over {
             let (entry, _) = oldest.next()?;

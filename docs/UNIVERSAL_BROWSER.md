@@ -193,18 +193,31 @@ control of the same role and name (or hint) stands in the row with the same word
 the same place, it is used and the answer says `rereferenced: true`. In every other case the answer stays `STALE_REFERENCE`. A
 named control outside of a row is not looked for again.
 
-**Tables that go on.** `paging.kind` is `pager` (the page shows a part and a control leads on: `shown`, `total`, `next.ref`; Reach does not
-press it by itself), `virtual` (rows exist only while they are in view) or `none`. Any place that is kept free around the rows, and any number
-the page gives that is larger than the rows it holds, makes a table `virtual`: one that was whole after all takes one more step and loses nothing. A `virtual` table is read with `row_cursor`: Reach
-scrolls the table's own container step by step with an overlap, gives each row once, counts `collected`, and at the end puts the
-table back where it was. `gaps` counts places where no row of the step before was left in view; `complete` is true only with the end
-reached, no gap and, where the table says its number of rows, that many. Another column heading, another total or a replaced table ends
-the reading with `STALE_REFERENCE` and `table_changed` or `table_replaced`. A table that brings nothing new before its end is not finished:
-`stopped` is `waiting_for_rows` with a cursor to go on once, then `not_advancing`, or `row_limit` after 20,000 rows; `complete` stays false. It is `rows_moved` when
-what was read did not fit to what was read before: the table was ordered anew, got new records or measured its rows again while it was read,
-and some may have been passed over; no place is given twice. `rows_known_by` says how rows were told apart: by `number`, by `key`, or by
-`place` alone where the page gives neither. Without a key, a new order that the page does not state (`aria-sort`) can look like records
-that read alike, so check a list that changes while you read it.
+**What is all of a table.** `complete` is true only when that is proven, and decided in one place (`poc/browser/table_extent.mjs`). Else
+`incomplete_because` says why, in fixed words: `rows_left` (read and not given yet), `rows_not_drawn`, `other_pages`, `more_to_load` (a control
+like "Load more" or "View all"), `paging_unclear` (something there may lead to others), `end_not_seen`, `rows_came`, `still_fetching`,
+`rows_passed_over`, `rows_moved`, `fewer_than_told`, `waiting_for_rows`, `not_advancing`, `row_limit`, `time_limit`, `frame_unreadable`. What was
+read (`rows`, `collected`), what the page promises (`total_rows`, `paging`) and how sure the rows are (`gaps`, `rows_known_by`) stand beside it
+and are never mixed with it.
+
+`paging.kind` is `pager` (the page shows a part and a control leads on: `shown`, `total`, `next.ref`), `more`, `unclear`, `virtual` (rows
+exist only while they are in view) or `none`; Reach presses no such control by itself. They are looked for at the foot of the table, in a line
+over all its columns and right beside it, not in its records and not beside another table. Any place that is kept free around the rows, and any
+number the page gives that is larger than the rows it holds, makes a table `virtual`. A table that gives no number and ends where something
+scrolls is looked at there once: Reach goes to that end, waits for what the page asks its server for, and goes back.
+
+A `virtual` table is read with `row_cursor`: Reach scrolls the table's own container step by step with an overlap, gives each row once, counts
+`collected`, and at the end puts the table back where it was. `gaps` counts places where no row of the step before was left in view. Another
+column heading, another total or a replaced table ends the reading with `STALE_REFERENCE` and `table_changed` or `table_replaced`. A table that
+brings nothing new before its end is not finished: `stopped` is `waiting_for_rows` with a cursor to go on once, then `not_advancing`, or
+`row_limit` after 20,000 rows. It is `rows_moved` when what was read did not fit to what was read before: the table was ordered anew, got new
+records or measured its rows again while it was read, and some may have been passed over; no place is given twice. `rows_known_by` says how rows
+were told apart: by `number`, by `key`, or by `place` alone where the page gives neither. Without a key, a new order that the page does not state
+(`aria-sort`) can look like records that read alike, so check a list that changes while you read it.
+
+**What a page keeps secret** (a field for a password, a code, a key or a card, and whatever is marked `data-secret`) is not read out, and nothing
+beside it tells it: the same value in a cell, a link, the name of a button, a tooltip or a description of the same row, list item or group is
+`[withheld]`. What only looks like it elsewhere stays as the page shows it. `poc/browser/page_secrets.mjs` is the one place for this.
 
 **Scrolling says what moved.** Without `ref` the document is scrolled or, where it stands still, the largest part of the screen that scrolls;
 `container` names it. Nothing moved is told by its `reason`: `at_end`, `at_start` and `everything_is_in_view` are results,

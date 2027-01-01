@@ -445,10 +445,12 @@ async function listViews() {
   const options = JSON.stringify(found);
   if (views.dataset.options !== options) {
     views.dataset.options = options;
+    const named = view => [view.client,view.work,view.app].filter(Boolean).join(" · ");
     views.replaceChildren(...found.map(view => {
-      const choice = document.createElement("option");
+      const choice = document.createElement("option"), name = named(view);
       choice.value = view.href;
-      choice.textContent = [view.client,view.work,view.app].filter(Boolean).join(" · ");
+      // Two Works can have the same name: then each says which one it is.
+      choice.textContent = view.key && found.some(other => other !== view && named(other) === name) ? name + " · " + view.key.slice(0,6) : name;
       return choice;
     }));
   }

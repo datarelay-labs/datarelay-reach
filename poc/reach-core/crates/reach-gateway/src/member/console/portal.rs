@@ -2351,6 +2351,16 @@ async fn portal_http_permissions_and_stream_integrity() {
     for work in &mut data.works {
         work.browsers[0].native_writes = None;
     }
+    // A site can ask for a sign-in while the AI client still has the page: nobody is told that they have it before they took it.
+    for (control, owner) in [
+        ("AI · the site asks for a sign-in", "AI"),
+        ("Human · sign-in required", "Human"),
+    ] {
+        data.works[1].browsers[0].control = control;
+        let (asked, _) = console.connections(&aliases[1], "login_required", Some(&data));
+        let told = serde_json::to_value(&asked.works[1]).unwrap();
+        assert_eq!(told["target_auth"]["control_owner"], owner, "{told}");
+    }
     let (ready, native) = console.connections(&aliases[1], "ready", Some(&data));
     let (other, _) = console.connections(&aliases[0], "none", Some(&data));
     assert_eq!(ready.state.status, "connected");

@@ -249,7 +249,7 @@ async function checkIdentities(p,items,page) {
       assert.equal(await row.getByText("You have control",{exact:true}).count(),Number(human));
       if (human) assert.ok(visible.includes("You have control") && visible.includes(id[3]==="1"?"Office":"Example"));
       assert.ok((await row.locator("details:not(.reach-menu)").textContent()).includes(b.browsers[0].control));
-      assert.match(visible,/Idle for .+, waiting for your AI client/);
+      assert.match(visible,/Last request from your AI client .+ ago/);
     }
     const chip = row.locator(".reach-work-id");
     if (await chip.count()) {

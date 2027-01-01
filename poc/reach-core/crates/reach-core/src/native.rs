@@ -1412,6 +1412,16 @@ async fn roster_answer(
     bounds: &Bounds,
 ) -> Value {
     let site_id = site.site_id.to_string();
+    // While a person has the browser its tenant cannot be asked for: that is no Work without one.
+    if let Some(live) = plane.live_site(&scope.member, &site_id).await {
+        if !live.ready || live.taking {
+            if let Err(BindingReply::Status(answer)) =
+                pages::ready_site(plane, &scope.member, site).await
+            {
+                return answer;
+            }
+        }
+    }
     let bound = plane.native_tenant(scope, &site_id).await;
     if *ask == roster::Ask::Current && bound.is_none() {
         return json!({"status":"OK","data":{"bound":false,
@@ -1530,6 +1540,24 @@ mod tests {
         match reply {
             BindingReply::Status(value) => value,
             _ => panic!("expected status"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_browser_a_person_has_is_not_a_work_without_a_tenant() {
+        let dp = site("DP", "https://dp.example", Kind::Dp, Some("fixture"));
+        for (ready, page, told) in [
+            (false, None, "HUMAN_CONTROL"),
+            (false, Some("p1"), "HUMAN_CONTROL"),
+            (true, None, "OK"),
+        ] {
+            let fake = Fake::new(vec![dp.clone()])
+                .with_live(ready, false, &dp)
+                .with_pages(&["p1"]);
+            let ask = roster::Ask::Current;
+            let answer = roster_answer(&fake, &test_scope(), &dp, page, &ask, &bounds()).await;
+            assert_eq!(answer["status"], told, "{answer}");
+            assert_eq!(answer["data"]["bound"].as_bool(), ready.then_some(false));
         }
     }
 

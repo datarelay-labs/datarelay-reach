@@ -114,6 +114,15 @@ test("of several open sessions the shown one is named and another can be chosen"
  }
 });
 
+test("two sessions that read alike can be told apart",{timeout:60000},async t=>{
+ const one={client:AI.client,work:AI.work,app:"Harbor console",app_key:"harbor"};
+ const views=[{href:`/native-login/${ID}/`,key:"aaaaaa111",...one},{href:`/native-login/${OTHER}/`,key:"bbbbbb222",...one},{href:`/native-login/${OTHER}x/`,key:"cccccc333",...one,work:"Another"}];
+ const {view}=await open(t,{state:AI,views});
+ await view.locator("#views").waitFor();
+ const name="Night shift ChatGPT · Case review · Harbor console";
+ assert.deepEqual(await view.locator("#views option").allTextContents(),[name+" · aaaaaa",name+" · bbbbbb",name.replace("Case review","Another")]);
+});
+
 test("a line that is broken is said after ten seconds, with a way to try again",{timeout:60000},async t=>{
  const {view,world,shot}=await open(t,{state:AI});
  await until(()=>words(view),text=>text.includes("Live."),"live");

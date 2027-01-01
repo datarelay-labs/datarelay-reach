@@ -582,24 +582,27 @@ impl Console {
         let mut natives = vec![];
         let mut live = vec![];
         let project = |b: &Browser| {
-            browser(
+            let mut state = browser(
                 if b.phase == "saved" {
                     "saved_live"
                 } else {
                     b.phase
                 },
                 self.login_url(&b.viewer),
-            )
+            );
+            // Who has the browser is what the Core says, and not what the sign-in waits for: a site can ask for one while the AI
+            // client still has the page.
+            for owner in ["AI", "Human"] {
+                if b.control.starts_with(owner) {
+                    state.target_auth.control_owner = owner.into();
+                }
+            }
+            state
         };
         if let Some(d) = data {
             for w in &d.works {
                 if let Some(b) = w.browsers.iter().find(|b| b.site == id) {
-                    let mut state = project(b);
-                    // Without a sign-in to do, an open browser is the AI's from the start.
-                    if b.phase == "open" {
-                        state.target_auth.control_owner = "AI".into();
-                    }
-                    rows.push(row(d, w, state));
+                    rows.push(row(d, w, project(b)));
                     natives.push(row(d, w, native(b.native)));
                 }
             }
