@@ -516,7 +516,7 @@ pub(crate) fn unconfirmed(site: &str) -> Value {
         "status": "SITE_UNAVAILABLE", "site_id": site,
         "data": {
             "effect": "none", "reason": "sign_in_not_confirmed", "saved_sign_in": true,
-            "next": "The site did not answer well enough to try the saved sign-in. It is kept, and nobody has to sign in. Make the same call again in about ten seconds.",
+            "next": "The site did not answer well enough to try the saved sign-in. It is kept, and nobody has to sign in. Make the same call again in about ten seconds. If this goes on, tell the person that the site does not answer. Use site_login with force only when the person wants to sign in anew: it discards the saved sign-in.",
         },
     })
 }

@@ -50,14 +50,14 @@ async function product(t,{idleMs}){
  t.after(()=>{server.closeAllConnections();server.close();useDeployedBuilds([]);});
  const open=async(restoreState,options={})=>{
   let page;
-  const outcomes=[],ends=[],attachHuman=async attached=>{page=attached.page;return {revoke:async()=>true,close:async()=>{}};};
+  const outcomes=[],ends=[],told=[],attachHuman=async attached=>{page=attached.page;return {revoke:async()=>true,close:async()=>{}};};
   const binding=await openBrowserBinding({origin,pin:"sha256//"+pin,workerOwned:true,registeredSite:true,generic:true,allowRequest:()=>true,
    resolveDestination:async()=>"127.0.0.1",registeredNativeAccount:"fixture",createRegisteredReads:createRegisteredNativeReads,
-   loginTtlMs:60000,sessionTtlMs:null,attachHuman,attachReauthentication:attachHuman,onClosed:reason=>ends.push(reason),
+   loginTtlMs:60000,sessionTtlMs:null,attachHuman,attachReauthentication:attachHuman,onClosed:reason=>ends.push(reason),onDiagnostic:event=>{if(event.kind==="sign_in_renewed")told.push(event);},
    ...(restoreState?{restoreState,onRestoreResult:result=>outcomes.push(result)}:{}),...options});
   t.after(()=>binding.dispose());
   const shown=()=>binding.listPages()[0];
-  return {binding,page,outcomes,ends,ui:()=>shown().ui,native:()=>binding.executeRegisteredNativeRead(shown().id,roster)};
+  return {binding,page,outcomes,ends,told,ui:()=>shown().ui,native:()=>binding.executeRegisteredNativeRead(shown().id,roster)};
  };
  const signIn=async sid=>{
   const first=await open();
@@ -75,6 +75,10 @@ test("Native calls keep the sign-in they work with, past the idle time of the pr
  const site=await product(t,{idleMs:5000}),work=await site.open(await site.signIn("a"));
  for(const end=Date.now()+12000;Date.now()<end;await pause(900))assert.equal((await work.native()).status,"OK");
  assert.equal(site.count("/api/auth/logout"),0);
+ // Many renewals, one line: what the product answered and how long the sign-in had then.
+ assert.equal(work.told.length,1);
+ assert.equal(work.told[0].status,200);
+ assert.ok(work.told[0].left_s>=3&&work.told[0].left_s<=5,JSON.stringify(work.told));
  const saved=await work.binding.captureState();
  assert.ok(saved.renewedUntil>Date.now()+2000,"what is saved has the end the sign-in has now");
  const next=await site.open(saved);

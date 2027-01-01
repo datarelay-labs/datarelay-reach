@@ -9,7 +9,7 @@
 //
 // So a call of the AI renews the sign-in the same way the application does for a press of the mouse. Nothing else here does: no
 // timer, no save, no person who only watches. A sign-in nobody works with ends when the product's administrator wants it to.
-const PATH="/api/keep_session",EVERY_MS=30000;
+const PATH="/api/keep_session",EVERY_MS=30000,TOLD_MS=600000;
 
 // These run in the page.
 async function renew([origin,path]){
@@ -32,7 +32,7 @@ const within=(promise,ms)=>{
 
 export function createProductSignIn({context,origin,onDiagnostic=()=>{},onIdle=()=>false,now=Date.now}){
   const {hostname}=new URL(origin);
-  let asked=-Infinity,running=null,every=EVERY_MS,offered=true,told=null,until=null,timer,closed=false;
+  let asked=-Infinity,running=null,every=EVERY_MS,offered=true,told,toldAt=-Infinity,until=null,timer,closed=false;
   // The end the product's own cookie gives the sign-in, or null. Only its time is read, never its value.
   const endOf=cookies=>{
     const ends=cookies.filter(({name,domain,expires})=>/(?:^|\.)sessionExpire$/u.test(name)&&expires>0&&
@@ -65,8 +65,10 @@ export function createProductSignIn({context,origin,onDiagnostic=()=>{},onIdle=(
     // A product that does not know the request has no such idle time.
     if(status===404)offered=false;
     if(status===200)await look();
-    if(status!==told){
+    // For the journal: a new answer at once, the same one every ten minutes.
+    if(status!==told||now()-toldAt>=TOLD_MS){
       told=status;
+      toldAt=now();
       onDiagnostic({kind:"sign_in_renewed",status:status??0,...(until===null?{}:{left_s:Math.max(0,Math.round((until-now())/1000))})});
     }
     return status;

@@ -404,8 +404,11 @@ function downloaded(event){
 function diagnostic(event){
  const data=explained(event);
  if(data){
-   if(now()-lastExplained<200n)return;
-   lastExplained=now();
+   // It comes seldom by itself, and right after another one: it says until when the sign-in lasts.
+   if(data.kind!=="sign_in_renewed"){
+     if(now()-lastExplained<200n)return;
+     lastExplained=now();
+   }
    try{emit("diagnostic",data);}catch{}
    return;
  }

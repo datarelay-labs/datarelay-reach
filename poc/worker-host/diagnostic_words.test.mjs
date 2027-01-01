@@ -43,3 +43,7 @@ test("every step of a restore leaves as a counter, and a step that did not happe
  const steps={kind:"restore_timed",ms:900,launched:500,committed:60,identity:300,handback:4};
  assert.deepEqual(explained({...steps,watched:undefined,url:"https://example.com/"}),steps);
 });
+
+test("a renewed sign-in leaves as the product's answer and the seconds it has left, and nothing else",()=>{
+ assert.deepEqual(explained({kind:"sign_in_renewed",status:200,left_s:3600,cookie:"SECRET"}),{kind:"sign_in_renewed",status:200,left_s:3600});
+});

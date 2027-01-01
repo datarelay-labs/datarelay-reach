@@ -107,6 +107,11 @@ const server=https.createServer({key,cert},async(req,res)=>{
  if(req.url==="/"&&req.method==="GET")
    return res.writeHead(200,{"content-type":"text/html"}).end("<main>Registered synthetic DP fixture</main>"+(selectedMode?
      '<h1 id="selected"></h1><script>document.getElementById("selected").textContent="Inherited UI tenant: "+(localStorage.getItem("selectedTenant")||"none")</script>':""));
+ // The product's idle time, an hour here: only this request renews it.
+ if(req.url==="/api/keep_session"&&req.method==="GET"&&authenticated){
+  res.setHeader("set-cookie",`local.sessionExpire=1; Secure; Path=/; Expires=${new Date(Date.now()+3600000).toUTCString()}`);
+  return json({});
+ }
  if(req.url==="/auth/is_authenticated"&&req.method==="GET")return json({isAuthenticated:authenticated});
  if(req.url==="/auth/build_hash"&&req.method==="GET")return json({data:build});
  if(!authenticated)return json({},401);
