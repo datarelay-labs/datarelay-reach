@@ -67,6 +67,9 @@ C→W means Core to worker and W→C means worker to Core. For methods supplied 
 | return | `cancelHuman` | C→W | closure | once per human cancellation | revokes viewer and scope | B:269,319; S:647–651; H:103 | Core REQUEST to worker tied to live viewer lease |
 | return | `returnControl` | C→W | closure | per hand-back attempt | input drain, revoke, verify before AI | B:269–272,320; S:499–529,652; C:63 | Core REQUEST to worker with verified lease, page and generation once viewer protocol exists |
 | return | `restoreSession` | C→W | closure | per restore | verifies saved sign-in | B:296; S:534–560,652 | Core REQUEST to worker, or part of open request |
+| return | `openBare` | C→W | closure | once per restore of a registered product | an empty document at the approved origin, answered in the worker | `browser/bare_document.mjs` | part of open request. Nothing crosses. |
+| return | `restoreIdentity` | C→W | closure | once per restore of a registered product | the product's own word for account and build | `browser/registered_native_reads.mjs`; `browser/product_sign_in.mjs` | part of open request, like `restoreSession` |
+| return | `bareShown` | C→W | closure | per reauth attempt | whether the empty document is still there | `browser/bare_document.mjs` | stays in the worker. Nothing crosses. |
 | return | `restoreFailure` | C→W | closure | per failed restore | fixed diagnostics | B:299; S:533,652 | Core REQUEST to worker, preferably fixed reason in restore RESPONSE |
 | return | `captureLoginBaseline` | C→W | closure | once per login/reauth attempt | binding-local cookie evidence | B:265,316; S:652 | Core REQUEST to worker as part of open or reauth. Keep values local. |
 | return | `restoreEvidence` | W→C | closure | once per restore | which page showed the saved sign-in | S:620,806; B:347 | page name in the restore result of the open RESPONSE. No address and no content. |

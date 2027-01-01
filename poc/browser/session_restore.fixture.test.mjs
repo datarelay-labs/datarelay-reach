@@ -7,7 +7,7 @@ import {openBrowserBinding} from "./browser_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
 
-async function fixture(t,{lateLoginForm=false,user="wrong-user",keepOnMove=false,held=()=>0}={}){
+async function fixture(t,{lateLoginForm=false,failing=false,user="wrong-user",keepOnMove=false,held=()=>0}={}){
  const {key,cert,pin}=await createRelayCertificate();
  const requests=[],identityRequests=[];
  const server=createServer({key,cert},(req,res)=>{
@@ -21,6 +21,7 @@ async function fixture(t,{lateLoginForm=false,user="wrong-user",keepOnMove=false
   // A site that keeps a sign-in while the person moves the mouse: each answer gives the cookie a new end.
   if(req.url==="/sliding"||req.url==="/keep")res.setHeader("set-cookie","sid=fixture; Secure; HttpOnly; Path=/; Max-Age=20");
   if(req.url==="/keep")return json({});
+  if(req.url==="/me")return res.writeHead(failing?502:200,{"content-type":"application/json"}).end("{}");
   if(req.url==="/login"){
    res.setHeader("set-cookie",["sid=fixture; Secure; Path=/","private=fixture; Secure; HttpOnly; Path=/"]);
   }
@@ -29,6 +30,7 @@ async function fixture(t,{lateLoginForm=false,user="wrong-user",keepOnMove=false
    '<!doctype html><script>window.initialToken=localStorage.getItem("token")'+
    // Only for the test that moves the mouse: the browser sends a page a move of its own after its first layout.
    (keepOnMove?';addEventListener("mousemove",()=>fetch("/keep"),{once:true})':"")+
+   (failing?';fetch("/me")':"")+
    (lateLoginForm?';setTimeout(()=>document.body.insertAdjacentHTML("beforeend","<input type=password aria-label=Password>"),1500)':"")+
    (held()?';setTimeout(()=>{for(const until=Date.now()+'+held()+';Date.now()<until;);},100)':"")+
    '</script><main>Fixture</main>');
@@ -155,6 +157,18 @@ test("a restore whose application shows its sign-in form shortly after load is a
  const restored=await open({restoreState});
  assert.deepEqual(restored.outcomes,[{outcome:"FAILED",reason:"sign_in_form"}],"the sign-in form that appeared after load was noticed");
  assert.equal(restored.binding.browserControlAvailable(),false,"the AI is not given a page that is asking for a password");
+});
+
+test("a sign-in form that an application shows because its own server failed is no word against the saved sign-in",{timeout:60000},async t=>{
+ const {open,origin}=await fixture(t,{lateLoginForm:true,failing:true});
+ const first=await open();
+ await first.page.goto(origin+"/login");
+ assert.equal(await first.binding.returnControl(),true);
+ const restoreState=await first.binding.captureState();
+ await first.binding.dispose();
+ const restored=await open({restoreState});
+ assert.deepEqual(restored.outcomes,[{outcome:"FAILED",reason:"site_unavailable"}]);
+ assert.equal(restored.binding.browserControlAvailable(),false,"and it is no word for it either");
 });
 
 // A large console computes for many seconds when it opens, longer still on a server that has much to do. It was taken for a sign-in form,

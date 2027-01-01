@@ -505,9 +505,20 @@ pub(crate) fn activation_status(activation: &SiteActivation) -> &'static str {
         SiteActivation::ReauthUnavailable => "REAUTH_UNAVAILABLE",
         SiteActivation::Capacity(_) => "CAPACITY_WAIT",
         SiteActivation::SiteBusy => "SITE_BUSY",
-        SiteActivation::SiteUnavailable => "SITE_UNAVAILABLE",
+        SiteActivation::SiteUnavailable | SiteActivation::Unconfirmed => "SITE_UNAVAILABLE",
         SiteActivation::ViewerUnavailable => "VIEWER_UNAVAILABLE",
     }
+}
+
+/// The site gave no answer to go by while its saved sign-in was tried. Nothing is known against the sign-in, so no link is given.
+pub(crate) fn unconfirmed(site: &str) -> Value {
+    json!({
+        "status": "SITE_UNAVAILABLE", "site_id": site,
+        "data": {
+            "effect": "none", "reason": "sign_in_not_confirmed", "saved_sign_in": true,
+            "next": "The site did not answer well enough to try the saved sign-in. It is kept, and nobody has to sign in. Make the same call again in about ten seconds.",
+        },
+    })
 }
 
 /// The outcome of opening a site: its status record when it is open, otherwise the refusal.
@@ -529,6 +540,9 @@ pub(crate) async fn opened(
                 .collect::<Vec<_>>());
         }
         return record;
+    }
+    if matches!(activation, SiteActivation::Unconfirmed) {
+        return unconfirmed(&site.site_id.to_string());
     }
     let mut refusal = status(code);
     if matches!(
@@ -2295,6 +2309,18 @@ pub(crate) mod tests {
         let result = call(&busy, "site_login", json!({"origin": "https://x.example"})).await;
         assert_eq!(result["status"], "SITE_BUSY");
         assert!(result["site_id"].is_string());
+        // A site that gave no answer to go by is no reason to have the person sign in.
+        let silent = Fake::new(vec![]).answering(SiteActivation::Unconfirmed);
+        let result = call(
+            &silent,
+            "site_login",
+            json!({"origin": "https://x.example"}),
+        )
+        .await;
+        assert_eq!(result["status"], "SITE_UNAVAILABLE");
+        assert_eq!(result["data"]["reason"], "sign_in_not_confirmed");
+        assert_eq!(result["data"]["saved_sign_in"], true);
+        assert!(result.get("login_url").is_none());
     }
 
     #[tokio::test]

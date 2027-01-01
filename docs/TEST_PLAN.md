@@ -1531,6 +1531,12 @@ Measured on one machine against a stand-in that computes for twice eight seconds
 
 `session_split.fixture.test.mjs` holds what may not change: the proof is the registered account on an approved build; signed out, another account or another build leads to the application and its sign-in form as before; a sign-in the product ends during the Work ends the browser; two Works keep their own sign-in, tenant and page; no `browser_*` tool, onlooker or person who takes over ever gets the empty document; what is saved at the end is what was restored.
 
+### A sign-in that lasts as long as it is used (2027-01-01)
+
+On PoC APAC the person had to sign in again at 20:12, 21:21 and 23:20 although assistants were at work. The sign-in of 20:20 was good at 21:19 and refused at 21:21, that of 21:32 was good at 22:29 and refused at 23:20, and earlier ones had lived for 352 and 631 minutes. What made the difference is in the product's web application: only input on its pages renews the sign-in, and in those two hours only the Native API had been used. Two more causes were in Reach. At 23:50:24 a browser that had rested since 23:35 was closed and its older copy took the place of the renewed one saved eight seconds before. And a form that the application shows while its server does not answer was taken for the site's word.
+
+`sign_in_renewal.fixture.test.mjs` has a stand-in that does what the product's application does, with an idle time of seconds. All eight tests fail on the code before. The rules of what is saved are in `an_older_sign_in_never_takes_the_place_of_a_newer_one`, the tries before the person is asked in `a_sign_in_that_could_not_be_confirmed_is_tried_again_a_few_times_before_the_person_is_asked`.
+
 ## Foundation rework (2026-12-29)
 
 What runs in CI is in `.engineering/tests.yaml`; the ledger is [FOUNDATION_REWORK](FOUNDATION_REWORK.md) and the verdict on every

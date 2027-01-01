@@ -320,6 +320,8 @@ pub(crate) struct Workers {
     /// person signs in to the site once, whichever work session asked, and the work sessions that follow find that
     /// sign-in waiting. Openings that restore a saved sign-in never take it.
     signing_in: reach_sync::Mutex<GateMap<(String, String)>>,
+    /// Saved sign-ins that could not be tried to an end, per member and site: how often in a row, and when last.
+    unconfirmed: reach_sync::Mutex<HashMap<(String, String), Tries>>,
     /// The seats of the member's browsers that are being opened: capacity is decided and taken in one step under the map's
     /// lock, so two openings never take the same seat and a browser that is starting counts as one.
     reserved: Reserved,
@@ -616,6 +618,7 @@ struct Control {
     restore_failure: Mutex<Option<(String, bool)>>,
     /// What the last save of the session came to (one word), so a repeated result is told once.
     save_note: Mutex<&'static str>,
+    sign_in_ends: Mutex<SignInEnds>,
     return_attempt: Mutex<Option<HeaderMap>>,
     /// Held while the session's state is captured and written, so a periodic save never lands after the final one.
     save_lock: Mutex<()>,
@@ -681,6 +684,7 @@ impl Control {
             end_reason: Mutex::new(None),
             restore_failure: Mutex::new(None),
             save_note: Mutex::new(""),
+            sign_in_ends: Mutex::new(SignInEnds::default()),
             return_attempt: Mutex::new(None),
             save_lock: Mutex::new(()),
             hand_back: Mutex::new(()),
@@ -764,7 +768,7 @@ impl Control {
             Phase::Open
         } else {
             match *self.save_note.lock().unwrap() {
-                "saved" => Phase::Saved,
+                "saved" | "current" => Phase::Saved,
                 "" => Phase::SavePending,
                 _ => Phase::SaveIncomplete,
             }
@@ -929,6 +933,7 @@ fn outcome_word(outcome: &SiteActivation) -> &'static str {
         SiteActivation::Capacity(reason) => reason,
         SiteActivation::SiteBusy => "site_busy",
         SiteActivation::SiteUnavailable => "site_unavailable",
+        SiteActivation::Unconfirmed => "sign_in_not_confirmed",
         SiteActivation::ViewerUnavailable => "viewer_unavailable",
     }
 }
@@ -1048,6 +1053,7 @@ impl Workers {
             opening: Default::default(),
             opening_public: Default::default(),
             signing_in: Default::default(),
+            unconfirmed: Default::default(),
             reserved: Default::default(),
             evicted: Default::default(),
             ended: Default::default(),
@@ -1426,6 +1432,22 @@ impl Workers {
         {
             Ok(mut entry) => {
                 entry.forced_login = fresh;
+                // The saved sign-in could not be tried to an end, which says nothing against it. The person is asked to sign in
+                // only when it goes on: for a call of an assistant the browser goes, and the next call tries again.
+                let ready = entry.control.ready.load(Ordering::Acquire);
+                let kept = matches!(
+                    *entry.control.restore_failure.lock().unwrap(),
+                    Some((_, true))
+                );
+                if opening == Opening::Assistant && self.try_again_later(member, id, !ready && kept)
+                {
+                    self.close(entry, false).await;
+                    crate::observe::event(
+                        "sign_in_not_confirmed",
+                        &[("site", &id), ("work", &work)],
+                    );
+                    return SiteActivation::Unconfirmed;
+                }
                 let mut live = self.live.lock().await;
                 if !current()
                     || !self.still_allowed(&entry)
@@ -1466,6 +1488,18 @@ impl Workers {
                 failure
             }
         }
+    }
+
+    /// Whether a saved sign-in that could not be confirmed is tried again with the next call instead of asking the person: for
+    /// `UNCONFIRMED_TRIES` tries that are `UNCONFIRMED_APART` apart. One that came to an end starts the count anew.
+    fn try_again_later(&self, member: &str, id: &str, unconfirmed: bool) -> bool {
+        let key = (member.to_owned(), id.to_owned());
+        let mut tries = self.unconfirmed.lock().unwrap();
+        if !unconfirmed {
+            tries.remove(&key);
+            return false;
+        }
+        counted_try(tries.entry(key).or_insert((0, None)), Instant::now())
     }
 
     /// The sign-in another work session of the member is waiting for on the site, as the answer for this one.
@@ -1770,7 +1804,7 @@ impl Workers {
         };
 
         let file_limits = self.evidence.limits.worker();
-        let timed_site = site.site_id.clone();
+        let timed_site = site.site_id;
         let (worker, ready, browser, restore_report) = tokio::task::spawn_blocking(move || {
             let prepared = opened_at.elapsed();
             let worker = supervisor.spawn_admitted(WorkerKind::Browser, &member, WorkerLimits {
@@ -2143,8 +2177,8 @@ impl Workers {
                                         lease: &lease,
                                         work: &work,
                                         site: &site,
+                                        control: &control,
                                     },
-                                    control.opened_at,
                                 );
                                 note_save(&control, &lease, &site, "hand_back", &saved, true);
                                 *control.last_save.lock().unwrap() = Instant::now();
@@ -2797,8 +2831,8 @@ impl Workers {
                             lease: &lease,
                             work: &work,
                             site: &site,
+                            control: &control,
                         },
-                        control.opened_at,
                     );
                     note_save(&control, &lease, &site, "periodic", &saved, false);
                 }
@@ -2867,8 +2901,8 @@ impl Workers {
                         lease: &entry.lease,
                         work: &entry.work,
                         site: &entry.site,
+                        control: &entry.control,
                     },
-                    entry.control.opened_at,
                 );
                 note_save(
                     &entry.control,
@@ -2882,7 +2916,10 @@ impl Workers {
             } else {
                 Ok(Save::Skipped("not_signed_in"))
             };
-            let preserved = matches!(saved, Ok(Save::Written | Save::WrittenPartial));
+            let preserved = matches!(
+                saved,
+                Ok(Save::Written | Save::WrittenPartial | Save::Current)
+            );
             let dispose = request(
                 &entry.worker,
                 "close",
@@ -4026,6 +4063,7 @@ struct Opened<'a> {
     lease: &'a Lease,
     work: &'a str,
     site: &'a Site,
+    control: &'a Control,
 }
 
 /// Captures the open session's state from its worker and saves it, sealed to the member and site. `false` when there
@@ -4036,9 +4074,13 @@ fn save_state(
     registry: &Registry,
     worker: &WorkerHandle,
     of: Opened<'_>,
-    opened_at: Instant,
 ) -> io::Result<Save> {
-    let Opened { lease, work, site } = of;
+    let Opened {
+        lease,
+        work,
+        site,
+        control,
+    } = of;
     let captured = Instant::now();
     let snapshot = request(worker, "close", json!({"phase":"snapshot"}), 10_000);
     if !snapshot.is_ok() {
@@ -4054,10 +4096,11 @@ fn save_state(
     let result = worker
         .read_result(&snapshot)
         .map_err(|_| io::Error::other("snapshot_unreadable"))?;
+    *control.sign_in_ends.lock().unwrap() = SignInEnds::of(&result["state"]);
     persist_in_order(
         &lease.member,
         &site.site_id.to_string(),
-        opened_at,
+        control.opened_at,
         captured,
         || {
             let registered = registry
@@ -4070,6 +4113,55 @@ fn save_state(
                 .map_err(|error| io::Error::other(known_word(&error, "persist_failed")))
         },
     )
+}
+
+/// How often in a row, and when last.
+type Tries = (u32, Option<Instant>);
+const UNCONFIRMED_TRIES: u32 = 3;
+const UNCONFIRMED_APART: Duration = Duration::from_secs(10);
+
+/// Counts one try at a time: several work sessions that find the site without an answer at once are one.
+fn counted_try(tries: &mut Tries, now: Instant) -> bool {
+    let (count, last) = tries;
+    if last.is_some_and(|at| now.duration_since(at) >= UNCONFIRMED_APART * 30) {
+        *count = 0;
+    }
+    if last.is_none_or(|at| now.duration_since(at) >= UNCONFIRMED_APART) {
+        *count += 1;
+        *last = Some(now);
+    }
+    *count <= UNCONFIRMED_TRIES
+}
+
+/// What a captured state says of its sign-in, for the journal: when the person signed in, and when the site ends it unless it is
+/// used. Times only.
+#[derive(Debug, Clone, Copy, Default)]
+struct SignInEnds {
+    signed_in: Option<f64>,
+    until: Option<f64>,
+}
+
+impl SignInEnds {
+    fn of(state: &Value) -> Self {
+        Self {
+            signed_in: state["signedInAt"].as_f64(),
+            until: state["renewedUntil"]
+                .as_f64()
+                .or_else(|| state["upstreamExpiresAt"].as_f64()),
+        }
+    }
+    fn seconds(ms: Option<f64>) -> String {
+        ms.map_or_else(
+            || "unknown".to_owned(),
+            |ms| format!("{:.0}", (ms / 1000.0).max(0.0)),
+        )
+    }
+    fn age(self) -> String {
+        Self::seconds(self.signed_in.map(|at| now() as f64 - at))
+    }
+    fn left(self) -> String {
+        Self::seconds(self.until.map(|at| at - now() as f64))
+    }
 }
 
 /// Browsers of several work sessions save the one sign-in of the site. A snapshot taken before another browser's was
@@ -4134,9 +4226,13 @@ enum Save {
     /// The sign-in was saved without its localStorage, which the page did not hand over in time; the localStorage of the last
     /// good save was kept in its place.
     WrittenPartial,
+    /// What is saved is this sign-in already, or a newer one of the same site: it stays, and only what the work session had chosen
+    /// on the site is added.
+    Current,
     /// Nothing was written, for one reason: `no_state` (the browser had nothing to hand over), `signed_out` (it shows the site's sign-in page), `session_end_passed`
-    /// (the session's own end or the application's has passed or is not a time), `site_not_registered` or `stale`
-    /// (another browser of the site saved a snapshot taken after this one).
+    /// (the session's own end or the application's has passed or is not a time), `site_not_registered`, `stale`
+    /// (another browser of the site saved a snapshot taken after this one) or `ended_meanwhile` (this very sign-in is not saved any
+    /// more: the site refused it in another browser, or its time ran out).
     Skipped(&'static str),
 }
 
@@ -4153,6 +4249,7 @@ fn note_save(
     let word: &'static str = match saved {
         Ok(Save::Written) => "saved",
         Ok(Save::WrittenPartial) => "saved_partial",
+        Ok(Save::Current) => "current",
         Ok(Save::Skipped(reason)) => reason,
         Err(error) => known_word(error, "snapshot_failed"),
     };
@@ -4161,8 +4258,9 @@ fn note_save(
         return;
     }
     *last = word;
+    let ends = *control.sign_in_ends.lock().unwrap();
     crate::observe::event(
-        if word == "saved" || word == "saved_partial" {
+        if matches!(word, "saved" | "saved_partial" | "current") {
             "session_saved"
         } else {
             "session_not_saved"
@@ -4172,6 +4270,14 @@ fn note_save(
             ("session", &lease.session),
             ("trigger", &trigger),
             ("result", &word),
+            // How long ago the person signed in, when the sign-in ends at the site unless it is used, and when an assistant or
+            // the person last did something in this browser.
+            ("age_s", &ends.age()),
+            ("left_s", &ends.left()),
+            (
+                "used_s",
+                &control.last_activity.lock().unwrap().elapsed().as_secs(),
+            ),
         ],
     );
 }
@@ -4215,6 +4321,25 @@ fn prune_saved_sign_ins(
         tx.commit()?;
     }
     Ok(stale.len())
+}
+
+/// Whether `held` is an older sign-in than the `saved` one: the person has signed in again since, or the site has given the same
+/// sign-in a later end since. Only what both carry is compared.
+fn older_sign_in(saved: &Value, held: &Value) -> bool {
+    let time = |state: &Value, name: &str| state[name].as_f64().filter(|at| at.is_finite());
+    let both = |name| time(saved, name).zip(time(held, name));
+    if let Some((saved_at, held_at)) = both("signedInAt") {
+        if saved_at != held_at {
+            return held_at < saved_at;
+        }
+        // The product's own marks have run out in this browser, and not in the saved sign-in.
+        if time(saved, "renewedUntil").is_some() && time(held, "renewedUntil").is_none() {
+            return true;
+        }
+    }
+    both("renewedUntil")
+        .or_else(|| both("upstreamExpiresAt"))
+        .is_some_and(|(saved, held)| held + 1000.0 < saved)
 }
 
 #[cfg(test)]
@@ -4272,6 +4397,32 @@ fn persist_state(
         .cloned();
     if !partial {
         works = Some(view::remember(works.as_ref(), work, &state, now()));
+    }
+    // A browser that was opened with a saved sign-in and has not changed it has nothing newer. One that holds an older sign-in, or
+    // the same one as it was before another browser renewed it, must not put it over the newer: that one would end sooner, or has
+    // been replaced at the site already.
+    let unchanged = result["unchanged"] == true;
+    let usable = earlier
+        .as_ref()
+        .is_some_and(|record| judge_reason(record, now(), u64::MAX).is_ok());
+    if unchanged && !usable {
+        return Ok(Save::Skipped("ended_meanwhile"));
+    }
+    if let Some(record) = earlier
+        .as_ref()
+        .filter(|record| usable && (unchanged || older_sign_in(&record["state"], &state)))
+    {
+        if let Some(works) = works {
+            let mut record = record.clone();
+            record["works"] = works;
+            tx.put(
+                "session-state",
+                &path,
+                legacy::seal_envelope(key, &aad, &record)?,
+            )?;
+            tx.commit()?;
+        }
+        return Ok(Save::Current);
     }
     if partial {
         // The pages did not hand over their localStorage. The cookies are fresh; the localStorage is what the last good save held,
@@ -5068,6 +5219,129 @@ mod tests {
         );
     }
 
+    /// PoC APAC, 2027-01-01: one browser renewed the sign-in and saved it; eight seconds later one that had rested since before was
+    /// closed for being idle, and its older copy took the place of the renewed one. The product ended it an hour after that.
+    #[test]
+    fn an_older_sign_in_never_takes_the_place_of_a_newer_one() {
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::open(root.path().join("metadata")).unwrap();
+        let site = Site {
+            site_id: Uuid::new_v4(),
+            alias: "fixture".into(),
+            origin: "https://site.example".into(),
+            kind: reach_gateway::sites::Kind::Generic,
+            account: None,
+            created: String::new(),
+            updated: String::new(),
+        };
+        let key = [94; 32];
+        let hour = 3_600_000;
+        let begun = now();
+        let held = |cookie: &str, signed_in: u64, until: Option<u64>, tenant: &str| {
+            let mut state = json!({"cookies":[{"value":cookie}],"signedInAt":signed_in,"origins":[{
+                "origin":"https://site.example","localStorage":[{"name":"viewedEntity","value":tenant}]}]});
+            if let Some(until) = until {
+                state["renewedUntil"] = json!(until);
+            }
+            json!({"state":state,"sessionExpiresAt":null})
+        };
+        let save =
+            |work: &str, result| persist_state(&store, &key, "alice", work, &site, result).unwrap();
+        let there = |work: &str| {
+            let (state, _) =
+                restore_checked(&store, &key, "alice", work, &site, 86_400_000).unwrap();
+            let state = state.unwrap();
+            (
+                state["cookies"][0]["value"].as_str().unwrap().to_owned(),
+                state["origins"][0]["localStorage"][0]["value"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            )
+        };
+        let is = |cookie: &str, tenant: &str| (cookie.to_owned(), tenant.to_owned());
+        assert_eq!(
+            save(
+                "ws_a",
+                held("first", begun, Some(begun + hour), "Rick Test")
+            ),
+            Save::Written
+        );
+        assert_eq!(
+            save(
+                "ws_b",
+                held("renewed", begun, Some(begun + 2 * hour), "Sales")
+            ),
+            Save::Written
+        );
+        // The same sign-in as it was before: later in time, older in what it holds. What the Work had chosen is kept all the same.
+        assert_eq!(
+            save("ws_a", held("first", begun, Some(begun + hour), "Lab")),
+            Save::Current
+        );
+        assert_eq!(there("ws_a"), is("renewed", "Lab"));
+        // One whose marks have run out altogether.
+        assert_eq!(
+            save("ws_a", held("first", begun, None, "Lab")),
+            Save::Current
+        );
+        // The person has signed in again. The browser of the sign-in before goes on using its own, and even renews it.
+        assert_eq!(
+            save(
+                "ws_c",
+                held("again", begun + 10, Some(begun + hour), "Sales")
+            ),
+            Save::Written
+        );
+        assert_eq!(
+            save(
+                "ws_b",
+                held("renewed", begun, Some(begun + 3 * hour), "Sales")
+            ),
+            Save::Current
+        );
+        assert_eq!(there("ws_b"), is("again", "Sales"));
+        // A browser that never changed what it was given.
+        let mut untouched = held("first", begun + 10, Some(begun + hour), "Rick Test");
+        untouched["unchanged"] = json!(true);
+        assert_eq!(save("ws_d", untouched.clone()), Save::Current);
+        assert_eq!(there("ws_d"), is("again", "Rick Test"));
+        // The site refused this sign-in in another browser: that is not undone by one that still holds it.
+        let offered = saved_mark(&store, "alice", &site);
+        assert!(end_saved(&store, &key, "alice", &site, "rejected_by_site", offered).unwrap());
+        assert_eq!(save("ws_d", untouched), Save::Skipped("ended_meanwhile"));
+        assert_eq!(
+            saved_standing(&store, &key, "alice", &site, 86_400_000).unwrap(),
+            Saved::Ended("rejected_by_site")
+        );
+        // What a browser did renew takes the place of one that ended.
+        assert_eq!(
+            save(
+                "ws_d",
+                held("alive", begun + 10, Some(begun + 2 * hour), "Lab")
+            ),
+            Save::Written
+        );
+    }
+
+    #[test]
+    fn a_sign_in_that_could_not_be_confirmed_is_tried_again_a_few_times_before_the_person_is_asked()
+    {
+        let begun = Instant::now();
+        let at = |seconds| begun + Duration::from_secs(seconds);
+        let mut tries = (0, None);
+        // Many work sessions at once are one try.
+        for seconds in [0, 0, 1, 9, 10, 19, 20, 29] {
+            assert!(counted_try(&mut tries, at(seconds)), "{seconds}");
+        }
+        assert!(!counted_try(&mut tries, at(30)));
+        assert!(!counted_try(&mut tries, at(45)));
+        assert!(
+            counted_try(&mut tries, at(400)),
+            "a later trouble is another one"
+        );
+    }
+
     /// PoC APAC, 2026-12-25: a work session that had chosen one tenant was closed for being idle, two others saved after it,
     /// and it came back in their tenant.
     #[test]
@@ -5293,6 +5567,8 @@ mod tests {
             "proof_page_closed",
             "not_ready",
             "phase_changed",
+            "product_unavailable",
+            "site_unavailable",
         ] {
             assert_eq!(
                 restore_verdict(&json!({"outcome":"FAILED","reason":reason})),

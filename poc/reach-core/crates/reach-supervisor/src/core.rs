@@ -368,7 +368,7 @@ fn diagnostic_vocabulary(data: &Value) -> Value {
         "reply",
         "operation",
     ];
-    const COUNTERS: [&str; 24] = [
+    const COUNTERS: [&str; 25] = [
         "status",
         "route",
         "rounds",
@@ -383,6 +383,7 @@ fn diagnostic_vocabulary(data: &Value) -> Value {
         "aria",
         "data",
         "other",
+        "left_s",
         "launched",
         "committed",
         "identity",

@@ -26,6 +26,8 @@ export function explained(event){
  }else if(event.kind==="restore_timed"){
    data={kind:event.kind,ms:event.ms,launched:event.launched,committed:event.committed,identity:event.identity,loaded:event.loaded,
      watched:event.watched,proven:event.proven,handback:event.handback};
+ }else if(event.kind==="sign_in_renewed"){
+   data={kind:event.kind,status:event.status,left_s:event.left_s};
  }else return null;
  const out={};
  for(const [key,value] of Object.entries(data)){

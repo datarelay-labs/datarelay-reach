@@ -285,7 +285,7 @@ async function operation(name,args,signal,until,takeover){
      const state=captured.state??null;
      const storage=state&&!captured.partial?await binding.storageUsage().catch(()=>null):null;
      const expires=binding.sessionExpiresAt();
-     return {status:"OK",state,storage,sessionExpiresAt:Number.isFinite(expires)?expires:null,
+     return {status:"OK",state,storage,sessionExpiresAt:Number.isFinite(expires)?expires:null,...(state&&captured.unchanged===true?{unchanged:true}:{}),
        ...(state===null&&FIXED_WORD.test(captured.reason??"")?{reason:captured.reason}:{}),
        ...(state&&FIXED_WORD.test(captured.partial??"")?{partial:captured.partial}:{}),...(state&&captured.dropped?{dropped:captured.dropped}:{})};
    }

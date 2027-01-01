@@ -276,6 +276,7 @@ async fn requires_login(plane: &dyn Plane, member: &str, site: &str) -> BindingR
         SiteActivation::Ready | SiteActivation::Login(_) | SiteActivation::AuthRequired => {
             sign_in_required(plane, site)
         }
+        SiteActivation::Unconfirmed => reply(crate::tools::unconfirmed(site)),
         other => {
             let mut refusal = status(activation_status(&other));
             refusal["site_id"] = json!(site);

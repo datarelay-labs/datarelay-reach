@@ -16,6 +16,7 @@ import {credentialFields,identifierFields,pageBlank,protectedBrowserView} from "
 import {prepareRestore} from "./session_restore.mjs";
 import {waitUntilQuiet} from "./restore_quiet.mjs";
 import {openBareDocument} from "./bare_document.mjs";
+import {createProductSignIn} from "./product_sign_in.mjs";
 
 const unavailable=()=>({authenticated:false,binding_invalid:true});
 // What the service calls it too when it ends a browser nobody signed in to.
@@ -47,12 +48,6 @@ async function countStoredRecords(){
     }finally{database.close();}
   }
   return [known.length,records];
-}
-
-// Runs in the page. True only when the product says that nobody is signed in; no answer says nothing.
-async function askSignedOut(){
-  const reply=await fetch("/auth/is_authenticated",{credentials:"same-origin",redirect:"error",cache:"no-store"});
-  return reply.status===401||reply.status===200&&(await reply.json())?.isAuthenticated===false;
 }
 
 // The universal tunnel leaves HTTPS opaque. Intercept only the marked browser
@@ -154,7 +149,7 @@ export async function readOriginalDownload(context,frame,{url,kind},timeout,auth
 }
 
 export function bindPlaywrightSession({page,origin,account,registeredNativeAccount,createRegisteredReads,generic=false,registeredSite=false,publicContext=false,registeredOrigin=()=>null,checkRegisteredOrigin,workerOwned=false,publicNavigation=()=>null,settleDenials=async()=>{},revokeHuman,closeBrowser,loginTtlMs,sessionTtlMs,
-  frameRest=null,beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,restoredUpstreamKeys=null,captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,onDownload,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
+  frameRest=null,beforeIdleClose,preserveOnDispose=()=>false,browserSettings,restoredExpiresAt,restoredUpstreamExpiresAt=null,restoredUpstreamKeys=null,restoredSignIn=null,onProductDiagnostic=()=>{},captureAllowed=()=>false,beforeLogout=()=>{},onClosed=()=>{},idleTtlMs=null,onHumanAuthentication=()=>{},onControlVerified=()=>{},requestFailures=()=>[],onDiagnostic=null,onDownload,effectGate=null,createSessionAuth,createAdapter=null,spool=null,downloadResponses=null,context=null,tabs=null,siteMatcher=generic?createSiteMatcher(origin):createExactOriginMatcher(origin)}){
   if(!publicContext)origin=settings(origin).origin;
   if(!page||!["url","evaluate","once","off"].every(key=>typeof page[key]==="function")||
      (generic?(account!==undefined||createSessionAuth!==undefined||createAdapter!==null):
@@ -174,6 +169,15 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // site has slid its cookie since, and would close a sign-in that is still good. Anything but a short list of names is ignored.
   let upstreamTimer,upstreamKeys=Array.isArray(restoredUpstreamKeys)&&restoredUpstreamKeys.length>0&&restoredUpstreamKeys.length<=64&&
     restoredUpstreamKeys.every(key=>typeof key==="string"&&key.length<=4096)?[...restoredUpstreamKeys]:null;
+  // When the person signed in, as it goes with the saved sign-in from browser to browser: an older one never takes its place.
+  let signedInAt=Number.isSafeInteger(restoredSignIn?.signedInAt)?restoredSignIn.signedInAt:null,takenOver=false;
+  // A registered product can be asked about its sign-in, and is told that it is being used (product_sign_in.mjs).
+  const product=registeredNativeAccount!==undefined&&context?createProductSignIn({context,origin,onDiagnostic:event=>onProductDiagnostic(event),
+    onIdle:()=>{if(phase!=="AI"||aiCalls>0)return false;preserve=true;browserClosed("idle");return true;}}):null;
+  const renewedByPage=value=>{
+    try{if(value.status()===200&&new URL(value.url()).pathname===product.path&&onApprovedSite(value.frame().page()))product.renewed();}catch{}
+  };
+  if(product)context.on("response",renewedByPage);
   const cookieKey=({name,domain,path,partitionKey})=>JSON.stringify([name,domain,path,partitionKey]);
   // While an AI call is in progress, a sign-in page or 401 it meets is answered in-band (AUTH_REQUIRED with a native
   // sign-in in the same view). Only what happens with no AI call running closes the view as signed out.
@@ -296,6 +300,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     clearTimeout(upstreamTimer);
     for(const remove of observedPages.values())remove();
     stopTracking?.();
+    product?.close();
+    if(product)context.off("response",renewedByPage);
     if(tabs)context.off("close",browserClosed);
     page.off("close",browserClosed);
     page.off("crash",browserClosed);
@@ -315,6 +321,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     artifacts.close();
     clearTimeout(timer);
     clearTimeout(upstreamTimer);
+    product?.close();
   }
   function browserClosed(reason="error"){
     endBrowserScope();
@@ -520,7 +527,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     for(;;){
       await applicationOpened();
       if(!await bareShown(candidate))return {status:"OK"};
-      if(!openingApplication)return leaveBare(()=>navigation.get(candidate).open());
+      // Renewed first: an application that finds its marks run out signs out on the server.
+      if(!openingApplication)return leaveBare(async()=>{await product?.used(candidate);return navigation.get(candidate).open();});
     }
   }
   // A person looks on. The AI's own call goes first; one that comes meanwhile waits for the application like for any other page.
@@ -557,12 +565,13 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       if(bare?.page===candidate){
         if(goesItself(name,args[0])){
           await applicationOpened();
-          return leaveBare(()=>fn(...args));
+          return leaveBare(async()=>{await product?.used(candidate);return fn(...args);});
         }
         const opened=await openApplication(candidate);
         if(opened.status!=="OK")return opened;
       }
-      return fn(...args);
+      const renewed=product?.used(candidate);
+      try{return await fn(...args);}finally{await renewed;}
     };
     // Waited for before the call takes its turn among the tabs: what opens the application may hold that turn.
     const inTurn=fn=>async(...args)=>{
@@ -663,8 +672,13 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         thrownAs="handback_activate_error";
         onControlVerified();
         thrownAs="handback_error";
+        page.off("response",failedAnswer);
+        page.off("requestfailed",failedRequest);
+        if(!restoring&&!takenOver)signedInAt=Date.now();
+        takenOver=false;
         phase="AI";
         frames?.start();
+        void product?.look();
         if(!absoluteEnd)absoluteEnd=Math.min(restoredExpiresAt??Infinity,sessionTtlMs===null?Infinity:Date.now()+sessionTtlMs);
         const remaining=absoluteEnd-Date.now();
         deadline(Math.max(1,Math.min(idleTtlMs??Infinity,remaining)),(idleTtlMs??Infinity)<remaining?"idle":expiryReason);
@@ -708,12 +722,31 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     }
     times.identity=Math.round(performance.now()-since);
     if(phase!=="HUMAN")return refuse("not_human_phase");
-    if(!proven){registeredReads?.clear();return null;}
+    if(!proven){
+      registeredReads?.clear();
+      const said=await product?.standing(page);
+      if(phase!=="HUMAN")return refuse("not_human_phase");
+      if(said==="out")return refuse("not_authenticated");
+      // Signed in, on a build without the Native API or as somebody else: the browser may still be used. The call that opens it is
+      // a use of the product, and the application must not find its marks run out.
+      if(said==="in")await product.used(page);
+      return null;
+    }
     restoredPage="not_opened";
     const returned=await returnControl(page,true,true);
     times.handback=Math.round(performance.now()-since)-times.identity;
     return returned||refuse(handbackRefusal??"handback_refused");
   }
+  // While a saved sign-in is tried: whether the site's own server failed an answer. A product that can be asked is asked instead.
+  let siteFailed=false;
+  const failedAnswer=response=>{
+    try{if(response.status()>=500&&siteMatcher.contains(response.url())&&["document","xhr","fetch"].includes(response.request().resourceType()))siteFailed=true;}catch{}
+  };
+  const failedRequest=request=>{
+    try{if(!/ERR_ABORTED/u.test(request.failure()?.errorText??"ERR_ABORTED")&&siteMatcher.contains(request.url())&&["document","xhr","fetch"].includes(request.resourceType()))siteFailed=true;}catch{}
+  };
+  if(restoredSignIn&&generic){page.on("response",failedAnswer);page.on("requestfailed",failedRequest);}
+  const signInRefused=async()=>product?await product.standing(page)==="out":!siteFailed;
   async function restoreSession(times={}){
     const since=performance.now();
     restoreRefusal=null;
@@ -732,7 +765,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
       times.watched=Math.round(performance.now()-since);
       // Only a sign-in form that was seen ends what was saved. A page that was too busy to be looked at says nothing about it.
-      if(!quiet)return refuse(quiet===null?"not_settled":"sign_in_form");
+      // Nor does a form that an application shows because its own server gave no answer.
+      if(!quiet)return refuse(quiet===null?"not_settled":await signInRefused()?"sign_in_form":product?"product_unavailable":"site_unavailable");
       restoredPage=quiet==="blank"?"blank":"shown";
     }
     // A native page can still be navigating when the proof first runs (an application redirect after load), which destroys the
@@ -762,7 +796,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     let timer;
     return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timeout")),ms);})]).finally(()=>clearTimeout(timer));
   };
-  const productSaysSignedOut=async candidate=>await bareShown(candidate)&&await within(candidate.evaluate(askSignedOut),3000).catch(()=>false)===true;
+  const productSaysSignedOut=async candidate=>product!==null&&await bareShown(candidate)&&await product.standing(candidate)==="out";
   async function signInShown(){
     const open=(tabs?tabs.app().map(entry=>entry.page):[page]).filter(candidate=>onApprovedSite(candidate));
     if(!open.length)return false;
@@ -773,6 +807,16 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     return views.every(view=>view?.loginPage===true);
   }
   // `{state}` or `{state:null,reason}`; `partial` is set when the origins could not be read. Reasons are fixed words.
+  // Whether the browser still holds exactly the sign-in it was opened with. It has nothing newer to save then, whatever became of the
+  // saved one meanwhile.
+  function sameSignIn(cookies,origins){
+    if(!restoredSignIn)return false;
+    const held=(cookies,entries)=>JSON.stringify([cookies.map(({name,domain,path,value,expires})=>[name,domain,path,value,Math.round(expires??-1)]).sort(),
+      entries.map(([origin,name,value])=>[origin,name,value]).sort()]);
+    const was=prepareRestore(restoredSignIn,siteMatcher,origin);
+    return held(cookies,[...origins].flatMap(([origin,items])=>items.map(({name,value})=>[origin,name,value])))===
+      held(was.cookies,was.items.map(({origin,name,value})=>[origin,name,value]));
+  }
   const captureStateExplained=quietly(async()=>{
     if(phase!=="AI")return {state:null,reason:"not_ai_phase"};
     const epoch=clientEpoch;
@@ -802,7 +846,10 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
       // Saved with the end the cookies have now, not the one seen at hand-back: a slid sign-in is otherwise thrown away as expired.
       const last=loginEnds(new Map(state.cookies.map(cookie=>[cookieKey(cookie),cookie])))?.last;
       const end=last===undefined?upstreamExpiresAt:last===Infinity?null:last||upstreamExpiresAt;
-      return {state:{cookies,...(registeredSite?{upstreamExpiresAt:end,...(upstreamKeys?{upstreamKeys}:{})}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))},
+      const renewedUntil=product?.endOf(state.cookies)??null;
+      return {...(sameSignIn(cookies,origins)?{unchanged:true}:{}),
+        state:{cookies,...(registeredSite&&signedInAt!==null?{signedInAt}:{}),...(renewedUntil===null?{}:{renewedUntil}),
+        ...(registeredSite?{upstreamExpiresAt:end,...(upstreamKeys?{upstreamKeys}:{})}:{}),origins:[...origins].map(([origin,localStorage])=>({origin,localStorage}))},
         ...(partial?{partial}:{}),...(dropped.cookies||dropped.items?{dropped}:{})};
     }catch{return {state:null,reason:"state_error"};}
   });
@@ -844,6 +891,7 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
   // `keep`: the person takes over in the middle of the AI's work, and the tabs that are open belong to it.
   let kept=null;
   function beginReauthentication({keep=false}={}){
+    takenOver=keep;
     if(!generic||phase!=="AI"||tabGate.active()||!clearClientState())return false;
     phase="HUMAN";
     kept=keep&&generic&&context?new Set(context.pages()):null;
@@ -897,7 +945,9 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
     if(!candidate)return {status:"AUTH_REQUIRED"};
     if(openingApplication)await applicationOpened();
+    const renewed=product?.used(candidate);
     const result=await tabGate.exclusive(async()=>await applicationFor(candidate,input)??registeredReads.execute(candidate,input,signal,until));
+    await renewed;
     await endWhenSignedOut(candidate,result);
     // A read cut off because the session ended says so. Any other failure of the browser keeps its own answer.
     return result?.status==="UPSTREAM_ERROR"&&phase!=="AI"?{status:"AUTH_REQUIRED"}:result;
@@ -907,7 +957,9 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
     const candidate=tabs?.app().find(entry=>entry.id===pageId)?.page;
     if(!candidate)return {status:"AUTH_REQUIRED"};
     if(openingApplication)await applicationOpened();
+    const renewed=product?.used(candidate);
     const result=await tabGate.exclusive(async()=>await applicationFor(candidate,input)??registeredReads.executeEffect(candidate,input,signal));
+    await renewed;
     await endWhenSignedOut(candidate,result);
     return result;
   });

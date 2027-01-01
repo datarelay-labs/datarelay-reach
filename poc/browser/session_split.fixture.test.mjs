@@ -122,7 +122,7 @@ test("without the product's word the application is looked at as before",{timeou
  const site=await product(t),state=await site.signIn("a");
  site.people.delete("a");
  const ended=await site.open(state);
- assert.deepEqual(ended.outcomes,[{outcome:"FAILED",reason:"sign_in_form"}]);
+ assert.deepEqual(ended.outcomes,[{outcome:"FAILED",reason:"not_authenticated"}]);
  assert.deepEqual(ended.binding.listPages(),[]);
  assert.equal(await ended.page.title(),"Product","the person signs in on the application");
  // The person signs in there, as after any refused restore.

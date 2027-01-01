@@ -75,6 +75,9 @@ pub enum SiteActivation {
     Capacity(&'static str),
     SiteBusy,
     SiteUnavailable,
+    /// The saved sign-in could not be tried to an end (the site gave no answer to go by). It is kept and nobody has to sign in:
+    /// the same call is made again in a moment.
+    Unconfirmed,
     ViewerUnavailable,
 }
 
@@ -91,7 +94,7 @@ impl SiteActivation {
             Self::ReauthUnavailable => "REAUTH_UNAVAILABLE",
             Self::Capacity(reason) => reason,
             Self::SiteBusy => "SITE_BUSY",
-            Self::SiteUnavailable => "SITE_UNAVAILABLE",
+            Self::SiteUnavailable | Self::Unconfirmed => "SITE_UNAVAILABLE",
         }
     }
 }

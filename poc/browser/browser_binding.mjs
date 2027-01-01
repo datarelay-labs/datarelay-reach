@@ -268,7 +268,8 @@ export async function openBrowserBinding({origin,pin,connectAddress,nativeCertif
    }
    binding=bindPlaywrightSession({page,browserSettings,publicContext,registeredOrigin,checkRegisteredOrigin,workerOwned,
      publicNavigation:candidate=>{const result=publicNavigation.get(candidate);publicNavigation.delete(candidate);return result;},
-     settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,registeredNativeAccount,createRegisteredReads,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,restoredUpstreamKeys:restoreState?.upstreamKeys,
+     settleDenials:()=>proxy.settleDenials?.(),origin:target.origin,account,registeredNativeAccount,createRegisteredReads,generic,registeredSite,loginTtlMs,sessionTtlMs,idleTtlMs,siteMatcher,beforeIdleClose,preserveOnDispose,restoredExpiresAt:restoreState?.nativeExpiresAt,restoredUpstreamExpiresAt:restoreState?.upstreamExpiresAt,restoredUpstreamKeys:restoreState?.upstreamKeys,restoredSignIn:restoreState??null,
+     onProductDiagnostic:event=>onDiagnostic?.(event),
      captureAllowed:universal?()=>true:captureAllowed,createSessionAuth,
      createAdapter,onClosed,beforeLogout:()=>{mode="CLEANUP";},
      ...(headless&&process.platform==="linux"?{frameRest:{}}:{}),
