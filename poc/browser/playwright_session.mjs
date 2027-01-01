@@ -635,7 +635,8 @@ export function bindPlaywrightSession({page,origin,account,registeredNativeAccou
         settle:()=>page.waitForLoadState("networkidle",{timeout:3000}).catch(()=>{}),
         sleep:ms=>new Promise(resolve=>setTimeout(resolve,ms))});
       times.watched=Math.round(performance.now()-since);
-      if(!quiet)return refuse("sign_in_form");
+      // Only a sign-in form that was seen ends what was saved. A page that was too busy to be looked at says nothing about it.
+      if(!quiet)return refuse(quiet===null?"not_settled":"sign_in_form");
       restoredPage=quiet==="blank"?"blank":"shown";
     }
     // A native page can still be navigating when the proof first runs (an application redirect after load), which destroys the

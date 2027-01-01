@@ -48,12 +48,29 @@ test("an inconclusive scan does not hide a form that appears afterwards",async()
 test("the last scan has to be conclusive; a few more are tried, then it fails closed",async()=>{
  assert.equal((await run([quiet,quiet,quiet,quiet,unproven,quiet])).result,"quiet","recovers on an extra scan");
  const never=await run([quiet,unproven]);
- assert.equal(never.result,false,"never conclusive: restore is not trusted");
+ assert.equal(never.result,null,"never conclusive: restore is not trusted, and nobody says that a sign-in form was seen");
  assert.ok(never.scans<=5+3,"bounded: window scans plus three extra");
 });
 
 test("a scan that throws fails closed and the wait is bounded",async()=>{
  await assert.rejects(waitUntilQuiet({scan:async()=>{throw Error("page closed");},settle:async()=>{},sleep:async()=>{},now:()=>0,windowMs:2000,pauseMs:500}),/page closed/);
+});
+
+const busy={denial:{status:"STILL_LOADING",data:{reason:"page_busy",busy_ms:8257}}},silent={denial:{status:"BROWSER_UNAVAILABLE",data:{reason:"page_unresponsive"}}};
+test("a page whose own code holds its thread is not taken for a sign-in form",async()=>{
+ for(const held of [busy,silent]){
+  assert.equal((await run([held,held,quiet])).result,"quiet","looked at again when it is free");
+  assert.equal((await run([quiet,quiet,quiet,quiet,held,quiet])).result,"quiet");
+  assert.equal((await run([held,form])).result,false,"a form behind it is still seen");
+  assert.equal((await run([held])).result,null,"it could not be told");
+ }
+});
+
+test("a page that stays busy is not watched beyond the time there is",async()=>{
+ let clock=0,scans=0;
+ const result=await waitUntilQuiet({scan:async()=>{scans++;clock+=8257;return busy;},settle:async()=>{clock+=3000;},sleep:async ms=>{clock+=ms;},now:()=>clock});
+ assert.equal(result,null);
+ assert.ok(clock<=35_000,scans+" scans, "+clock+" ms");
 });
 
 const blank={count:0,blank:true};

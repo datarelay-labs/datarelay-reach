@@ -7,7 +7,7 @@ import {openBrowserBinding} from "./browser_binding.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {acceptCHFrameSwitch} from "./playwright_default_features.mjs";
 
-async function fixture(t,{lateLoginForm=false,user="wrong-user",keepOnMove=false}={}){
+async function fixture(t,{lateLoginForm=false,user="wrong-user",keepOnMove=false,held=()=>0}={}){
  const {key,cert,pin}=await createRelayCertificate();
  const requests=[],identityRequests=[];
  const server=createServer({key,cert},(req,res)=>{
@@ -30,6 +30,7 @@ async function fixture(t,{lateLoginForm=false,user="wrong-user",keepOnMove=false
    // Only for the test that moves the mouse: the browser sends a page a move of its own after its first layout.
    (keepOnMove?';addEventListener("mousemove",()=>fetch("/keep"),{once:true})':"")+
    (lateLoginForm?';setTimeout(()=>document.body.insertAdjacentHTML("beforeend","<input type=password aria-label=Password>"),1500)':"")+
+   (held()?';setTimeout(()=>{for(const until=Date.now()+'+held()+';Date.now()<until;);},100)':"")+
    '</script><main>Fixture</main>');
  });
  t.after(async()=>{
@@ -154,6 +155,24 @@ test("a restore whose application shows its sign-in form shortly after load is a
  const restored=await open({restoreState});
  assert.deepEqual(restored.outcomes,[{outcome:"FAILED",reason:"sign_in_form"}],"the sign-in form that appeared after load was noticed");
  assert.equal(restored.binding.browserControlAvailable(),false,"the AI is not given a page that is asking for a password");
+});
+
+// A large console computes for many seconds when it opens, longer still on a server that has much to do. It was taken for a sign-in form,
+// the saved sign-in was thrown away and the person had to sign in again.
+for(const [name,ms,outcome] of [["comes back when the page is free",11_000,{outcome:"RESTORED",page:"shown"}],["is not said to have shown a sign-in form when it stays busy",60_000,{outcome:"FAILED",reason:"not_settled"}]])
+test("a restored application whose own code holds its page "+name,{timeout:120000},async t=>{
+ let held=0;
+ const {open,origin}=await fixture(t,{held:()=>held});
+ const ttl={loginTtlMs:90000,sessionTtlMs:90000},first=await open(ttl);
+ await first.page.goto(origin+"/login");
+ assert.equal(await first.binding.returnControl(),true);
+ const restoreState=await first.binding.captureState();
+ await first.binding.dispose();
+ held=ms;
+ const began=Date.now(),restored=await open({restoreState,...ttl});
+ assert.deepEqual(restored.outcomes,[outcome]);
+ assert.equal(restored.binding.browserControlAvailable(),outcome.outcome==="RESTORED");
+ assert.ok(Date.now()-began<50_000,"the Core waits for a minute: "+(Date.now()-began));
 });
 
 test("mouse movement in a restored browser keeps the sign-in past the end it was saved with",{timeout:90000},async t=>{
