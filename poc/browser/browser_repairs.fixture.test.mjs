@@ -54,6 +54,15 @@ fixture("loading rows are provisional",async(ui,page)=>{
  assert.equal(result.status,"STILL_LOADING");
  assert.equal(result.data.rows_final,false);
 });
+fixture("an empty table of a page that is loading is not a whole one",async(ui,page)=>{
+ await page.evaluate(()=>{document.body.innerHTML='<table><thead><tr><th>Name</th></tr></thead><tbody></tbody></table>';});
+ const {data:settled}=await ui.observe({view:"rows"});
+ assert.deepEqual([settled.rows,settled.complete,settled.rows_final],[[],true,undefined]);
+ await page.evaluate(()=>{document.body.insertAdjacentHTML("beforeend",'<main aria-busy="true">Working</main>');});
+ const {data}=await ui.observe({view:"rows"});
+ assert.deepEqual([data.rows,data.rows_final,data.complete,data.incomplete_because],[[],false,false,["still_fetching"]]);
+ assert.match(data.next_step,/wait/);
+});
 fixture("read only picker",async(ui,page)=>{
  const {data}=await ui.observe({view:"target",target:{role:"combobox",name:"Start"}});
  const result=await ui.act_ref({revision:data.revision,ref:data.ref??data.items?.[0].ref,kind:"fill",text:"today"});
@@ -339,6 +348,18 @@ test("the way on that a table names can be pressed, also when it calls itself a 
    }
   }finally{await page.close();}
  }
+});
+test("the lines of its heading are no missing records of a grid that counts them",async()=>{
+ // A line of groups, one of columns and one of filters, all in the number that the grid tells, as ag-grid does.
+ const grid=(heads,indexed,count)=>`<div role=grid aria-rowcount=${heads+count} style="width:400px"><div role=rowgroup>${Array.from({length:heads},(_,at)=>`<div role=row class=ag-header-row ${indexed?"aria-rowindex="+(at+1):""} style="height:20px"><div role=columnheader class=ag-header-cell aria-colindex=1>${["Group","Name","Filter"].at(heads===1?1:at)}</div></div>`).join("")}</div>
+<div id=port style="height:200px;overflow:auto;position:relative"><div id=canvas style="height:${60*20}px;position:relative"></div></div></div><script>const draw=()=>{const from=Math.max(0,Math.floor(port.scrollTop/20)-2);canvas.innerHTML="";for(let i=from;i<Math.min(${60},from+15);i++)if(i<${60})canvas.insertAdjacentHTML("beforeend","<div role=row aria-rowindex="+(i+1+${heads})+" style='position:absolute;height:20px;top:"+i*20+"px'><div role=gridcell aria-colindex=1>Event "+i+"</div></div>");};draw();port.addEventListener("scroll",draw);</script>`;
+ for(const heads of [1,2,3]){
+  const {names,data}=await wholeTable(grid(heads,true,60));
+  assert.deepEqual([names,data.complete,data.total_rows],[events(60),true,60],heads+JSON.stringify({...data,rows:0}));
+ }
+ // One that tells of more records than it ever shows is still not whole.
+ const {names,data}=await wholeTable(grid(3,true,61));
+ assert.deepEqual([names,data.complete,data.incomplete_because],[events(60),false,["fewer_than_told"]]);
 });
 test("a number that fits says nothing where the end of the table was never reached",()=>{
  const read={paging:{kind:"virtual",total:40},total:40,records:40,lines:40,gaps:0,stopped:"not_advancing"};

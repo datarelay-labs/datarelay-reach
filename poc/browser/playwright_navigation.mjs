@@ -11,6 +11,7 @@ import {textDocumentLimits,textDocumentMediaType} from "./text_document.mjs";
 import {rowLimits} from "./page_extract.mjs";
 import {createExactOriginMatcher,publicWebUrl} from "./same_site.mjs";
 import {fileId} from "./file_spool.mjs";
+import {stillFilling} from "./table_extent.mjs";
 import {renderOriginalPng,validCapture} from "./playwright_capture.mjs";
 import {parseDialogInput} from "./dialog_control.mjs";
 const exact=(value,fields)=>value&&Object.getPrototypeOf(value)===Object.prototype&&
@@ -2055,7 +2056,7 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(render.state==="LOADING"){
             if(result.status!=="OK")return {status:"STILL_LOADING",data:{reason:"page_loading",tables:result.tables??result.data?.tables??0,rows_final:false,render,
               next_step:"wait with browser_ready for a word of the table, then read the rows again"}};
-            result={...result,data:{...result.data,rows_final:false}};
+            result={...result,data:{...result.data,...stillFilling(result.data),rows_final:false,next_step:"wait with browser_ready for a word of the table, then read the rows again"}};
           }
         }
         if(result.status==="OK"&&result.data&&["rows","overview","content","region","target"].includes(input.view))result={...result,data:{...result.data,...(phase_ms.read>=100?{phase_ms}:{})}};

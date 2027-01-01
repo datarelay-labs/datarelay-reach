@@ -522,7 +522,9 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  }
  if(!match&&!next&&stopped&&place<logical.length)next={logical:place,row:total};
  if(next&&!stopped&&total<=next.row)next=null;
- const declaredData=declared>0?Math.max(0,declared-(lead?1:0)):0;
+ // The number a table tells counts the lines of its heading, and each of them has its own number: groups, columns, filters.
+ const headLines=new Set(headers.map(({index})=>index).filter(Boolean)).size||(lead?1:0);
+ const declaredData=declared>0?Math.max(0,declared-headLines):0;
  const filled=node=>!!node.textContent.trim()||!!node.querySelector("img,svg,canvas,input,button,video");
  // Whether the table keeps a place for rows that are not drawn. To look for them where there are none costs one more step; to miss them
  // loses rows. So each way to keep one is looked for by itself, around the first row and around the last, and any place counts that is

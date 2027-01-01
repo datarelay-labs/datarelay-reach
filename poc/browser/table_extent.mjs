@@ -28,3 +28,6 @@ export function scrolledExtent({paging,total,records,lines,ended,gaps,pending,un
   // One page of several, and all of it was read.
   page_read:paged&&!more&&ended&&!gaps&&!pending&&!unsure&&(!paging.shown||records>=paging.shown[1]-paging.shown[0]+1)};
 }
+
+/** Of a table without a row on a page that is still being filled: what was decided of the table alone is no longer said. */
+export const stillFilling=({incomplete_because=[]})=>verdict([...incomplete_because,"still_fetching"]);
