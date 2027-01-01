@@ -64,7 +64,9 @@ export function secretsInNames([selector,credentials]){
   if(!text)continue;
   const boxes=[];
   for(let at=node,level=0;at&&level<12;at=at.parentElement??at.getRootNode().host,level++)boxes.push(rect(at));
-  found.push({text,boxes});
+  // A label of something else in the same row, or beside it, can repeat the value.
+  const near=node.closest("tr,[role=row],.ag-row")??node.parentElement?.closest("li")??node.parentElement;
+  found.push({text,boxes,...(near?{near:rect(near)}:{})});
   if(found.length>=200)break;
  }
  return found;

@@ -61,6 +61,8 @@ export function givenRows(){
  }
  return Object.freeze({
   get size(){return size;},get unsure(){return unsure;},
+  /** How many of the rows that were given are lines at the foot. */
+  get feet(){return feet.size;},
   /** Whether the last window held no record that was given before: some may lie between. */
   get apart(){return apart;},
   /** By what the rows were told apart, the weakest that was needed. */

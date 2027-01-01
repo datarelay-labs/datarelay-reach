@@ -212,6 +212,36 @@ test("a line of totals below the rows does not hide that some are not drawn: "+c
  assert.deepEqual(names.toSorted(),[...events(count),"Total"].toSorted());
  assert.equal(data.complete,true);
 });
+const totals=(body,foot='<tfoot><tr><td>Total</td><td>14</td></tr></tfoot>')=>body.replace("</tbody></table>","</tbody>"+foot+"</table>");
+for(const [name,body,first] of [["a pager",totals(spaced(14)).replace("<script>","<p>1 - 14 of 14</p><script>"),[]],
+ ["a number on the table that leaves the totals out",totals(spaced(14)).replace("<table>",'<table aria-rowcount="15">'),[]],
+ ["a number on the table that counts the totals",totals(spaced(14)).replace("<table>",'<table aria-rowcount="16">'),[]],
+ ["another group of rows before",totals(spaced(14)).replace("<tbody></tbody>","<tbody class=own></tbody>").replace('querySelector("tbody")','querySelector(".own")').replace("</thead>","</thead><tbody><tr><td>Newest</td><td>1</td></tr></tbody>"),["Newest"]]])
+test("totals are not taken for the record that is not drawn: "+name,async()=>{
+ const {names,data}=await wholeTable(body);
+ assert.deepEqual(names.toSorted(),[...first,...events(14),"Total"].toSorted());
+ assert.equal(data.complete,true,JSON.stringify(data));
+});
+test("one page of a pager whose rows are drawn while it is scrolled is read whole, and the answer says that there are others",async()=>{
+ const {names,data}=await wholeTable(uneven(Array(50).fill(25)).replace("<script>","<p>1 - 50 of 200</p><button>Next</button><script>"));
+ assert.deepEqual(names,events(50));
+ assert.deepEqual([data.complete,data.paging,data.stopped],[false,{kind:"pager",shown:[1,50],total:200},undefined]);
+ assert.match(data.next_step,/one page of a pager/u);
+ // A page may tell with the same words what is in view: then the end of the table is the end.
+ const view=await wholeTable(uneven(Array(50).fill(25)).replace("<script>","<p id=info>1 - 13 of 50</p><script>").replace("port.addEventListener",'port.addEventListener("scroll",()=>{info.textContent=(Math.floor(port.scrollTop/25)+1)+" - "+Math.min(50,Math.floor(port.scrollTop/25)+13)+" of 50";});port.addEventListener'));
+ assert.deepEqual([view.names,view.data.complete,view.data.total_rows],[events(50),true,50]);
+});
+test("a line of totals that nothing tells from a record does not make a number fit",async()=>{
+ const {names,data}=await wholeTable(totals(spaced(14),"<tbody><tr><td>Total</td><td>14</td></tr></tbody>").replace("<script>","<p>1 - 14 of 14</p><script>"));
+ assert.deepEqual(names.toSorted(),[...events(14),"Total"].toSorted(),JSON.stringify(data));
+});
+test("a whole table with totals is given at once, whether its number counts them or not",async()=>{
+ const table=count=>totals('<div style="height:100px;overflow:auto"><table aria-rowcount="'+count+'"><tbody>'+events(8).map(name=>"<tr><td>"+name+"</td><td>1</td></tr>").join("")+"</tbody></table></div>");
+ for(const count of [8,9]){
+  const {names,data}=await wholeTable(table(count));
+  assert.deepEqual([names,data.complete,data.virtualized],[[...events(8),"Total"],true,false]);
+ }
+});
 for(const cells of ["","<td style=height:auto></td>".repeat(2)])
 test("a table that says how many rows it has is not whole when empty rows make up the number: "+(cells||"no cells"),async()=>{
  const {names,data}=await wholeTable(spaced(14).replace("<table>",'<table aria-rowcount="15">').replace('px"></tr>','px">'+cells+'</tr>'));
@@ -247,10 +277,11 @@ test("what a page keeps as a secret in a button of a row is no part of what the 
  try{
   await page.route(origin+"/",route=>route.fulfill({contentType:"text/html",body:`<table aria-label="Keys"><thead><tr><th>Name</th><th>Copy</th><th>Show</th><th>More</th></tr></thead><tbody><tr><td>Key</td><td><button>Copy <span data-secret>canary-one</span></button></td>
 <td><button aria-label="Show canary-two">Show <b data-secret>canary-two</b></button></td><td><button aria-describedby=note><svg width=9 height=9></svg></button><i id=note data-secret>canary-three</i></td></tr>
-<tr><td>Bare</td><td><button aria-label="canary-four" title="canary-four"><span data-secret>canary-four</span></button></td><td aria-label="canary-five"><span data-secret>canary-five</span></td><td title="canary-six"><span data-secret>canary-six</span><button><svg width=16 height=16></svg></button></td></tr></tbody></table>`}));
+<tr><td>Bare</td><td><button aria-label="canary-four" title="canary-four"><span data-secret>canary-four</span></button></td><td aria-label="canary-five"><span data-secret>canary-five</span></td><td title="canary-six"><span data-secret>canary-six</span><button><svg width=16 height=16></svg></button></td></tr>
+<tr><td>Beside</td><td><span data-secret>canary-seven</span><button aria-label="Copy canary-seven"><svg width=16 height=16></svg></button></td><td><button title="Copy canary-seven"><svg width=16 height=16></svg></button></td><td><ul><li data-secret>canary-eight</li></ul><button aria-label="Copy canary-eight"><svg width=16 height=16></svg></button></td></tr></tbody></table>`}));
   const ui=createBrowserNavigation(page,origin,async()=>({authenticated:true}),{effectGate:createEffectGate()});
   await page.goto(origin);
-  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Bare"}},{view:"compact"},{view:"interactive"}]){
+  for(const input of [{view:"rows",controls:true},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Key"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Bare"}},{view:"rows",table_name:"Keys",match:{column:"Name",value:"Beside"}},{view:"compact"},{view:"interactive"}]){
    const answer=await ui.observe(input);
    assert.equal(answer.status,"OK",JSON.stringify(answer));
    assert.doesNotMatch(JSON.stringify(answer),/canary/u);

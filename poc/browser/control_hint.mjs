@@ -20,8 +20,9 @@ export function controlHint(element,skip){
  const own=[["label",()=>label(element)],["title",()=>tip(element)],
   ["icon",()=>clean(element.querySelector("svg > title")?.textContent)||clean(element.querySelector("svg[aria-label],i[aria-label],i[title],svg[title]")?.getAttribute("aria-label")??element.querySelector("i[title],svg[title]")?.getAttribute("title"))],
   ["alt",()=>clean(element.querySelector("img[alt]")?.getAttribute("alt"))],["description",()=>said("aria-describedby")(element)]];
- // A label that repeats what is kept secret in what it is the label of says nothing that may be told.
- const tells=(node,text)=>[...node.querySelectorAll?.("[data-secret]")??[]].map(part=>clean(part.textContent)).some(value=>value&&text.includes(value));
+ // A label that repeats what is kept secret in it, beside it or in its row says nothing that may be told.
+ const beside=element.closest?.("tr,[role=row],.ag-row")??element.parentElement?.closest?.("li")??element.parentElement;
+ const tells=(node,text)=>[...new Set([node,beside])].flatMap(place=>[...place?.querySelectorAll?.("[data-secret]")??[]]).map(part=>clean(part.textContent)).some(value=>value&&text.includes(value));
  for(const [source,read] of own){const text=read();if(text&&!tells(element,text))return {text,source};}
  const controls="a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=checkbox],[role=switch],[role=tab],[role=combobox],[onclick]";
  const edge="td,th,li,tr,table,form,main,nav,body,[role=cell],[role=gridcell],[role=row],[role=listitem],[role=toolbar],[role=dialog],.ag-cell,.ag-row";

@@ -193,8 +193,13 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   }
   return normalized(text);
  };
- // What is kept secret in an element: a label that repeats it does not tell it either.
- const keptIn=element=>[element,...element.querySelectorAll(secrets)].filter(part=>part.matches(secrets)&&insideSecret(part,secrets,known)).map(part=>normalized(part.textContent)).filter(Boolean);
+ // What is kept secret in the row of an element: a label anywhere in it that repeats that does not tell it either.
+ const keptOf=new WeakMap();
+ const keptIn=element=>{
+  const row=element.closest(rowSelector)??element;
+  if(!keptOf.has(row))keptOf.set(row,[row,...row.querySelectorAll(secrets)].filter(part=>part.matches(secrets)&&insideSecret(part,secrets,known)).map(part=>normalized(typeof part.value==="string"&&part.value||part.textContent)).filter(Boolean));
+  return keptOf.get(row);
+ };
  const open=(text,kept)=>text&&!kept.some(value=>normalized(text).includes(value))?text:"";
  const cellText=element=>{
   if(!eligible(element))return "";
@@ -446,7 +451,7 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
    if(out.length>=12||offered.length>=80)break;
    if(node.closest(tableSelector)!==table&&!rows.some(entry=>entry.row===node.closest(rowSelector))||node.closest(skip)||!visible(node)||insideSecret(node,secrets,known))continue;
    const kept=keptIn(node),label=open(node.getAttribute("aria-label"),kept);
-   const text=normalized((label||(kept.length?shownText(node,skip,secrets,known,300):node.innerText??node.textContent)).replace(/\p{Co}/gu,"")).slice(0,120);
+   const text=normalized((label||open(kept.length?shownText(node,skip,secrets,known,300):node.innerText??node.textContent,kept)).replace(/\p{Co}/gu,"")).slice(0,120);
    const hint=text?null:controlHint(node,skip+",[data-secret]"),expanded=node.getAttribute("aria-expanded");
    out.push({role:roleOf(node),...(text?{name:text}:hint?{label_hint:hint.text,label_source:hint.source}:{unnamed:true}),
     ...(expanded===null?{}:{expandable:true,expanded:expanded==="true"}),...(node.matches(":disabled,[aria-disabled=true]")?{disabled:true}:{})});
@@ -458,9 +463,10 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   const merged=mergedOf(parts);
   return {row_index,cells,...(merged.length?{merged}:{}),...(withControls?controlsOf(parts,slice.length):{})};
  };
+ const inFoot=row=>row.parentElement?.localName==="tfoot";
  // What a row is known by while its table is scrolled: its number, its key, what stands in it and where it stands (given_rows.mjs).
  const markOf=({parts,cells})=>({number:parts.find(part=>part.index)?.index??null,key:parts.find(part=>part.key)?.key??null,cells,
-  top:parts[0].rect.top,height:parts[0].rect.height,...(parts[0].row.parentElement?.localName==="tfoot"?{foot:[...parts[0].row.parentElement.children].indexOf(parts[0].row)}:{})});
+  top:parts[0].rect.top,height:parts[0].rect.height,...(inFoot(parts[0].row)?{foot:[...parts[0].row.parentElement.children].indexOf(parts[0].row)}:{})});
  const marks=[];
  // The place of an element in its document, to ask later whether it still stands there.
  const placeOf=element=>{
@@ -524,26 +530,33 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   const node=scrollPort(logical[0][0].row.parentElement),whole=node===document.scrollingElement||node===document.documentElement;
   if(!node)return false;
   const between=8,box=element=>element.getBoundingClientRect(),shown=element=>filled(element)&&box(element).height>0;
-  const keeps=row=>{
-   for(let inner=row,around=row.parentElement;around&&around!==document.body&&around!==document.documentElement;inner=around,around=around.parentElement){
-    const children=[...around.children],at=children.indexOf(inner),style=getComputedStyle(around);
-    const first=children.findIndex(shown),last=children.findLastIndex(shown);
+  // Around each group of rows, from the group itself to what scrolls. What was looked at for one group is not looked at again for the next.
+  const seen=new Set();
+  const keeps=group=>{
+   for(let inner=null,around=group;around&&around!==document.body&&around!==document.documentElement;inner=around,around=around.parentElement){
+    const free=(element,beside)=>{
+     if(!element||filled(element)||box(element).height<=between)return false;
+     // One that lies beside or over the rows, such as a cover that is shown while the table loads, keeps no place.
+     return box(element).bottom<=box(beside).top+4||box(element).top>=box(beside).bottom-4;
+    };
+    if(inner&&(free(inner.previousElementSibling,inner)||free(inner.nextElementSibling,inner)))return true;
+    if(seen.has(around))return false;
+    seen.add(around);
+    const children=[...around.children],style=getComputedStyle(around),first=children.findIndex(shown),last=children.findLastIndex(shown);
     if(first<0)return false;
-    // One that lies beside or over the rows, such as a cover that is shown while the table loads, keeps no place.
-    const {top:upper,bottom:lower}=box(inner),free=element=>element&&!filled(element)&&box(element).height>between&&(box(element).bottom<=upper+4||box(element).top>=lower-4);
-    // Elements with nothing in them, before what is shown or after it, or right beside the rows.
-    if(children.slice(0,first).some(free)||children.slice(last+1).some(free)||inner!==row&&(free(children[at-1])||free(children[at+1])))return true;
+    // Elements with nothing in them, before what is shown or after it.
+    if(children.slice(0,first).some(element=>free(element,children[first]))||children.slice(last+1).some(element=>free(element,children[last])))return true;
     // Room that the element itself was given, by its padding.
     if(["paddingTop","paddingBottom"].some(name=>around.style[name]&&parseFloat(style[name])>between))return true;
     // Beside other things of the page, what is free is no place of rows any more.
-    if(!table.contains(around)&&children.some(child=>child!==inner&&shown(child)))return false;
+    if(inner&&!table.contains(around)&&children.some(child=>child!==inner&&shown(child)))return false;
     // An element that is taller than all that stands in it. What the style of the page leaves free by itself does not count.
     const size=name=>parseFloat(style[name])||0;
     let {top:from,bottom:to}=box(around);
     if(around===node){from+=node.clientTop-node.scrollTop;to=from+node.scrollHeight;}
     else{from+=size("borderTopWidth");to-=size("borderBottomWidth");}
     let top=Infinity,bottom=-Infinity;
-    for(const child of children)if(shown(child)){
+    for(const child of new Set([...children.slice(first,first+24),...children.slice(Math.max(first,last-23),last+1)]))if(shown(child)){
      const {top:above,bottom:below}=box(child),margin=getComputedStyle(child);
      top=Math.min(top,above-(parseFloat(margin.marginTop)||0));bottom=Math.max(bottom,below+(parseFloat(margin.marginBottom)||0));
     }
@@ -552,15 +565,15 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
    }
    return false;
   };
-  if(keeps(logical[0][0].row)||keeps(logical.at(-1)[0].row))return true;
+  if([...new Set(logical.flatMap(parts=>parts.map(({row})=>row.parentElement)))].some(keeps))return true;
   const boxes=rows.filter(({row})=>row.textContent.trim()).map(({row})=>box(row)).filter(({height})=>height>0);
   return !whole&&boxes.length>0&&table.contains(node)&&node.scrollHeight>(Math.max(...boxes.map(({bottom})=>bottom))-Math.min(...boxes.map(({top})=>top)))*1.5+node.clientHeight;
  };
  const pager=tablePager(table,skip),onPage=pager?.shown?pager.shown[1]-pager.shown[0]+1:null;
- // Whether rows are left to scroll for. Where the page says how many there are, by a pager beside the table or on the table, that number is
- // compared with the rows that were read as data, and with nothing else: a row that only keeps a place is none.
- const found=stopped?logical.length:total;
- const virtualized=onPage!==null?found>0&&(onPage>found||onPage<found&&keepsPlace()):declared>0&&!pager?declaredData>found:keepsPlace();
+ // Whether rows are left to scroll for: the page promises more than were read as data, by a pager beside the table or on the table, or the
+ // table keeps a place for them. A number that fits proves nothing: a line of totals may have made it up.
+ const feet=logical.filter(parts=>inFoot(parts[0].row)&&holdsData(parts)).length,lines=stopped?logical.length:total;
+ const virtualized=onPage!==null?lines>0&&onPage>lines-feet||keepsPlace():declared>0&&!pager&&declaredData>lines||keepsPlace();
  const port=hold&&virtualized&&logical.length?scrollPort(logical[0][0].row):null;
  const paging=pager?{kind:"pager",...(pager.shown?{shown:pager.shown,total:pager.total}:{}),...(pager.ended?{last_page:true}:{})}:
   virtualized?{kind:"virtual",...(declaredData>0?{total:declaredData}:{})}:{kind:"none"};

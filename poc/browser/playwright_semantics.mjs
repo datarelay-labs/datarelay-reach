@@ -199,6 +199,7 @@ const controlValueOptions={selector:credentialFields,limit:caps.text*2};
 const boxKeys=["x","y","width","height"];
 const geometry=box=>plain(box)&&boxKeys.every(key=>Number.isFinite(box[key]))&&box.width>0&&box.height>0?
  {x:box.x,y:box.y,width:box.width,height:box.height}:null;
+const within=(inner,outer)=>inner&&outer&&inner.x>=outer.x&&inner.y>=outer.y&&inner.x+inner.width<=outer.x+outer.width&&inner.y+inner.height<=outer.y+outer.height;
 const sameBox=(left,right)=>left&&right&&boxKeys.every(key=>left[key]===right[key]);
 const frameField=path=>path.length?{frame:path}:{};
 
@@ -1087,7 +1088,7 @@ export function createSemanticObserver(page,fileTransfer=false,
        const port=(await held.evaluateHandle(({port})=>port).catch(()=>null))?.asElement(),place=await port?.evaluate(scrollState).catch(()=>null);
        // The table itself as well: what scrolls it can hold another one beside it.
        const own=port&&place?(await held.evaluateHandle(({table})=>table).catch(()=>null))?.asElement():null;
-       if(own)virtual={port,own,top:place.top,scale:place.scale,rows:givenRows(),collected:0,gaps:0,columns:JSON.stringify(data.columns),order,started:false,total:data.paging?.total};
+       if(own)virtual={port,own,top:place.top,scale:place.scale,rows:givenRows(),collected:0,gaps:0,columns:JSON.stringify(data.columns),order,started:false,total:data.paging?.total,paging:data.paging};
      }
      if(virtual){virtual.rows.fresh(marks,virtual.top,virtual.scale);virtual.collected+=data.rows.length;}
      const token=resume||virtual?randomUUID():null;
@@ -1253,14 +1254,16 @@ export function createSemanticObserver(page,fileTransfer=false,
    if(denial)return denial;
    virtual.collected+=rows.length;
    // Also a table with a number is still being filled as long as it says that it is.
-   const full=!virtual.pending&&!virtual.rows.unsure&&(virtual.total===undefined?ended&&!virtual.gaps:virtual.collected>=virtual.total);
+   const full=!virtual.pending&&!virtual.rows.unsure&&(virtual.total===undefined?ended&&!virtual.gaps:virtual.collected-virtual.rows.feet>=virtual.total||ended&&!virtual.gaps&&virtual.collected>=virtual.total);
+   // Every row of this page of a pager was read, and there are other pages.
+   const paged=!more&&!full&&ended&&!virtual.gaps&&!virtual.pending&&!virtual.rows.unsure&&otherPages(virtual.paging)&&(!virtual.paging.shown||virtual.collected-virtual.rows.feet>=virtual.paging.shown[1]-virtual.paging.shown[0]+1);
    const token=more?randomUUID():null;
    rowPage={...context,cursor:token,next:null,table:previous.table,virtual,limit};
    return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,
-     paging:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
+     paging:paged?{kind:"pager",shown:virtual.paging.shown,total:virtual.paging.total}:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
      ...(virtual.total===undefined?{[more||!full?"at_least":"total_rows"]:virtual.rows.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
      complete:!more&&full,row_cursor:token,truncated:more||!full,rows_known_by:virtual.rows.known_by,...(full?{}:virtual.rows.unsure&&!more?{stopped:"rows_moved"}:stopped?{stopped}:{}),counts:{...counts,rows:virtual.collected},
-     ...(more?{next_step:"pass row_cursor to go on"}:full?{}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
+     ...(more?{next_step:"pass row_cursor to go on"}:full?{}:paged?{next_step:"this is one page of a pager, read whole: read rows without a cursor for the control in paging.next, press it, wait, and read rows again"}:{next_step:"some rows were not seen: read again, or name one row with match"})}};
  }
 
  // A table that only draws what is in view gives the same element to another row when it is scrolled or sorted. So a row is its
@@ -1603,7 +1606,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    const withoutSecrets=(value,node,{secrets})=>{
      if(typeof value!=="string"||!secrets?.length||!node.box)return value;
      let text=value.replace(/\s+/gu," ");
-     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box)))text=text.replaceAll(secret.text,"[withheld]");
+     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box))||within(node.box,secret.near))text=text.replaceAll(secret.text,"[withheld]");
      return text;
    };
    const onScreen=(box,{origin})=>box&&origin?{...box,x:box.x+origin.x,y:box.y+origin.y}:null;
