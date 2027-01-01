@@ -1439,8 +1439,7 @@ impl Workers {
                     *entry.control.restore_failure.lock().unwrap(),
                     Some((_, true))
                 );
-                if opening == Opening::Assistant && !ready && kept
-                {
+                if opening == Opening::Assistant && !ready && kept {
                     self.close(entry, false).await;
                     crate::observe::event(
                         "sign_in_not_confirmed",
