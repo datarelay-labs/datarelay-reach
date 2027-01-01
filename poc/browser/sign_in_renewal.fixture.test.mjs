@@ -5,11 +5,16 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {once} from "node:events";
 import {createServer} from "node:https";
-import {test} from "node:test";
+import {mkdtemp,rm} from "node:fs/promises";
+import {after,test} from "node:test";
 import {openBrowserBinding} from "./browser_binding.mjs";
 import {useDeployedBuilds} from "./build_policy.mjs";
 import {createRelayCertificate} from "./pinned_browser_proxy.mjs";
 import {createRegisteredNativeReads} from "./registered_native_reads.mjs";
+
+// A worker has a directory of its own for the files of its browser. Its supervisor makes it; here it is made for the tests.
+process.env.TMPDIR=await mkdtemp("/dev/shm/isoc-worker-fixture-");
+after(()=>rm(process.env.TMPDIR,{recursive:true,force:true}));
 
 const roster={operation:"internal.work.tenant.roster",parameters:{view:"list",offset:0,limit:10}};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
