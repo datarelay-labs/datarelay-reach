@@ -99,14 +99,32 @@ pub(crate) fn shown_address(url: &str) -> String {
     let rest = url.to_lowercase();
     let rest = rest.split_once("://").map_or("", |(_, rest)| rest);
     let rest = rest.split_once('/').map_or("", |(_, rest)| rest);
-    let rest: String = rest
+    let mut rest: String = rest
         .split_inclusive(['/', '?', '&', '#', ';'])
         .filter(|part| {
             let part = part.trim_end_matches(['/', '?', '&', '#', ';']);
             part.split_once('=').map_or(part, |(_, value)| value) != "redacted"
         })
         .collect();
+    // As it stands there and as it reads: a name can be written with percent signs.
+    let plain: String = url::form_urlencoded::parse(rest.as_bytes())
+        .flat_map(|(name, value)| {
+            [
+                name.to_lowercase(),
+                "=".into(),
+                value.to_lowercase(),
+                "&".into(),
+            ]
+        })
+        .collect();
+    rest = format!("{rest}&{plain}");
     let rest = rest.as_str();
+    // "?pin=", "&userPin=", "/pin/": not "pinned" or "shipping".
+    let pin = rest.split(['/', '?', '&', '#', ';', '=']).any(|word| {
+        ["pin", "pw", "mfa", "2fa", "cvv", "cvc"]
+            .iter()
+            .any(|end| word.ends_with(end))
+    });
     let speaks = [
         "pass",
         "pwd",
@@ -138,7 +156,7 @@ pub(crate) fn shown_address(url: &str) -> String {
     .iter()
     .any(|word| rest.contains(word));
     let long = words(rest).any(|word| word.len() >= 16 && mixed(word));
-    if parsed.username().is_empty() && parsed.password().is_none() && !speaks && !long {
+    if parsed.username().is_empty() && parsed.password().is_none() && !pin && !speaks && !long {
         url.to_owned()
     } else {
         parsed.origin().ascii_serialization()
@@ -321,6 +339,22 @@ fn an_address_an_earlier_version_kept_is_shown_only_as_far_as_it_signs_nobody_in
             "https://reports.example",
         ),
         ("https://me:pw@reports.example/a", "https://reports.example"),
+        (
+            "https://reports.example/enter?pin=482913",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/enter?a=1&user%50in=482913",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/enter?%74oken=x1",
+            "https://reports.example",
+        ),
+        (
+            "https://reports.example/shipping?pinned=1&id=482913",
+            "https://reports.example/shipping?pinned=1&id=482913",
+        ),
         ("", ""),
     ] {
         assert_eq!(shown_address(kept), shown);

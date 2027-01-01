@@ -1428,8 +1428,15 @@ pub(crate) mod tests {
         assert!(live.holds(&id));
     }
 
+    /// The directory gives what was kept in no order after a restart, so it is asked there as well.
     #[test]
     fn what_was_asked_to_be_kept_takes_the_place_of_the_oldest_download() {
+        for restarted in [false, true] {
+            takes_the_place_of_the_oldest(restarted);
+        }
+    }
+
+    fn takes_the_place_of_the_oldest(restarted: bool) {
         let root = tempfile::tempdir().unwrap();
         let usage = Arc::new(SharedUsage::default());
         let vault = EvidenceVault::new(
@@ -1450,7 +1457,20 @@ pub(crate) mod tests {
                 first = id;
             }
             live.close();
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        let (usage, vault) = if restarted {
+            drop(vault);
+            let usage = Arc::new(SharedUsage::default());
+            let vault = EvidenceVault::new(
+                usage.clone(),
+                Some(Durable::new(root.path().join("evidence"), &[7; 32])),
+            );
+            assert_eq!(vault.restore().kept, reach_artifact::MAX_EVIDENCE_ITEMS);
+            (usage, vault)
+        } else {
+            (usage, vault)
+        };
         let mut live = session(&usage, "alice");
         let wanted = take(&mut live, 9);
         let answer = vault.keep(&mut live, "alice", "s", &wanted);

@@ -5,7 +5,7 @@ import {callEnded} from "./call_signal.mjs";
 import {controlHint,rowWords} from "./control_hint.mjs";
 import {scrollInPage,stepPort,scrollState,putBack} from "./page_scroll.mjs";
 import {givenRows} from "./given_rows.mjs";
-import {isSecretField,protectedWords,repeats,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
+import {isSecretField,masked,protectedWords,repeats,secretsInNames,secretTextSelector,withHelpers} from "./page_secrets.mjs";
 import {baselineMainDocument,credentialFields,frameVersion,isolationUnavailable,loadedMainDocument,protectedBrowserView,restatedMainDocument,forwardDiagnostic} from "./playwright_protected_view.mjs";
 
 // ARIA strings are page data. Never forward Playwright refs, credential values,
@@ -1614,12 +1614,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    const withoutSecrets=(value,node,{secrets})=>{
      if(typeof value!=="string"||!secrets?.length||!node.box)return value;
      let text=value.replace(/\s+/gu," ");
-     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box))||within(node.box,secret.near)){
-       text=text.replaceAll(secret.text,"[withheld]");
-       // A long one that was cut off somewhere.
-       const at=secret.text.length>16?text.indexOf(secret.text.slice(0,16)):-1;
-       if(at>=0)text=text.slice(0,at)+"[withheld]";
-     }
+     for(const secret of secrets)if(secret.boxes.some(box=>sameBox(node.box,box))||within(node.box,secret.near))text=masked(text.replaceAll(secret.text,"[withheld]"),[secret.text]);
      return text;
    };
    const onScreen=(box,{origin})=>box&&origin?{...box,x:box.x+origin.x,y:box.y+origin.y}:null;

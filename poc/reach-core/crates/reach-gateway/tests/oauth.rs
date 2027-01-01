@@ -836,6 +836,8 @@ async fn portal_revokes_only_the_selected_owned_grant() {
     txn.commit().unwrap();
     assert!(provider.portal_grants(|_| false).is_empty());
     assert_eq!(provider.portal_grants(mine).len(), 2);
+    let backup = tree.0.join("before-naming");
+    state.snapshot_backup(&backup).unwrap();
     // A name is the person's own, stands beside the grant, and changes nothing of it.
     let snapshot = store.load().unwrap().unwrap();
     assert!(provider.portal_name(&first.id, "Mine", |_| false).is_err());
@@ -866,6 +868,14 @@ async fn portal_revokes_only_the_selected_owned_grant() {
         names[&second.id].to_lowercase()
     );
     provider.portal_name(&second.id, "", mine).unwrap();
+    // Going back to a backup that was taken before leaves it as it is, like the connection itself.
+    state
+        .restore_backup_carrying(
+            &backup,
+            |_| Ok(()),
+            |now, txn| store.carry(now, txn).map(|_| ()),
+        )
+        .unwrap();
     let again = Enrollment::new(
         rebuilt,
         Arc::new(OAuthRuntime::default()),

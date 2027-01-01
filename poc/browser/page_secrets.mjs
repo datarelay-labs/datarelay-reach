@@ -66,6 +66,25 @@ export function repeats(text,words){
  return words.some(word=>whole.includes(word.length>16?word.slice(0,16):word));
 }
 
+/** A text that the page shows, without these words in it. Words of less than four letters are in too much else. */
+export function masked(text,words){
+ for(const word of words)if(word.length>3){
+  text=text.replaceAll(word,"[withheld]");
+  // A long one that was cut off somewhere.
+  for(let at;word.length>16&&(at=text.indexOf(word.slice(0,16)))>=0;)text=text.slice(0,at)+"[withheld]"+text.slice(at).replace(/^\S+/u,"");
+ }
+ return text;
+}
+
+/** What is kept secret beside an element: in its row, its list item or what is right around it. Empty where the document has nothing secret. */
+export function secretsBeside(element,known){
+ if(!known.has(document))known.set(document,protectedWords(document).length>0||protectedWords(element.getRootNode()).length>0);
+ if(!known.get(document))return [];
+ const place=element.closest("tr,[role=row],.ag-row")??element.closest("li")??element.parentElement??element;
+ if(!known.has(place))known.set(place,protectedWords(place));
+ return known.get(place);
+}
+
 // What the secret fields of a document hold, and where the elements lie that take their name from what is in them. The name of a
 // table cell or a button is the text in it, a field's value included.
 // The value of a sign-in field (`credentials`) is never read, not even for this; names around one are withheld as a whole.

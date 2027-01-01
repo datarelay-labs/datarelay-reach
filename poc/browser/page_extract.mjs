@@ -3,7 +3,7 @@
 // never read, and no caller-supplied script runs. Costs are proportional to the part of the page requested
 // (about 25 ms per 50 table rows measured), unlike a full accessibility snapshot of a dense page.
 import {controlHint,rowWords,scrollPort,tablePager} from "./control_hint.mjs";
-import {insideSecret,isSecretField,protectedWords,repeats,secretTextSelector,shownText,withHelpers,withoutSecrets} from "./page_secrets.mjs";
+import {insideSecret,isSecretField,masked,protectedWords,repeats,secretsBeside,secretTextSelector,shownText,withHelpers,withoutSecrets} from "./page_secrets.mjs";
 
 export const credentialSelector='input[type="password"], input[autocomplete*="password"], input[autocomplete="one-time-code"]';
 export const contentPageSize=20000;
@@ -92,7 +92,7 @@ function pageContent(root,[skip,holdMs,secrets]){
   if(node.matches(skip)||getComputedStyle(node).display==="none"||insideSecret(node,secrets,known))return none;
  }
  const started=performance.now();
- const lines=[],order=new Map(),anchors=[];
+ const lines=[],order=new Map(),anchors=[],beside=new Map();
  let stopped=false,seen=0;
  // What the person sees, in the order it is laid out: through open shadow trees and what is slotted into them, without what is
  // not rendered (a closed disclosure), hidden, or fully transparent.
@@ -125,7 +125,7 @@ function pageContent(root,[skip,holdMs,secrets]){
  let row=null,rowText=[];
  const flushRow=()=>{if(rowText.length)out.push(rowText.join(" | "));rowText=[];row=null;};
  for(const {block,text} of lines){
-  const clean=text.replace(/\s+/gu," ").trim();
+  const clean=masked(text.replace(/\s+/gu," ").trim(),secretsBeside(block,beside));
   if(!clean)continue;
   const cell=block.closest("td,th,[role=cell],[role=gridcell],[role=columnheader]");
   if(cell){
@@ -140,7 +140,7 @@ function pageContent(root,[skip,holdMs,secrets]){
  }
  flushRow();
  const links=anchors.slice(0,200).map(element=>{
-  const text=shownText(element,skip,secrets,known,120)||(element.getAttribute("aria-label")??"").replace(/\s+/gu," ").trim().slice(0,120);
+  const text=masked(shownText(element,skip,secrets,known,1000)||(element.getAttribute("aria-label")??"").replace(/\s+/gu," ").trim(),secretsBeside(element,beside)).slice(0,120);
   let href;
   try{href=new URL(element.getAttribute("href"),element.baseURI);}catch{return null;}
   if(!["https:","http:"].includes(href.protocol))return null;
@@ -195,8 +195,11 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  };
  // What is kept secret in the row of an element: a label anywhere in it that repeats that does not tell it either.
  const keptOf=new WeakMap();
+ let anySecret;
  const keptIn=element=>{
   const row=element.closest(rowSelector)??element;
+  anySecret??=protectedWords(table).length>0;
+  if(!anySecret)return [];
   if(!keptOf.has(row))keptOf.set(row,protectedWords(row));
   return keptOf.get(row);
  };
@@ -435,7 +438,8 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
  const readLogical=parts=>{
   const cells=values(parts.sort(byLeft),cellText);
   if(!cells.some(Boolean)||declared>0&&repeatedHeader(cells))return null;
-  return {parts,cells:cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell))};
+  const whole=cells.every(Boolean)?cells:values(parts,cell=>cellText(cell)||buttonText(cell)),kept=parts.flatMap(({row})=>keptIn(row));
+  return {parts,cells:kept.length?whole.map(text=>masked(text,kept)):whole};
  };
  // After the page of the answer is full, a row is only counted: whether anything is in it is known at its first value. All that is
  // written in every row used to be read for that, which took a plain table of 3,000 rows as long as there is time for counting.
@@ -593,9 +597,9 @@ const revisionOf=async text=>{
  return createHash("sha256").update(text,"utf8").digest("hex").slice(0,16);
 };
 
-const contentInPage=withHelpers(pageContent,withoutSecrets,isSecretField,insideSecret,shownText);
+const contentInPage=withHelpers(pageContent,withoutSecrets,isSecretField,insideSecret,protectedWords,secretsBeside,masked,shownText);
 const overviewInPage=withHelpers(pageOverview,isSecretField,insideSecret,shownText);
-const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,protectedWords,repeats,shownText,controlHint,scrollPort,tablePager);
+const rowsInPage=withHelpers(pageRows,isSecretField,insideSecret,protectedWords,repeats,masked,shownText,controlHint,scrollPort,tablePager);
 const askedRows=request=>[skipSelector,request,HOLD_MS,secretTextSelector];
 
 /** The overview, and with `hold` the things that scroll as they were found (a handle whose `ports` are in the order of the list). */

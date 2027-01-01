@@ -74,10 +74,13 @@ export function tablePager(table,skip){
  const isNext=text=>/(?:^|[^a-z])next(?:[^a-z]|$)|btnext\b|\uB2E4\uC74C|suivant|weiter|siguiente|chevron[-_ ]?right|arrow[-_ ]?right|(?:^|\| )[>\u203A\u2192](?: \||$)/iu.test(text)&&!/(?:^|[^a-z])last(?:[^a-z]|$)|btlast\b/iu.test(text);
  const controls="button,a,[role=button],[role=link]",root=table.getRootNode?.();
  let looked=0;
- for(let around=table.parentElement??root?.host,inner=table,level=0;around&&level<7;inner=around,around=around.parentElement??around.getRootNode?.().host,level++){
+ // A grid can carry its pager in itself: at its foot, or beside the part that holds its rows.
+ const body="tbody,thead,[role=row],.ag-row",data="table,[role=grid],[role=table],.ag-root";
+ const beside=node=>!node.contains(table)&&(!table.contains(node)||!node.closest(body)&&node.closest(data)===table);
+ for(let around=table,inner=null,level=0;around&&level<8;inner=around,around=around.parentElement??around.getRootNode?.().host,level++){
   let best=null;
   // What stands in the table, in another one or in what was looked through before is no pager of this one, and costs nothing.
-  const walker=document.createTreeWalker(around,NodeFilter.SHOW_ELEMENT,{acceptNode:node=>node===table||node===inner||node.matches("table,[role=grid],[role=table],.ag-root")?NodeFilter.FILTER_REJECT:
+  const walker=document.createTreeWalker(around,NodeFilter.SHOW_ELEMENT,{acceptNode:node=>node===inner||node.matches(data)||around===table&&node.matches(body)?NodeFilter.FILTER_REJECT:
    node.matches(skip)?NodeFilter.FILTER_SKIP:NodeFilter.FILTER_ACCEPT});
   // A page can have more in it than there is time for. What is marked as a pager is found all the same.
   for(let node=walker.nextNode();node&&++looked<=6000;node=walker.nextNode()){
@@ -86,7 +89,7 @@ export function tablePager(table,skip){
    if(range&&(!best||best.node.contains(node)))best={node,...range};
   }
   const place=best?.node??[...around.querySelectorAll('.ag-paging-panel,.pagination,[aria-label*="pagination" i],[class*="paginator"]')]
-   .find(node=>!table.contains(node)&&!node.contains(table)&&node.checkVisibility({visibilityProperty:true}));
+   .find(node=>beside(node)&&node.checkVisibility({visibilityProperty:true}));
   if(!place)continue;
   let next=null;
   for(let box=place,up=0;box&&!box.contains(table)&&up<5&&!next;box=box.parentElement,up++)

@@ -159,7 +159,8 @@ export function Activity({model: m}: {model: ActivityModel}) {
       controlled.set(session.work_id, targets);
     }
   }
-  // One original may have been collected more than once, by several AI clients or Works: it is stored once, and each collection is told.
+  // The same content may have been collected more than once, by several AI clients or Works. Each collection is told. Whether the disk holds
+  // it once is not known here: what is kept shares one original, what is temporary may not.
   const groups = new Map<string, {rows: React.ReactNode[]; name: string; by: Set<string>}>();
   for (const [i,card] of cards.entries()) for (const [j,block] of card.sections.entries()) {
     const e = block.evidence;
@@ -183,7 +184,7 @@ export function Activity({model: m}: {model: ActivityModel}) {
             <ItemList>
               {[...groups].map(([key,{rows,name,by}]) => rows.length === 1 ? rows[0] : (
                 <details key={key} open>
-                  <summary>{name} · Collected {rows.length} times{by.size > 0 && " by " + [...by].join(", ")} · One original is stored</summary>
+                  <summary>{name} · Collected {rows.length} times{by.size > 0 && " by " + [...by].join(", ")} · Same content</summary>
                   <ItemList>{rows}</ItemList>
                 </details>
               ))}

@@ -379,13 +379,16 @@ impl GrantStore {
         if self.read(now).is_err() {
             restored.delete(&self.namespace, GRANT_DATA)?;
             restored.delete(&self.namespace, RECEIPTS)?;
-            for id in restored.keys(&self.display_root())? {
-                restored.delete(&self.display_root(), &id)?;
+            for root in [self.display_root(), self.name_root()] {
+                for id in restored.keys(&root)? {
+                    restored.delete(&root, &id)?;
+                }
             }
             return Ok(false);
         }
         restored.copy_namespace(now, &self.namespace)?;
         restored.copy_namespace(now, &self.display_root())?;
+        restored.copy_namespace(now, &self.name_root())?;
         Ok(true)
     }
 
