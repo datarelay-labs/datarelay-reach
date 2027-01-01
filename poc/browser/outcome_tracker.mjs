@@ -262,16 +262,15 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
    }).catch(()=>{});
  };
  // A navigating frame abandons its own subresource requests; Chromium does not always report them as finished or
- // failed, so they would otherwise count as in flight until the stale cutoff.
+ // failed, so they would otherwise count as in flight until the stale cutoff. That goes for everything up to the commit: the old
+ // document goes on asking while the new one is on its way, and the new one asks for nothing before it has taken its place.
  const onNavigated=frame=>{
   // Playwright emits this for committed documents and same-document pushState,
   // replaceState, history traversal and fragment changes.
   if(frame===page.mainFrame?.()){lastRoute={url:page.url(),at:now()};changed();}
   if(!navigating.has(frame))return;
-  const started=navigating.get(frame);
   navigating.delete(frame);
   for(const request of pending.keys()){
-   if((order.get(request)??0)>=started)continue;
    if(request.resourceType()==="document")continue;
    let owner=null;
    try{owner=request.frame();}catch{}

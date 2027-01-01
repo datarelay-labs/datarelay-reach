@@ -219,6 +219,19 @@ test("only a frame that requested a new document abandons its subresource reques
  assert.equal(tracker.inFlight(),1,"a real navigation drops the fetch and keeps its own document request");
  page.emit("requestfinished",nav);
  assert.equal(tracker.inFlight(),0);
+ // The old document goes on asking until the new one takes its place, and nobody says what became of that (a font that was still wanted).
+ const left={resourceType:()=>"document",frame:()=>main,isNavigationRequest:()=>true},other={};
+ const late={resourceType:()=>"font",frame:()=>main,isNavigationRequest:()=>false},elsewhere={resourceType:()=>"font",frame:()=>other,isNavigationRequest:()=>false};
+ for(const request of [left,late,elsewhere])page.emit("request",request);
+ page.emit("requestfinished",left);
+ assert.equal(tracker.inFlight(),2);
+ page.emit("framenavigated",main);
+ assert.equal(tracker.inFlight(),1,"what the document that is gone asked for last is not waited for, and another frame's is");
+ page.emit("requestfinished",elsewhere);
+ const own={resourceType:()=>"font",frame:()=>main,isNavigationRequest:()=>false};
+ page.emit("request",own);
+ assert.equal(tracker.inFlight(),1,"what the new document asks for is");
+ page.emit("requestfinished",own);
  // A navigation that fails or is cancelled must not leave the frame marked for the next same-document change.
  const failed={resourceType:()=>"document",frame:()=>main,isNavigationRequest:()=>true};
  const again={resourceType:()=>"fetch",frame:()=>main,isNavigationRequest:()=>false};
