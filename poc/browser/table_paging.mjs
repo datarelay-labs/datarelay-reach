@@ -1,20 +1,23 @@
 // How a table that shows a part of its rows goes on: with a pager or a control that brings more, in the table itself or right beside it. The
 // function is written into the page with whatever calls it and must not close over module scope.
 
-/** What leads on from the rows of a table, or null where nothing does. `kind` is `pager` (`shown` and `total` where the page tells them, the
- *  control that leads on as `next`, `ended` on the last page), `more` (a control that brings more rows), or `unclear`: something there may
- *  lead on, and what it is cannot be told. Whatever is found here keeps the table from being called complete (table_extent.mjs). */
+/** What leads on from the rows of a table, or null where nothing does. `kind` is `pager` (`shown` and `total` where the page tells them,
+ *  `at_least` where it says only that there are so many or more, as "20+" does, the control that leads on as `next`, `ended` on the last
+ *  page), `more` (a control that brings more rows), or `unclear`: something there may lead on, and what it is cannot be told. Whatever is
+ *  found here keeps the table from being called complete (table_extent.mjs). */
 export function tablePaging(table,skip){
  const flat=node=>(node.innerText??node.textContent??"").replace(/\s+/gu," ").trim();
  const digits="(\\d[\\d.,\\u00a0\\u202f']*)",count=text=>Number(text.replace(/[^\d]/gu,""));
- const forms=[[new RegExp(digits+"\\s*(?:-|\\u2013|\\u2014|~|to)\\s*"+digits+"\\s*(?:of|/|out of|von|sur|de|\\uC911|\\uAC1C \\uC911)\\s*(?:about |~)?"+digits,"iu"),[1,2,3]],
-  [new RegExp("(?:total|\\uCD1D|\\uC804\\uCCB4)\\s*:?\\s*"+digits+"\\D{0,12}?"+digits+"\\s*(?:-|\\u2013|~)\\s*"+digits,"iu"),[2,3,1]]];
+ const forms=[[new RegExp(digits+"\\s*(?:-|\\u2013|\\u2014|~|to)\\s*"+digits+"\\s*(?:of|/|out of|von|sur|de|\\uC911|\\uAC1C \\uC911)\\s*(?:about |~)?"+digits,"diu"),[1,2,3]],
+  [new RegExp("(?:total|\\uCD1D|\\uC804\\uCCB4)\\s*:?\\s*"+digits+"\\D{0,12}?"+digits+"\\s*(?:-|\\u2013|~)\\s*"+digits,"diu"),[2,3,1]]];
  const rangeOf=text=>{
   for(const [form,order] of forms){
    const found=form.exec(text);
    if(!found)continue;
-   const [first,last,total]=order.map(at=>count(found[at]));
-   if(first>=1&&last>=first&&total>=last&&Number.isSafeInteger(total))return {shown:[first,last],total};
+   const [first,last,told]=order.map(at=>count(found[at])),after=text.slice(found.indices[order[2]][1]);
+   // "2K" is a rounded number, and "20+" or "1K+" one that there may be more than.
+   const rounded=/^\s?(?:[km](?!\p{L})|\uCC9C|\uB9CC)/iu.test(after),open=rounded||/^(?:\+(?!\d)|\s?(?:\uAC1C|\uAC74)?\s?\uC774\uC0C1|\s?or more\b)/iu.test(after),total=rounded?last:told;
+   if(first>=1&&last>=first&&total>=last&&Number.isSafeInteger(total))return {shown:[first,last],total,...(open?{at_least:true}:{})};
   }
   return null;
  };
@@ -97,7 +100,7 @@ export function tablePaging(table,skip){
   let ahead=null;
   for(let at=box,up=0;at&&!at.contains(table)&&up<5&&!ahead;at=at.parentElement,up++)ahead=found.find(({node,name})=>at.contains(node)&&isNext(name))?.node??null;
   ahead??=next;
-  if(words)return {kind:"pager",shown:words.shown,total:words.total,next:ahead,ended:off(ahead)};
+  if(words)return {kind:"pager",shown:words.shown,total:words.total,...(words.at_least?{at_least:true}:{}),next:ahead,ended:off(ahead)};
   if(ahead&&(places.length||previous||numbered||inside))return {kind:"pager",next:ahead,ended:off(ahead)};
   if(more&&!off(more))return {kind:"more",next:more,ended:false};
   if(numbered){

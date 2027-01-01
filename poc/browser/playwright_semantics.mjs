@@ -1122,7 +1122,7 @@ export function createSemanticObserver(page,fileTransfer=false,
      else if(otherPages(data.paging))data.next_step=ONWARD[data.paging.kind];
      else if(!data.complete&&!resume&&!match)data.next_step="it is not sure that these are all rows (incomplete_because): wait a moment and read rows again";
      return {status,data:{...shown,...data,...(chosen?.others.length?{other_tables:chosen.others}:{}),row_cursor:token,truncated:!data.complete,
-       counts:{...counts,tables:data.tables,rows:data.total_rows}}};
+       counts:{...counts,tables:data.tables,rows:data.total_rows??data.paging.total_at_least}}};
      }finally{await held?.dispose().catch(()=>{});}
    }
    const region=view==="region";
@@ -1319,7 +1319,7 @@ export function createSemanticObserver(page,fileTransfer=false,
    const token=more?randomUUID():null;
    rowPage={...context,cursor:token,next:null,table:previous.table,virtual,limit};
    return {status:"OK",data:{...shown,table_index:previous.table,columns:JSON.parse(virtual.columns),rows,virtualized:true,
-     paging:paged?{kind:virtual.paging.kind,...(virtual.paging.shown?{shown:virtual.paging.shown,total:virtual.paging.total}:{})}:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
+     paging:paged?{kind:virtual.paging.kind,...(virtual.paging.shown?Object.fromEntries(["shown","total","total_at_least"].filter(key=>key in virtual.paging).map(key=>[key,virtual.paging[key]])):{})}:{kind:"virtual",...(virtual.total===undefined?{}:{total:virtual.total})},collected:virtual.collected,
      ...(virtual.total===undefined?{[!full?"at_least":"total_rows"]:virtual.rows.size}:{total_rows:virtual.total}),gaps:virtual.gaps,
      ...extent,row_cursor:token,truncated:more||!full,rows_known_by:virtual.rows.known_by,...(full?{}:virtual.rows.unsure&&!more?{stopped:"rows_moved"}:stopped?{stopped}:{}),counts:{...counts,rows:virtual.collected},
      ...(more?{next_step:"pass row_cursor to go on"}:full?{}:paged?{next_step:"all rows that are here were read. Read rows without a cursor for the control in paging.next. Then "+ONWARD[virtual.paging.kind]}:{next_step:"some rows were not seen: read again, or name one row with match"})}};

@@ -29,13 +29,11 @@ export function validCapture(input){
  return exact(rect,fields)&&fields.every(key=>position(rect[key]))&&rect.width>0&&rect.height>0;
 }
 
+// The size of a page is how far its window can be scrolled. A body that is a part of its own, cut off or with a bar of its own, can be
+// larger than that, and no scrolling of the window brings the rest of it into the picture.
 function layout(){
- const root=document.documentElement,body=document.body;
- return {
-   x:window.scrollX,y:window.scrollY,
-   width:Math.max(root.scrollWidth,root.offsetWidth,root.clientWidth,body?.scrollWidth??0,body?.offsetWidth??0),
-   height:Math.max(root.scrollHeight,root.offsetHeight,root.clientHeight,body?.scrollHeight??0,body?.offsetHeight??0)
- };
+ const root=document.scrollingElement??document.documentElement;
+ return {x:window.scrollX,y:window.scrollY,width:Math.max(root.scrollWidth,root.clientWidth),height:Math.max(root.scrollHeight,root.clientHeight)};
 }
 
 function paintAfterScroll(){

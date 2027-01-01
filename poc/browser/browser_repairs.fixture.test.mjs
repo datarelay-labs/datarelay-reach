@@ -63,6 +63,36 @@ fixture("an empty table of a page that is loading is not a whole one",async(ui,p
  assert.deepEqual([data.rows,data.rows_final,data.complete,data.incomplete_because],[[],false,false,["still_fetching"]]);
  assert.match(data.next_step,/wait/);
 });
+// A list that asks its server a while after a filter was pressed, and shows what it had until the answer is there.
+const filtered=(before,late)=>`<main><button>7D</button><table><thead><tr><th>Name</th></tr></thead><tbody>${before.map(name=>"<tr><td>"+name+"</td></tr>").join("")}</tbody></table></main>
+ <script>document.querySelector("button").onclick=()=>{history.pushState({},"","?range=7d");document.querySelector("main").dataset.range="7d";
+  setTimeout(async()=>{const names=await(await fetch("/rows")).json();document.querySelector("tbody").innerHTML=names.map(name=>"<tr><td>"+name+"</td></tr>").join("");},${late});};</script>`;
+for(const [before,late,answer] of [[[],500,400],[["Old"],500,400],[[],900,100],[["Old"],0,1500]])
+fixture("rows that are read right after a filter was pressed are those of the filter: "+[before.length,late,answer],async(ui,page)=>{
+ await page.route("**/rows",async route=>{await new Promise(resolve=>setTimeout(resolve,answer));await route.fulfill({json:["One","Two"]});});
+ await page.route("**/filtered",route=>route.fulfill({contentType:"text/html",body:filtered(before,late)}));
+ await page.goto(new URL("/filtered",page.url()).href);
+ const {data:{items,revision}}=await ui.observe({view:"interactive"});
+ const pressed=await ui.act_ref({revision,ref:items.find(item=>item.name==="7D").ref,kind:"click"});
+ assert.equal(pressed.status,"OK",JSON.stringify(pressed));
+ const {data}=await ui.observe({view:"rows"});
+ assert.deepEqual([data.rows.map(row=>row.cells[0]),data.complete,data.rows_final],[["One","Two"],true,undefined]);
+});
+fixture("rows that are read while what a filter asked for is still on its way are not called final",async(ui,page)=>{
+ await page.route("**/rows",()=>{});
+ await page.route("**/filtered",route=>route.fulfill({contentType:"text/html",body:filtered(["Old"],500)}));
+ await page.goto(new URL("/filtered",page.url()).href);
+ const {data:{items,revision}}=await ui.observe({view:"interactive"});
+ await ui.act_ref({revision,ref:items.find(item=>item.name==="7D").ref,kind:"click"});
+ const {data}=await ui.observe({view:"rows"});
+ assert.deepEqual([data.rows.length,data.complete,data.incomplete_because,data.rows_final],[1,false,["still_fetching"],false]);
+ await page.unrouteAll();
+});
+fixture("the whole of a page whose body is a part of its own is what its window shows",async(ui,page)=>{
+ await page.evaluate(()=>{document.documentElement.style.cssText="height:100%;overflow:hidden";document.body.style.cssText="margin:0;height:100%;overflow:hidden auto";document.body.innerHTML='<main style="height:2000px">Inside</main>';});
+ const answer=await renderOriginalPng(page,{kind:"full_page"},{dpr:1,timeout:10000,stillCurrent:async()=>true});
+ assert.deepEqual([answer.status,answer.expected],["OK",{width:500,height:360}]);
+});
 fixture("read only picker",async(ui,page)=>{
  const {data}=await ui.observe({view:"target",target:{role:"combobox",name:"Start"}});
  const result=await ui.act_ref({revision:data.revision,ref:data.ref??data.items?.[0].ref,kind:"fill",text:"today"});
@@ -252,6 +282,18 @@ test("one page of a pager whose rows are drawn while it is scrolled is read whol
  // A page may tell with the same words what is in view: then the end of the table is the end.
  const view=await wholeTable(uneven(Array(50).fill(25)).replace("<script>","<p id=info>1 - 13 of 50</p><script>").replace("port.addEventListener",'port.addEventListener("scroll",()=>{info.textContent=(Math.floor(port.scrollTop/25)+1)+" - "+Math.min(50,Math.floor(port.scrollTop/25)+13)+" of 50";});port.addEventListener'));
  assert.deepEqual([view.names,view.data.complete,view.data.total_rows],[events(50),true,50]);
+});
+for(const [words,least] of [["1 - 14 of 14+ Results",14],["Showing 1 - 14 of 14+ entries",14],["1-14 / 1,000+",1000],["1 - 14 of 2K",14],["1 - 14 of 1.5K+",14],["\uCD1D 14+ \uAC74 \uC911 1 - 14",14],["1 - 14 / 14\uAC1C \uC774\uC0C1",14]])
+test("a pager that tells no more than at least how many there are is not taken for the whole table: "+words,async()=>{
+ for(const next of ["<button>Next</button>",""]){
+  const {names,data}=await wholeTable(spaced(14).replace("<script>","<p>"+words+"</p>"+next+"<script>"));
+  assert.deepEqual(names.toSorted(),events(14).toSorted());
+  assert.deepEqual([data.complete,data.incomplete_because,data.paging.shown,data.paging.total_at_least,"total" in data.paging,"total_rows" in data],[false,["other_pages"],[1,14],least,false,false],JSON.stringify(data));
+ }
+});
+test("a plus that stands beside the words of a pager is not its number",async()=>{
+ const {data}=await wholeTable(spaced(14).replace("<script>","<p>1 - 14 of 14 + Add</p><script>"));
+ assert.deepEqual([data.complete,data.paging.total],[true,14]);
 });
 test("the pager of a table with much in it is found",async()=>{
  const cell="<td><div><span>Value</span></div></td>",rows=events(100).map(name=>"<tr><td>"+name+"</td>"+cell.repeat(20)+"</tr>").join("");

@@ -123,6 +123,8 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
  // A click or input can schedule work beyond the original quiet period. Keep sampling
  // through the supported debounce interval within the caller's existing deadline.
  const deferredEffectMs=700;
+ // A request that such work makes has begun by then.
+ const deferredRequestMs=1200;
  let lastRequestAt=now(),lastRoute=null,lastActionAt=null,lastDownloadAt=-Infinity,downloads=0,revision=0;
  let confirmed=null,settledQuiet=null,expectedQuiet=null,lastReadinessRequestAt=lastRequestAt;
  const listeners=new Set();
@@ -596,6 +598,24 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
   if(inFlight()>0)signals.push("requests_in_flight");
   return signals;
  }
+ // What an action brings can begin a while after it: a filter waits for more input before it asks, and until the answer is there the page
+ // goes on showing what it had. Whoever reads a table then waits for that moment and for what was asked in it. The answer is whether the
+ // page is still waiting for some of it.
+ async function actionAnswered(maxMs,ended=()=>false){
+  if(lastActionAt===null)return true;
+  const acted=lastActionAt,deadline=performance.now()+maxMs;
+  let until=acted+deferredRequestMs,asked=false;
+  for(;;){
+   const since=revision,at=now(),asks=[...pending].some(([request,started])=>started>=acted&&started<=until&&awaited(request,started,at)&&readinessRequest(request,page.url()));
+   // What came with an answer is drawn a moment after it, or brings the next question.
+   if(asked&&!asks)until=Math.max(until,at+150);
+   asked=asks;
+   if(!asks&&at>=until)return true;
+   const left=deadline-performance.now();
+   if(left<=0||ended()||page.isClosed?.())return !asks;
+   await waitForChange(since,Math.min(left,200,asks?200:until-at));
+  }
+ }
  async function settleNetwork(maxMs,mark){
   const deadline=performance.now()+maxMs;
   const began=now();
@@ -638,7 +658,7 @@ export function createOutcomeTracker(page,{staleRequestMs=15000,forgottenMs=600_
    for(const child of children)child.off("framenavigated",changed);
   };
  }
- return Object.freeze({longRunning,mainNavigation:()=>navigating.get(page.mainFrame?.()),watchPopupNavigations,begin,settle,settleDestination,settleNetwork,recordCeilingPending,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
+ return Object.freeze({longRunning,actionAnswered,mainNavigation:()=>navigating.get(page.mainFrame?.()),watchPopupNavigations,begin,settle,settleDestination,settleNetwork,recordCeilingPending,inFlight,loadingSignals,readiness,stillCurrent,waitForChange,
   eventRevision:()=>revision,
   waitForProbe,invalidate,
   dispatched:mark=>{if(mark){lastActionAt=mark.startedAt;lastDispatchSequence=mark.requestSequence;invalidate();}},dispose});

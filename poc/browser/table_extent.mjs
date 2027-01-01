@@ -4,7 +4,7 @@
 
 /** Whether a table has rows on other pages than the one that is shown, or a control that brings more. */
 export const otherPages=paging=>paging?.kind==="more"||paging?.kind==="unclear"||
- paging?.kind==="pager"&&(paging.shown?paging.shown[0]>1||paging.shown[1]<paging.total:!paging.last_page);
+ paging?.kind==="pager"&&(paging.shown?paging.shown[0]>1||paging.total===undefined||paging.shown[1]<paging.total:!paging.last_page);
 
 const elsewhere=paging=>otherPages(paging)?[{pager:"other_pages",more:"more_to_load",unclear:"paging_unclear"}[paging.kind]]:[];
 const verdict=why=>{const found=[...new Set(why.filter(Boolean))];return found.length?{complete:false,incomplete_because:found}:{complete:true};};

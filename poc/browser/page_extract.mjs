@@ -590,14 +590,14 @@ function pageRows([skip,{index,start,count,named=null,match=null,resume=null,hol
   return below>1&&scroller.scrollHeight-scroller.scrollTop-(bottom-from)<=scroller.clientHeight;
  })();
  const port=hold&&(virtualized||endUnseen)&&logical.length?scrollPort(logical[0][0].row):null;
- const paging=leads?{kind:leads.kind,...(leads.shown?{shown:leads.shown,total:leads.total}:{}),...(leads.ended?{last_page:true}:{})}:
+ const paging=leads?{kind:leads.kind,...(leads.shown?{shown:leads.shown,[leads.at_least?"total_at_least":"total"]:leads.total}:{}),...(leads.ended?{last_page:true}:{})}:
   virtualized?{kind:"virtual",...(declaredData>0?{total:declaredData}:{})}:{kind:"none"};
  return {
   status:"OK",
   table_index:at,tables:tables.length,...(matched===undefined?{}:{matched}),
   caption:table.caption?textOf(table.caption).slice(0,200)||undefined:undefined,
   columns,rows:slice,rendered_rows:total,
-  total_rows:pager?.total??(virtualized?Math.max(declaredData,total):total),
+  ...(pager?.at_least?{}:{total_rows:pager?.total??(virtualized?Math.max(declaredData,total):total)}),
   virtualized,paging,...(endUnseen?{end_unseen:true,onward:{logical:place,row:total}}:{}),...(marked?{marks,order:orderOf()}:{}),...(stopped?{incomplete:"time_limit",rows_at_least:true}:{}),
   ...(next?{resume:next}:{}),...(hold?{elements,table,port,next:leads?.next??null,next_place:leads?.next?placeOf(leads.next):null,offered}:{})
  };

@@ -2037,6 +2037,9 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
       try{
         const phase_ms={};
         const read=async()=>{const from=performance.now(),answer=await measurePhase("dom_read",()=>semantics.observe(input,scope,tracker?.begin));phase_ms.read=(phase_ms.read??0)+Math.round(performance.now()-from);return answer;};
+        const answered=input.view!=="rows"||Object.hasOwn(input,"row_cursor")||!tracker?.actionAnswered?true:
+          await tracker.actionAnswered(Math.max(0,Math.min(3000,callTimeLeft()-2500,reservation?reservation.expires-began-1500:Infinity)),callEnded);
+        if(!location())return {status:"SURFACE_NOT_OBSERVED"};
         let result=await read();
         // A page that changed while it was read is read again: nobody's reference is stale when nobody gave one. A page that goes on
         // changing is told as that.
@@ -2050,10 +2053,11 @@ export function createBrowserNavigation(page,origin,verify,{captureAllowed=()=>f
           if(result.status==="STALE_REFERENCE")result={status:"STILL_LOADING",data:{reason:"page_changing",waited_ms:Math.round(performance.now()-began),next_step:"wait with browser_ready, then observe again"}};
         }
         if(callEnded())return {status:"DEADLINE_REACHED"};
-        // No table yet, or an empty one, says nothing while the page is still being filled.
-        if(input.view==="rows"&&(result.status==="NOT_FOUND"||result.data?.reason==="table_not_found"||result.status==="OK"&&result.data?.rows?.length===0)){
+        // No table yet, or an empty one, says nothing while the page is still being filled, and no table does while the page still asks
+        // for what an action just brought.
+        if(input.view==="rows"&&(!answered||result.status==="NOT_FOUND"||result.data?.reason==="table_not_found"||result.status==="OK"&&result.data?.rows?.length===0)){
           const render=await measurePhase("dom_read",renderState);
-          if(render.state==="LOADING"){
+          if(!answered&&result.status==="OK"||render.state==="LOADING"){
             if(result.status!=="OK")return {status:"STILL_LOADING",data:{reason:"page_loading",tables:result.tables??result.data?.tables??0,rows_final:false,render,
               next_step:"wait with browser_ready for a word of the table, then read the rows again"}};
             result={...result,data:{...result.data,...stillFilling(result.data),rows_final:false,next_step:"wait with browser_ready for a word of the table, then read the rows again"}};
