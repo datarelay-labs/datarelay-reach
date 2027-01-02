@@ -35,7 +35,7 @@ let periodRepeatedKeys=false,periodSourceDrift=false,periodSourceReads=[];
 const caseEvidenceMode=process.argv.includes("--case-evidence");
 let caseEvidenceFault="normal",caseEvidenceReads=0,caseEvidenceRelations=0,reviewDriftAt=null;
 const evidenceRefs=tenant=>Array.from({length:caseEvidenceFault==="empty"||caseEvidenceFault==="missing"?0:caseEvidenceFault==="ten-alerts"?10:caseEvidenceFault.startsWith("large-")?36:5},(_,i)=>
-  ({_id:"case-evidence-"+tenant+"-"+i,_index:i===4?"aella-ser-fixture-other":"aella-ser-fixture"}));
+  ({_id:"case-evidence-"+tenant+"-"+i,_index:caseEvidenceFault==="old-places"||caseEvidenceFault==="old-place"&&i===0?"aella-ser-Old place":i===4?"aella-ser-fixture-other":"aella-ser-fixture"}));
 // Only the explicitly enabled loopback test has a writable Case and an
 // explicit tenant-detail organization witness. All other selected fixtures remain read-only.
 let commentFixture=false,commentWrites=0,commentFault="normal";
@@ -742,7 +742,7 @@ commands.on("line",line=>{
  if(line==="case-comment-count")process.stdout.write(JSON.stringify({writes:commentWrites,effects:selectedEffects,comments:fixtureComments})+"\n");
  if(line.startsWith("case-evidence-mode ")){
    const mode=line.slice("case-evidence-mode ".length);
-   if(["normal","partial","empty","missing","late-foreign","relation-drift","ten-alerts","large-bundle","large-review-drift"].includes(mode)){
+   if(["normal","partial","empty","missing","late-foreign","old-place","old-places","relation-drift","ten-alerts","large-bundle","large-review-drift"].includes(mode)){
      caseEvidenceFault=mode;caseEvidenceReads=0;caseEvidenceRelations=0;reviewDriftAt=null;
      process.stdout.write(JSON.stringify({mode})+"\n");
    }

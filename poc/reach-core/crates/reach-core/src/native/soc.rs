@@ -158,6 +158,48 @@ fn asset_id(v: &Value) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
     })
 }
+/// What the receipt of a long inventory says of the Alerts in its file, as the short answer does.
+pub(crate) fn inventory_counts(inventory: &Value, receipt: &mut Value) {
+    receipt["reported_alert_count"] = inventory["reported_alert_count"].clone();
+    receipt["observed_alert_count"] = inventory["verified_alert_count"].clone();
+    receipt["association_coverage"] = inventory["association_coverage"].clone();
+    let Some(unread) = inventory.get("unread_alert_count") else {
+        return;
+    };
+    let mut reasons = std::collections::BTreeMap::<&str, u64>::new();
+    for row in inventory["pages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|page| page["unread_alerts"].as_array())
+        .flatten()
+    {
+        *reasons
+            .entry(row["reason"].as_str().unwrap_or("unknown"))
+            .or_default() += 1;
+    }
+    receipt["unread_alert_count"] = unread.clone();
+    receipt["unread_reasons"] = json!(reasons);
+}
+/// The evidence of a Case is whole or none. A Case with Alerts that cannot be read is refused by its inventory, with what kept
+/// them, and is never told as one without Alerts.
+pub(crate) fn evidence_refusal(receipt: &Value) -> Option<Value> {
+    receipt["unread_alert_count"].as_u64().filter(|n| *n > 0)?;
+    Some(
+        json!({"status":"FORBIDDEN","data":{"reason":"alerts_of_the_case_cannot_be_read","effect":"none",
+        "reported_alert_count":receipt["reported_alert_count"],"observed_alert_count":receipt["observed_alert_count"],
+        "unread_alert_count":receipt["unread_alert_count"],"unread_reasons":receipt["unread_reasons"],
+        "next":"soc.case.inventory names them with the reason; soc.alert.detail reads the others one by one"}}),
+    )
+}
+/// Why an inventory has all Alerts of its Case, or not.
+pub(crate) fn inventory_reason(data: &Value) -> &'static str {
+    match data["association_coverage"].as_str() {
+        Some("count_matched") => "every_alert_the_case_counted_at_observed_at_was_read_twice_alike; a later one can be added at any time: compare relation_revision",
+        _ if data.get("unread_alert_count").is_some() => "some_alerts_of_the_case_could_not_be_read; unread_alerts of each page names them with the reason, and verified_alert_count leaves them out",
+        _ => "the_case_counts_other_alerts_than_its_list_gives",
+    }
+}
 /// Whether an Alert is named by the index of the product behind the dated one: `stellar-index-v1-ser-<owner>-YYYY.MM.DD-<n>`. It
 /// names no tenant. The record read from it has to, and is checked for it with every answer.
 pub(crate) fn backing_ser(index: &str) -> bool {
@@ -1831,6 +1873,39 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_receipt_of_a_long_inventory_says_how_many_alerts_were_not_read_and_why() {
+        let gone = |reason: &str| json!({"id":"a","index":"b","reason":reason});
+        let inventory = json!({"reported_alert_count":5,"verified_alert_count":1,"unread_alert_count":4,
+            "association_coverage":"partial","pages":[
+                {"unread_alerts":[gone("place_names_another_tenant"),gone("place_names_another_tenant")]},
+                {"unread_alerts":[gone("place_names_another_tenant"),gone("the_product_no_longer_has_the_record")]}]});
+        let mut receipt = json!({"id":"artifact"});
+        inventory_counts(&inventory, &mut receipt);
+        assert_eq!(
+            receipt,
+            json!({"id":"artifact","reported_alert_count":5,"observed_alert_count":1,"association_coverage":"partial",
+                "unread_alert_count":4,"unread_reasons":{"place_names_another_tenant":3,"the_product_no_longer_has_the_record":1}})
+        );
+        assert_eq!(inventory_reason(&receipt), inventory_reason(&inventory));
+        assert!(inventory_reason(&receipt).starts_with("some_alerts_of_the_case_could_not_be_read"));
+        let refused = evidence_refusal(&receipt).unwrap();
+        assert_eq!(refused["status"], "FORBIDDEN");
+        assert_eq!(
+            refused["data"]["reason"],
+            "alerts_of_the_case_cannot_be_read"
+        );
+        assert_eq!(refused["data"]["unread_reasons"], receipt["unread_reasons"]);
+        // With every Alert read, nothing is said of others.
+        let whole = json!({"reported_alert_count":2,"verified_alert_count":2,"association_coverage":"count_matched","pages":[{}]});
+        let mut receipt = json!({});
+        inventory_counts(&whole, &mut receipt);
+        assert!(
+            receipt.get("unread_alert_count").is_none() && receipt.get("unread_reasons").is_none()
+        );
+        assert!(inventory_reason(&receipt).starts_with("every_alert"));
+        assert!(evidence_refusal(&receipt).is_none());
+    }
     #[test]
     fn selected_collection_and_report_recompute_retained_timeline() {
         let input = SocRead::SelectedCollection {

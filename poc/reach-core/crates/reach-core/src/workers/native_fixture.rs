@@ -2008,6 +2008,8 @@ async fn fixture_body(mode: Fault) {
                 ("partial", "OK", 7, 5, 5, 10),
                 ("empty", "OK", 0, 0, 0, 0),
                 ("missing", "OK", 2, 0, 0, 0),
+                ("old-place", "FORBIDDEN", 0, 0, 0, 4),
+                ("old-places", "FORBIDDEN", 0, 0, 0, 0),
                 ("late-foreign", "FORBIDDEN", 0, 0, 0, 10),
                 ("relation-drift", "REVISION_CHANGED", 0, 0, 0, 5),
             ] {
@@ -2161,6 +2163,17 @@ async fn fixture_body(mode: Fault) {
                             .await;
                         assert_eq!(complete["status"], "NOT_OBSERVED", "{complete}");
                     }
+                } else if variant.starts_with("old-") {
+                    // A Case whose Alerts cannot be read is refused with what kept them, never told as one without Alerts.
+                    let d = &result["data"];
+                    assert_eq!(d["reason"], "alerts_of_the_case_cannot_be_read", "{result}");
+                    assert_eq!(d["reported_alert_count"], 5);
+                    assert_eq!(d["observed_alert_count"], reads);
+                    assert_eq!(d["unread_alert_count"], 5 - reads);
+                    assert_eq!(
+                        d["unread_reasons"],
+                        json!({"place_in_an_unknown_form":5 - reads})
+                    );
                 } else {
                     assert!(result.get("data").is_none(), "{variant}: {result}");
                 }

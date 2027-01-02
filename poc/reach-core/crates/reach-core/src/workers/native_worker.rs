@@ -1694,6 +1694,9 @@ impl Workers {
             return self.finish_native_scope(scope, inventory);
         }
         let receipt = &inventory["data"];
+        if let Some(refused) = crate::native::evidence_refusal(receipt) {
+            return self.finish_native_scope(scope, refused);
+        }
         let (Some(receipt_id), Some(sha256), Some(reported), Some(observed)) = (
             receipt["id"].as_str(),
             receipt["sha256"].as_str(),
@@ -2257,10 +2260,7 @@ impl Workers {
                         .sum::<usize>());
                     data["original_events"] = crate::native::original_events_of(&evidence);
                 } else if evidence["operation"] == "internal.soc.selected_case_inventory" {
-                    let inventory = &evidence["result"]["data"];
-                    data["reported_alert_count"] = inventory["reported_alert_count"].clone();
-                    data["observed_alert_count"] = inventory["verified_alert_count"].clone();
-                    data["association_coverage"] = inventory["association_coverage"].clone();
+                    crate::native::inventory_counts(&evidence["result"]["data"], &mut data);
                 }
                 crate::pages::annotate(json!({"status":"OK","data":data}), site, Some(page))
             }
