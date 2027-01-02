@@ -283,6 +283,7 @@ impl Workers {
             if op == "soc.case.inventory" {
                 answer["data"]["completeness_reason"] = json!(match answer["data"]["association_coverage"].as_str() {
                     Some("count_matched") => "every_alert_the_case_counted_at_observed_at_was_read_twice_alike; a later one can be added at any time: compare relation_revision",
+                    _ if answer["data"].get("unread_alert_count").is_some() => "some_alerts_of_the_case_could_not_be_read; unread_alerts of each page names them with the reason, and verified_alert_count leaves them out",
                     _ => "the_case_counts_other_alerts_than_its_list_gives",
                 });
             }

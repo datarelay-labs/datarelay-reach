@@ -428,9 +428,10 @@ fn operation_input(args: &Value) -> Option<Value> {
             let index = p["index"].as_str()?;
             // Dated logical SER indexes carry a tenant. Opaque indexes still require
             // an independently validated selected Alert and result tenant.
-            if index
-                .strip_prefix("aella-ser-")?
-                .starts_with(|c: char| c.is_ascii_digit())
+            if !soc::backing_ser(index)
+                && index
+                    .strip_prefix("aella-ser-")?
+                    .starts_with(|c: char| c.is_ascii_digit())
             {
                 soc::original_input(tenant, id, index)?;
             }
@@ -568,8 +569,12 @@ fn expected(operation: &str, name: &str) -> Option<(&'static str, Check)> {
                 v.as_str().is_some_and(|s| (1..=256).contains(&s.len()))
             })
         }
-        ("soc.alert.detail" | "soc.original_reference", "index") => (
-            "the index soc.alert.list or soc.case.inventory gave with that id, of this tenant: aella-ser-...",
+        ("soc.alert.detail", "index") => (
+            "the index soc.alert.list or soc.case.inventory gave with that id, of this tenant: aella-ser-... or stellar-index-v1-ser-...",
+            |v| v.as_str().is_some_and(|s| s.starts_with("aella-ser-") && s.len() > 10 || soc::backing_ser(s)),
+        ),
+        ("soc.original_reference", "index") => (
+            "the dated index of this tenant: aella-ser-YYYY.MM.DD-<selected_tenant_id>",
             |v| v.as_str().is_some_and(|s| s.starts_with("aella-ser-") && s.len() > 10),
         ),
         ("change.plan", "object") => ("ath, query, case, alert or alert_type", |v| {
@@ -1887,6 +1892,13 @@ fn public_soc_allowlist() {
     let foreign = json!({"site_id":"s","page_id":"p","operation_id":"soc.alert.detail","parameters":{
         "selected_tenant_id":"1".repeat(32),"id":"a","index":format!("aella-ser-2026.12.17-{}","2".repeat(32))}});
     assert!(operation_input(&foreign).is_none());
+    // The index behind a dated one is opened as it was given: the record read from it has to name the tenant.
+    let mut behind = foreign.clone();
+    behind["parameters"]["index"] =
+        json!("stellar-index-v1-ser-owner-6483248fc6c606c10cc6706f-2026.12.31-000105");
+    assert!(operation_input(&behind).is_some());
+    behind["operation_id"] = json!("soc.original_reference");
+    assert!(operation_input(&behind).is_none());
     for (op, p) in [
         ("soc.case.list", json!({})),
         ("soc.case.inventory", json!({"id":"case-a"})),

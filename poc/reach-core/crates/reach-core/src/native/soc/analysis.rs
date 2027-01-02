@@ -944,6 +944,25 @@ fn logical_index_scope<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     Some(scope)
 }
 
+/// The tenant the place of an Alert speaks of. The index of the product behind the dated one names none: there it is the tenant the
+/// record names, which every answer was checked for.
+fn alert_scope(row: &Value) -> Option<&str> {
+    let index = row["index"].as_str()?;
+    if super::backing_ser(index) {
+        return row["source"]["tenantid"].as_str();
+    }
+    logical_index_scope(index, "aella-ser-")
+}
+
+/// Whether an Alert speaks of another index for itself than the one it was read from. The one behind the dated one is another
+/// name for the same place.
+fn names_another_index(row: &Value) -> bool {
+    !row["index"].as_str().is_some_and(super::backing_ser)
+        && row["source"]
+            .get("stellar_index_id")
+            .is_some_and(|v| v != &row["index"])
+}
+
 pub(crate) fn original_input(tenant: &str, id: &str, index: &str) -> Option<Value> {
     if logical_index_scope(index, "aella-ser-")? != tenant || id.len() > 256 {
         return None;
@@ -1303,14 +1322,7 @@ fn correlation_locator(row: &Value, tenant: &str) -> Value {
     if source.get("orig_index").is_some() || source.get("orig_id").is_some() {
         return result("mixed_reference_forms");
     }
-    if source["tenantid"] != tenant
-        || source
-            .get("stellar_index_id")
-            .is_some_and(|v| v != &row["index"])
-        || row["index"]
-            .as_str()
-            .and_then(|v| logical_index_scope(v, "aella-ser-"))
-            != Some(tenant)
+    if source["tenantid"] != tenant || names_another_index(row) || alert_scope(row) != Some(tenant)
     {
         return result("scope_mismatch");
     }
@@ -1413,11 +1425,7 @@ fn original_locator(row: &Value, tenant: &str) -> Value {
     if let ("read", Some((family, false)), true) = (
         row["original_event"]["state"].as_str().unwrap_or_default(),
         super::original_family(index),
-        source["tenantid"] == tenant
-            && row["index"]
-                .as_str()
-                .and_then(|v| logical_index_scope(v, "aella-ser-"))
-                == Some(tenant),
+        source["tenantid"] == tenant && alert_scope(row) == Some(tenant),
     ) {
         let mut output = result("observed_locator");
         output["original"] = json!({"id":id,"index":index,"record_family":super::record_family(family),
@@ -1430,18 +1438,13 @@ fn original_locator(row: &Value, tenant: &str) -> Value {
     let Some(orig_scope) = logical_index_scope(index, prefix) else {
         return result("unsupported");
     };
-    let Some(ser_scope) = row["index"]
-        .as_str()
-        .and_then(|v| logical_index_scope(v, "aella-ser-"))
-    else {
+    let Some(ser_scope) = alert_scope(row) else {
         return result("unsupported");
     };
     if orig_scope != tenant
         || ser_scope != tenant
         || source["tenantid"] != tenant
-        || source
-            .get("stellar_index_id")
-            .is_some_and(|v| v != &row["index"])
+        || names_another_index(row)
     {
         return result("scope_mismatch");
     }

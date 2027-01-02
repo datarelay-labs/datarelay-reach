@@ -158,8 +158,40 @@ fn asset_id(v: &Value) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
     })
 }
+/// Whether an Alert is named by the index of the product behind the dated one: `stellar-index-v1-ser-<owner>-YYYY.MM.DD-<n>`. It
+/// names no tenant. The record read from it has to, and is checked for it with every answer.
+pub(crate) fn backing_ser(index: &str) -> bool {
+    let Some(tail) = index.strip_prefix("stellar-index-v1-ser-") else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = tail.rsplitn(3, '-');
+    let (Some(number), Some(date), Some(owner)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    digits(number)
+        && date.len() == 10
+        && date.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'.',
+            _ => b.is_ascii_digit(),
+        })
+        && (1..=160).contains(&owner.len())
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+/// An id that is a part of a path as it stands.
+fn path_id(id: &str) -> bool {
+    (1..=230).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='))
+}
 pub(super) fn ser_reference(id_value: &Value, index_value: &Value) -> bool {
     use base64::{engine::general_purpose::STANDARD, Engine};
+    if index_value.as_str().is_some_and(backing_ser) {
+        return id_value.as_str().is_some_and(path_id);
+    }
     if !index(index_value) {
         return false;
     }
@@ -826,6 +858,44 @@ fn alert_facts(f: &Value) -> bool {
             .iter()
             .all(|k| f.get(*k).is_none_or(party))
 }
+/// What keeps an Alert a Case names from being read. Such an Alert is told beside those that were read and never counts as one.
+const UNREAD_REASONS: [&str; 4] = [
+    "place_in_an_unknown_form",
+    "place_names_another_tenant",
+    "the_product_refused_the_record",
+    "the_product_no_longer_has_the_record",
+];
+/// The Alerts of a page of a Case that were not read, in the order of the page, or nothing when they are not told as they have to.
+fn unread_alerts(d: &Value) -> Option<&[Value]> {
+    let Some(rows) = d.get("unread_alerts") else {
+        return Some(&[]);
+    };
+    let rows = rows.as_array().filter(|rows| !rows.is_empty())?;
+    let place = |v: &Value| {
+        v.as_str()
+            .is_some_and(|s| (1..=256).contains(&s.len()) && !s.chars().any(char::is_control))
+    };
+    let key = |r: &Value| {
+        format!(
+            "{}/{}",
+            r["index"].as_str().unwrap_or_default(),
+            r["id"].as_str().unwrap_or_default()
+        )
+    };
+    let told = rows.iter().all(|r| {
+        fields(r, &["id", "index", "reason"], &[])
+            && place(&r["id"])
+            && place(&r["index"])
+            && r["reason"]
+                .as_str()
+                .is_some_and(|reason| UNREAD_REASONS.contains(&reason))
+            && !d["associated_alerts"].as_array().is_some_and(|read| {
+                read.iter()
+                    .any(|a| a["id"] == r["id"] && a["index"] == r["index"])
+            })
+    });
+    (told && rows.windows(2).all(|two| key(&two[0]) < key(&two[1]))).then_some(rows.as_slice())
+}
 /// What can keep the event an Alert was made from from being read, in the words the page tells it with.
 pub(super) const ORIGINAL_REASONS: [&str; 12] = [
     "alert_names_no_original",
@@ -932,13 +1002,7 @@ pub(super) fn record_family(family: &str) -> &'static str {
 fn valid_original_record(row: &Value, tenant: &str) -> bool {
     let proof = &row["original_record"];
     let source = &row["source"];
-    let path_id = |id: &Value| {
-        id.as_str().is_some_and(|s| {
-            (1..=230).contains(&s.len())
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'='))
-        })
-    };
+    let path_id = |id: &Value| id.as_str().is_some_and(path_id);
     let alias = |v: &Value, prefix: &str| {
         v.as_str()
             .and_then(|s| s.strip_prefix(prefix))
@@ -963,7 +1027,8 @@ fn valid_original_record(row: &Value, tenant: &str) -> bool {
         && proof["orig_index"] == source["orig_index"]
         && path_id(&proof["orig_id"])
         && path_id(&row["id"])
-        && alias(&row["index"], "aella-ser-")
+        && (alias(&row["index"], "aella-ser-")
+            || row["index"].as_str().is_some_and(backing_ser) && source["tenantid"] == tenant)
         && ["aella-syslog-", "aella-adr-", "aella-maltrace-"]
             .iter()
             .any(|prefix| alias(&proof["orig_index"], prefix))
@@ -1410,7 +1475,7 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
             }
             let first = &pages[0];
             let mut offset = 0u64;
-            let mut count = 0u64;
+            let (mut count, mut unread) = (0u64, 0u64);
             let mut prior = String::new();
             for (i, page) in pages.iter().enumerate() {
                 let args = if i == 0 {
@@ -1450,9 +1515,10 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                     prior = key;
                     count += 1;
                 }
+                unread += unread_alerts(page).map_or(0, |rows| rows.len() as u64);
                 if i + 1 == pages.len() {
                     if !page["next_offset"].is_null()
-                        || first["observed_association_count"] != json!(count)
+                        || first["observed_association_count"] != json!(count + unread)
                     {
                         return false;
                     }
@@ -1462,10 +1528,14 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                     return false;
                 }
             }
-            *d == json!({"id":p["id"],"selected_tenant_id":p["selected_tenant_id"],"relation_revision":first["relation_revision"],
+            let mut whole = json!({"id":p["id"],"selected_tenant_id":p["selected_tenant_id"],"relation_revision":first["relation_revision"],
                 "pages":pages,"verified_alert_count":count,"reported_alert_count":first["alert_count"],"observed_association_count":first["observed_association_count"],
                 "association_coverage":if first["alert_count"]==json!(count){"count_matched"}else{"partial"},
-                "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified"})
+                "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified"});
+            if unread > 0 {
+                whole["unread_alert_count"] = json!(unread);
+            }
+            *d == whole
         }
         "internal.soc.selected_case_alerts" => {
             let mut base = d.clone();
@@ -1486,6 +1556,13 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                     return false;
                 }
             }
+            // Evidence is whole or none.
+            if obj.remove("unread_alerts").is_some() && p["include_source"] == true {
+                return false;
+            }
+            let Some(unread) = unread_alerts(d) else {
+                return false;
+            };
             if !valid_result(
                 "internal.soc.selected_case",
                 &json!({"id":p["id"],"selected_tenant_id":p["selected_tenant_id"]}),
@@ -1502,6 +1579,7 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
             ) else {
                 return false;
             };
+            let named = (rows.len() + unread.len()) as u64;
             let offset = p["offset"].as_u64().unwrap_or(0);
             let revision = d["relation_revision"].as_str().unwrap_or("");
             if observed > 1000
@@ -1514,13 +1592,13 @@ pub(super) fn valid_result(op: &str, p: &Value, body: &Value) -> bool {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                 || p.get("expected_revision")
                     .is_some_and(|r| r != &d["relation_revision"])
-                || rows.len() as u64
+                || named
                     != observed
                         .saturating_sub(offset)
                         .min(if p["include_source"] == true { 4 } else { 20 })
                 || d["next_offset"]
-                    != if offset + (rows.len() as u64) < observed {
-                        json!(offset + rows.len() as u64)
+                    != if offset + named < observed {
+                        json!(offset + named)
                     } else {
                         Value::Null
                     }
@@ -1878,6 +1956,25 @@ mod tests {
     }
 
     #[test]
+    fn the_index_behind_an_alert_is_known_by_its_whole_name() {
+        let good = "stellar-index-v1-ser-58f769ef14574c80b6190ba9315327e9-6483248fc6c606c10cc6706f-2026.12.31-000105";
+        assert!(backing_ser(good));
+        for bad in [
+            "stellar-index-v1-ser-000103",
+            "stellar-index-v1-ser-7",
+            "stellar-index-v1-adr-a-2026.12.31-000105",
+            "stellar-index-v1-ser-a-2026.12.31-",
+            "stellar-index-v1-ser-a-2026.12.3-000105",
+            "stellar-index-v1-ser--2026.12.31-000105",
+            "stellar-index-v1-ser-a/b-2026.12.31-000105",
+            "stellar-index-v1-ser-*-2026.12.31-000105",
+            "aella-ser-2026.12.31-tenant-a",
+        ] {
+            assert!(!backing_ser(bad), "{bad}");
+        }
+    }
+
+    #[test]
     fn observed_ser_composite_is_bound_to_exact_index() {
         use base64::{engine::general_purpose::STANDARD, Engine};
         let index = "aella-ser-fixture";
@@ -2112,6 +2209,53 @@ mod tests {
         partial["data"]["alert_count"] = json!(21);
         partial["data"]["association_coverage"] = json!("partial");
         assert!(verify(&partial));
+        // PoC APAC, salesdemo: one Alert lies in the index behind the dated one, another could not be read and is told so.
+        let backing = "stellar-index-v1-ser-58f769ef14574c80b6190ba9315327e9-6483248fc6c606c10cc6706f-2026.12.31-000105";
+        let mut told = body.clone();
+        told["data"]["associated_alerts"] = json!([item("a")]);
+        told["data"]["associated_alerts"][0]["index"] = json!(backing);
+        told["data"]["associated_alerts"][0]["id"] =
+            json!("1c7fd84d-b0a9-4f99-9af9-df59b93005391753884617446-YWVs==1798855202eb6f0b");
+        told["data"]["association_coverage"] = json!("partial");
+        assert!(!verify(&told), "an Alert that is not told is missed");
+        told["data"]["unread_alerts"] = json!([{"id":"b","index":"aella-ser-2024.09.16-59125044","reason":"place_names_another_tenant"}]);
+        assert!(verify(&told));
+        for (path, replacement) in [
+            ("/data/unread_alerts", json!([])),
+            ("/data/unread_alerts/0/reason", json!("some other reason")),
+            ("/data/unread_alerts/0/id", json!("a\nb")),
+            ("/data/association_coverage", json!("count_matched")),
+            ("/data/associated_alerts/0/id", json!("a/b")),
+            ("/data/associated_alerts/0/tenantid", json!("tenant-b")),
+            (
+                "/data/associated_alerts/0/index",
+                json!("stellar-index-v1-adr-a-2026.12.31-000105"),
+            ),
+        ] {
+            let mut bad = told.clone();
+            *bad.pointer_mut(path).unwrap() = replacement;
+            assert!(!verify(&bad), "{path}");
+        }
+        let with_source = json!({"selected_tenant_id":"tenant-a","id":"case-1","include_source":true,"offset":0,"expected_revision":"a".repeat(64)});
+        assert!(
+            !valid_result("internal.soc.selected_case_alerts", &with_source, &told),
+            "evidence is whole or none"
+        );
+        let whole = |count: u64, unread: Value| {
+            let mut data = json!({"id":"case-1","selected_tenant_id":"tenant-a","relation_revision":"a".repeat(64),"pages":[told["data"]],
+                "verified_alert_count":count,"reported_alert_count":2,"observed_association_count":2,"association_coverage":"partial",
+                "snapshot":"non_atomic","completeness":"unverified","execution_authority":"unverified"});
+            if !unread.is_null() {
+                data["unread_alert_count"] = unread;
+            }
+            valid_result(
+                "internal.soc.selected_case_inventory",
+                p,
+                &json!({"status":"OK","data":data}),
+            )
+        };
+        assert!(whole(1, json!(1)));
+        assert!(!whole(2, Value::Null) && !whole(1, Value::Null) && !whole(2, json!(1)));
         let revision = "a".repeat(64);
         let page = SocRead::SelectedCaseAlertsPage {
             tenant: "tenant-a",

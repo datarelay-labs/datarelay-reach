@@ -1537,6 +1537,10 @@ On PoC APAC the person had to sign in again at 20:12, 21:21 and 23:20 although a
 
 `sign_in_renewal.fixture.test.mjs` has a stand-in that does what the product's application does, with an idle time of seconds. All eight tests fail on the code before. The rules of what is saved are in `an_older_sign_in_never_takes_the_place_of_a_newer_one` and, for a site that tells no end, `a_browser_that_rested_does_not_undo_what_another_has_renewed`. That nobody is asked to sign in while the site gives no answer is in `a_failed_restore_discards_the_saved_sign_in_only_when_the_application_refused_it` and in the test of `site_login` in `tools.rs`.
 
+### The Alerts of a Case that are named in another way (2027-01-02)
+
+`soc.case.inventory` answered `UPSTREAM_ERROR` for Cases #985, #992, #995 and #996 of salesdemo on PoC APAC, from two AI clients, while the product's own page showed the Alerts. The product had answered 200. Reach refused the names. `apac_dp.mjs` has the names that were seen, and both tests fail on the code before: `the Alerts of a Case are read where the product says they are, and the record itself has to name the tenant` and `an Alert of a Case that cannot be read is told with its reason, and the others are given` (`build_approval.test.mjs`). `an Alert whose own name for its place is not of the tenant is addressed by the index it lies in` (`alert_list.test.mjs`) holds the way from the list to the Alert. Core checks the same rules by itself in `soc.rs`. One expectation was changed on purpose: a Case with one Alert that names another tenant is no longer refused as a whole. That place is still never asked for.
+
 ## Foundation rework (2026-12-29)
 
 What runs in CI is in `.engineering/tests.yaml`; the ledger is [FOUNDATION_REWORK](FOUNDATION_REWORK.md) and the verdict on every
