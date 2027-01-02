@@ -1,0 +1,715 @@
+/* A navigation is a new document. Until portal.js mounts, paint the page
+   surface of the theme main.tsx is about to pick, so the light fallback never
+   flashes white in front of a dark portal. The values mirror --dr-surface-page
+   of the dark and light themes. */
+html {
+  background: #1a1a1a;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  html {
+    background: #fcfcfc;
+    color-scheme: light;
+  }
+}
+body {
+  margin: 0;
+  background: transparent;
+}
+/* The server-rendered fallback stays out of sight while the island loads. If
+   the script never mounts (no JavaScript, blocked asset), it appears after a
+   short delay in readable colours instead of staying blank. */
+@keyframes reach-fallback-reveal {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
+#reach-root > :not(.dr-theme) {
+  animation: reach-fallback-reveal 1ms linear 1.5s both;
+  color: #ececec;
+}
+/* An unusable model leaves the fallback as the page: show it without waiting. */
+#reach-root[data-fallback="shown"] > :not(.dr-theme) {
+  animation: none;
+  visibility: visible;
+}
+#reach-root > :not(.dr-theme) a {
+  color: #8ab4f8;
+}
+@media (prefers-color-scheme: light) {
+  #reach-root > :not(.dr-theme) {
+    color: #182939;
+  }
+  #reach-root > :not(.dr-theme) a {
+    color: #1a5a96;
+  }
+}
+#reach-root {
+  overflow-wrap: anywhere;
+}
+#reach-root > .dr-theme {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+.reach-public {
+  max-width: 64rem;
+  margin: auto;
+  padding: var(--dr-space-4);
+}
+.reach-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dr-space-3);
+  min-width: 0;
+}
+.reach-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--dr-space-3);
+}
+.reach-stack textarea {
+  display: block;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.reach-stack h2,
+.reach-stack h3 {
+  margin: 0;
+}
+.reach-confirm {
+  display: flex;
+  align-items: center;
+  gap: var(--dr-space-2);
+  justify-self: start;
+}
+.reach-confirm input {
+  margin: 0;
+  min-width: 24px;
+  min-height: 24px;
+}
+/* Shared content frame and responsive composition */
+.reach-width {
+  width: min(100%, 72rem);
+  margin-inline: auto;
+  gap: var(--dr-space-6);
+  font-size: var(--dr-font-size-base);
+  line-height: 1.55;
+}
+.reach-prose {
+  max-width: 44rem;
+}
+.reach-width h2 {
+  font-size: var(--dr-font-size-xl);
+  line-height: 1.3;
+}
+.reach-width h3,
+.reach-label {
+  font-size: var(--dr-font-size-lg);
+  font-weight: var(--dr-font-weight-strong);
+}
+.reach-meta,
+.reach-values dt {
+  color: var(--dr-text-secondary);
+  font-size: max(13px, var(--dr-font-size-sm));
+}
+.reach-number {
+  font-size: max(28px, var(--dr-font-size-2xl));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.reach-grid,
+.reach-split {
+  display: grid;
+  gap: var(--dr-space-5);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+.reach-grid > *,
+.reach-split > *,
+.reach-line > *,
+.reach-width .dr-card {
+  min-width: 0;
+}
+.reach-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dr-space-3);
+  justify-content: space-between;
+}
+.reach-grow {
+  flex: 1 1 5rem;
+}
+/* An address is read as a whole: what stands beside it goes below before it is broken. */
+.reach-grow:has(.reach-address) {
+  flex-basis: 13rem;
+}
+.reach-list,
+.reach-values,
+.reach-values dd {
+  margin: 0;
+  padding: 0;
+}
+.reach-list > li + li,
+.reach-panel > section,
+.reach-panel > details {
+  padding-block: var(--dr-space-4);
+  border-top: 1px solid var(--dr-border-divider);
+}
+.reach-values > div {
+  display: grid;
+  grid-template-columns: minmax(5rem, 25%) minmax(0, 1fr);
+  gap: var(--dr-space-3);
+  padding-block: var(--dr-space-1);
+}
+.reach-pill {
+  border-radius: var(--dr-radius-pill);
+  background: var(--dr-surface-section);
+  padding: var(--dr-space-1) var(--dr-space-3);
+}
+.reach-pill,
+.reach-width .dr-badge {
+  font-size: max(13px, var(--dr-font-size-sm));
+  white-space: normal;
+}
+.reach-width summary {
+  cursor: pointer;
+  font-weight: var(--dr-font-weight-strong);
+  padding-block: var(--dr-space-2);
+}
+.reach-width .dr-button {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+}
+.reach-width form {
+  justify-items: start;
+}
+.reach-width form > label {
+  width: 100%;
+  min-width: 0;
+}
+.reach-width .dr-button,
+.reach-width a.dr-button {
+  text-decoration: none;
+}
+@media (min-width: 768px) {
+  .reach-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  }
+  .reach-grid[data-columns="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .reach-split {
+    grid-template-columns: minmax(14.5rem, 2fr) minmax(0, 3fr);
+  }
+  .reach-back {
+    display: none;
+  }
+}
+@media (min-width: 1024px) {
+  .reach-grid[data-columns="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 767px) {
+  .reach-split[data-selected="true"] > :first-child,
+  .reach-split[data-selected="false"] > :last-child:not(:first-child) {
+    display: none;
+  }
+}
+.dr-shell__page-heading h1 {
+  font-size: var(--dr-font-size-2xl);
+}
+@media (min-width: 768px) {
+  .dr-shell__page-heading {
+    max-width: 72rem;
+    margin-inline: auto;
+  }
+}
+.reach-width a:not(.dr-button) {
+  color: var(--dr-status-info);
+  text-underline-offset: 0.2em;
+  text-decoration: underline;
+}
+.reach-list > li:has([aria-current="true"]) {
+  border-inline-start: 3px solid var(--dr-action-primary);
+  padding-inline-start: var(--dr-space-3);
+}
+.reach-grid[data-columns="3"] {
+  align-items: stretch;
+}
+.reach-width .dr-input {
+  min-width: 0;
+}
+.reach-width textarea.dr-input {
+  field-sizing: content;
+  resize: vertical;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.reach-list {
+  list-style: none;
+}
+.reach-list > li {
+  padding: var(--dr-space-3);
+}
+/* The whole row selects its item, not just the name: the link covers the row
+   and every other control in the row stays above it. */
+.reach-list > li:has(.reach-label a:not(.dr-button)) {
+  position: relative;
+  cursor: pointer;
+}
+.reach-list .reach-label a:not(.dr-button)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.reach-list > li :is(button, input, select, textarea, summary, form, details, .reach-menu, .dr-button),
+.reach-list > li a:not(.reach-label a) {
+  position: relative;
+  z-index: 1;
+}
+.reach-list > li:has(.reach-label a:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.reach-list .reach-label a:not(.dr-button) {
+  display: block;
+  color: var(--dr-text-primary);
+  text-decoration: none;
+  font-weight: 600;
+}
+.reach-list li:has(.reach-label a):is(:hover,:focus-within),
+.reach-menu summary:hover {
+  background: var(--dr-surface-hover);
+}
+.reach-width :is(summary,a):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.reach-menu {
+  margin-inline-start: auto;
+}
+.reach-menu summary {
+  list-style: none;
+  margin-inline-start: auto;
+  width: 2.5rem;
+  text-align: center;
+  border-radius: var(--dr-radius-control);
+}
+.reach-menu[open] {
+  flex-basis: 100%;
+}
+.reach-menu > div {
+  padding: var(--dr-space-3);
+  border: 1px solid var(--dr-border-divider);
+  border-radius: var(--dr-radius-card);
+}
+.reach-menu form:has(.dr-button--danger) {
+  border-top: 1px solid var(--dr-border-divider);
+  padding-top: var(--dr-space-3);
+}
+.reach-prose :is(p,li) {
+  line-height: 1.7;
+}
+.reach-prose :is(h2,h3) {
+  margin-block-start: var(--dr-space-5);
+}
+.dr-shell__page-heading p {
+  color: var(--dr-text-secondary);
+}
+.reach-field {
+  background: var(--dr-surface-section);
+  border-radius: var(--dr-radius-control);
+  padding: var(--dr-space-3);
+}
+.reach-steps {
+  padding: 0;
+  margin: 0;
+  list-style-position: inside;
+}
+.reach-steps li::marker {
+  color: var(--dr-text-secondary);
+  font-weight: 600;
+}
+.reach-width #pending-logins ul {
+  padding: 0;
+  list-style: none;
+}
+.reach-width #pending-logins li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--dr-space-3);
+  padding-block: var(--dr-space-2);
+}
+.reach-width #pending-logins li a {
+  background: var(--dr-action-primary);
+  color: var(--dr-text-inverse);
+  padding: var(--dr-space-2) var(--dr-space-4);
+  border-radius: var(--dr-radius-control);
+  text-decoration: none;
+}
+.reach-digest { user-select: all; }
+
+/* Keep facts readable when row controls take up most of the line. */
+.reach-list {
+  container-type: inline-size;
+}
+@container (max-width: 36rem) {
+  .reach-list > li > .reach-grow {
+    display: contents;
+  }
+  .reach-list > li > .reach-grow > .reach-label {
+    flex: 1 1 4rem;
+  }
+  .reach-list > li > .reach-grow:has(.reach-start) > .reach-label {
+    flex-basis: max-content;
+  }
+  .reach-list > li > .reach-grow > .reach-meta {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .reach-list > li > form,
+  .reach-list > li > .reach-menu[open] {
+    order: 2;
+  }
+}
+/* Prevent the browser from sizing collapsed form fields against the icon. */
+.reach-menu:not([open])::details-content {
+  display: none;
+}
+.reach-width .dr-badge--success {
+  color: color-mix(in srgb, var(--dr-status-success) 85%, var(--dr-text-primary));
+}
+
+.reach-width .reach-attention > a:any-link {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--dr-space-3);
+  min-height: 44px;
+  padding-block: var(--dr-space-2);
+  border-top: 1px solid var(--dr-border-divider);
+  color: var(--dr-text-primary);
+  text-decoration: none;
+}
+.reach-attention > a:hover {
+  background: var(--dr-surface-hover);
+}
+.reach-attention > a > span:first-child {
+  display: grid;
+  overflow-wrap: anywhere;
+}
+.reach-attention > a > span:first-child > span {
+  color: var(--dr-text-secondary);
+}
+.reach-attention > a:is(:hover, :focus-visible) > span:last-child {
+  text-decoration: underline;
+}
+.reach-attention > a > span:last-child {
+  color: var(--dr-status-info);
+  white-space: nowrap;
+}
+.reach-work-id {
+  background: transparent;
+  color: var(--dr-text-primary);
+  border: 1px solid var(--dr-border-divider);
+  border-radius: var(--dr-radius-control);
+  padding: var(--dr-space-2);
+  font-family: monospace;
+  cursor: pointer;
+}
+.reach-work-id:hover {
+  background: var(--dr-surface-hover);
+}
+
+/* Reach brand. The symbol is Reach's own (assets/brand/reach-symbol.svg), passed
+   through the Foundation's product mark props. The Foundation wordmark stays, so
+   the portal reads "[symbol] DataRelay Reach" on one line with "Member portal"
+   below it; collapsed, the Foundation drops the text and only the symbol is left. */
+.reach-mark {
+  display: block;
+  width: 34px;
+  height: auto;
+}
+.reach-mark[data-size="login"] {
+  width: 56px;
+}
+.dr-shell__brand-copy {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 0.3em;
+}
+.dr-shell__brand-copy .dr-shell__product-name {
+  color: var(--dr-text-primary);
+  font-size: var(--dr-font-size-base);
+  font-weight: var(--dr-font-weight-strong);
+  letter-spacing: -0.02em;
+}
+.dr-shell__brand-copy .dr-shell__product-subtitle {
+  grid-column: 1 / -1;
+}
+.reach-line.reach-steps {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+.reach-line.reach-steps > li {
+  flex: 1 1 8rem;
+  overflow-wrap: anywhere;
+}
+
+/* Administration: Reach's own pages beside the shared ones. */
+.reach-dialog {
+  width: min(28rem, calc(100vw - 2 * var(--dr-space-4)));
+  box-sizing: border-box;
+  padding: var(--dr-space-5);
+  border: 1px solid var(--dr-border-default);
+  border-radius: var(--dr-radius-card);
+  background: var(--dr-surface-card);
+  color: var(--dr-text-primary);
+}
+.reach-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+.reach-dialog :is(h2, p) {
+  margin: 0;
+}
+.reach-dialog [role="alert"],
+.reach-width p[role="alert"] {
+  color: var(--dr-status-critical);
+}
+.reach-stack > p,
+.reach-stack > div > p {
+  margin: 0;
+}
+.reach-width fieldset {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+}
+.reach-width fieldset.reach-field > legend {
+  float: left;
+  width: 100%;
+  padding: 0;
+  font-weight: var(--dr-font-weight-strong);
+}
+.reach-stack .dr-field {
+  width: min(100%, 32rem);
+}
+.reach-stack > .dr-button {
+  justify-self: start;
+}
+.reach-stack code {
+  overflow-wrap: anywhere;
+}
+
+/* One look for every field: one line where one value goes, as wide as what goes into it. */
+.reach-stack input.dr-input,
+.reach-stack select.dr-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 40px;
+}
+.reach-stack textarea.dr-input {
+  width: 100%;
+}
+.reach-stack > form.reach-actions .dr-field {
+  flex: 1 1 14rem;
+}
+.reach-plain {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+  overflow-wrap: anywhere;
+}
+.reach-scroll {
+  max-height: 15rem;
+  overflow-y: auto;
+  display: grid;
+  gap: var(--dr-space-1);
+}
+.reach-options {
+  list-style: none;
+  margin: 0;
+  padding: var(--dr-space-1);
+  max-height: 18rem;
+  overflow-y: auto;
+  border: 1px solid var(--dr-border-default);
+  border-radius: var(--dr-radius-control);
+  background: var(--dr-surface-card);
+}
+.reach-options > li {
+  display: grid;
+  padding: var(--dr-space-2) var(--dr-space-3);
+  border-radius: var(--dr-radius-control);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.reach-options > li:is(:hover, [data-active]) {
+  background: var(--dr-surface-hover);
+}
+.reach-options > li[data-active] {
+  outline: 2px solid var(--dr-action-primary);
+  outline-offset: -2px;
+}
+.reach-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--dr-space-3);
+  width: 100%;
+  padding: 0;
+}
+.reach-choices > legend {
+  padding: 0 0 var(--dr-space-2);
+  font-weight: var(--dr-font-weight-strong);
+}
+.reach-choice {
+  display: flex;
+  align-items: start;
+  gap: var(--dr-space-3);
+  padding: var(--dr-space-3);
+  border: 1px solid var(--dr-border-default);
+  border-radius: var(--dr-radius-control);
+  cursor: pointer;
+}
+.reach-choice:has(input:checked) {
+  border-color: var(--dr-action-primary);
+  box-shadow: inset 0 0 0 1px var(--dr-action-primary);
+}
+.reach-choice > input {
+  margin: 0;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.reach-choice > span {
+  display: grid;
+}
+.reach-empty {
+  padding-block: var(--dr-space-5);
+}
+.reach-person {
+  border-top: 1px solid var(--dr-border-divider);
+}
+.reach-person > summary .reach-label {
+  font-weight: 600;
+}
+.reach-person > .reach-stack {
+  padding-block: var(--dr-space-3);
+}
+.reach-stack h4 {
+  margin: 0;
+}
+.reach-states {
+  gap: var(--dr-space-1);
+}
+@media (max-width: 767px) {
+  .reach-split[data-selected="false"] > .dr-card:last-child:not(:first-child) {
+    display: none;
+  }
+}
+/* What is registered, at one look. */
+.reach-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.reach-table th,
+.reach-table td {
+  padding: var(--dr-space-2) var(--dr-space-3);
+  text-align: start;
+  font-weight: inherit;
+  border-top: 1px solid var(--dr-border-divider);
+}
+.reach-table thead th {
+  border-top: 0;
+  color: var(--dr-text-secondary);
+  font-size: max(13px, var(--dr-font-size-sm));
+}
+.reach-table tbody th {
+  font-weight: var(--dr-font-weight-strong);
+}
+.reach-table :is(th, td):last-child {
+  text-align: end;
+  white-space: nowrap;
+}
+/* A state is read as one word group: the long name beside it gives way. */
+.reach-table td,
+.reach-table thead th {
+  overflow-wrap: normal;
+}
+.reach-table td:last-child * {
+  white-space: nowrap;
+}
+.reach-table :is(th, td):first-child {
+  white-space: nowrap;
+}
+/* On a narrow screen the kind stands over the name, and the state beside both. The roles in the page keep it a table. */
+@media (max-width: 767px) {
+  .reach-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .reach-table :is(tbody, th, td) {
+    display: block;
+  }
+  .reach-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding-block: var(--dr-space-2);
+    border-top: 1px solid var(--dr-border-divider);
+  }
+  .reach-table tbody tr:first-child {
+    border-top: 0;
+  }
+  .reach-table tbody :is(th, td) {
+    padding: 0;
+    border-top: 0;
+  }
+  .reach-table tbody td:first-child {
+    color: var(--dr-text-secondary);
+    font-size: max(13px, var(--dr-font-size-sm));
+  }
+  .reach-table tbody th {
+    grid-row: 2;
+  }
+  .reach-table tbody td:last-child {
+    grid-row: 1 / 3;
+    grid-column: 2;
+    padding-inline-start: var(--dr-space-3);
+  }
+}
+/* A sign-in that waits is said; when none waits, nothing stands here. */
+.reach-pending:not(:has(li)) {
+  display: none;
+}
+.reach-choices > summary {
+  list-style: none;
+  width: fit-content;
+}
+.reach-choices > summary::-webkit-details-marker {
+  display: none;
+}
+.reach-choices > div {
+  padding-block: var(--dr-space-3);
+}
+.reach-guide {
+  display: grid;
+  gap: var(--dr-space-4);
+  padding-inline-start: var(--dr-space-5);
+}
+.reach-drawing {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+}

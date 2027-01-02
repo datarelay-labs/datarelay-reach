@@ -1,0 +1,28 @@
+{
+ "owner": "admin",
+ "parameters": {
+  "name": "Reach lab 1",
+  "query_id": "query-1",
+  "interval_minutes": 60,
+  "minimum_hits": 2,
+  "selected_tenant_id": "11111111111111111111111111111111",
+  "alert": {
+   "type": "custom_reach_lab",
+   "fidelity": 1,
+   "severity": 1
+  }
+ },
+ "body": {
+  "active": false,
+  "name": "Reach lab 1",
+  "description": "Created by DataRelay Reach. Inactive until a person enables it.",
+  "cust_id": "11111111111111111111111111111111",
+  "tenants": [
+   "11111111111111111111111111111111"
+  ],
+  "tenant_grps": [],
+  "per_tenant": false,
+  "conf": "{\"metadata\":{\"name\":\"Reach lab 1\",\"aggs\":\"[]\",\"additionalExtractedFields\":{},\"conditions\":\"{\\\"ReachCondition00000000001\\\":{\\\"name\\\":\\\"TotalHits\\\",\\\"type\\\":\\\"compare_value\\\",\\\"condition_list_key\\\":null,\\\"condition_list_name\\\":\\\"\\\",\\\"condition_list_path_root\\\":\\\"\\\",\\\"condition_list_path_branch\\\":\\\"\\\",\\\"condition_value_path\\\":\\\"hits.total.value\\\",\\\"condition_transform\\\":\\\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\\\",\\\"input_value\\\":2,\\\"input_list_type\\\":\\\"some\\\",\\\"input_comparator\\\":\\\"gte\\\",\\\"input_value_type\\\":\\\"long\\\"}}\",\"actions\":{\"ReachAction00000000000001\":\"TotalHits\"},\"firewall\":\"[]\",\"slack\":\"[]\",\"interval\":{\"type\":\"m\",\"value\":60},\"query_id\":\"query-1\"},\"trigger\":{\"schedule\":{\"interval\":\"60m\"},\"timezone\":\"UTC\"},\"input\":{\"search\":{\"reference\":\"query-1\",\"time_range\":{\"range\":{\"write_time\":{\"gte\":\"{{ctx.trigger.scheduled_time}}||-60m\",\"lte\":\"{{ctx.trigger.scheduled_time}}\"}}},\"indices\":[\"aella-ser-*\"],\"aggs\":{}}},\"condition\":{\"always\":{}},\"actions\":{\"ReachAction00000000000001\":{\"condition\":{\"compare\":{\"ctx.payload.hits.total.value\":{\"gte\":2}}},\"event\":{\"name\":\"custom_reach_lab\",\"event_combine\":false,\"event_fidelity\":1,\"event_severity\":1,\"event_source\":\"playbook\"},\"deduplication\":{\"deduplicate\":true,\"default_config\":true,\"time_window\":\"5m\",\"add_to_incident\":false,\"whitelist_fields\":[]},\"transform\":{\"script\":{\"source\":\"def list = ctx.payload.hits.hits; return [ 'filtered': list, 'filtered_total': list.length];\"}}}}}",
+  "created_user": "admin"
+ }
+}

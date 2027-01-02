@@ -1,6 +1,7 @@
 // Offline discovery and verified PoC catalog are deliberately separate.
 // Discovery metadata is never executable or returned by MCP tool discovery.
 import {readFileSync} from "node:fs";
+import {approvedBuildsFor} from "../browser/build_policy.mjs";
 const load=url=>JSON.parse(readFileSync(url,"utf8"));
 const known=Object.freeze({
  "auth.status":Object.freeze({path:"/auth/is_authenticated",native_auth_required:false,summary:"Native authentication state"}),
@@ -13,6 +14,7 @@ export function validateCatalog(raw,discovered){
  if(raw?.status!=="poc-only"||raw.product!=="Stellar Cyber"||raw.version!=="7.0.0"||
     typeof raw.ui_build!=="string"||! /^[a-f0-9]{64}$/.test(raw.build_sha256)||!Array.isArray(raw.operations)||
     raw.operations.length!==Object.keys(known).length)throw Error("Invalid read catalog");
+ if(!approvedBuildsFor(null).some(entry=>entry.build_sha256===raw.build_sha256))throw Error("Invalid read catalog build");
  const ids=new Set(),out=[];
  for(const op of raw.operations){
    if(!keys(op,["id","method","path","effect","native_auth_required","evidence"])||
@@ -57,15 +59,15 @@ export const searchSchema=freezeTree({type:"object",properties:{
  page:{type:"integer",minimum:1,maximum:10000},
  page_size:{type:"integer",minimum:1,maximum:50}
 },additionalProperties:false});
-export function searchOperations(input={}){
+export function searchOperations(input={},catalog=executableCatalog){
  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Object.keys(input).some(k=>!Object.hasOwn(searchSchema.properties,k)))throw Error("Invalid search input");
  const {query="",area,page=1,page_size=20}=input;
  if(typeof query!=="string"||query.length>128||/[\x00-\x1f\x7f]/u.test(query)||
-    (area!==undefined&&!searchSchema.properties.area.enum.includes(area))||
+    (area!==undefined&&!searchSchema.properties.area.enum.includes(area)&&!catalog.some(entry=>entry.area===area))||
     !Number.isSafeInteger(page)||page<1||page>10000||!Number.isSafeInteger(page_size)||page_size<1||page_size>50)
    throw Error("Invalid search input");
  const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
- const found=executableCatalog.filter(e=>(area===undefined||e.area===area)&&
+ const found=catalog.filter(e=>(area===undefined||e.area===area)&&
    terms.every(t=>(e.operation_id+" "+e.summary+" "+e.area).toLowerCase().includes(t)));
  const offset=(page-1)*page_size;
  return {operations:found.slice(offset,offset+page_size).map(e=>({...e})),

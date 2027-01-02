@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "page": "public",
+  "title": "DataRelay Reach",
+  "nav": [],
+  "html": "",
+  "notice": {
+    "tone": "critical",
+    "title": "Unavailable",
+    "text": "Sign-in expired."
+  }
+}

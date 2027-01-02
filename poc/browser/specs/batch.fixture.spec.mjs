@@ -1,13 +1,11 @@
 import {test,expect} from "@playwright/test";
-import {createHash} from "node:crypto";
-import {browserRead,operation} from "../read_catalog.mjs";
+import {approvedBuilds,browserRead,operation} from "../read_catalog.mjs";
 import {requestCurrentSessionLogout} from "../native_logout.mjs";
 import {verifyNativeLogout} from "../logout_proof.mjs";
 import {runNativeReadBatch} from "../../mcp/native_read_batch.mjs";
 
 test("synthetic Chromium + SDK batch uses one native logout and denies subsequent reads",async({page,context})=>{
- const origin="https://fixture.invalid",build="fixture-build";
- const digest=createHash("sha256").update(build).digest("hex");
+ const origin="https://fixture.invalid",build="1d34e22e";
  let active=true,logoutCount=0,currentReads=0;
  await context.route("**/*",async r=>{
    const u=new URL(r.request().url());
@@ -31,7 +29,7 @@ test("synthetic Chromium + SDK batch uses one native logout and denies subsequen
  });
  await page.goto(origin);
  const read=(id,denial=false)=>page.evaluate(browserRead,{origin,op:operation(id),
-   field:"name_or_email",expected:null,denial,buildDigest:digest});
+   field:"name_or_email",expected:null,denial,approvedBuilds});
  const proof={status:()=>read("auth.status"),compareVisibleIdentifier:()=>read("user.current"),
    verifyLoggedOutDenial:()=>read("user.current",true)};
  const result=await runNativeReadBatch(proof,()=>requestCurrentSessionLogout(page,origin,proof),verifyNativeLogout);
