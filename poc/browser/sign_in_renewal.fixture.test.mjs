@@ -17,6 +17,9 @@ process.env.TMPDIR=await mkdtemp("/dev/shm/isoc-worker-fixture-");
 after(()=>rm(process.env.TMPDIR,{recursive:true,force:true}));
 
 const roster={operation:"internal.work.tenant.roster",parameters:{view:"list",offset:0,limit:10}};
+// Where calls have to keep the sign-in, the idle time leaves room for a machine that does other work: a cookie ends at a whole
+// second and a browser rests a fifth of the time before it, which of five seconds left less than one.
+const BUSY_IDLE_MS=12000;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const application=`<!doctype html><title>Product</title><main></main><script>
  const has=name=>document.cookie.split("; ").some(one=>one.startsWith(name+"="));
@@ -77,13 +80,13 @@ async function product(t,{idleMs}){
 }
 
 test("Native calls keep the sign-in they work with, past the idle time of the product",{timeout:60000},async t=>{
- const site=await product(t,{idleMs:5000}),work=await site.open(await site.signIn("a"));
- for(const end=Date.now()+12000;Date.now()<end;await pause(900))assert.equal((await work.native()).status,"OK");
+ const site=await product(t,{idleMs:BUSY_IDLE_MS}),work=await site.open(await site.signIn("a"));
+ for(const end=Date.now()+2*BUSY_IDLE_MS;Date.now()<end;await pause(900))assert.equal((await work.native()).status,"OK");
  assert.equal(site.count("/api/auth/logout"),0);
  // Many renewals, one line: what the product answered and how long the sign-in had then.
  assert.equal(work.told.length,1);
  assert.equal(work.told[0].status,200);
- assert.ok(work.told[0].left_s>=3&&work.told[0].left_s<=5,JSON.stringify(work.told));
+ assert.ok(work.told[0].left_s>=10&&work.told[0].left_s<=12,JSON.stringify(work.told));
  const saved=await work.binding.captureState();
  assert.ok(saved.renewedUntil>Date.now()+2000,"what is saved has the end the sign-in has now");
  const next=await site.open(saved);
@@ -92,8 +95,8 @@ test("Native calls keep the sign-in they work with, past the idle time of the pr
 });
 
 test("looking at pages keeps the sign-in as well",{timeout:60000},async t=>{
- const site=await product(t,{idleMs:5000}),work=await site.open(await site.signIn("a"));
- for(const end=Date.now()+12000;Date.now()<end;await pause(900)){
+ const site=await product(t,{idleMs:BUSY_IDLE_MS}),work=await site.open(await site.signIn("a"));
+ for(const end=Date.now()+2*BUSY_IDLE_MS;Date.now()<end;await pause(900)){
   const seen=await work.ui().observe({view:"compact"});
   assert.equal(seen.status,"OK",JSON.stringify(seen).slice(0,200));
   assert.match(JSON.stringify(seen),/Home/u);
@@ -125,10 +128,10 @@ test("a sign-in that the product still accepts is renewed before its application
 });
 
 test("a browser nobody uses ends by itself before its application signs everybody out",{timeout:60000},async t=>{
- const site=await product(t,{idleMs:6000}),state=await site.signIn("a");
+ const site=await product(t,{idleMs:BUSY_IDLE_MS}),state=await site.signIn("a");
  const idle=await site.open(state),busy=await site.open(state);
  assert.match(JSON.stringify(await idle.ui().observe({view:"compact"})),/Home/u);
- for(const end=Date.now()+10000;Date.now()<end;await pause(900))assert.equal((await busy.native()).status,"OK");
+ for(const end=Date.now()+1.7*BUSY_IDLE_MS;Date.now()<end;await pause(900))assert.equal((await busy.native()).status,"OK");
  assert.equal(site.count("/api/auth/logout"),0,"the sign-in belongs to the other Work too");
  assert.deepEqual(idle.ends,["idle"]);
  assert.deepEqual(busy.ends,[]);
