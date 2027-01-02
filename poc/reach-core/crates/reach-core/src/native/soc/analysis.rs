@@ -720,6 +720,7 @@ pub(crate) fn original_events_of(v: &Value) -> Value {
         std::collections::BTreeMap::<String, u64>::new(),
         std::collections::BTreeMap::<String, u64>::new(),
     );
+    let mut former = 0u64;
     for row in v["pages"]
         .as_array()
         .into_iter()
@@ -732,6 +733,7 @@ pub(crate) fn original_events_of(v: &Value) -> Value {
         })
     {
         let event = &row["original_event"];
+        former += u64::from(event.get("former_index").is_some());
         let (count, word) = if event["state"] == "read" {
             (&mut read, event["record_family"].as_str())
         } else {
@@ -741,7 +743,7 @@ pub(crate) fn original_events_of(v: &Value) -> Value {
             .entry(word.unwrap_or("not_asked_for").to_owned())
             .or_default() += 1;
     }
-    json!({"read":read.values().sum::<u64>(),"read_by_family":read,
+    json!({"read":read.values().sum::<u64>(),"read_by_family":read,"read_with_a_former_index":former,
         "not_read":missing.values().sum::<u64>(),"not_read_reasons":missing})
 }
 pub(crate) fn valid_source_bundle(v: &Value) -> bool {

@@ -4216,8 +4216,21 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             return v&&Object.getPrototypeOf(v)===Object.prototype&&bounded(v)&&new TextEncoder().encode(JSON.stringify(v)).length<=131072;
           };
           const kinds={adr:"traffic",maltrace:"idps",syslog:"syslog",wineventlog:"windows_event",ade:"sensor"};
-          const eventOf=(index,id,family,source)=>fits(source)?
-            {state:"read",index,id,record_family:kinds[family],tenantid:tenant,source}:{state:"not_read",reason:"larger_than_one_record_may_be",index,id};
+          const eventOf=(index,id,family,source,former)=>fits(source)?
+            {state:"read",index,id,record_family:kinds[family],tenantid:tenant,...former,source}:{state:"not_read",reason:"larger_than_one_record_may_be",index,id};
+          // Whether the record the product answered with lies where it was asked for. Its ID and tenant were compared before. Most
+          // records name that place themselves. One that was copied or moved still has an old name: then the index the product
+          // says it read has to be the one asked for, or one of the product behind that family, and the old name is told.
+          const placeOf=(hit,id,index,family,backing)=>{
+            const own=hit._source.stellar_index_id,from=hit._index;
+            if(backing)return from===index&&recordRef(id,own,family)?{}:{reason:"the_product_answered_in_another_form"};
+            const behind=typeof from==="string"?/^stellar-index-v1-([a-z]+)-/.exec(from)?.[1]:undefined,elsewhere={reason:"the_product_answered_from_another_place"};
+            if(from!==index&&(behind!==undefined&&behind!==family||typeof from==="string"&&from.startsWith("aella-")))return elsewhere;
+            if(own===index)return {};
+            if(typeof own!=="string"||!/^[A-Za-z0-9._-]{1,256}$/.test(own))return {reason:"the_product_answered_in_another_form"};
+            const place=originalPlace(from);
+            return from===index||place?.backing&&place.family===family?{former:{read_from:from,former_index:own}}:elsewhere;
+          };
           // The event an Alert was made from. What keeps it from being read is told by name and never refuses the Alert.
           const readOriginalEvent=async alert=>{
             const index=alert.orig_index,id=alert.orig_id,none=reason=>({state:"not_read",reason});
@@ -4241,11 +4254,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const hit=answer.body?.data,source=hit?._source;
             if(answer.status===200&&hit?.found===false)return at("the_product_no_longer_has_the_record");
             if(answer.status!==200||hit?.found!==true||hit._id!==id||!source)return at("the_product_answered_in_another_form");
-            const logical=source.stellar_index_id;
             if(source.tenantid!==tenant)return at("record_belongs_to_another_tenant");
-            // A backing index has the dated name inside the record. A dated name has to be the one that was asked for.
-            if(place.backing?hit._index!==index||!recordRef(id,logical,place.family):logical!==index)return at("the_product_answered_in_another_form");
-            return eventOf(index,id,place.family,source);
+            const {reason,former}=placeOf(hit,id,index,place.family,place.backing);
+            return reason?at(reason):eventOf(index,id,place.family,source,former);
           };
           if(restrictedBuild){
             if(!allowScopedAlert||!selectedRead)throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
@@ -4259,9 +4270,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               // The response _index is a backing index, not the requested alias.
               if(result.status!==200||hit?.found!==true||hit._id!==id||backingSer(index)&&hit._index!==index)return {status:"UPSTREAM_ERROR"};
               if(source?.tenantid!==tenant)return {status:"FORBIDDEN"};
-              // A record of the tenant that calls its own place by another name is not handed on, and is no reason to refuse the page.
-              if(family!=="ser"&&source.stellar_index_id!==index)return {status:"UPSTREAM_ERROR",unreadable:"the_product_answered_in_another_form"};
-              return {status:"OK",source};
+              if(family==="ser")return {status:"OK",source};
+              // A record of the tenant whose place is not proven is not handed on, and is no reason to refuse the page.
+              const {reason,former}=placeOf(hit,id,index,family,false);
+              return reason?{status:"UPSTREAM_ERROR",unreadable:reason}:{status:"OK",source,former};
             };
             const alert=await getRecord(id,index,"ser");
             if(alert.status!=="OK")return {status:alert.status,...(selectedCase&&alert.status==="NOT_OBSERVED"?{unread:alert.unreadable}:{})};
@@ -4278,7 +4290,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               // read and belongs elsewhere, or does not match, still refuses the page.
               if(original.status==="OK"){
                 original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
-                if(originalEvents)original_event=eventOf(row.orig_index,row.orig_id,family,original.source);
+                if(originalEvents)original_event=eventOf(row.orig_index,row.orig_id,family,original.source,original.former);
               }else if(!original.unreadable)return {status:original.status};
               else if(originalEvents)original_event={state:"not_read",index:row.orig_index,id:row.orig_id,reason:original.unreadable};
             }

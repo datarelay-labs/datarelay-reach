@@ -208,13 +208,43 @@ test("APAC scoped GET binds case membership and verified original records and re
      obj[key]=old;
     }
    }
-   // PoC APAC, salesdemo: an original of the tenant that calls its place by an old name. Nothing of it is handed on.
-   bodies[raw].data._source.stellar_index_id="aella-syslog-1604880116927-";
-   const renamed=await evidence();
-   assert.equal(renamed.status,"OK",JSON.stringify(renamed));
-   assert.ok(!Object.hasOwn(renamed.data.associated_alerts[0],"original_record"));
-   assert.deepEqual(renamed.data.associated_alerts[0].original_event,{state:"not_read",index:orig_index,id:orig_id,reason:"the_product_answered_in_another_form"});
-   bodies[raw].data._source.stellar_index_id=orig_index;
+   // PoC APAC, salesdemo: a copied record of the tenant still calls its place by an old name. It is handed on where the product
+   // says which index it read, and that name and that index are told. Nothing else about the record may be in doubt.
+   const now=bodies[raw],behind="stellar-index-v1-syslog-58f769ef14574c80b6190ba9315327e9-6483248fc6c606c10cc6706f-2026.12.21-000157";
+   const copied=former=>({data:{_id:orig_id,_index:behind,found:true,_source:{tenantid:tenant,stellar_index_id:former,private:"raw-body"}}});
+   for(const former of ["aella-syslog-1604880116927-","aella-syslog-2022.07.06-","aella-syslog-2024.12.16-6f15da41ad7543448678a72d6a8a3e3b"])for(const from of [behind,orig_index]){
+    bodies[raw]=copied(former);bodies[raw].data._index=from;gets.length=0;
+    const answer=await evidence();
+    assert.equal(answer.status,"OK",JSON.stringify(answer));
+    assert.deepEqual(gets.filter(p=>p.startsWith("/api/getRecord/")),[record,raw],"only the place of this tenant is asked");
+    assert.deepEqual(answer.data.associated_alerts[0].original_event,{state:"read",index:orig_index,id:orig_id,record_family:"syslog",
+     tenantid:tenant,read_from:from,former_index:former,source:bodies[raw].data._source});
+   }
+   // A place that is not the one asked for, or cannot be told, keeps the record back.
+   for(const from of [behind.replace("-syslog-","-adr-"),"aella-syslog-2026.12.22-tenant-b","aella-syslog-2026.12.21-tenant-a","aella-ser-2026.12.22-tenant-a",
+     "stellar-index-v1-syslog-backing","stellar-index-v1-syslog-*",behind+"/x",behind+"\n","backing","",null,undefined,7]){
+    bodies[raw]=copied("aella-syslog-1604880116927-");bodies[raw].data._index=from;
+    const answer=await evidence(),row=answer.data?.associated_alerts[0];
+    assert.equal(answer.status,"OK",JSON.stringify(answer));
+    assert.deepEqual(row.original_event,{state:"not_read",index:orig_index,id:orig_id,reason:"the_product_answered_from_another_place"},String(from));
+    assert.ok(!Object.hasOwn(row,"original_record"));
+   }
+   // Nor does the right name inside help a record that the product read somewhere else.
+   for(const from of [behind.replace("-syslog-","-adr-"),"aella-syslog-2026.12.22-tenant-b"]){
+    bodies[raw]=copied(orig_index);bodies[raw].data._index=from;
+    assert.equal((await evidence()).data.associated_alerts[0].original_event.reason,"the_product_answered_from_another_place");
+   }
+   for(const former of [undefined,null,"",7,"a b","x".repeat(257)]){
+    bodies[raw]=copied(former);
+    assert.equal((await evidence()).data.associated_alerts[0].original_event.reason,"the_product_answered_in_another_form",String(former));
+   }
+   // An old name changes nothing for a record of another tenant or with another ID: it refuses the page as before.
+   for(const change of [d=>{d._source.tenantid="tenant-b";},d=>{delete d._source.tenantid;},d=>{d._id="other";},d=>{d.found=false;}]){
+    bodies[raw]=copied("aella-syslog-1604880116927-");change(bodies[raw].data);
+    const answer=await evidence();
+    assert.notEqual(answer.status,"OK");assert.equal(answer.data,undefined);
+   }
+   bodies[raw]=now;
    for(const bad of ["a/b","a?","a#","a%","..","a b","x".repeat(231)]){
     bodies[record].data._source.orig_id=bad;
     assert.notEqual((await evidence()).status,"OK");
@@ -512,13 +542,15 @@ test("the Alerts of a Case are read where the product says they are, and the rec
  // That place opens the Alert itself too, with the event it came from.
  const one=await run("internal.soc.selected_alert","soc.alert.detail",{id:row.id,index:row.index,selected_tenant_id:tenant,include_source:true});
  assert.equal(one.status,"OK",JSON.stringify(one));
- // The event it came from calls its own place by an old name: told, and not handed on.
- assert.equal(one.data.original_event.reason,"the_product_answered_in_another_form");
+ // The event it came from is a copy that calls its place by an old name: read, with that name beside it.
+ assert.equal(one.data.original_event.state,"read",JSON.stringify(one.data.original_event));
+ assert.equal(one.data.original_event.former_index,"aella-syslog-1604880116927-");
  const evidence=await run("internal.soc.selected_case_alerts","soc.case.evidence",{id:"4".repeat(24),selected_tenant_id:tenant,include_source:true,
   offset:0,expected_revision:whole.data.relation_revision});
  assert.equal(evidence.status,"OK",JSON.stringify(evidence));
  assert.equal(evidence.data.associated_alerts.length,3);
- assert.ok(evidence.data.associated_alerts.every(a=>a.source.tenantid===tenant&&!Object.hasOwn(a,"original_record")&&a.original_event.state==="not_read"));
+ assert.ok(evidence.data.associated_alerts.every(a=>a.source.tenantid===tenant&&a.original_record?.found===true&&
+  a.original_event.state==="read"&&a.original_event.former_index==="aella-syslog-1604880116927-"&&a.original_event.read_from.startsWith("stellar-index-v1-syslog-")));
  // A record of another tenant, or one that lies elsewhere than was asked, is no Alert of this Case.
  assert.deepEqual(await inventory("6"),{status:"FORBIDDEN"});
  assert.deepEqual(await inventory("7"),{status:"UPSTREAM_ERROR"});

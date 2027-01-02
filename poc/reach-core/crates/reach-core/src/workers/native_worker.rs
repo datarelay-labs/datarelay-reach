@@ -1954,11 +1954,10 @@ impl Workers {
             "continuation_required"
         };
         // What the files hold of the events the Alerts were made from, over all files of this call.
-        let mut originals =
-            json!({"read":0,"read_by_family":{},"not_read":0,"not_read_reasons":{}});
+        let mut originals = json!({"read":0,"read_by_family":{},"read_with_a_former_index":0,"not_read":0,"not_read_reasons":{}});
         for file in &sources {
             let part = &file["original_events"];
-            for total in ["read", "not_read"] {
+            for total in ["read", "read_with_a_former_index", "not_read"] {
                 originals[total] = json!(
                     originals[total].as_u64().unwrap_or(0) + part[total].as_u64().unwrap_or(0)
                 );

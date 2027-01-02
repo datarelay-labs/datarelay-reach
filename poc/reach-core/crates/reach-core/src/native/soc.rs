@@ -203,7 +203,14 @@ pub(crate) fn inventory_reason(data: &Value) -> &'static str {
 /// Whether an Alert is named by the index of the product behind the dated one: `stellar-index-v1-ser-<owner>-YYYY.MM.DD-<n>`. It
 /// names no tenant. The record read from it has to, and is checked for it with every answer.
 pub(crate) fn backing_ser(index: &str) -> bool {
-    let Some(tail) = index.strip_prefix("stellar-index-v1-ser-") else {
+    backing_of(index, "ser")
+}
+fn backing_of(index: &str, family: &str) -> bool {
+    let Some(tail) = index
+        .strip_prefix("stellar-index-v1-")
+        .and_then(|rest| rest.strip_prefix(family))
+        .and_then(|rest| rest.strip_prefix('-'))
+    else {
         return false;
     };
     let digits = |s: &str| !s.is_empty() && s.len() <= 9 && s.bytes().all(|b| b.is_ascii_digit());
@@ -938,7 +945,7 @@ fn unread_alerts(d: &Value) -> Option<&[Value]> {
     (told && rows.windows(2).all(|two| key(&two[0]) < key(&two[1]))).then_some(rows.as_slice())
 }
 /// What can keep the event an Alert was made from from being read, in the words the page tells it with.
-pub(super) const ORIGINAL_REASONS: [&str; 12] = [
+pub(super) const ORIGINAL_REASONS: [&str; 13] = [
     "alert_names_no_original",
     "alert_joins_several_events",
     "alert_names_half_of_the_place",
@@ -949,6 +956,7 @@ pub(super) const ORIGINAL_REASONS: [&str; 12] = [
     "the_product_no_longer_has_the_record",
     "the_product_did_not_answer_in_time",
     "the_product_answered_in_another_form",
+    "the_product_answered_from_another_place",
     "record_belongs_to_another_tenant",
     "larger_than_one_record_may_be",
 ];
@@ -1000,8 +1008,9 @@ fn valid_original_event(p: &Value, d: &Value) -> bool {
             "tenantid",
             "source",
         ],
-        &[],
+        &["read_from", "former_index"],
     ) && event["state"] == "read"
+        && valid_former_place(event, family, dated)
         && event["record_family"] == record_family(family)
         && event["tenantid"] == *tenant
         && body["tenantid"] == *tenant
@@ -1013,6 +1022,28 @@ fn valid_original_event(p: &Value, d: &Value) -> bool {
         && bounded_record(body)
 }
 
+/// A record that was copied or moved has an old name for its place. It is handed on only with that name beside it and with the index
+/// the product read it from, which is the one that was asked for or one of the product behind the same family. A record that names
+/// the place it was asked for at says neither.
+fn valid_former_place(event: &Value, family: &str, dated: bool) -> bool {
+    let own = &event["source"]["stellar_index_id"];
+    if !dated || *own == event["index"] {
+        return event.get("former_index").is_none() && event.get("read_from").is_none();
+    }
+    let name = |v: &Value| {
+        v.as_str().is_some_and(|s| {
+            (1..=256).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+    };
+    name(own)
+        && event["former_index"] == *own
+        && (event["read_from"] == event["index"]
+            || event["read_from"]
+                .as_str()
+                .is_some_and(|from| backing_of(from, family)))
+}
 /// The family of the index an original event lies in, and whether it is a dated name or a backing index of the product.
 pub(super) fn original_family(index: &str) -> Option<(&'static str, bool)> {
     let of = |rest: &str| {
@@ -2046,6 +2077,81 @@ mod tests {
         ] {
             assert!(!backing_ser(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_copied_original_is_taken_only_from_a_proven_place_with_its_old_name_beside_it() {
+        let tenant = "1".repeat(32);
+        let asked = format!("aella-maltrace-2027.01.02-{tenant}");
+        let behind = "stellar-index-v1-maltrace-58f769ef14574c80b6190ba9315327e9-6483248fc6c606c10cc6706f-2026.12.21-000157";
+        let old = "aella-maltrace-1604880116927-";
+        let p = json!({"selected_tenant_id":tenant,"include_source":true});
+        let good = json!({"source":{"orig_index":asked,"orig_id":"raw="},"original_event":{"state":"read","index":asked,"id":"raw=",
+            "record_family":"idps","tenantid":tenant,"read_from":behind,"former_index":old,
+            "source":{"tenantid":tenant,"stellar_index_id":old}}});
+        assert!(valid_original_event(&p, &good));
+        let with = |path: &str, value: Value| {
+            let mut v = good.clone();
+            *v.pointer_mut(path).unwrap() = value;
+            v
+        };
+        assert!(valid_original_event(
+            &p,
+            &with("/original_event/read_from", json!(asked))
+        ));
+        let other = "2".repeat(32);
+        for (path, value) in [
+            // Another tenant, in the record, in the answer or in the place that was asked for.
+            ("/original_event/source/tenantid", json!(other)),
+            ("/original_event/tenantid", json!(other)),
+            (
+                "/original_event/index",
+                json!(format!("aella-maltrace-2027.01.02-{other}")),
+            ),
+            // Another record.
+            ("/original_event/id", json!("other=")),
+            // A place that is not the one asked for.
+            (
+                "/original_event/read_from",
+                json!(behind.replace("maltrace", "adr")),
+            ),
+            (
+                "/original_event/read_from",
+                json!(format!("aella-maltrace-2027.01.02-{other}")),
+            ),
+            (
+                "/original_event/read_from",
+                json!("stellar-index-v1-maltrace-*"),
+            ),
+            ("/original_event/read_from", Value::Null),
+            // An old name that the record does not have, or none.
+            (
+                "/original_event/former_index",
+                json!("aella-maltrace-2022.07.06-"),
+            ),
+            (
+                "/original_event/source/stellar_index_id",
+                json!("aella-maltrace-2022.07.06-"),
+            ),
+            ("/original_event/source/stellar_index_id", Value::Null),
+        ] {
+            assert!(
+                !valid_original_event(&p, &with(path, value.clone())),
+                "{path} {value}"
+            );
+        }
+        for key in ["read_from", "former_index"] {
+            let mut v = good.clone();
+            v["original_event"].as_object_mut().unwrap().remove(key);
+            assert!(!valid_original_event(&p, &v), "{key}");
+        }
+        // One that names the place it was asked for at says nothing of an old one.
+        let mut v = with("/original_event/source/stellar_index_id", json!(asked));
+        assert!(!valid_original_event(&p, &v));
+        let event = v["original_event"].as_object_mut().unwrap();
+        event.remove("read_from");
+        event.remove("former_index");
+        assert!(valid_original_event(&p, &v));
     }
 
     #[test]

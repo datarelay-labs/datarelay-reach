@@ -89,9 +89,11 @@ const selectedAlertDetail=obj({...alertDetail.properties,facts:alertFacts,select
 const originalPlace={index:{type:"string",minLength:1,maxLength:256},id:{type:"string",pattern:"^[A-Za-z0-9_=-]{1,230}$"}};
 export const originalReasons=Object.freeze(["alert_names_no_original","alert_joins_several_events","alert_names_half_of_the_place","place_in_an_unknown_form",
  "index_family_not_supported","place_names_another_tenant","the_product_refused_the_record","the_product_no_longer_has_the_record",
- "the_product_did_not_answer_in_time","the_product_answered_in_another_form","record_belongs_to_another_tenant","larger_than_one_record_may_be"]);
+ "the_product_did_not_answer_in_time","the_product_answered_in_another_form","the_product_answered_from_another_place","record_belongs_to_another_tenant","larger_than_one_record_may_be"]);
 const originalEvent={oneOf:[
- obj({state:{const:"read"},...originalPlace,record_family:{enum:["traffic","idps","syslog","windows_event","sensor"]},tenantid:id,source:{type:"object"}}),
+ obj({state:{const:"read"},...originalPlace,record_family:{enum:["traffic","idps","syslog","windows_event","sensor"]},tenantid:id,source:{type:"object"},
+  read_from:{type:"string",pattern:"^[A-Za-z0-9._-]{1,256}$"},former_index:{type:"string",pattern:"^[A-Za-z0-9._-]{1,256}$"}},
+  ["state","index","id","record_family","tenantid","source"]),
  obj({state:{const:"not_read"},reason:{enum:originalReasons},...originalPlace},["state","reason"])]};
 const alertWithOriginal=obj({...selectedAlertDetail.properties,original_event:originalEvent},selectedAlertDetail.required);
 const caseAlert=obj({...alertWithOriginal.properties,original_record:obj({
@@ -308,6 +310,11 @@ const originalEventValid=(a,d)=>{
  if(a.include_source!==true||!s)return false;
  // A place is only ever the one the Alert itself names, and a body is only ever of the tenant that was asked for.
  if(Object.hasOwn(e,"index")!==Object.hasOwn(e,"id")||Object.hasOwn(e,"index")&&(e.index!==s.orig_index||e.id!==s.orig_id))return false;
+ // A record that has an old name for its place says which, and from where of the product it came instead.
+ const family=/^aella-([a-z]+)-/.exec(e.index)?.[1],renamed=family!==undefined&&e.state==="read"&&e.source.stellar_index_id!==e.index;
+ if(renamed?typeof e.former_index!=="string"||e.former_index!==e.source.stellar_index_id||
+   e.read_from!==e.index&&!new RegExp("^stellar-index-v1-"+family+"-[A-Za-z0-9_-]{1,160}-\\d{4}\\.\\d{2}\\.\\d{2}-\\d{1,9}$").test(e.read_from):
+   Object.hasOwn(e,"former_index")||Object.hasOwn(e,"read_from"))return false;
  return e.state!=="read"||e.source.tenantid===a.selected_tenant_id&&e.tenantid===a.selected_tenant_id&&
   Buffer.byteLength(JSON.stringify(e.source))<=131072;
 };

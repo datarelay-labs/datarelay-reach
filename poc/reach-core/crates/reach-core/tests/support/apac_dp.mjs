@@ -32,7 +32,7 @@ export function apacReply(method,path,json){
      stellar_index_id:"aella-ser-1604016141258-",orig_id:"raw_demo=",orig_index}}});
   }
   if(tenant==="tenant-a"&&path==="/api/getRecord/"+orig_index+"/raw_demo=")return json({data:{
-   _index:"stellar-index-v1-syslog-backing",_id:"raw_demo=",found:true,_source:{tenantid:tenant,stellar_index_id:"aella-syslog-1604880116927-"}}});
+   _index:"stellar-index-v1-syslog-58f769ef14574c80b6190ba9315327e9-6483248fc6c606c10cc6706f-2026.12.21-000157",_id:"raw_demo=",found:true,_source:{tenantid:tenant,stellar_index_id:"aella-syslog-1604880116927-"}}});
   for(const [key,size] of Object.entries(cases)){
    const id=key.repeat(24),detail="/api/cases/"+id;
    const fault={e:"wrong-id",f:"missing-found",1:"foreign-source",2:"wrong-suffix",3:"duplicate"}[key];
