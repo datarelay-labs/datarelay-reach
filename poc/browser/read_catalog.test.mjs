@@ -6756,7 +6756,10 @@ test("selected case alert inventory verifies every retained SER and stable case 
   const compositePage=await run("composite");assert.equal(compositePage.status,"OK",JSON.stringify(compositePage));
   assert.deepEqual(compositePage.data.associated_alerts.map(r=>r.id),[composite(0),composite(1)]);
   assert.equal(compositePage.data.association_coverage,"count_matched");
-  assert.deepEqual(await run("composite-mismatch"),{status:"UPSTREAM_ERROR"});assert.equal(lookups,0);
+  // An Alert whose ID speaks of another index is told, and not asked for.
+  const mismatch=await run("composite-mismatch");assert.equal(mismatch.status,"OK",JSON.stringify(mismatch));assert.equal(lookups,0);
+  assert.deepEqual(mismatch.data.associated_alerts,[]);assert.equal(mismatch.data.association_coverage,"partial");
+  assert.deepEqual(mismatch.data.unread_alerts.map(r=>r.reason),["place_in_an_unknown_form","place_in_an_unknown_form"]);
   const partial=await run("cap");assert.equal(partial.status,"OK",JSON.stringify(partial));
   assert.equal(partial.data.associated_alerts.length,20);assert.equal(partial.data.observed_association_count,21);
   assert.equal(partial.data.association_coverage,"partial");assert.equal(lookups,20);

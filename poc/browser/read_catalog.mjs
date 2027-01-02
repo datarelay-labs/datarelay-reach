@@ -593,7 +593,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       const rosterRows=20000,rosterBytes=4194304,wholeRoster=op?.id==="tenant.list"&&parameters!==null&&typeof parameters==="object"&&
         Object.getPrototypeOf(parameters)===Object.prototype&&Reflect.ownKeys(parameters).length===1&&parameters.whole_roster===true;
       // Exact observed UUID + timestamp + base64(index) SER identity. No generic ID relaxation.
+      // The product also names an Alert by the index behind the dated one. That name tells no tenant: the record has to.
+      const backingSer=index=>typeof index==="string"&&/^stellar-index-v1-ser-[A-Za-z0-9_-]{1,160}-\d{4}\.\d{2}\.\d{2}-\d{1,9}$/.test(index);
       const validSerReference=(id,index)=>{
+        if(backingSer(index))return typeof id==="string"&&/^[A-Za-z0-9_=-]{1,230}$/.test(id);
         if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
         const prefix=/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}[0-9]{13}-/.exec(id);
         if(prefix)return id===prefix[0]+btoa(index);
@@ -1899,6 +1902,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
       // Keep the final wire check independent of catalog-supplied paths.
       const recordRef=(id,index,family)=>{
         if(typeof id!=="string"||!/^[A-Za-z0-9_=-]{1,230}$/.test(id)||typeof index!=="string")return false;
+        if(family==="ser"&&backingSer(index))return typeof parameters?.selected_tenant_id==="string";
         const prefix="aella-"+family+"-";
         return index.startsWith(prefix)&&/^\d{4}\.\d{2}\.\d{2}-/.test(index.slice(prefix.length))&&
           index.slice(prefix.length+11)===parameters.selected_tenant_id;
@@ -4054,7 +4058,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(rows.length>row.size)return {status:"REVISION_CHANGED"};
           const refs=[],seen=new Set();
           for(const r of rows){
-            if(!validSerReference(r?._id,r?._index)||restrictedBuild&&allowScopedAlert&&!recordRef(r._id,r._index,"ser"))return {status:"UPSTREAM_ERROR"};
+            if(![r?._id,r?._index].every(v=>typeof v==="string"&&v&&v.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v))||
+               !/^(?:aella|stellar-index-v1)-ser-/.test(r._index))return {status:"UPSTREAM_ERROR"};
             if((r.tenantid!==undefined&&r.tenantid!==tenant)||(r.cust_id!==undefined&&r.cust_id!==tenant)||
                (r.org_id!==undefined&&r.org_id!==scopedOrganization))return {status:"FORBIDDEN"};
             const key=r._index+"/"+r._id;
@@ -4063,6 +4068,11 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           }
           refs.sort((a,b)=>{const x=a.index+"/"+a.id,y=b.index+"/"+b.id;return x<y?-1:x>y?1:0;});
           return {status:"OK",refs};
+        };
+        // Why an Alert the Case names is not asked for, or null. The Case is of the tenant; the place of an Alert may not be.
+        const unreadPlace=({id,index})=>{
+          if(validSerReference(id,index)&&!(restrictedBuild&&allowScopedAlert&&!recordRef(id,index,"ser")))return null;
+          return /^aella-ser-\d{4}\.\d{2}\.\d{2}-./.test(index)&&!recordRef("a",index,"ser")?"place_names_another_tenant":"place_in_an_unknown_form";
         };
         const caseRelationRevision=async(row,tenant,refs)=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
           new TextEncoder().encode(JSON.stringify([binding,hash,tenant,row._id,row.org_id??null,row.status,row.severity,row.size,refs])))))
@@ -4100,17 +4110,24 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const relation_revision=await caseRelationRevision(row,selected,first.refs);
             if(parameters.expected_revision!==undefined&&relation_revision!==parameters.expected_revision)return {status:"REVISION_CHANGED"};
             if(offset>0&&offset>=first.refs.length)return {status:"NOT_OBSERVED"};
-            const associated_alerts=[];
+            // An Alert that cannot be read is no reason to hide the others, and never counts as one that was read. Evidence is
+            // whole or none.
+            const associated_alerts=[],unread_alerts=[];
             const includeSource=parameters.include_source===true;
             // Each Alert is a read of its own, so a group is read side by side, as the product's own pages do. A group is
             // always waited for as a whole: nothing is still being read after a refusal.
             const wanted=first.refs.slice(offset,offset+(includeSource?4:20)),together=10;
             for(let i=0;i<wanted.length;i+=together){
-              const group=await Promise.allSettled(wanted.slice(i,i+together).map(ref=>readScopedAlert({...ref,include_source:includeSource})));
-              for(const {reason,value:verified} of group){
+              const refs=wanted.slice(i,i+together);
+              const group=await Promise.allSettled(refs.map(ref=>{
+                const reason=unreadPlace(ref);
+                return reason?{status:"FORBIDDEN",unread:reason}:readScopedAlert({...ref,include_source:includeSource});
+              }));
+              for(const [at,{reason,value:verified}] of group.entries()){
                 if(verified===undefined)throw reason;
-                if(verified.status!=="OK")return verified;
-                associated_alerts.push(verified.data);
+                if(verified.status==="OK")associated_alerts.push(verified.data);
+                else if(verified.unread&&!includeSource)unread_alerts.push({...refs[at],reason:verified.unread});
+                else return {status:verified.status};
               }
             }
             // What closes the page (session, Case, relations, build, roster and owner) are independent readings of the same
@@ -4138,7 +4155,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             return {status:"OK",data:{...projected,selected_tenant_id:selected,organization_evidence:row.org_id===undefined?"not_returned":"matched",
               execution_authority:"unverified",associated_alerts,observed_association_count:first.refs.length,
               association_coverage:associated_alerts.length===row.size?"count_matched":"partial",offset,relation_revision,
-              next_offset:offset+associated_alerts.length<first.refs.length?offset+associated_alerts.length:null,
+              ...(unread_alerts.length?{unread_alerts}:{}),next_offset:offset+wanted.length<first.refs.length?offset+wanted.length:null,
               snapshot:"non_atomic",completeness:"unverified"}};
           }
           if(alertRef){
@@ -4232,20 +4249,21 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
           if(restrictedBuild){
             if(!allowScopedAlert||!selectedRead)throw Error("OPERATION_UNAVAILABLE_ON_BUILD");
             const getRecord=async(id,index,family)=>{
-              if(!recordRef(id,index,family))return {status:"UPSTREAM_ERROR"};
+              if(!recordRef(id,index,family))return {status:family==="ser"?"FORBIDDEN":"UPSTREAM_ERROR"};
               const result=await read("/api/getRecord/"+index+"/"+id,262144,null,false,{id,index,family});
               if(!await sameIdentity()||result.status===401)return {status:"AUTH_REQUIRED"};
-              if(result.status===403)return {status:"FORBIDDEN",unreadable:true};
-              if(result.status===404)return {status:"NOT_OBSERVED",unreadable:true};
+              if(result.status===403)return {status:"FORBIDDEN",unreadable:"the_product_refused_the_record"};
+              if(result.status===404)return {status:"NOT_OBSERVED",unreadable:"the_product_no_longer_has_the_record"};
               const hit=result.body?.data,source=hit?._source;
               // The response _index is a backing index, not the requested alias.
-              if(result.status!==200||hit?.found!==true||hit._id!==id)return {status:"UPSTREAM_ERROR"};
+              if(result.status!==200||hit?.found!==true||hit._id!==id||backingSer(index)&&hit._index!==index)return {status:"UPSTREAM_ERROR"};
               if(source?.tenantid!==tenant)return {status:"FORBIDDEN"};
-              if(family!=="ser"&&source.stellar_index_id!==index)return {status:"UPSTREAM_ERROR"};
+              // A record of the tenant that calls its own place by another name is not handed on, and is no reason to refuse the page.
+              if(family!=="ser"&&source.stellar_index_id!==index)return {status:"UPSTREAM_ERROR",unreadable:"the_product_answered_in_another_form"};
               return {status:"OK",source};
             };
             const alert=await getRecord(id,index,"ser");
-            if(alert.status!=="OK")return {status:alert.status};
+            if(alert.status!=="OK")return {status:alert.status,...(selectedCase&&alert.unreadable?{unread:alert.unreadable}:{})};
             row=alert.source;
             if(!Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
             // Only the original families proven on this build are looked up. An index
@@ -4260,9 +4278,8 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               if(original.status==="OK"){
                 original_record={orig_index:row.orig_index,orig_id:row.orig_id,found:true,tenantid:tenant};
                 if(originalEvents)original_event=eventOf(row.orig_index,row.orig_id,family,original.source);
-              }else if(original.unreadable!==true)return {status:original.status};
-              else if(originalEvents)original_event={state:"not_read",index:row.orig_index,id:row.orig_id,
-                reason:original.status==="FORBIDDEN"?"the_product_refused_the_record":"the_product_no_longer_has_the_record"};
+              }else if(!original.unreadable)return {status:original.status};
+              else if(originalEvents)original_event={state:"not_read",index:row.orig_index,id:row.orig_id,reason:original.unreadable};
             }
           }else{
             const query={size:1,timeout:"2s",track_total_hits:false,_source:include_source?true:["tenantid","timestamp",...factFields],
@@ -6941,8 +6958,10 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             if(minimum!==undefined&&(!Number.isFinite(row.event_score)||row.event_score<minimum))return {status:"UPSTREAM_ERROR"};
             previous=row.timestamp;
             const out={timestamp:row.timestamp,tenantid:row.tenantid};
-            // A search answers with the name of the index behind; the Alert itself is addressed by the dated one it carries.
-            const index=[hit._index,row.stellar_index_id].find(name=>validSerReference(hit._id,name));
+            // A search answers with the name of the index behind; the Alert itself is addressed by the dated one it carries, if that
+            // is one of this tenant. Otherwise the place it lies in is the one that opens it.
+            const places=[row.stellar_index_id,hit._index].filter(name=>validSerReference(hit._id,name));
+            const index=places.find(name=>!backingSer(name)&&recordRef("a",name,"ser"))??(places.includes(hit._index)?hit._index:places[0]);
             if(index)out.alert={id:hit._id,index};
             const name=row.xdr_event?.display_name;
             if(text(name))out.name=name;

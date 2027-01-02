@@ -66,6 +66,14 @@ test("a row whose Alert cannot be addressed is still listed, without a way to it
  assert.equal(found.status,"OK",JSON.stringify(found));
  assert.ok(!Object.hasOwn(found.data.items[0],"alert"));
 });
+test("an Alert whose own name for its place is not of the tenant is addressed by the index it lies in",async t=>{
+ const dp=await open(t,"72c8920","https://poc-apac.stellarcyber.cloud");
+ const behind="stellar-index-v1-ser-org-a-6483248fc6c606c10cc6706f-2026.12.31-000105";
+ const place=async(name,_index=behind)=>{dp.hits=[{...row("a",end-1,{stellar_index_id:name}),_index}];dp.total=1;return (await dp.list()).data.items[0].alert?.index;};
+ assert.equal(await place("aella-ser-2026.12.28-"+tenant),"aella-ser-2026.12.28-"+tenant,"the dated name of the tenant comes first");
+ assert.equal(await place("aella-ser-1604016141258-"),behind);
+ assert.equal(await place("aella-ser-2024.12.16-6f15da41ad7543448678a72d6a8a3e3b"),behind);
+});
 test("a DP that answers 201, or knows no hidden Alerts, still lists them and says which are hidden",async t=>{
  const dp=await open(t,"72c8920","https://poc-apac.stellarcyber.cloud");
  dp.status=201;

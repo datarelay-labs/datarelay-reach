@@ -3,9 +3,12 @@ import {isDeepStrictEqual} from "node:util";
 import {createNativeRegistry} from "./registry.mjs";
 const obj=(properties,required=Object.keys(properties))=>({type:"object",properties,required,additionalProperties:false});
 const id={type:"string",pattern:"^[A-Za-z0-9_-]{1,128}$"};
-const index={type:"string",pattern:"^aella-ser-[a-z0-9_.-]{1,123}$"};
-const serId={type:"string",maxLength:230,pattern:"^(?:[A-Za-z0-9_-]{1,128}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}[0-9]{13}-[A-Za-z0-9+/]{1,180}={0,2})$"};
+// The dated name of a tenant, or the index of the product behind it. That one names no tenant: the record read from it has to.
+const index={type:"string",pattern:"^(?:aella-ser-[a-z0-9_.-]{1,123}|stellar-index-v1-ser-[A-Za-z0-9_-]{1,160}-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[0-9]{1,9})$"};
+const backingSer=index=>typeof index==="string"&&/^stellar-index-v1-ser-[A-Za-z0-9_-]{1,160}-\d{4}\.\d{2}\.\d{2}-\d{1,9}$/.test(index);
+const serId={type:"string",maxLength:230,pattern:"^(?:[A-Za-z0-9_=-]{1,230}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}[0-9]{13}-[A-Za-z0-9+/]{1,180}={0,2})$"};
 export const validSerReference=(id,index)=>{
+  if(backingSer(index))return typeof id==="string"&&/^[A-Za-z0-9_=-]{1,230}$/.test(id);
   if(typeof id!=="string"||typeof index!=="string"||!/^aella-ser-[a-z0-9_.-]{1,123}$/.test(index))return false;
   const prefix=/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}[0-9]{13}-/.exec(id);
   if(prefix)return id===prefix[0]+btoa(index);
@@ -95,8 +98,12 @@ const caseAlert=obj({...alertWithOriginal.properties,original_record:obj({
  orig_id:{type:"string",pattern:"^[A-Za-z0-9_=-]{1,230}$"},
  orig_index:{type:"string",pattern:"^aella-(syslog|adr|maltrace)-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[A-Za-z0-9_-]{1,128}$"},
  found:{const:true},tenantid:id})},selectedAlertDetail.required);
+// An Alert the Case names and that could not be read, with what kept it. It never counts as one that was read.
+export const unreadReasons=Object.freeze(["place_in_an_unknown_form","place_names_another_tenant","the_product_refused_the_record","the_product_no_longer_has_the_record"]);
+const place={type:"string",minLength:1,maxLength:256};
 const selectedCaseAlerts=obj({...selectedCaseDetail.properties,
  associated_alerts:{type:"array",maxItems:20,items:caseAlert},
+ unread_alerts:{type:"array",minItems:1,maxItems:20,items:obj({id:place,index:place,reason:{enum:unreadReasons}})},
  observed_association_count:{...time,maximum:1000},
  association_coverage:{enum:["count_matched","partial"]},offset:{...time,maximum:999},relation_revision:relationRevision,next_offset:{type:["integer","null"],minimum:1,maximum:999},
  snapshot:{const:"non_atomic"},completeness:unknown},
@@ -104,7 +111,9 @@ const selectedCaseAlerts=obj({...selectedCaseDetail.properties,
 const selectedCaseInventory=obj({selected_tenant_id:id,id,relation_revision:relationRevision,
  pages:{type:"array",minItems:1,maxItems:50,items:selectedCaseAlerts},
  verified_alert_count:{...time,maximum:1000},reported_alert_count:time,observed_association_count:{...time,maximum:1000},
- association_coverage:{enum:["count_matched","partial"]},snapshot:{const:"non_atomic"},completeness:unknown,execution_authority:unknown});
+ unread_alert_count:{...time,minimum:1,maximum:1000},
+ association_coverage:{enum:["count_matched","partial"]},snapshot:{const:"non_atomic"},completeness:unknown,execution_authority:unknown},
+ ["selected_tenant_id","id","relation_revision","pages","verified_alert_count","reported_alert_count","observed_association_count","association_coverage","snapshot","completeness","execution_authority"]);
 const timeline=obj({...windowOutput,items:{type:"array",maxItems:61,items:obj({minute_start:time,event_count:{...time,minimum:1}})}});
 const investigation=obj({case:caseDetail,alert:alertDetail,events:eventPage,timeline,relationship:{const:"observed"},snapshot:{const:"non_atomic"},completeness:unknown});
 const collection=obj({...windowOutput,items:{type:"array",maxItems:500,items:event},
@@ -306,8 +315,9 @@ const selectedAlertValid=(a,d)=>d.selected_tenant_id===a.selected_tenant_id&&d.t
 export function selectedCaseAlertsValid(a,d){
  const exact=(value,required,optional=[])=>value&&typeof value==="object"&&!Array.isArray(value)&&
    required.every(k=>Object.hasOwn(value,k))&&Object.keys(value).every(k=>required.includes(k)||optional.includes(k));
+ const unread=d?.unread_alerts??[],named=(d?.associated_alerts?.length??0)+unread.length;
  if(!exact(d,["id","cust_id","status","severity","alert_count","selected_tenant_id","organization_evidence","execution_authority",
-     "associated_alerts","observed_association_count","association_coverage","offset","relation_revision","next_offset","snapshot","completeness"])||
+     "associated_alerts","observed_association_count","association_coverage","offset","relation_revision","next_offset","snapshot","completeness"],a.include_source===true?[]:["unread_alerts"])||
     !["matched","not_returned"].includes(d.organization_evidence)||d.execution_authority!=="unverified"||
     !state.enum.includes(d.status)||!severity.enum.includes(d.severity)||!Number.isSafeInteger(d.alert_count)||d.alert_count<0||
     !selectedCaseValid(a,d)||d.snapshot!=="non_atomic"||d.completeness!=="unverified"||
@@ -317,9 +327,13 @@ export function selectedCaseAlertsValid(a,d){
     (d.offset>0&&d.offset>=d.observed_association_count)||
     typeof d.relation_revision!=="string"||!/^[a-f0-9]{64}$/.test(d.relation_revision)||
     (a.expected_revision!==undefined&&d.relation_revision!==a.expected_revision)||
-    d.associated_alerts.length!==Math.min(a.include_source===true?4:20,d.observed_association_count-d.offset)||
-    d.next_offset!==(d.offset+d.associated_alerts.length<d.observed_association_count?d.offset+d.associated_alerts.length:null)||
+    Object.hasOwn(d,"unread_alerts")&&(!Array.isArray(d.unread_alerts)||!d.unread_alerts.length)||
+    named!==Math.min(a.include_source===true?4:20,d.observed_association_count-d.offset)||
+    d.next_offset!==(d.offset+named<d.observed_association_count?d.offset+named:null)||
     d.association_coverage!==(d.alert_count===d.associated_alerts.length?"count_matched":"partial"))return false;
+ if(!unread.every((r,i)=>exact(r,["id","index","reason"])&&[r.id,r.index].every(v=>typeof v==="string"&&v&&v.length<=256&&!/[\x00-\x1f\x7f-\x9f]/u.test(v))&&
+    unreadReasons.includes(r.reason)&&(i===0||unread[i-1].index+"/"+unread[i-1].id<r.index+"/"+r.id)&&
+    !d.associated_alerts.some(a=>a?.id===r.id&&a?.index===r.index)))return false;
  let prior="";
  return d.associated_alerts.every(r=>{
   if(!exact(r,["id","index","timestamp","selected_tenant_id","tenantid","execution_authority"],["score","severity",...(a.include_source===true?["source","source_fidelity","original_record","original_event"]:["facts"])])||
@@ -332,7 +346,7 @@ export function selectedCaseAlertsValid(a,d){
    if(!exact(proof,["orig_id","orig_index","found","tenantid"],[])||proof.found!==true||proof.tenantid!==tenant||
       proof.orig_id!==r.source?.orig_id||proof.orig_index!==r.source?.orig_index||
       ![r.id,proof.orig_id].every(v=>typeof v==="string"&&/^[A-Za-z0-9_=-]{1,230}$/.test(v))||
-      /^aella-ser-\d{4}\.\d{2}\.\d{2}-([a-z0-9_-]+)$/.exec(r.index)?.[1]!==tenant||
+      !backingSer(r.index)&&/^aella-ser-\d{4}\.\d{2}\.\d{2}-([a-z0-9_-]+)$/.exec(r.index)?.[1]!==tenant||
       /^aella-(?:syslog|adr|maltrace)-\d{4}\.\d{2}\.\d{2}-([A-Za-z0-9_-]+)$/.exec(proof.orig_index)?.[1]!==tenant)return false;
   }
   const key=r.index+"/"+r.id;
@@ -345,7 +359,7 @@ export function selectedCaseAlertsValid(a,d){
 export function summarizeCasePages(args,pages){
  if(!Array.isArray(pages)||pages.length<1||pages.length>50)return null;
  const first=pages[0];
- let offset=0,count=0,prior="";
+ let offset=0,count=0,unread=0,prior="";
  for(let i=0;i<pages.length;i++){
   const page=pages[i];
   if(!selectedCaseAlertsValid({...args,...(i?{offset,expected_revision:first.relation_revision}:{})},page)||
@@ -355,8 +369,9 @@ export function summarizeCasePages(args,pages){
    if(key<=prior)return null;
    prior=key;count++;
   }
+  unread+=page.unread_alerts?.length??0;
   if(i===pages.length-1){
-   if(page.next_offset!==null||count!==first.observed_association_count)return null;
+   if(page.next_offset!==null||count+unread!==first.observed_association_count)return null;
   }else{
    if(page.next_offset===null)return null;
    offset=page.next_offset;
@@ -364,6 +379,7 @@ export function summarizeCasePages(args,pages){
  }
  return {...args,relation_revision:first.relation_revision,pages,verified_alert_count:count,
    reported_alert_count:first.alert_count,observed_association_count:first.observed_association_count,
+   ...(unread?{unread_alert_count:unread}:{}),
    association_coverage:count===first.alert_count?"count_matched":"partial",snapshot:"non_atomic",
    completeness:"unverified",execution_authority:"unverified"};
 }

@@ -201,13 +201,20 @@ test("APAC scoped GET binds case membership and verified original records and re
    for(const path of [record,raw]){
     for(const [obj,key,bad] of [[bodies[path].data,"found",undefined],[bodies[path].data,"found",false],
       [bodies[path].data,"_id","other"],[bodies[path].data._source,"tenantid","tenant-b"],
-      [bodies[path].data._source,"tenantid",undefined],[bodies[raw].data._source,"stellar_index_id",index]]){
+      [bodies[path].data._source,"tenantid",undefined]]){
      const old=obj[key];obj[key]=bad;
      const rejected=await evidence();
      assert.notEqual(rejected.status,"OK");assert.equal(rejected.data,undefined);
      obj[key]=old;
     }
    }
+   // PoC APAC, salesdemo: an original of the tenant that calls its place by an old name. Nothing of it is handed on.
+   bodies[raw].data._source.stellar_index_id="aella-syslog-1604880116927-";
+   const renamed=await evidence();
+   assert.equal(renamed.status,"OK",JSON.stringify(renamed));
+   assert.ok(!Object.hasOwn(renamed.data.associated_alerts[0],"original_record"));
+   assert.deepEqual(renamed.data.associated_alerts[0].original_event,{state:"not_read",index:orig_index,id:orig_id,reason:"the_product_answered_in_another_form"});
+   bodies[raw].data._source.stellar_index_id=orig_index;
    for(const bad of ["a/b","a?","a#","a%","..","a b","x".repeat(231)]){
     bodies[record].data._source.orig_id=bad;
     assert.notEqual((await evidence()).status,"OK");
@@ -224,7 +231,7 @@ test("APAC scoped GET binds case membership and verified original records and re
    assert.deepEqual(network.data.associated_alerts[0].original_event,{state:"read",index:adr,id:orig_id,
     record_family:adr.includes("-adr-")?"traffic":"idps",tenantid:tenant,source:{tenantid:tenant,stellar_index_id:adr,private:"raw-body"}});
    for(const [obj,key,bad] of [[bodies[adrPath].data,"found",false],[bodies[adrPath].data,"_id","other"],
-     [bodies[adrPath].data._source,"tenantid","tenant-b"],[bodies[adrPath].data._source,"stellar_index_id",orig_index]]){
+     [bodies[adrPath].data._source,"tenantid","tenant-b"]]){
     const old=obj[key];obj[key]=bad;
     assert.notEqual((await evidence()).status,"OK");
     obj[key]=old;
@@ -280,7 +287,11 @@ test("APAC scoped GET binds case membership and verified original records and re
    assert.equal((await evidence()).status,"REVISION_CHANGED");
    assert.ok(!gets.includes(record));
    refs.data[0]._index=index+"-other";
-   assert.notEqual((await run(args[0],args[1],{id})).status,"OK");
+   // An Alert whose place names something else is told and never asked for.
+   const foreign=await run(args[0],args[1],{id});
+   assert.deepEqual([foreign.data.verified_alert_count,foreign.data.pages[0].unread_alerts],
+    [0,[{id:"not-associated",index:index+"-other",reason:"place_names_another_tenant"}]]);
+   assert.ok(!gets.some(path=>path.startsWith("/api/getRecord/")));
    refs.data=[];bodies[detail].data.size=0;
    const empty=await run(args[0],args[1],{id});
    assert.equal(empty.data.verified_alert_count,0);
@@ -462,6 +473,78 @@ test("an unreadable build reply is not reported as a build verdict",async t=>{
  }
 });
 
+async function apacCarrier(t,{reads=[]}={}){
+ const {apacReply}=await import("../reach-core/crates/reach-core/tests/support/apac_dp.mjs");
+ const {createRegisteredNativeReads}=await import("./registered_native_reads.mjs");
+ const previous=globalThis.location;
+ globalThis.location={origin:apac};
+ t.after(()=>{globalThis.location=previous;});
+ let phase="VERIFYING";
+ const json=(data,status=200)=>Response.json(data,{status});
+ t.mock.method(globalThis,"fetch",async(path,{method})=>{
+  assert.equal(method,"GET");
+  if(path==="/auth/build_hash")return json({data:"72c8920"});
+  if(path==="/auth/is_authenticated")return json({isAuthenticated:true});
+  if(path==="/auth/getcurrentuser")return json({data:{name:"fixture",user_id:"u1",user_role:"root",org_id:"org-fixture"}});
+  if(path.startsWith("/api/getRecord/"))reads.push(path);
+  return apacReply(method,path,json);
+ });
+ const page={url:()=>apac,evaluate:(fn,input)=>fn(structuredClone(input))};
+ const carrier=createRegisteredNativeReads({origin:apac,account:"fixture",phase:()=>phase,epoch:()=>1,isPage:p=>p===page});
+ assert.equal(await carrier.attach(page),true);
+ phase="AI";
+ return (operation,scoped_alert_read,parameters)=>carrier.execute(page,{operation,scoped_alert_read,parameters});
+}
+
+// PoC APAC, 2027-01-02, salesdemo: the product gave all Alerts of Case #985 and every one of them, and the answer was UPSTREAM_ERROR.
+test("the Alerts of a Case are read where the product says they are, and the record itself has to name the tenant",async t=>{
+ const reads=[],run=await apacCarrier(t,{reads}),tenant="tenant-a";
+ const inventory=key=>run("internal.soc.selected_case_inventory","soc.case.inventory",{id:key.repeat(24),selected_tenant_id:tenant});
+ const whole=await inventory("4");
+ assert.equal(whole.status,"OK",JSON.stringify(whole));
+ assert.equal(whole.data.verified_alert_count,3);
+ assert.equal(whole.data.association_coverage,"count_matched");
+ assert.ok(!Object.hasOwn(whole.data,"unread_alert_count"));
+ const [row]=whole.data.pages[0].associated_alerts;
+ assert.equal(row.tenantid,tenant);
+ assert.equal(row.facts.event_score,100);
+ assert.equal(reads.length,3);
+ // That place opens the Alert itself too, with the event it came from.
+ const one=await run("internal.soc.selected_alert","soc.alert.detail",{id:row.id,index:row.index,selected_tenant_id:tenant,include_source:true});
+ assert.equal(one.status,"OK",JSON.stringify(one));
+ // The event it came from calls its own place by an old name: told, and not handed on.
+ assert.equal(one.data.original_event.reason,"the_product_answered_in_another_form");
+ const evidence=await run("internal.soc.selected_case_alerts","soc.case.evidence",{id:"4".repeat(24),selected_tenant_id:tenant,include_source:true,
+  offset:0,expected_revision:whole.data.relation_revision});
+ assert.equal(evidence.status,"OK",JSON.stringify(evidence));
+ assert.equal(evidence.data.associated_alerts.length,3);
+ assert.ok(evidence.data.associated_alerts.every(a=>a.source.tenantid===tenant&&!Object.hasOwn(a,"original_record")&&a.original_event.state==="not_read"));
+ // A record of another tenant, or one that lies elsewhere than was asked, is no Alert of this Case.
+ assert.deepEqual(await inventory("6"),{status:"FORBIDDEN"});
+ assert.deepEqual(await inventory("7"),{status:"UPSTREAM_ERROR"});
+ assert.deepEqual(await run("internal.soc.selected_alert","soc.alert.detail",{id:"foreign-record",index:row.index,selected_tenant_id:tenant}),{status:"FORBIDDEN"});
+});
+
+test("an Alert of a Case that cannot be read is told with its reason, and the others are given",async t=>{
+ const reads=[],run=await apacCarrier(t,{reads});
+ const parameters={id:"5".repeat(24),selected_tenant_id:"tenant-a"};
+ const told=await run("internal.soc.selected_case_inventory","soc.case.inventory",parameters);
+ assert.equal(told.status,"OK",JSON.stringify(told));
+ const {data}=told,[page]=data.pages;
+ assert.deepEqual([data.reported_alert_count,data.observed_association_count,data.verified_alert_count,data.unread_alert_count,data.association_coverage],[5,5,1,4,"partial"]);
+ assert.deepEqual(page.associated_alerts.map(({id})=>id),["a-read"]);
+ const {backingSer}=await import("../reach-core/crates/reach-core/tests/support/apac_dp.mjs");
+ assert.deepEqual(page.unread_alerts,[
+  {id:"e-old",index:"aella-ser-1604016141258-",reason:"place_in_an_unknown_form"},
+  {id:"d-old",index:"aella-ser-2024.09.16-59125044",reason:"place_names_another_tenant"},
+  {id:"b-gone",index:backingSer,reason:"the_product_no_longer_has_the_record"},
+  {id:"c-refused",index:backingSer,reason:"the_product_refused_the_record"}]);
+ assert.ok(reads.every(path=>path.includes(backingSer)),"a place that names something else is not asked for");
+ // Evidence is whole or none: what cannot be read is never counted as evidence.
+ assert.deepEqual(await run("internal.soc.selected_case_alerts","soc.case.evidence",{...parameters,include_source:true,
+  offset:0,expected_revision:data.relation_revision}),{status:"FORBIDDEN"});
+});
+
 test("APAC synthetic two-tenant inventory validates the whole list and 20+1 continuation",async t=>{
  const {apacReply}=await import("../reach-core/crates/reach-core/tests/support/apac_dp.mjs");
  const {createRegisteredNativeReads}=await import("./registered_native_reads.mjs");
@@ -501,13 +584,18 @@ test("APAC synthetic two-tenant inventory validates the whole list and 20+1 cont
  assert.equal(recordReads,21);
  assert.equal((await inventory("c")).data.verified_alert_count,0);
  assert.equal((await inventory("b","tenant-b")).status,"OK");
- for(const key of ["b","e","f","1","2","3"]){
+ for(const key of ["b","e","f","1","3"]){
   recordReads=0;
   const rejected=await inventory(key);
   assert.notEqual(rejected.status,"OK",key);
   assert.equal(rejected.data,undefined);
-  assert.equal(recordReads,["b","2","3"].includes(key)?0:2);
+  assert.equal(recordReads,["b","3"].includes(key)?0:2);
  }
+ recordReads=0;
+ const named=await inventory("2");
+ assert.deepEqual([named.data.verified_alert_count,named.data.unread_alert_count,named.data.association_coverage],[1,1,"partial"]);
+ assert.equal(named.data.pages[0].unread_alerts[0].reason,"place_names_another_tenant");
+ assert.equal(recordReads,1,"the place that names another tenant is not asked for");
  for(drift of ["roster","build"]){
   rosterReads=0;
   assert.notEqual((await inventory("a")).status,"OK");
