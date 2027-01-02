@@ -99,7 +99,7 @@ const caseAlert=obj({...alertWithOriginal.properties,original_record:obj({
  orig_index:{type:"string",pattern:"^aella-(syslog|adr|maltrace)-[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[A-Za-z0-9_-]{1,128}$"},
  found:{const:true},tenantid:id})},selectedAlertDetail.required);
 // An Alert the Case names and that could not be read, with what kept it. It never counts as one that was read.
-export const unreadReasons=Object.freeze(["place_in_an_unknown_form","place_names_another_tenant","the_product_refused_the_record","the_product_no_longer_has_the_record"]);
+export const unreadReasons=Object.freeze(["place_in_an_unknown_form","place_names_another_tenant","the_product_no_longer_has_the_record"]);
 const place={type:"string",minLength:1,maxLength:256};
 const selectedCaseAlerts=obj({...selectedCaseDetail.properties,
  associated_alerts:{type:"array",maxItems:20,items:caseAlert},

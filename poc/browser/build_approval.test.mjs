@@ -531,18 +531,19 @@ test("an Alert of a Case that cannot be read is told with its reason, and the ot
  const told=await run("internal.soc.selected_case_inventory","soc.case.inventory",parameters);
  assert.equal(told.status,"OK",JSON.stringify(told));
  const {data}=told,[page]=data.pages;
- assert.deepEqual([data.reported_alert_count,data.observed_association_count,data.verified_alert_count,data.unread_alert_count,data.association_coverage],[5,5,1,4,"partial"]);
+ assert.deepEqual([data.reported_alert_count,data.observed_association_count,data.verified_alert_count,data.unread_alert_count,data.association_coverage],[4,4,1,3,"partial"]);
  assert.deepEqual(page.associated_alerts.map(({id})=>id),["a-read"]);
  const {backingSer}=await import("../reach-core/crates/reach-core/tests/support/apac_dp.mjs");
  assert.deepEqual(page.unread_alerts,[
   {id:"e-old",index:"aella-ser-1604016141258-",reason:"place_in_an_unknown_form"},
   {id:"d-old",index:"aella-ser-2024.09.16-59125044",reason:"place_names_another_tenant"},
-  {id:"b-gone",index:backingSer,reason:"the_product_no_longer_has_the_record"},
-  {id:"c-refused",index:backingSer,reason:"the_product_refused_the_record"}]);
+  {id:"b-gone",index:backingSer,reason:"the_product_no_longer_has_the_record"}]);
  assert.ok(reads.every(path=>path.includes(backingSer)),"a place that names something else is not asked for");
  // Evidence is whole or none: what cannot be read is never counted as evidence.
  assert.deepEqual(await run("internal.soc.selected_case_alerts","soc.case.evidence",{...parameters,include_source:true,
   offset:0,expected_revision:data.relation_revision}),{status:"FORBIDDEN"});
+ // What the product refuses while it is asked ends the call, as it did.
+ assert.deepEqual(await run("internal.soc.selected_case_inventory","soc.case.inventory",{...parameters,id:"8".repeat(24)}),{status:"FORBIDDEN"});
 });
 
 test("APAC synthetic two-tenant inventory validates the whole list and 20+1 continuation",async t=>{

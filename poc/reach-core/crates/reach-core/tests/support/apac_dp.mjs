@@ -4,9 +4,10 @@
 export const backingSer="stellar-index-v1-ser-58f769ef14574c80b6190ba9315327e9-6483248fc6c606c10cc6706f-2026.12.31-000105";
 export const alertPlaces=Object.freeze({
  4:[["y674r3UB4x7Qn9gWWBKB1798855270eb6f0b",backingSer],["_7BoyHEBTV773U23mGna1798855270eb6f0b",backingSer],["1c7fd84d-b0a9-4f99-9af9-df59b93005391753884617446-YWVsbGEtc2VyLTIwMjUuMDcuMzAtZm9yZWlnbg==1798855202eb6f0b",backingSer]],
- 5:[["a-read",backingSer],["b-gone",backingSer],["c-refused",backingSer],["d-old","aella-ser-2024.09.16-59125044"],["e-old","aella-ser-1604016141258-"]],
+ 5:[["a-read",backingSer],["b-gone",backingSer],["d-old","aella-ser-2024.09.16-59125044"],["e-old","aella-ser-1604016141258-"]],
  6:[["a-read",backingSer],["foreign-record",backingSer]],
- 7:[["a-read",backingSer],["elsewhere",backingSer]]
+ 7:[["a-read",backingSer],["elsewhere",backingSer]],
+ 8:[["a-read",backingSer],["c-refused",backingSer]]
 });
 export function apacReply(method,path,json){
  if(method!=="GET")return json({},404);

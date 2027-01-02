@@ -859,10 +859,9 @@ fn alert_facts(f: &Value) -> bool {
             .all(|k| f.get(*k).is_none_or(party))
 }
 /// What keeps an Alert a Case names from being read. Such an Alert is told beside those that were read and never counts as one.
-const UNREAD_REASONS: [&str; 4] = [
+const UNREAD_REASONS: [&str; 3] = [
     "place_in_an_unknown_form",
     "place_names_another_tenant",
-    "the_product_refused_the_record",
     "the_product_no_longer_has_the_record",
 ];
 /// The Alerts of a page of a Case that were not read, in the order of the page, or nothing when they are not told as they have to.

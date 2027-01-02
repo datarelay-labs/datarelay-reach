@@ -4110,8 +4110,9 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
             const relation_revision=await caseRelationRevision(row,selected,first.refs);
             if(parameters.expected_revision!==undefined&&relation_revision!==parameters.expected_revision)return {status:"REVISION_CHANGED"};
             if(offset>0&&offset>=first.refs.length)return {status:"NOT_OBSERVED"};
-            // An Alert that cannot be read is no reason to hide the others, and never counts as one that was read. Evidence is
-            // whole or none.
+            // An Alert that is not where the Case says, or at a place that is not asked for, is no reason to hide the others, and
+            // never counts as one that was read. A refusal of the product in the middle of the call still ends the call. Evidence
+            // is whole or none.
             const associated_alerts=[],unread_alerts=[];
             const includeSource=parameters.include_source===true;
             // Each Alert is a read of its own, so a group is read side by side, as the product's own pages do. A group is
@@ -4263,7 +4264,7 @@ export async function browserRead({origin,op,field,expected,denial,approvedBuild
               return {status:"OK",source};
             };
             const alert=await getRecord(id,index,"ser");
-            if(alert.status!=="OK")return {status:alert.status,...(selectedCase&&alert.unreadable?{unread:alert.unreadable}:{})};
+            if(alert.status!=="OK")return {status:alert.status,...(selectedCase&&alert.status==="NOT_OBSERVED"?{unread:alert.unreadable}:{})};
             row=alert.source;
             if(!Number.isSafeInteger(row.timestamp)||row.timestamp<0)return {status:"UPSTREAM_ERROR"};
             // Only the original families proven on this build are looked up. An index
